@@ -40,9 +40,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
     /// neither the forwarding policy nor <see cref="SshSessionRestrictions.AllowPortForwarding"/> is asked.
     /// Who may reach it is the factory's to decide - with the session, its login, key and restrictions.
     /// What it throws refuses the channel.
+    /// <para>
+    /// Compare host names without regard to case, as DNS does. OpenSSH writes the host name in lower
+    /// case before it opens the jump: <c>ssh -J operator@csms operator@CP001</c> asks for "cp001" (seen with
+    /// OpenSSH 9.5p2, 10.0p2 and 10.6p1). Only <c>ssh -W CP001:22</c>, typed by hand, keeps the case. A
+    /// factory that compares names as typed, <c>host == "CP001"</c>, never reaches the station.
+    /// </para>
     /// </remarks>
     /// <param name="Session">Who signed in: login, method, key, restrictions, peer.</param>
-    /// <param name="Host">The host the client asked for, as it named it: "CP001".</param>
+    /// <param name="Host">The host the client asked for, as the client sent it: "CP001", or "cp001" from OpenSSH's <c>-J</c>.</param>
     /// <param name="Port">The port the client asked for.</param>
     /// <param name="CancellationToken">Fires after five seconds, or when the connection ends while the answer is being made.</param>
     public delegate ValueTask<SshDestinationHandler?> SshDestinationFactory(SshSessionInfo     Session,
