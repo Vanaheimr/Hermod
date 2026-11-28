@@ -83,9 +83,25 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         public const UInt32 MaxHTTPBodyReceiveBufferSize      = 1024 * 1024 * 1024;
 
         /// <summary>
-        /// The default maximum size of a materialized HTTP request body (==8 MByte).
+        /// The default maximum size of an HTTP body (==4 GByte): what a handler
+        /// that reads HTTPBodyStream may be sent. Content-Length is any number
+        /// of 64 bits (RFC 9110, Section 8.6), and a larger body is refused
+        /// with 413 (RFC 9110, Section 15.5.14).
         /// </summary>
-        public const UInt64 DefaultMaxHTTPBodySize             = 8UL * 1024 * 1024;
+        public const UInt64 DefaultMaxHTTPBodySize             = 4UL * 1024 * 1024 * 1024;
+
+        /// <summary>
+        /// The default maximum size of an HTTP body held in memory by HTTPBody
+        /// (==8 MByte): a handler that buffers is never sent more than that,
+        /// whatever a streaming one may be sent.
+        /// </summary>
+        public const UInt64 DefaultMaxBufferedHTTPBodySize     = 8UL * 1024 * 1024;
+
+        /// <summary>
+        /// The largest HTTP body that can be held in memory at all: the largest
+        /// array of bytes .NET makes.
+        /// </summary>
+        public static readonly UInt64 LargestBufferedHTTPBodySize  = (UInt64) Array.MaxLength;
 
         #endregion
 
@@ -1171,9 +1187,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         public UInt32  HTTPBodyReceiveBufferSize   { get; }
 
         /// <summary>
-        /// The maximum number of request-body bytes that may be materialized.
+        /// The maximum number of body bytes that may be received, streamed by
+        /// HTTPBodyStream or held in memory by HTTPBody.
         /// </summary>
         public UInt64  MaxHTTPBodySize             { get; internal set; }
+
+        /// <summary>
+        /// The maximum number of body bytes that HTTPBody holds in memory; the
+        /// smaller of this and MaxHTTPBodySize is what it reads.
+        /// </summary>
+        public UInt64  MaxBufferedHTTPBodySize     { get; internal set; }
 
         #endregion
 
@@ -1199,6 +1222,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
             this.Timestamp                  = Illias.Timestamp.Now;
             this.HTTPBodyReceiveBufferSize  = DefaultHTTPBodyReceiveBufferSize;
             this.MaxHTTPBodySize             = DefaultMaxHTTPBodySize;
+            this.MaxBufferedHTTPBodySize     = DefaultMaxBufferedHTTPBodySize;
             this.RawHTTPHeader              = "";
             this.RawPDU                     = "";
             this.FirstPDULine               = "";
@@ -1230,6 +1254,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
             this.HTTPBodyStream                             = HTTPPDU.HTTPBodyStream;
             this.HTTPBodyReceiveBufferSize                  = HTTPPDU.HTTPBodyReceiveBufferSize;
             this.MaxHTTPBodySize                             = HTTPPDU.MaxHTTPBodySize;
+            this.MaxBufferedHTTPBodySize                     = HTTPPDU.MaxBufferedHTTPBodySize;
             this.ConsumeChunkedTransferEncodingImmediately  = HTTPPDU.ConsumeChunkedTransferEncodingImmediately;
             this.CancellationToken                          = HTTPPDU.CancellationToken;
             this.EventTrackingId                            = HTTPPDU.EventTrackingId;
@@ -2208,12 +2233,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                     return true;
                 }
 
+                // Held in memory: never more than a buffer may hold, however
+                // much more a stream may be sent.
+                var maxBufferedSize = Math.Min(Math.Min(MaxHTTPBodySize, MaxBufferedHTTPBodySize), LargestBufferedHTTPBodySize);
+
                 if (ContentLength is UInt64 contentLength &&
-                    contentLength > MaxHTTPBodySize)
+                    contentLength > maxBufferedSize)
                 {
                     throw new HTTPBodyTooLargeException(
                         contentLength,
-                        MaxHTTPBodySize
+                        maxBufferedSize
                     );
                 }
 
@@ -2236,8 +2265,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                             break;
 
                         totalRead += (UInt64) read;
-                        if (totalRead > MaxHTTPBodySize)
-                            throw new HTTPBodyTooLargeException(totalRead, MaxHTTPBodySize);
+                        if (totalRead > maxBufferedSize)
+                            throw new HTTPBodyTooLargeException(totalRead, maxBufferedSize);
 
                         await memoryStream.WriteAsync(
                             buffer.AsMemory(0, read),

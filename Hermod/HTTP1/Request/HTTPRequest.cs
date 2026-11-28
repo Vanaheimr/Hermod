@@ -1486,6 +1486,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
             this.ServerCertificate  = ServerCertificate;
             this.ClientCertificate  = ClientCertificate;
             this.MaxHTTPBodySize    = HTTPServer?.MaxHTTPBodySize ?? DefaultMaxHTTPBodySize;
+            this.MaxBufferedHTTPBodySize = HTTPServer?.MaxBufferedHTTPBodySize ?? DefaultMaxBufferedHTTPBodySize;
 
             if (!TrySplitStrictHeaderLines(HTTPHeader, out _))
                 throw new FormatException("Invalid HTTP request header line endings or empty field line.");
@@ -1562,6 +1563,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
             this.ServerCertificate  = ServerCertificate;
             this.ClientCertificate  = ClientCertificate;
             this.MaxHTTPBodySize    = HTTPServer?.MaxHTTPBodySize ?? DefaultMaxHTTPBodySize;
+            this.MaxBufferedHTTPBodySize = HTTPServer?.MaxBufferedHTTPBodySize ?? DefaultMaxBufferedHTTPBodySize;
 
 
             // 1st line of the request
@@ -3012,6 +3014,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                 HTTPRequest.originFormTarget  = originFormTarget;
 
                 HTTPRequest.MaxHTTPBodySize = HTTPServer?.MaxHTTPBodySize ?? DefaultMaxHTTPBodySize;
+                HTTPRequest.MaxBufferedHTTPBodySize = HTTPServer?.MaxBufferedHTTPBodySize ?? DefaultMaxBufferedHTTPBodySize;
 
                 #region Who is on the other side, according to the proxies in between
 
@@ -3868,6 +3871,44 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         public Builder AsBuilder()
             => new (this);
 
+
+        #region (internal) NarrowBodyLimits(MaxHTTPBodySize, MaxBufferedHTTPBodySize)
+
+        /// <summary>
+        /// Hold this request's body to the given limits, where they are smaller
+        /// than those it has from its HTTP server: what an HTTP API says of its
+        /// own requests. A chunked body is held to the narrower limit as it is
+        /// read; false where Content-Length says more already.
+        /// </summary>
+        /// <param name="MaxHTTPBodySize">The maximum body size streamed, or null.</param>
+        /// <param name="MaxBufferedHTTPBodySize">The maximum body size held in memory, or null.</param>
+        internal Boolean NarrowBodyLimits(UInt64?  MaxHTTPBodySize,
+                                          UInt64?  MaxBufferedHTTPBodySize)
+        {
+
+            if (MaxBufferedHTTPBodySize is UInt64 buffered && buffered < this.MaxBufferedHTTPBodySize)
+                this.MaxBufferedHTTPBodySize = buffered;
+
+            if (MaxHTTPBodySize is not UInt64 maximum || maximum >= this.MaxHTTPBodySize)
+                return true;
+
+            this.MaxHTTPBodySize = maximum;
+
+            if (ContentLength is UInt64 contentLength)
+                return contentLength <= maximum;
+
+            if (HTTPBodyStream is not null)
+                HTTPBodyStream = new MaximumLengthStream(
+                                     HTTPBodyStream,
+                                     maximum,
+                                     LeaveInnerStreamOpen: true
+                                 );
+
+            return true;
+
+        }
+
+        #endregion
 
         #region (override) ToString()
 

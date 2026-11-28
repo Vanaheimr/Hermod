@@ -342,6 +342,20 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         public HTTPServer                    HTTPServer                  { get; internal set; }
 
         /// <summary>
+        /// The maximum request-body size of this HTTP API's requests, streamed
+        /// by HTTPBodyStream: null for its HTTP server's. It only narrows that
+        /// of the HTTP server - a larger one is refused by the server first.
+        /// </summary>
+        public UInt64?                       MaxHTTPBodySize             { get; set; }
+
+        /// <summary>
+        /// The maximum request-body size of this HTTP API's requests that
+        /// HTTPBody holds in memory: null for its HTTP server's. It only narrows
+        /// that of the HTTP server.
+        /// </summary>
+        public UInt64?                       MaxBufferedHTTPBodySize     { get; set; }
+
+        /// <summary>
         /// The HTTP hostname of this HTTP API.
         /// </summary>
         public IEnumerable<HTTPHostname>     Hostnames                   { get; }

@@ -158,7 +158,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         /// <param name="DefaultAPI">An optional default HTTP API at '/', for any HTTP hostname.</param>
         /// <param name="LoggerFactory">An optional logger factory.</param>
         /// <param name="AutoStart">Whether to automatically start the HTTP server.</param>
-        /// <param name="MaxHTTPBodySize">The maximum request-body size accepted by this HTTP server, in bytes, up to Int32.MaxValue. If null, 8 MByte.</param>
+        /// <param name="MaxHTTPBodySize">The maximum request-body size accepted by this HTTP server, in bytes, streamed by HTTPBodyStream. If null, 4 GByte.</param>
         /// <param name="MaxHTTPHeaderSize">The maximum size of an HTTP request header section, in bytes, up to BufferSize. If null, 32 KByte, or BufferSize if that is smaller.</param>
         /// <param name="MaxHTTPHeaderLineLength">The maximum length of an HTTP request header field line, in bytes, up to MaxHTTPHeaderSize. If null, 8 KByte, or MaxHTTPHeaderSize if that is smaller.</param>
         /// <param name="MaxHTTPRequestTargetLength">The maximum length of an HTTP request-target, in bytes, up to MaxHTTPHeaderLineLength. If null, 8 KByte, or MaxHTTPHeaderLineLength if that is smaller.</param>
@@ -170,6 +170,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         /// <param name="MaxHTTPChunkMetadataSize">The maximum size of all chunk-size lines and the trailer section of a chunked HTTP request body together, in bytes. If null, 64 KByte.</param>
         /// <param name="HeaderReadTimeout">The maximum time to wait for one complete HTTP request header section. It starts when the server starts waiting for the request - on a new connection, or once the previous response on a kept-alive connection has been sent - so it bounds the keep-alive idle wait and the header section together, and it does not start again with every read. If null, ReceiveTimeout.</param>
         /// <param name="BodyReadTimeout">The maximum time allowed to receive one complete HTTP request body. If null, ReceiveTimeout.</param>
+        /// <param name="MaxBufferedHTTPBodySize">The maximum request-body size held in memory by HTTPBody, in bytes, up to Array.MaxLength. If null, 8 MByte.</param>
         /// <param name="IncludeStackTracesInErrorResponses">Whether internal exception details and stack traces are included in HTTP error responses.</param>
         public HTTPServer(IPAddress?                                               IPAddress                    = null,
                           IPPort?                                                   TCPPort                      = null,
@@ -215,6 +216,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                           UInt32?                                                   MaxHTTPChunkMetadataSize     = null,
                           TimeSpan?                                                 HeaderReadTimeout            = null,
                           TimeSpan?                                                 BodyReadTimeout              = null,
+                          UInt64?                                                   MaxBufferedHTTPBodySize      = null,
                           Boolean                                                   IncludeStackTracesInErrorResponses = false)
 
             : base(IPAddress,
@@ -271,7 +273,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                     MaxHTTPChunkTrailerSize:      MaxHTTPChunkTrailerSize,
                     MaxHTTPChunkMetadataSize:     MaxHTTPChunkMetadataSize,
                     HeaderReadTimeout:            HeaderReadTimeout,
-                    BodyReadTimeout:              BodyReadTimeout)
+                    BodyReadTimeout:              BodyReadTimeout,
+                    MaxBufferedHTTPBodySize:      MaxBufferedHTTPBodySize)
 
         {
 
@@ -399,6 +402,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                       UInt32?                                                   MaxHTTPChunkMetadataSize     = null,
                       TimeSpan?                                                 HeaderReadTimeout            = null,
                        TimeSpan?                                                 BodyReadTimeout              = null,
+                       UInt64?                                                   MaxBufferedHTTPBodySize      = null,
                        Boolean                                                   IncludeStackTracesInErrorResponses = false)
 
         {
@@ -450,6 +454,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                                MaxHTTPChunkMetadataSize:     MaxHTTPChunkMetadataSize,
                                HeaderReadTimeout:            HeaderReadTimeout,
                                BodyReadTimeout:              BodyReadTimeout,
+                               MaxBufferedHTTPBodySize:      MaxBufferedHTTPBodySize,
                                IncludeStackTracesInErrorResponses: IncludeStackTracesInErrorResponses
 
                          );
@@ -1467,7 +1472,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                         #region Process HTTP request
 
                         var httpDelegate = parsedRequest.RequestHandlers.RequestHandler;
-                        if (httpDelegate is not null)
+
+                        // The HTTP API's own limits, before its handler reads a byte.
+                        if (httpDelegate is not null &&
+                            !Request.NarrowBodyLimits(parsedRequest.RequestHandlers.HTTPAPI?.MaxHTTPBodySize,
+                                                      parsedRequest.RequestHandlers.HTTPAPI?.MaxBufferedHTTPBodySize))
+                        {
+                            httpResponse = CreateRequestBodyTooLargeResponse(Request);
+                        }
+
+                        else if (httpDelegate is not null)
                         {
 
                             try
@@ -1485,9 +1499,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                               {
                                   httpResponse = CreateInvalidChunkMetadataResponse(Request);
                               }
-                               catch (HTTPBodyTooLargeException)
+                               catch (HTTPBodyTooLargeException e)
                                {
-                                   httpResponse = CreateRequestBodyTooLargeResponse(Request);
+                                   httpResponse = CreateRequestBodyTooLargeResponse(Request, e.MaximumBytes);
                                }
                                catch (HTTPIncompleteBodyException)
                                {
@@ -1718,7 +1732,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                                },
                                JSONObject.Create(
                                    new JProperty("description", "The request body is too large."),
-                                   new JProperty("maximumBytes", MaxHTTPBodySize)
+                                   new JProperty("maximumBytes", ((HTTPBodyTooLargeException) e).MaximumBytes)
                                )
                            );
                 }

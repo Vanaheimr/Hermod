@@ -133,9 +133,18 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         public String  HTTPServerName    { get; } = DefaultHTTPServerName;
 
         /// <summary>
-        /// The maximum request-body size accepted by this HTTP server.
+        /// The maximum request-body size accepted by this HTTP server: what a
+        /// handler that reads HTTPBodyStream may be sent. An HTTPAPI may say
+        /// less for its own requests, never more.
         /// </summary>
         public UInt64  MaxHTTPBodySize   { get; }
+
+        /// <summary>
+        /// The maximum request-body size that HTTPBody holds in memory: what a
+        /// handler that buffers may be sent. An HTTPAPI may say less for its own
+        /// requests, never more.
+        /// </summary>
+        public UInt64  MaxBufferedHTTPBodySize   { get; }
 
         public UInt32  MaxHTTPHeaderSize          { get; }
         public UInt32  MaxHTTPHeaderLineLength    { get; }
@@ -280,7 +289,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         ///
         /// <param name="LoggerFactory">An optional logger factory.</param>
         /// <param name="AutoStart">Whether to automatically start the HTTP server.</param>
-        /// <param name="MaxHTTPBodySize">The maximum request-body size accepted by this HTTP server, in bytes, up to Int32.MaxValue. If null, 8 MByte.</param>
+        /// <param name="MaxHTTPBodySize">The maximum request-body size accepted by this HTTP server, in bytes, streamed by HTTPBodyStream. If null, 4 GByte.</param>
         /// <param name="MaxHTTPHeaderSize">The maximum size of an HTTP request header section, in bytes, up to BufferSize. If null, 32 KByte, or BufferSize if that is smaller.</param>
         /// <param name="MaxHTTPHeaderLineLength">The maximum length of an HTTP request header field line, in bytes, up to MaxHTTPHeaderSize. If null, 8 KByte, or MaxHTTPHeaderSize if that is smaller.</param>
         /// <param name="MaxHTTPRequestTargetLength">The maximum length of an HTTP request-target, in bytes, up to MaxHTTPHeaderLineLength. If null, 8 KByte, or MaxHTTPHeaderLineLength if that is smaller.</param>
@@ -292,6 +301,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         /// <param name="MaxHTTPChunkMetadataSize">The maximum size of all chunk-size lines and the trailer section of a chunked HTTP request body together, in bytes. If null, 64 KByte.</param>
         /// <param name="HeaderReadTimeout">The maximum time to wait for one complete HTTP request header section. It starts when the server starts waiting for the request - on a new connection, or once the previous response on a kept-alive connection has been sent - so it bounds the keep-alive idle wait and the header section together, and it does not start again with every read. If null, ReceiveTimeout.</param>
         /// <param name="BodyReadTimeout">The maximum time allowed to receive one complete HTTP request body. If null, ReceiveTimeout.</param>
+        /// <param name="MaxBufferedHTTPBodySize">The maximum request-body size held in memory by HTTPBody, in bytes, up to Array.MaxLength. If null, 8 MByte.</param>
         public AHTTPServer(IPAddress?                                               IPAddress                       = null,
                            IPPort?                                                   TCPPort                         = null,
                            String?                                                   HTTPServerName                  = null,
@@ -334,7 +344,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                            UInt32?                                                   MaxHTTPChunkTrailerSize         = null,
                            UInt32?                                                   MaxHTTPChunkMetadataSize        = null,
                            TimeSpan?                                                 HeaderReadTimeout               = null,
-                           TimeSpan?                                                 BodyReadTimeout                 = null)
+                           TimeSpan?                                                 BodyReadTimeout                 = null,
+                           UInt64?                                                   MaxBufferedHTTPBodySize         = null)
 
             : base(IPAddress,
                    TCPPort,
@@ -379,9 +390,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                                              : (UInt32) BufferSize.Value
                                        : DefaultBufferSize;
 
+            // Content-Length may be any number of 64 bits (RFC 9110, Section 8.6):
+            // what is streamed is held to no smaller limit than the server says.
             this.MaxHTTPBodySize = MaxHTTPBodySize ?? AHTTPPDU.DefaultMaxHTTPBodySize;
-            if (this.MaxHTTPBodySize == 0 || this.MaxHTTPBodySize > Int32.MaxValue)
-                throw new ArgumentOutOfRangeException(nameof(MaxHTTPBodySize), "The maximum HTTP body size must be between 1 and Int32.MaxValue bytes.");
+            if (this.MaxHTTPBodySize == 0)
+                throw new ArgumentOutOfRangeException(nameof(MaxHTTPBodySize), "The maximum HTTP body size must be at least 1 byte.");
+
+            // What is held in memory can be no larger than one array of bytes.
+            this.MaxBufferedHTTPBodySize = MaxBufferedHTTPBodySize ?? AHTTPPDU.DefaultMaxBufferedHTTPBodySize;
+            if (this.MaxBufferedHTTPBodySize == 0 || this.MaxBufferedHTTPBodySize > AHTTPPDU.LargestBufferedHTTPBodySize)
+                throw new ArgumentOutOfRangeException(nameof(MaxBufferedHTTPBodySize), $"The maximum buffered HTTP body size must be between 1 and {AHTTPPDU.LargestBufferedHTTPBodySize} bytes (Array.MaxLength).");
 
             this.MaxHTTPHeaderSize = MaxHTTPHeaderSize ?? Math.Min(DefaultMaxHTTPHeaderSize, this.BufferSize);
             if (this.MaxHTTPHeaderSize == 0 || this.MaxHTTPHeaderSize > this.BufferSize)
@@ -1495,7 +1513,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
         #endregion
 
-        protected HTTPResponse CreateRequestBodyTooLargeResponse(HTTPRequest Request)
+        protected HTTPResponse CreateRequestBodyTooLargeResponse(HTTPRequest  Request,
+                                                                 UInt64?      MaximumBytes   = null)
             => WithErrorContent(
                    new HTTPResponse.Builder(Request) {
                        HTTPStatusCode = HTTPStatusCode.RequestEntityTooLarge,
@@ -1505,7 +1524,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                    },
                    JSONObject.Create(
                        new JProperty("description", "The request body is too large."),
-                       new JProperty("maximumBytes", MaxHTTPBodySize)
+                       new JProperty("maximumBytes", MaximumBytes ?? Request.MaxHTTPBodySize)
                    )
                ).AsImmutable;
 

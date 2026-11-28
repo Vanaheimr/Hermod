@@ -755,7 +755,7 @@ two field names that differ only in case, and read `name=token` as `oke`.
 | parts | RFC 7578, Section 4. Each part needs one `Content-Disposition` of type `form-data` with a `name`. It may have one `Content-Type`, which defaults to `text/plain`. Header names are case-insensitive, an obs-fold is unfolded, and a header section that is not UTF-8 is read one character per octet. `filename*` is ignored, as Section 4.2 has a sender never use it. In a quoted string a backslash quotes only `"` and `\`, because browsers write a backslash in a file name as it is. Other header fields are kept and mean nothing (Section 4.8). A `Content-Transfer-Encoding` is not undone. |
 | text | A part's charset is its Content-Type's, else the form's `_charset_` field's (Section 4.6), else UTF-8. `Text` is the content in it, or null for a charset .NET does not know. |
 | files | `FileName` is what was sent. `SafeFileName` is what `HTTPContentDisposition.SafeFileName` makes of it, as Section 4.2 asks a recipient to follow RFC 6266, Section 4.3. A file input left empty arrives as a file with an empty name and no content. |
-| limits | `MaxParts`, 1000 by default, and `MaxPartHeaderSize`, 8192 octets. A body over either is refused. The body itself is bounded as every request body is, by `MaxHTTPBodySize`, 8 MiB by default and a `413` above it, and a decoded one by `DefaultMaxDecodedBodySize`, 64 MiB. |
+| limits | `MaxParts`, 1000 by default, and `MaxPartHeaderSize`, 8192 octets. A body over either is refused. The body itself is bounded as every request body held in memory is, by `MaxBufferedHTTPBodySize`, 8 MiB by default and a `413` above it, and a decoded one by `DefaultMaxDecodedBodySize`, 64 MiB. |
 | the request | Another media type is `415` (RFC 9110, Section 15.5.16). The content coding a request declares is undone first. One this stack cannot undo is `415`, and one whose octets do not decode is `400`. A form without a boundary, or one that is malformed, is `400`, with the reason as `text/plain`. |
 | sending | `new HTTPMultipartFormData(parts)` picks a boundary of 24 dashes and 24 random letters and digits, and picks again while one occurs in a part. One given that occurs in a part is refused, as Section 4.1 has it. `ToBytes()` percent-encodes `"`, CR and LF in a field name or file name, as browsers do, and writes a file of no known type as `application/octet-stream`. `ContentType` is the field to send it with. |
 
@@ -1340,7 +1340,8 @@ Defaults are:
 
 | Limit | Default |
 |---|---:|
-| HTTP body | 8 MiB |
+| HTTP body, streamed by `HTTPBodyStream` (`MaxHTTPBodySize`) | 4 GiB |
+| HTTP body, held in memory by `HTTPBody` (`MaxBufferedHTTPBodySize`) | 8 MiB, at most `Array.MaxLength` |
 | Complete header section | 32 KiB, capped by the configured receive buffer |
 | Individual header line | 8 KiB |
 | Request target | 8 KiB |
@@ -1350,7 +1351,21 @@ Defaults are:
 | Hermod client request timeout | 120 seconds |
 
 Body, header, request-target, header-count, chunk-line, trailer, and chunk
-metadata limits are configurable. Incomplete request bodies time out with
+metadata limits are configurable.
+
+The body has two limits. `Content-Length` may be any number of 64 bits (RFC
+9110, Section 8.6), and `MaxHTTPBodySize` is one as well: what a handler that
+reads `HTTPBodyStream` may be sent - a file written to the disk as it arrives,
+say - 4 GiB unless the server says otherwise. `MaxBufferedHTTPBodySize` is what
+`HTTPBody` holds in memory, 8 MiB unless the server says otherwise, and never
+more than one array of bytes can hold: a handler that buffers is not sent more
+than that, whatever a streaming one may be. A body over either is answered with
+`413 Content Too Large` (RFC 9110, Section 15.5.14), whose `maximumBytes` says
+the limit it went over - before routing where `Content-Length` says so, and
+while it is read where it is chunked. An `HTTPAPI` may narrow both for its own
+requests with its `MaxHTTPBodySize` and `MaxBufferedHTTPBodySize`, null for the
+server's; it cannot widen them, as the server refuses what is over its own
+limits first. Incomplete request bodies time out with
 `408 Request Timeout`; malformed or truncated messages are rejected and the
 connection is not reused.
 
