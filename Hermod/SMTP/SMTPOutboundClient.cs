@@ -308,6 +308,18 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
                 }
 
+                // RFC 7672 §3.2.2: "If the TLSA base domain was obtained indirectly via a "secure" MX
+                // lookup ... then the original next-hop domain used in the MX lookup MUST be included
+                // as a second reference identifier ... When the client MTA is employing DANE TLS
+                // security despite "insecure" MX redirection, the MX hostname is the only reference
+                // identifier." An MX record nobody vouches for may come from whoever answered the
+                // query; a certificate for the domain it was asked for is no evidence it is the
+                // domain's. Without MX records the host is the domain itself.
+                var secureMx = mxAnswer is null ||
+                               _daneResolver is null ||
+                               _dnssecValidator is not null &&
+                               await _dnssecValidator.ValidateAsync(mxAnswer, CancellationToken: ct) == DNSSECValidationResult.Secure;
+
                 // Try each MX host in priority order
                 Exception?  lastException  = null;
                 SendResult? lastResult     = null;
@@ -338,6 +350,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                                                requireTls,
                                                tlsOptional,
                                                targetDomain,
+                                               secureMx,
                                                policyDomain,
                                                mtaStsPolicy,
                                                dsn ?? DsnParameters.None,
@@ -419,7 +432,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             }
         }
 
-        /// <param name="nextHopDomain">The recipient domain: with an MX host, a reference identifier of DANE (RFC 7672 §3.2.3).</param>
+        /// <param name="nextHopDomain">The recipient domain: with an MX host from a "secure" MX lookup, a reference identifier of DANE (RFC 7672 §3.2.2).</param>
+        /// <param name="secureMx">Whether the MX lookup the host came from was "secure", or there was none (RFC 7672 §3.2.2).</param>
         /// <param name="policyDomain">The Policy Domain of MTA-STS (RFC 8461 §3.4) - the smart host's through one - and so
         /// the "policy-domain" of the session's TLS-RPT event (RFC 8460 §4.4).</param>
         /// <param name="stsPolicy">The MTA-STS policy of the Policy Domain.</param>
@@ -434,6 +448,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                                                         Boolean             requireTls,
                                                         Boolean             tlsOptional,
                                                         String              nextHopDomain,
+                                                        Boolean             secureMx,
                                                         String              policyDomain,
                                                         MtaStsPolicy        stsPolicy,
                                                         DsnParameters       dsn,
@@ -472,13 +487,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             IReadOnlyList<TLSA>  daneRecords  = [];
             IReadOnlyList<TLSA>  daneRRset    = [];
 
+            // The TLSA base domain (RFC 7672 §2.2.2): the host, or the CNAME-expanded name of a
+            // smart host that is a secure CNAME, when the TLSA records are there.
+            var                  daneBase     = mxHost;
+
             // RFC 7672 §2.2: "When the original next-hop destination is an address literal ...
             // DANE TLS does not apply."
             // RFC 8689 §3: not for a message with "TLS-Required: No".
             if (_daneResolver is not null && !tlsOptional && !System.Net.IPAddress.TryParse(mxHost.Trim('[', ']'), out _))
             {
 
-                var dane = await _daneResolver.ResolveTlsaAsync(mxHost, port, ct);
+                // §2.2.2: CNAME expansion for a relay the administrator configured; "MTAs are not
+                // required to support CNAME expansion of next-hop names found via MX lookups".
+                var dane = await _daneResolver.ResolveTlsaAsync(mxHost, port, ExpandCNAME: route.Host is not null, ct);
 
                 if (dane.MustDefer)
                 {
@@ -493,10 +514,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                 daneTls      = dane.RequiresTls;
                 daneRecords  = [.. dane.Records.Where(DaneResult.IsUsableRecord)];
                 daneRRset    = dane.Records;
+                daneBase     = dane.BaseDomain ?? mxHost;
 
                 if (daneActive)
                     _logger.Log(LogLevel.Info,
-                        $"DANE active for {mxHost}: {daneRecords.Count} usable TLSA record(s), TLS enforced");
+                        $"DANE active for {mxHost}: {daneRecords.Count} usable TLSA record(s){(daneBase.Equals(mxHost, StringComparison.OrdinalIgnoreCase) ? "" : $" of its CNAME-expanded name {daneBase}")}, TLS enforced");
 
                 else if (daneTls)
                     _logger.Log(LogLevel.Info,
@@ -513,11 +535,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             var authenticating = route.Host is not null && route.Username is not null && !cleartextAuth;
             var mustEnforceTls = enforceTls || daneTls || authenticating;
 
-            // RFC 7672 §3.2.3: the reference identifiers of a DANE-TA(2) name check - the host, and
-            // for an MX host the next-hop domain.
+            // RFC 7672 §3.2.2: the reference identifiers of a DANE-TA(2) name check - "the TLSA base
+            // domain as the primary reference identifier"; for an MX host from a "secure" MX lookup
+            // the next-hop domain as the second, and after an "insecure" one none; for a smart host
+            // whose TLSA base domain is its CNAME-expanded name, the smart host's own name as the
+            // second ("the original next-hop domain MUST be included as a second reference
+            // identifier").
             IReadOnlyCollection<String> referenceIdentifiers = route.Host is null
-                                                                   ? [ mxHost, nextHopDomain ]
-                                                                   : [ mxHost ];
+                                                                   ? secureMx
+                                                                         ? [ daneBase, nextHopDomain ]
+                                                                         : [ daneBase ]
+                                                                   : daneBase.Equals(mxHost, StringComparison.OrdinalIgnoreCase)
+                                                                         ? [ daneBase ]
+                                                                         : [ daneBase, mxHost ];
 
             // RFC 5321 §5.1: "The destination host (perhaps taken from the preferred MX record) may
             // be multihomed, in which case the domain name resolver will return a list of alternative
@@ -727,7 +757,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                             {
                                 await sslStream.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
                                 {
-                                    TargetHost = mxHost,
+                                    // RFC 7672 §8.1: "the SMTP client MUST send the TLS SNI extension
+                                    // containing the TLSA base domain" - where DANE authenticates the
+                                    // server; otherwise the name the certificate is checked against.
+                                    TargetHost = daneActive ? daneBase : mxHost,
                                     EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
                                     // Under DANE the chain the server presents is all there is to authenticate
                                     // against (RFC 7672 §3.1): build it offline. Otherwise the platform may go

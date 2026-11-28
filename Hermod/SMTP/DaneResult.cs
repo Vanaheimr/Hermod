@@ -61,6 +61,13 @@ public sealed record DaneResult(DaneStatus            Status,
         => Status is DaneStatus.Bogus or DaneStatus.LookupFailed;
 
     /// <summary>
+    /// The TLSA base domain (RFC 7672 §2.2.2): the name whose TLSA records <see cref="Records"/> are -
+    /// the host, or the CNAME-expanded name of a host that is an alias. It is what the client sends
+    /// in SNI (§8.1) and the primary reference identifier of a DANE-TA(2) name check (§3.2.2).
+    /// </summary>
+    public String?  BaseDomain    { get; init; }
+
+    /// <summary>
     /// A record SMTP can use (RFC 7672 §3.1): DANE-TA(2) or DANE-EE(3), a full certificate or a
     /// SubjectPublicKeyInfo, as they are or as SHA-256 or SHA-512. PKIX-TA(0) and PKIX-EE(1) are
     /// not used for SMTP (§3.1.3).
