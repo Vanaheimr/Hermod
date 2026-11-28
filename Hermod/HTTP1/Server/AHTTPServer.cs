@@ -146,6 +146,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         /// </summary>
         public UInt64  MaxBufferedHTTPBodySize   { get; }
 
+        /// <summary>
+        /// The most of a request body left unread by its handler that is read
+        /// and thrown away to keep the connection; beyond it the response says
+        /// "Connection: close" and the connection ends.
+        /// </summary>
+        public UInt64  MaxDiscardedHTTPBodySize  { get; }
+
         public UInt32  MaxHTTPHeaderSize          { get; }
         public UInt32  MaxHTTPHeaderLineLength    { get; }
         public UInt32  MaxHTTPRequestTargetLength { get; }
@@ -302,6 +309,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         /// <param name="HeaderReadTimeout">The maximum time to wait for one complete HTTP request header section. It starts when the server starts waiting for the request - on a new connection, or once the previous response on a kept-alive connection has been sent - so it bounds the keep-alive idle wait and the header section together, and it does not start again with every read. If null, ReceiveTimeout.</param>
         /// <param name="BodyReadTimeout">The maximum time allowed to receive one complete HTTP request body. If null, ReceiveTimeout.</param>
         /// <param name="MaxBufferedHTTPBodySize">The maximum request-body size held in memory by HTTPBody, in bytes, up to Array.MaxLength. If null, 8 MByte.</param>
+        /// <param name="MaxDiscardedHTTPBodySize">The most of a request body left unread by its handler that is read and thrown away to keep the connection, in bytes; beyond it the connection is closed. 0 closes it whenever anything is left. If null, 1 MByte.</param>
         public AHTTPServer(IPAddress?                                               IPAddress                       = null,
                            IPPort?                                                   TCPPort                         = null,
                            String?                                                   HTTPServerName                  = null,
@@ -345,7 +353,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                            UInt32?                                                   MaxHTTPChunkMetadataSize        = null,
                            TimeSpan?                                                 HeaderReadTimeout               = null,
                            TimeSpan?                                                 BodyReadTimeout                 = null,
-                           UInt64?                                                   MaxBufferedHTTPBodySize         = null)
+                           UInt64?                                                   MaxBufferedHTTPBodySize         = null,
+                           UInt64?                                                   MaxDiscardedHTTPBodySize        = null)
 
             : base(IPAddress,
                    TCPPort,
@@ -395,6 +404,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
             this.MaxHTTPBodySize = MaxHTTPBodySize ?? AHTTPPDU.DefaultMaxHTTPBodySize;
             if (this.MaxHTTPBodySize == 0)
                 throw new ArgumentOutOfRangeException(nameof(MaxHTTPBodySize), "The maximum HTTP body size must be at least 1 byte.");
+
+            this.MaxDiscardedHTTPBodySize = MaxDiscardedHTTPBodySize ?? AHTTPPDU.DefaultMaxDiscardedHTTPBodySize;
 
             // What is held in memory can be no larger than one array of bytes.
             this.MaxBufferedHTTPBodySize = MaxBufferedHTTPBodySize ?? AHTTPPDU.DefaultMaxBufferedHTTPBodySize;
@@ -981,10 +992,33 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                             var discardBuffer = new Byte[4096];
                             int read;
 
+                            // RFC 9112, Section 9.6: a server that does not read
+                            // the rest of a body closes the connection instead.
+                            // Read and thrown away up to a limit - a body of a
+                            // few kilobytes the handler did not need keeps the
+                            // connection - and beyond it the response says
+                            // "Connection: close". The limit of a body is
+                            // gigabytes, and reading them for nothing is not.
+                            UInt64 discarded = 0;
+
                             try
                             {
-                                while ((read = await bodyStream.ReadAsync(discardBuffer, CancellationToken)) > 0)
-                                { }
+                                while (discarded <= MaxDiscardedHTTPBodySize &&
+                                       // One byte past the limit says whether there is more.
+                                       (read = await bodyStream.ReadAsync(discardBuffer.AsMemory(0, MaxDiscardedHTTPBodySize - discarded >= (UInt64) discardBuffer.Length
+                                                                                                        ? discardBuffer.Length
+                                                                                                        : (Int32) (MaxDiscardedHTTPBodySize - discarded) + 1),
+                                                                          CancellationToken)) > 0)
+                                {
+                                    discarded += (UInt64) read;
+                                }
+
+                                if (discarded > MaxDiscardedHTTPBodySize)
+                                {
+                                    request.CloseConnectionAfterResponse = true;
+                                    if (httpResponse.HTTPRequest is HTTPRequest answered)
+                                        answered.CloseConnectionAfterResponse = true;
+                                }
                             }
                             catch (HTTPBodyTooLargeException)
                             {
@@ -1252,7 +1286,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                         // right. A browser finds out that its stream has ended -
                         // and that it may have to sign in again - by the stream
                         // ending.
-                        if (hasSSEWorker || !httpResponse.IsKeepAlive)
+                        if (hasSSEWorker || !httpResponse.IsKeepAlive || request.CloseConnectionAfterResponse)
                             break;
 
                     }

@@ -1342,6 +1342,7 @@ Defaults are:
 |---|---:|
 | HTTP body, streamed by `HTTPBodyStream` (`MaxHTTPBodySize`) | 4 GiB |
 | HTTP body, held in memory by `HTTPBody` (`MaxBufferedHTTPBodySize`) | 8 MiB, at most `Array.MaxLength` |
+| HTTP body left unread, thrown away to keep the connection (`MaxDiscardedHTTPBodySize`) | 1 MiB |
 | Complete header section | 32 KiB, capped by the configured receive buffer |
 | Individual header line | 8 KiB |
 | Request target | 8 KiB |
@@ -1365,7 +1366,14 @@ the limit it went over - before routing where `Content-Length` says so, and
 while it is read where it is chunked. An `HTTPAPI` may narrow both for its own
 requests with its `MaxHTTPBodySize` and `MaxBufferedHTTPBodySize`, null for the
 server's; it cannot widen them, as the server refuses what is over its own
-limits first. Incomplete request bodies time out with
+limits first.
+
+A body its handler leaves unread is read and thrown away after the handler
+returned, so that the next request on the connection is found where it
+begins - up to `MaxDiscardedHTTPBodySize`, 1 MiB by default. Beyond it the
+response says `Connection: close` and the connection ends, as RFC 9112,
+Section 9.6, has it for a server that does not read the rest of a body: a
+limit of gigabytes is no reason to read gigabytes for nothing. Incomplete request bodies time out with
 `408 Request Timeout`; malformed or truncated messages are rejected and the
 connection is not reused.
 

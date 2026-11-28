@@ -98,6 +98,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         public const UInt64 DefaultMaxBufferedHTTPBodySize     = 8UL * 1024 * 1024;
 
         /// <summary>
+        /// The default maximum of a request body left unread by its handler that
+        /// the server reads and throws away to keep the connection (==1 MByte):
+        /// beyond it the response says "Connection: close" and the connection
+        /// ends, rather than gigabytes being read for nothing (RFC 9112,
+        /// Section 9.6).
+        /// </summary>
+        public const UInt64 DefaultMaxDiscardedHTTPBodySize    = 1UL * 1024 * 1024;
+
+        /// <summary>
         /// The largest HTTP body that can be held in memory at all: the largest
         /// array of bytes .NET makes.
         /// </summary>
@@ -632,6 +641,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
                 var hasClose     = HasConnectionOption(ConnectionType.Close);
                 var hasKeepAlive = HasConnectionOption(ConnectionType.KeepAlive);
+
+                // The server stopped reading a body it was not asked to read:
+                // what is left of it would be taken for the next request.
+                if (this is HTTPRequest { CloseConnectionAfterResponse: true })
+                    return false;
 
                 if (this is HTTPResponse response &&
                     response.HTTPRequest is not null)

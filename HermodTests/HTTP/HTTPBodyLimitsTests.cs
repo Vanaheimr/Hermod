@@ -76,20 +76,34 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
         /// many bytes it read - at the root, and below /small, an HTTP API of
         /// its own that the given delegate may give limits of its own.
         /// </summary>
-        private HTTPServer Start(UInt64?           MaxHTTPBodySize          = null,
-                                 UInt64?           MaxBufferedHTTPBodySize  = null,
-                                 Action<HTTPAPI>?  ConfigureSmall           = null)
+        private HTTPServer Start(UInt64?           MaxHTTPBodySize           = null,
+                                 UInt64?           MaxBufferedHTTPBodySize   = null,
+                                 Action<HTTPAPI>?  ConfigureSmall            = null,
+                                 UInt64?           MaxDiscardedHTTPBodySize  = null)
         {
 
             server = new HTTPServer(
-                         IPAddress:                IPv4Address.Localhost,
-                         TCPPort:                  IPPort.Zero,
-                         AutoStart:                true,
-                         MaxHTTPBodySize:          MaxHTTPBodySize,
-                         MaxBufferedHTTPBodySize:  MaxBufferedHTTPBodySize
+                         IPAddress:                 IPv4Address.Localhost,
+                         TCPPort:                   IPPort.Zero,
+                         AutoStart:                 true,
+                         MaxHTTPBodySize:           MaxHTTPBodySize,
+                         MaxBufferedHTTPBodySize:   MaxBufferedHTTPBodySize,
+                         MaxDiscardedHTTPBodySize:  MaxDiscardedHTTPBodySize
                      );
 
             server.AddHTTPAPI();
+
+            // A handler that never reads the body, and would keep the connection.
+            server.AddMethodCallback(
+                HTTPHostname.Any,
+                HTTPMethod.POST,
+                HTTPPath.Parse("/ignore"),
+                HTTPDelegate: request => Task.FromResult(
+                                  new HTTPResponse.Builder(request) {
+                                      HTTPStatusCode  = HTTPStatusCode.NoContent
+                                  }.AsImmutable
+                              )
+            );
 
             var small = server.AddHTTPAPI(HTTPPath.Parse("/small"));
             ConfigureSmall?.Invoke(small);
@@ -354,6 +368,70 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
             });
 
         }
+
+        #endregion
+
+        #region A_Small_Body_Left_Unread_Keeps_The_Connection()
+
+        /// <summary>
+        /// Two requests one after the other on one connection, each with a body
+        /// of a kilobyte its handler does not read: the server reads and throws
+        /// away what is left of the first, and answers the second as well.
+        /// </summary>
+        [Test]
+        public async Task A_Small_Body_Left_Unread_Keeps_The_Connection()
+        {
+
+            var started  = Start();
+            var one      = $"POST /ignore HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1024\r\n\r\n{new String('x', 1024)}";
+
+            var answer   = await Exchange(started.TCPPort, Encoding.ASCII.GetBytes(one + one), CloseAfterSending: true);
+            var all      = answer.Head + "\r\n\r\n" + answer.Body;
+
+            Assert.That(all.Split("HTTP/1.1 204").Length - 1, Is.EqualTo(2), all);
+
+        }
+
+        #endregion
+
+        #region A_Large_Body_Left_Unread_Ends_The_Connection_Without_Waiting_For_It()
+
+        /// <summary>
+        /// Content-Length 100 MByte, a handler that reads none of it, and a
+        /// client that sends two kilobytes and waits: the server reads no more
+        /// than it throws away for a connection - a kilobyte here -, answers with
+        /// "Connection: close" and closes the connection, rather than waiting
+        /// for the rest of a body nobody wants (RFC 9112, Section 9.6).
+        /// </summary>
+        [Test]
+        public async Task A_Large_Body_Left_Unread_Ends_The_Connection_Without_Waiting_For_It()
+        {
+
+            var started  = Start(MaxDiscardedHTTPBodySize: 1024);
+            var watch    = System.Diagnostics.Stopwatch.StartNew();
+
+            var answer   = await Exchange(started.TCPPort,
+                                          Encoding.ASCII.GetBytes($"POST /ignore HTTP/1.1\r\nHost: localhost\r\nContent-Length: {100 * 1024 * 1024}\r\n\r\n{new String('x', 2048)}"),
+                                          CloseAfterSending: false);
+
+            Assert.Multiple(() => {
+                Assert.That(answer.Head,     Does.StartWith("HTTP/1.1 204"), answer.Head);
+                Assert.That(answer.Head,     Does.Contain("Connection: close").IgnoreCase);
+                Assert.That(watch.Elapsed,   Is.LessThan(TimeSpan.FromSeconds(5)), "the connection ended at once, not after the read timeout");
+                Assert.That(started.MaxDiscardedHTTPBodySize, Is.EqualTo(1024));
+            });
+
+        }
+
+        #endregion
+
+        #region The_Default_Throws_Away_A_MByte()
+
+        [Test]
+        public void The_Default_Throws_Away_A_MByte()
+
+            => Assert.That(new HTTPServer(IPAddress: IPv4Address.Localhost, TCPPort: IPPort.Zero).MaxDiscardedHTTPBodySize,
+                           Is.EqualTo(1024UL * 1024));
 
         #endregion
 

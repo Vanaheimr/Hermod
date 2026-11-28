@@ -171,6 +171,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         /// <param name="HeaderReadTimeout">The maximum time to wait for one complete HTTP request header section. It starts when the server starts waiting for the request - on a new connection, or once the previous response on a kept-alive connection has been sent - so it bounds the keep-alive idle wait and the header section together, and it does not start again with every read. If null, ReceiveTimeout.</param>
         /// <param name="BodyReadTimeout">The maximum time allowed to receive one complete HTTP request body. If null, ReceiveTimeout.</param>
         /// <param name="MaxBufferedHTTPBodySize">The maximum request-body size held in memory by HTTPBody, in bytes, up to Array.MaxLength. If null, 8 MByte.</param>
+        /// <param name="MaxDiscardedHTTPBodySize">The most of a request body left unread by its handler that is read and thrown away to keep the connection, in bytes; beyond it the connection is closed. If null, 1 MByte.</param>
         /// <param name="IncludeStackTracesInErrorResponses">Whether internal exception details and stack traces are included in HTTP error responses.</param>
         public HTTPServer(IPAddress?                                               IPAddress                    = null,
                           IPPort?                                                   TCPPort                      = null,
@@ -217,6 +218,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                           TimeSpan?                                                 HeaderReadTimeout            = null,
                           TimeSpan?                                                 BodyReadTimeout              = null,
                           UInt64?                                                   MaxBufferedHTTPBodySize      = null,
+                          UInt64?                                                   MaxDiscardedHTTPBodySize     = null,
                           Boolean                                                   IncludeStackTracesInErrorResponses = false)
 
             : base(IPAddress,
@@ -274,7 +276,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                     MaxHTTPChunkMetadataSize:     MaxHTTPChunkMetadataSize,
                     HeaderReadTimeout:            HeaderReadTimeout,
                     BodyReadTimeout:              BodyReadTimeout,
-                    MaxBufferedHTTPBodySize:      MaxBufferedHTTPBodySize)
+                    MaxBufferedHTTPBodySize:      MaxBufferedHTTPBodySize,
+                    MaxDiscardedHTTPBodySize:     MaxDiscardedHTTPBodySize)
 
         {
 
@@ -403,6 +406,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                       TimeSpan?                                                 HeaderReadTimeout            = null,
                        TimeSpan?                                                 BodyReadTimeout              = null,
                        UInt64?                                                   MaxBufferedHTTPBodySize      = null,
+                       UInt64?                                                   MaxDiscardedHTTPBodySize     = null,
                        Boolean                                                   IncludeStackTracesInErrorResponses = false)
 
         {
@@ -455,6 +459,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                                HeaderReadTimeout:            HeaderReadTimeout,
                                BodyReadTimeout:              BodyReadTimeout,
                                MaxBufferedHTTPBodySize:      MaxBufferedHTTPBodySize,
+                               MaxDiscardedHTTPBodySize:     MaxDiscardedHTTPBodySize,
                                IncludeStackTracesInErrorResponses: IncludeStackTracesInErrorResponses
 
                          );

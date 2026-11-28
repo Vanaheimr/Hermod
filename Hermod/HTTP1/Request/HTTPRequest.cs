@@ -3872,6 +3872,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
             => new (this);
 
 
+        #region (internal) CloseConnectionAfterResponse
+
+        /// <summary>
+        /// Whether the connection ends after the response to this request: the
+        /// server stopped reading a body its handler left unread, and what is
+        /// left of it cannot be told from the next request.
+        /// </summary>
+        internal Boolean CloseConnectionAfterResponse { get; set; }
+
+        #endregion
+
         #region (internal) NarrowBodyLimits(MaxHTTPBodySize, MaxBufferedHTTPBodySize)
 
         /// <summary>
