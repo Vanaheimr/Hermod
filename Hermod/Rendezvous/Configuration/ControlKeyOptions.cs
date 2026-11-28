@@ -33,7 +33,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Rendezvous
     ///       "KeyType":         "Ed25519",
     ///       "PublicKey":       "&lt;base64&gt;",
     ///       "NotBefore":       "2026-01-01T00:00:00Z",
-    ///       "NotAfter":        "2026-12-31T23:59:59Z",
+    ///       "NotAfter":        "2027-12-31T23:59:59Z",
     ///       "Description":     "The operator on duty",
     ///       "IsAdministrator": false,
     ///       "CreatedBy":       "achim"
