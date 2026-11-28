@@ -369,6 +369,49 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP2
         }
 
         /// <summary>
+        /// The first frame of the given type on the stream, of those read so far
+        /// or read on for until it comes — or null if it does not come in time.
+        ///
+        /// It reads and sends nothing else, so a frame the server holds back
+        /// shows as one that does not come. A wait that pings until the frame
+        /// is there is no such wait: each answer to a ping is a write of the
+        /// server's, which may take the held frame along, and each ping counts
+        /// against the server's flood guard, which ends the connection after
+        /// a thousand. A handler the thread pool starts late is that many pings
+        /// away.
+        /// </summary>
+        public async Task<ReceivedFrame?> TryFrameAsync(UInt32 StreamId, HTTP2FrameType Type, TimeSpan Timeout)
+        {
+
+            var read = FramesOn(StreamId).FirstOrDefault(received => received.Frame.Type == Type);
+
+            if (read is not null)
+                return read;
+
+            using var timeout = new CancellationTokenSource(Timeout);
+
+            try
+            {
+
+                while (true)
+                {
+
+                    var received = await NextFrameAsync(timeout.Token);
+
+                    if (received.Frame.StreamId == StreamId && received.Frame.Type == Type)
+                        return received;
+
+                }
+
+            }
+            catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+            {
+                return null;
+            }
+
+        }
+
+        /// <summary>
         /// How the frames read so far on the stream end it, by the first that
         /// does, as <see cref="ReadOnToEndAsync"/> tells: true for the end of
         /// the server's side, false for RST_STREAM — or null if none does yet.

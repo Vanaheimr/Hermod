@@ -112,6 +112,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP2
         /// the octet go out: the peer will not grant more window for DATA it has
         /// not received, and a batch left open would hold back every flush on
         /// the connection, the answer to a ping included.
+        ///
+        /// The peer waits for the octet by reading alone. It used to ping until
+        /// the octet was there, and an answer to a ping is a write that could
+        /// have taken the octet along. Each ping counted against the server's
+        /// flood guard, too: with the handler started late by the thread pool,
+        /// a thousand pings were sent before it ran, and the server ended the
+        /// connection (ENHANCE_YOUR_CALM) — in two runs of ten of this fixture.
         /// </summary>
         [Test]
         public async Task ABatchBlockedByFlowControl_IsFlushed()
@@ -124,19 +131,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP2
 
             await peer.RequestAsync(1, "/");
 
-            var sent = Task.Run(async () => {
-                           while (!peer.FramesOn(1).Any(received => received.Frame.Type == HTTP2FrameType.DATA))
-                               await peer.PingAsync();
-                       });
+            var data = (await peer.TryFrameAsync(1, HTTP2FrameType.DATA, PipedH2ServerConnection.StepTimeout))?.Frame;
 
-            Assert.That(await Task.WhenAny(sent, Task.Delay(PipedH2ServerConnection.StepTimeout)), Is.SameAs(sent),
-                        "the octet of DATA the window allowed reached the peer");
-
-            await sent;
-
-            var data = peer.FramesOn(1).First(received => received.Frame.Type == HTTP2FrameType.DATA).Frame;
-
-            Assert.That(data.Length,    Is.EqualTo(1u));
+            Assert.That(data, Is.Not.Null, "the octet of DATA the window allowed reached the peer");
+            Assert.That(data!.Length,   Is.EqualTo(1u));
             Assert.That(data.EndStream, Is.False);
 
         }
@@ -212,15 +210,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP2
 
             await peer.RequestAsync(1, "/large");
 
-            var octet = Task.Run(async () => {
-                            while (!peer.FramesOn(1).Any(received => received.Frame.Type == HTTP2FrameType.DATA))
-                                await peer.PingAsync();
-                        });
-
-            Assert.That(await Task.WhenAny(octet, Task.Delay(PipedH2ServerConnection.StepTimeout)), Is.SameAs(octet),
+            // Read for it, not pinged for it: see ABatchBlockedByFlowControl_IsFlushed.
+            Assert.That(await peer.TryFrameAsync(1, HTTP2FrameType.DATA, PipedH2ServerConnection.StepTimeout), Is.Not.Null,
                         "stream 1 sent the octet its window allowed");
-
-            await octet;
 
             // Window for stream 3's whole body, handled before it answers.
             await peer.RequestAsync(3, "/");
