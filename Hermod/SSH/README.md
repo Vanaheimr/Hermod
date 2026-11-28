@@ -195,6 +195,10 @@ connected to. A CSMS uses this to serve `ssh -J operator@csms operator@CP001`: i
 the station's tunnel, and SSH runs end to end with the station. Where it answers null, the channel
 is a port forwarding as before.
 
+Compare names without regard to case, as DNS does. OpenSSH writes the host name in lower case
+before it opens the jump, so `ssh -J operator@csms operator@CP001` asks for "cp001". Only
+`ssh -W CP001:22`, typed by hand, keeps the case.
+
 ```csharp
 Destinations = (session, host, port, ct) => ValueTask.FromResult<SshDestinationHandler?>(
                    tunnels.TryGet(host, session, out var pipe)
