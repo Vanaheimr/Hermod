@@ -84,18 +84,50 @@ public sealed class DaneResolver
     /// <param name="MxHost">The MX host name.</param>
     /// <param name="Port">The SMTP port (25 for MX delivery).</param>
     /// <param name="CancellationToken">An optional cancellation token.</param>
-    public async Task<DaneResult> ResolveTlsaAsync(String             MxHost,
-                                                   IPPort?            Port                = null,
+    public Task<DaneResult> ResolveTlsaAsync(String             MxHost,
+                                             IPPort?            Port                = null,
+                                             CancellationToken  CancellationToken   = default)
+
+        => ResolveTlsaAsync(MxHost, Port, ExpandCNAME: false, CancellationToken);
+
+
+    /// <summary>
+    /// Look up and DNSSEC-validate the TLSA records for the given host and port - with
+    /// <paramref name="ExpandCNAME"/>, for a host that is a "secure" CNAME alias, those of its
+    /// CNAME-expanded name first, and failing that those of the host itself (RFC 7672 §2.2.2).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// RFC 7672 §2.2.2, "Secure CNAME: The input domain is a CNAME alias, and the ultimate network
+    /// address RRset is "secure" ... Two candidate TLSA base domains are tried: the fully
+    /// CNAME-expanded initial name and, failing that, the initial name itself" - for a relay "that
+    /// is configured by the sending MTA administrator"; "MTAs are not required to support CNAME
+    /// expansion of next-hop names found via MX lookups". "And, as always, errors, "bogus" results,
+    /// or "indeterminate" results for any query in the process MUST result in delaying or
+    /// abandoning delivery": the TLSA lookup of the expanded name is failed over to the host's own
+    /// name only when it finds no "secure" TLSA records, never when it fails.
+    /// </para>
+    /// <para>
+    /// The name the records were found at is the result's <see cref="DaneResult.BaseDomain"/>.
+    /// </para>
+    /// </remarks>
+    /// <param name="Host">The host name.</param>
+    /// <param name="Port">The SMTP port.</param>
+    /// <param name="ExpandCNAME">Whether to try the CNAME-expanded name of the host first - for a relay the administrator configured.</param>
+    /// <param name="CancellationToken">An optional cancellation token.</param>
+    public async Task<DaneResult> ResolveTlsaAsync(String             Host,
+                                                   IPPort?            Port,
+                                                   Boolean            ExpandCNAME,
                                                    CancellationToken  CancellationToken   = default)
     {
 
-        var host  = MxHost.TrimEnd('.');
-        var owner = $"_{Port ?? IPPort.SMTP}._tcp.{host}";
+        var host = Host.TrimEnd('.');
 
         #region The address records first (§2.2.2)
 
         DNSSECValidationResult addressStatus = DNSSECValidationResult.Insecure;
         var                    addressFound  = false;
+        var                    expanded      = host;
 
         foreach (var type in new[] { DNSResourceRecordTypes.A, DNSResourceRecordTypes.AAAA })
         {
@@ -120,6 +152,10 @@ public sealed class DaneResolver
 
             addressFound  = true;
             addressStatus = await dnssecValidator.ValidateAsync(addresses, CancellationToken: CancellationToken).ConfigureAwait(false);
+
+            if (ExpandCNAME)
+                expanded = Expanded(host, type, addresses);
+
             break;
 
         }
@@ -131,9 +167,74 @@ public sealed class DaneResolver
             return new DaneResult(DaneStatus.Bogus, [], $"the address records of {host} did not validate ({addressStatus})");
 
         if (addressStatus != DNSSECValidationResult.Secure)
-            return DaneResult.None($"the address records of {host} are not DNSSEC-signed; no TLSA lookup (RFC 7672 §2.2.2)");
+            return DaneResult.None($"the address records of {host} are not DNSSEC-signed; no TLSA lookup (RFC 7672 §2.2.2)") with { BaseDomain = host };
 
         #endregion
+
+        // A secure CNAME (§2.2.2): the CNAME-expanded name is the preferred TLSA base domain.
+        if (!expanded.Equals(host, StringComparison.OrdinalIgnoreCase))
+        {
+
+            var atExpanded = await LookupTlsaAsync(expanded, Port, CancellationToken).ConfigureAwait(false);
+
+            if (atExpanded.MustDefer || atExpanded.Status == DaneStatus.Secure)
+                return atExpanded;
+
+            logger.Log(LogLevel.Debug, $"DANE: no secure TLSA records at {expanded}, the CNAME-expanded name of {host} ({atExpanded.Detail}); trying {host}");
+
+        }
+
+        return await LookupTlsaAsync(host, Port, CancellationToken).ConfigureAwait(false);
+
+    }
+
+
+    /// <summary>
+    /// The CNAME-expanded name of the host (RFC 7672 §2.2.2): the CNAME chain of the address
+    /// answer followed from the host, up to a limit, to the name its address records are at - or
+    /// the host itself, when the answer has no such chain.
+    /// </summary>
+    private static String Expanded(String Host, DNSResourceRecordTypes Type, DNSInfo Addresses)
+    {
+
+        var cnames = Addresses.Answers.OfType<CNAME>().ToList();
+        var name   = Host;
+
+        for (var i = 0; i < 16; i++)
+        {
+
+            var cname = cnames.FirstOrDefault(record => record.DomainName.FullName.TrimEnd('.').Equals(name, StringComparison.OrdinalIgnoreCase));
+
+            if (cname is null)
+                break;
+
+            name = cname.CName.FullName.TrimEnd('.');
+
+        }
+
+        return Addresses.Answers.Any(record => record.Type == Type &&
+                                               record.DomainName.FullName.TrimEnd('.').Equals(name, StringComparison.OrdinalIgnoreCase))
+                   ? name
+                   : Host;
+
+    }
+
+
+    /// <summary>
+    /// Look up and DNSSEC-validate the TLSA records of one candidate TLSA base domain (§2.2.3).
+    /// </summary>
+    private async Task<DaneResult> LookupTlsaAsync(String             BaseDomain,
+                                                   IPPort?            Port,
+                                                   CancellationToken  CancellationToken)
+        => (await LookupTlsaRecordsAsync(BaseDomain, Port, CancellationToken).ConfigureAwait(false)) with { BaseDomain = BaseDomain };
+
+
+    private async Task<DaneResult> LookupTlsaRecordsAsync(String             host,
+                                                          IPPort?            Port,
+                                                          CancellationToken  CancellationToken)
+    {
+
+        var owner = $"_{Port ?? IPPort.SMTP}._tcp.{host}";
 
         DNSInfo response;
 

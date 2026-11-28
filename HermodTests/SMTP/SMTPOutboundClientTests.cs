@@ -97,6 +97,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
             public readonly ConcurrentQueue<String>   Commands  = new();
             public volatile Boolean                   TlsUsed;
+
+            /// <summary>
+            /// The server name (SNI) of each TLS handshake, "" for none.
+            /// </summary>
+            public readonly ConcurrentQueue<String>   ServerNames = new();
             public readonly ConcurrentQueue<String>   DataLines = new();
             public volatile Boolean                   ClosedByClient;
 
@@ -234,6 +239,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
                             await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions {
                                       ServerCertificateContext = context
                                   });
+                            ServerNames.Enqueue(tls.TargetHostName ?? "");
                             stream   = tls;
                             reader   = new StreamReader(tls, encoding);
                             inTls    = true;

@@ -100,12 +100,27 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
             }
 
             /// <summary>
+            /// An alias of the zone: the address lookup of <paramref name="Alias"/> answers with its
+            /// CNAME to <paramref name="Target"/> and the address record of the target, each signed -
+            /// a "secure CNAME" (RFC 7672 §2.2.2) - and the target is a host of the zone.
+            /// </summary>
+            public SignedDns Alias(String Alias, String Target)
+            {
+                var cname   = new CNAME(DomainName.Parse(Alias),  DNSQueryClasses.IN, TimeSpan.FromHours(1), DomainName.Parse(Target));
+                var address = new A    (DomainName.Parse(Target), DNSQueryClasses.IN, TimeSpan.FromHours(1), IPv4Address.Parse("127.0.0.1"));
+                Answer(Target, DNSResourceRecordTypes.A, true, address);
+                answers[(Alias.ToLowerInvariant(), DNSResourceRecordTypes.A)] = [ cname,   DNSSECZoneSigner.SignRRSet([ cname ],   Key, DateTime.UtcNow.AddHours(-1), DateTime.UtcNow.AddDays(1)),
+                                                                                  address, DNSSECZoneSigner.SignRRSet([ address ], Key, DateTime.UtcNow.AddHours(-1), DateTime.UtcNow.AddDays(1)) ];
+                return this;
+            }
+
+            /// <summary>
             /// Answer a name that does not exist as a signed zone does: NXDOMAIN, with the zone's NSEC
             /// record and its signature as the proof (RFC 4035 §3.1.3.2).
             /// </summary>
             public SignedDns NoSuchName(String Name, DNSResourceRecordTypes Type)
             {
-                var signedZone = DNSSECZoneSigner.Sign([ .. answers.Values.SelectMany(rrset => rrset).Where(record => record.Type is not DNSResourceRecordTypes.RRSIG and not DNSResourceRecordTypes.DNSKEY) ],
+                var signedZone = DNSSECZoneSigner.Sign([ .. answers.Values.SelectMany(rrset => rrset).Where(record => record.Type is not DNSResourceRecordTypes.RRSIG and not DNSResourceRecordTypes.DNSKEY).Distinct() ],
                                                        DomainName.ParseLenient(zone), [ Key ]);
                 proofs[(Name.ToLowerInvariant(), Type)] = [ .. signedZone.Where(record => record.Type == DNSResourceRecordTypes.NSEC ||
                                                                                           record is RRSIG rrsig && rrsig.TypeCovered == DNSResourceRecordTypes.NSEC) ];
@@ -208,19 +223,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
         }
 
-        private static TLSA Tlsa(IPPort Port, TLSA_CertificateUsage Usage, X509Certificate2 Certificate)
-            => new (DomainName.ParseLenient($"_{Port}._tcp.localhost"), DNSQueryClasses.IN, TimeSpan.FromHours(1),
+        private static TLSA Tlsa(IPPort Port, TLSA_CertificateUsage Usage, X509Certificate2 Certificate, String Host = "localhost")
+            => new (DomainName.ParseLenient($"_{Port}._tcp.{Host}"), DNSQueryClasses.IN, TimeSpan.FromHours(1),
                     (Byte) Usage, (Byte) TLSA_Selector.SubjectPublicKeyInfo, (Byte) TLSA_MatchingType.SHA256,
                     SHA256.HashData(Certificate.PublicKey.ExportSubjectPublicKeyInfo()));
 
-        private static async Task<SendResult> SendWithDane(NextHop NextHop, SignedDns Dns, Action<TlsRptEvent>? TlsRptRecorder = null)
+        private static async Task<SendResult> SendWithDane(NextHop NextHop, SignedDns Dns, Action<TlsRptEvent>? TlsRptRecorder = null, String SmartHost = "localhost")
         {
 
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
 
             var client = new SMTPOutboundClient(new SmtpOutboundConfig {
                                                     LocalHostname       = "relay.hermod.test",
-                                                    SmartHost           = "localhost",
+                                                    SmartHost           = SmartHost,
                                                     SmartHostPort       = NextHop.Port,
                                                     ConnectTimeoutMs    = 3_000,
                                                     ReadTimeoutMs       = 30_000,
