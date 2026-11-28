@@ -321,7 +321,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
                         Is.True,
                         $"{Name} on two lines was answered {errorResponse?.HTTPStatusCode}");
 
-            Assert.That(request.GetHeaderField(Name), Is.EqualTo($"{First}, {Second}"));
+            Assert.That(request!.GetHeaderField(Name), Is.EqualTo($"{First}, {Second}"));
 
         }
 
@@ -358,7 +358,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
                         Is.True,
                         $"{Name} on two lines was answered {errorResponse?.HTTPStatusCode}");
 
-            Assert.That(request.GetHeaderField(Name), Is.EqualTo("a, b"));
+            Assert.That(request!.GetHeaderField(Name), Is.EqualTo("a, b"));
 
         }
 
