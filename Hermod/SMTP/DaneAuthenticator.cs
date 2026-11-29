@@ -65,15 +65,21 @@ public static class DaneAuthenticator
                         return true;
                     break;
 
-                // DANE-TA(2): the TLSA record names a trust anchor that must appear in the
-                // certificate chain presented by the server (RFC 7672 §3.1.2) - and the server
-                // certificate must carry one of the reference identifiers (§3.2.2): "With DANE-TA(2),
-                // the server certificate MUST contain a name that matches one of the reference
-                // identifiers". Else any certificate the trust anchor issued would do - with a
-                // public CA's intermediate as the anchor, any certificate of that CA.
+                // DANE-TA(2): the TLSA record names a trust anchor, and RFC 6698 §2.1.1: "The
+                // target certificate MUST pass PKIX certification path validation, with any
+                // certificate matching the TLSA record considered to be a trust anchor for this
+                // certification path validation" - every signature from the anchor down, every
+                // issuer an authority, every certificate within its validity period (RFC 7672 §3.1.1
+                // sets the expiration date aside for DANE-EE(3) alone). That the anchor turns up
+                // somewhere in the chain the platform built is not enough: the anchor is what the
+                // server sends along (§3.1.2), and a certificate that merely names it as issuer
+                // has it in its chain all the same. And the server certificate must carry one of
+                // the reference identifiers (§3.2.2): "With DANE-TA(2), the server certificate MUST
+                // contain a name that matches one of the reference identifiers". Else any
+                // certificate the trust anchor issued would do - with a public CA's intermediate as
+                // the anchor, any certificate of that CA.
                 case TLSA_CertificateUsage.DANE_TA:
-                    var anchored = Chain is not null &&
-                                   Chain.ChainElements.Any(element => SelectedDataMatches(record, element.Certificate));
+                    var anchored = Certified(record, Leaf, Chain, Logger);
                     if (anchored && NameMatches(Leaf, ReferenceIdentifiers))
                         return true;
                     if (anchored)
@@ -97,6 +103,67 @@ public static class DaneAuthenticator
 
     }
 
+
+    /// <summary>
+    /// Whether a certificate matching the DANE-TA(2) record certifies the server certificate:
+    /// RFC 6698 §2.1.1, a PKIX certification path from that certificate as the trust anchor down
+    /// to the server certificate.
+    /// </summary>
+    /// <remarks>
+    /// The path is built anew from what the platform found for the server - the certificates of
+    /// its chain, those the server sent along - with no other trust: no root store, no downloads,
+    /// no revocation (DANE has none). A trust anchor that is not self-signed - an intermediate, as
+    /// RFC 7672 §3.1.2 allows - is no root to the platform, which reports the chain as partial
+    /// or as ending at a root nobody trusts; so the path is judged element by element, every
+    /// certificate below the anchor free of errors. What is above the anchor, and the anchor
+    /// itself, is no part of the path (RFC 5280 §6.1: the trust anchor is an input to path
+    /// validation, not a certificate of the path).
+    /// </remarks>
+    private static Boolean Certified(TLSA record, X509Certificate2 Leaf, X509Chain? Chain, ILogger Logger)
+    {
+
+        if (Chain is null)
+            return false;
+
+        var known   = Chain.ChainElements.Select(element => element.Certificate).
+                            Concat(Chain.ChainPolicy.ExtraStore).
+                            ToList();
+
+        foreach (var anchor in known.Where(certificate => SelectedDataMatches(record, certificate)).
+                                     DistinctBy(certificate => certificate.Thumbprint))
+        {
+
+            using var path = new X509Chain();
+            path.ChainPolicy.TrustMode                    = X509ChainTrustMode.CustomRootTrust;
+            path.ChainPolicy.RevocationMode               = X509RevocationMode.NoCheck;
+            path.ChainPolicy.DisableCertificateDownloads  = true;
+            path.ChainPolicy.CustomTrustStore.Add(anchor);
+            path.ChainPolicy.ExtraStore.AddRange(known.ToArray());
+            path.Build(Leaf);
+
+            var elements = path.ChainElements.ToList();
+            var top      = elements.FindIndex(element => element.Certificate.Thumbprint == anchor.Thumbprint);
+
+            if (top < 0)
+                continue;
+
+            var errors   = elements.Take(top).
+                                    SelectMany(element => element.ChainElementStatus.
+                                                                  Where (status => status.Status != X509ChainStatusFlags.NoError).
+                                                                  Select(status => $"{element.Certificate.Subject}: {status.Status}")).
+                                    ToList();
+
+            if (errors.Count == 0)
+                return true;
+
+            Logger.Log(LogLevel.Warning,
+                       $"DANE: the DANE-TA trust anchor '{anchor.Subject}' does not certify '{Leaf.Subject}': {String.Join("; ", errors)}");
+
+        }
+
+        return false;
+
+    }
 
     // RFC 7672 §3.2.3: the subject alternative names, or the common name when there are none; a
     // wildcard stands for the left-most label only.
