@@ -315,10 +315,29 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                 // identifier." An MX record nobody vouches for may come from whoever answered the
                 // query; a certificate for the domain it was asked for is no evidence it is the
                 // domain's. Without MX records the host is the domain itself.
-                var secureMx = mxAnswer is null ||
-                               _daneResolver is null ||
-                               _dnssecValidator is not null &&
-                               await _dnssecValidator.ValidateAsync(mxAnswer, CancellationToken: ct) == DNSSECValidationResult.Secure;
+                var secureMx = true;
+
+                if (mxAnswer is not null && _daneResolver is not null && _dnssecValidator is not null)
+                {
+
+                    var mxValidation = await _dnssecValidator.ValidateAsync(mxAnswer, CancellationToken: ct);
+
+                    // RFC 7672 §2.1.2: "When a DNS lookup failure (an error, "bogus", or
+                    // "indeterminate", as defined above) prevents an SMTP client from determining which
+                    // SMTP server or servers it should connect to, message delivery MUST be delayed.
+                    // This naturally includes, for example, the case when a "bogus" or "indeterminate"
+                    // response is encountered during MX resolution." An MX record whose signature
+                    // fails is no "insecure" one: it may be what an attacker put in place of the
+                    // domain's own. Not so where TLS-Required: No sets DANE aside (RFC 8689 §3).
+                    if (!tlsOptional && mxValidation is DNSSECValidationResult.Bogus or DNSSECValidationResult.Indeterminate)
+                    {
+                        _logger.Log(LogLevel.Warning, $"DANE: the MX records of {targetDomain} did not validate ({mxValidation}); the message is queued");
+                        return SendResult.TempFail(451, $"4.4.3 The MX records of {targetDomain} did not validate ({mxValidation}); the message is queued");
+                    }
+
+                    secureMx = mxValidation == DNSSECValidationResult.Secure;
+
+                }
 
                 // Try each MX host in priority order
                 Exception?  lastException  = null;

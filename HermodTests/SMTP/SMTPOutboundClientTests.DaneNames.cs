@@ -44,15 +44,20 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
         /// <summary>
         /// A message to <paramref name="Domain"/>, through its MX host mx.localhost of the signed zone,
-        /// on the next hop's port: its MX record signed when the domain is in the zone, unsigned when not.
+        /// on the next hop's port: its MX record signed when the domain is in the zone, unsigned when not
+        /// - or the records of <paramref name="MxAnswer"/> as they are. <paramref name="Header"/> goes
+        /// before the subject.
         /// </summary>
-        private static async Task<SendResult> SendToMxWithDane(NextHop NextHop, SignedDns Dns, String Domain)
+        private static async Task<SendResult> SendToMxWithDane(NextHop NextHop, SignedDns Dns, String Domain, IDNSResourceRecord[]? MxAnswer = null, String Header = "")
         {
 
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
 
             var mx = new MX(DomainName.Parse(Domain), DNSQueryClasses.IN, TimeSpan.FromHours(1), 10, DomainName.Parse("mx.localhost"));
-            Dns.Answer(Domain, DNSResourceRecordTypes.MX, Domain.EndsWith(".localhost", StringComparison.Ordinal), mx);
+            if (MxAnswer is not null)
+                Dns.Answer(Domain, DNSResourceRecordTypes.MX, false, MxAnswer);
+            else
+                Dns.Answer(Domain, DNSResourceRecordTypes.MX, Domain.EndsWith(".localhost", StringComparison.Ordinal), mx);
 
             var client = new SMTPOutboundClient(new SmtpOutboundConfig {
                                                     LocalHostname       = "relay.hermod.test",
@@ -67,7 +72,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
                                                 Dns,
                                                 new QuietLogger());
 
-            var result = await client.SendAsync(Domain, "sender@client.example", [ $"you@{Domain}" ], "Subject: dane\r\n\r\nhello\r\n", ct: cts.Token);
+            var result = await client.SendAsync(Domain, "sender@client.example", [ $"you@{Domain}" ], Header + "Subject: dane\r\n\r\nhello\r\n", ct: cts.Token);
 
             await Task.Delay(100);
             return result;
