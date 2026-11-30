@@ -110,16 +110,25 @@ namespace org.GraphDefined.Vanaheimr.Hermod
         #region TryParseLiteral(Host, out Address)
 
         /// <summary>
-        /// The address a host name is when it is none but an address: 192.0.2.1, ::1, or an
-        /// SMTP address literal (RFC 5321 §4.1.3) - [192.0.2.1], [IPv6:2001:db8::1].
+        /// The address a host name is when it is none but an address: 192.0.2.1, ::1 - as an
+        /// operator configures a smart host -, or an SMTP address literal (RFC 5321 §4.1.3) -
+        /// [192.0.2.1], [IPv6:2001:db8::1]. In brackets, the grammar of §4.1.3 decides
+        /// (<see cref="SMTP.AddressLiteral"/>), not what the platform reads as an address:
+        /// [127.1], [::1] without "IPv6:", [IPv6:127.0.0.1] are none.
         /// </summary>
         public static Boolean TryParseLiteral(String Host, out NetAddress Address)
         {
 
             var text = Host.Trim();
 
-            if (text.StartsWith('[') && text.EndsWith(']'))
-                text = text[1..^1];
+            if (text.StartsWith('['))
+            {
+
+                var literal = SMTP.AddressLiteral.TryParse(text, out var address);
+                Address     = address!;
+                return literal;
+
+            }
 
             if (text.StartsWith("IPv6:", StringComparison.OrdinalIgnoreCase))
                 text = text[5..];

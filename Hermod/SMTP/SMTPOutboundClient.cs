@@ -157,8 +157,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                 // message)": a bounce goes on its way, with REQUIRETLS where the next hop offers it.
                 var tlsRequired   = requireTls && !IsNullReversePath(envelopeFrom);
 
+                // RFC 8461 §3.4: "This specification does not provide a means of associating
+                // policies with email addresses that employ Address Literals" - nor with what is in
+                // brackets and no address literal at all: it is no domain to ask for one.
                 var policyDomain  = Idna.ToAscii(route.Host ?? targetDomain);
-                var mtaStsPolicy  = tlsOptional || System.Net.IPAddress.TryParse(policyDomain.Trim('[', ']'), out _)
+                var mtaStsPolicy  = tlsOptional || IsAddressHost(policyDomain)
                                         ? MtaStsPolicy.None
                                         : await _mtaStsResolver.GetPolicyAsync(policyDomain, ct);
                 var enforceTls    = tlsRequired ||
@@ -188,9 +191,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                 }
                 else if (targetDomain.StartsWith('['))
                 {
+
                     // An address literal (RFC 5321 §4.1.3) names the host itself: there is no MX
-                    // record to look up.
+                    // record to look up. What its grammar does not have - [127.1], [2130706433],
+                    // [IPv6:127.0.0.1], [::1] without "IPv6:", a tag that is none - names no host,
+                    // however the platform would read it as an address. RFC 3463 X.1.3: "The
+                    // destination address was syntactically invalid".
+                    if (!AddressLiteral.IsValid(targetDomain))
+                        return SendResult.PermFail(553, $"5.1.3 {targetDomain} is no address literal (RFC 5321 4.1.3)");
+
                     mxHosts = [new MxRecord(targetDomain, 0)];
+
                 }
                 else
                 {
@@ -513,7 +524,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             // RFC 7672 §2.2: "When the original next-hop destination is an address literal ...
             // DANE TLS does not apply."
             // RFC 8689 §3: not for a message with "TLS-Required: No".
-            if (_daneResolver is not null && !tlsOptional && !System.Net.IPAddress.TryParse(mxHost.Trim('[', ']'), out _))
+            if (_daneResolver is not null && !tlsOptional && !IsAddressHost(mxHost))
             {
 
                 // §2.2.2: CNAME expansion for a relay the administrator configured; "MTAs are not
@@ -779,7 +790,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                                     // RFC 7672 §8.1: "the SMTP client MUST send the TLS SNI extension
                                     // containing the TLSA base domain" - where DANE authenticates the
                                     // server; otherwise the name the certificate is checked against.
-                                    TargetHost = daneActive ? daneBase : mxHost,
+                                    // For the host of an address literal that is its address: RFC 9525
+                                    // §6.2, "If the reference identifier produces an IP address, the
+                                    // client MUST match the IP address" - an iPAddress entry of the
+                                    // certificate -, and RFC 6066 §3, "Literal IPv4 and IPv6 addresses
+                                    // are not permitted in "HostName"": the platform sends no SNI for
+                                    // an address, where "[192.0.2.1]" went as a name.
+                                    TargetHost = daneActive ? daneBase : TlsTargetHost(mxHost),
                                     EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
                                     // Under DANE the chain the server presents is all there is to authenticate
                                     // against (RFC 7672 §3.1): build it offline. Otherwise the platform may go
@@ -1436,7 +1453,29 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
             => Host is not null &&
                (Host.Equals("localhost", StringComparison.OrdinalIgnoreCase) ||
-                System.Net.IPAddress.TryParse(Host.Trim('[', ']'), out var address) && System.Net.IPAddress.IsLoopback(address));
+                PublicAddresses.TryParseLiteral(Host, out var address) && System.Net.IPAddress.IsLoopback(address));
+
+        /// <summary>
+        /// Whether a host is known by an address, not by a name: an address literal (RFC 5321
+        /// §4.1.3), [IPv6:2001:db8::1] as well as [192.0.2.1]; an address, as a smart host may be
+        /// configured; or something in brackets that is no address literal - and no domain either.
+        /// Policies of a domain - MTA-STS (RFC 8461 §3.4), DANE (RFC 7672 §2.2) - apply to none.
+        /// </summary>
+        private static Boolean IsAddressHost(String Host)
+
+            => Host.StartsWith('[') ||
+               PublicAddresses.TryParseLiteral(Host, out _);
+
+        /// <summary>
+        /// The name the TLS handshake with a host goes to: its address, when it is known by one -
+        /// the platform then sends no SNI (RFC 6066 §3) and matches the address against the
+        /// iPAddress entries of the certificate (RFC 9525 §6.2) -; its name otherwise.
+        /// </summary>
+        private static String TlsTargetHost(String Host)
+
+            => PublicAddresses.TryParseLiteral(Host, out var address)
+                   ? address.ToString()
+                   : Host;
 
         /// <summary>
         /// The result of a reply that ends the transaction before the end of data: a 4yz or 5yz

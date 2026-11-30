@@ -64,6 +64,35 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
             => Assert.That(SmtpPath.TryParse(Argument, "FROM:", out _, out _), Is.False);
 
 
+        [TestCase("FROM:<bob@[300.1.1.1]>")]
+        [TestCase("FROM:<bob@[1.2.3]>")]
+        [TestCase("FROM:<bob@[]>")]
+        [TestCase("FROM:<bob@[IPv6:zz::1]>")]
+        [TestCase("FROM:<bob@[IPv6:1.2.3.4]>")]
+        [TestCase("FROM:<bob@[192.0.2.1>")]
+        [TestCase("FROM:<bob@192.0.2.1]>")]
+        [TestCase("FROM:<bob@[127.1]>")]
+        [TestCase("FROM:<@relay.example:bob@[300.1.1.1]>")]
+        [Description("RFC 5321 §4.1.2: Mailbox = Local-part \"@\" ( Domain / address-literal ); §4.1.3: \"Snum = 1*3DIGIT ; representing a decimal integer value in the range 0 through 255\", IPv6-address-literal = \"IPv6:\" IPv6-addr - a domain in brackets that is no address literal makes no path (S-59)")]
+        public void S59_A_path_with_no_address_literal_is_no_path(String Argument)
+
+            => Assert.That(SmtpPath.TryParse(Argument, "FROM:", out _, out _), Is.False);
+
+
+        [TestCase("FROM:<bob@[192.0.2.1]>",               "bob@[192.0.2.1]")]
+        [TestCase("FROM:<bob@[IPv6:2001:db8::1]>",        "bob@[IPv6:2001:db8::1]")]
+        [TestCase("FROM:<bob@[IPv6:::ffff:192.0.2.1]>",   "bob@[IPv6:::ffff:192.0.2.1]")]
+        [TestCase("FROM:<\"[x]\"@hermod.test>",            "\"[x]\"@hermod.test")]
+        [Description("RFC 5321 §4.1.3: an address literal is a domain of a path - and a bracket in a quoted local part is no domain (a guard for S-59)")]
+        public void S59_A_path_with_an_address_literal(String Argument, String Mailbox)
+        {
+
+            Assert.That(SmtpPath.TryParse(Argument, "FROM:", out var mailbox, out _), Is.True);
+            Assert.That(mailbox, Is.EqualTo(Mailbox));
+
+        }
+
+
         [TestCase("alice@hermod.test",              "hermod.test",         "alice")]
         [TestCase("\"alice@home\"@hermod.test",     "hermod.test",         "\"alice@home\"")]
         [TestCase("\"a\\\"@b\"@hermod.test",        "hermod.test",         "\"a\\\"@b\"")]
