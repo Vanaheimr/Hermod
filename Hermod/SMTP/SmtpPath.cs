@@ -36,7 +36,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP;
 /// </code>
 /// A Quoted-string may hold any ASCII graphic or space (qtextSMTP) - an "@", a "&gt;" - and a
 /// backslash quotes the character after it (quoted-pairSMTP). The source route "MUST BE
-/// accepted, SHOULD NOT be generated, and SHOULD be ignored".
+/// accepted, SHOULD NOT be generated, and SHOULD be ignored". A domain in brackets is an
+/// address-literal (§4.1.3, <see cref="AddressLiteral"/>), or the path is none.
 /// </summary>
 public static class SmtpPath
 {
@@ -70,7 +71,7 @@ public static class SmtpPath
     /// <param name="Keyword">"FROM:" or "TO:", without regard to case.</param>
     /// <param name="Mailbox">The mailbox, without its source route; "" for "&lt;&gt;".</param>
     /// <param name="Parameters">What follows the path, trimmed.</param>
-    /// <returns>False when the argument is no path: no "&lt;", no "&gt;" after the mailbox, an unclosed quoted string, a malformed route.</returns>
+    /// <returns>False when the argument is no path: no "&lt;", no "&gt;" after the mailbox, an unclosed quoted string, a malformed route, a domain in brackets that is no address literal.</returns>
     public static Boolean TryParse(String      Argument,
                                    String      Keyword,
                                    out String  Mailbox,
@@ -131,6 +132,16 @@ public static class SmtpPath
             path = path[(colon + 1)..];
 
         }
+
+        // Mailbox = Local-part "@" ( Domain / address-literal ): a domain with a bracket is an
+        // address literal of §4.1.3, or nothing - not [300.1.1.1], whose "Snum" is no "decimal
+        // integer value in the range 0 through 255", not [1.2.3], [], [IPv6:zz::1],
+        // [IPv6:1.2.3.4], nor a bracket never closed. A relay queues such a message for a host
+        // that does not exist, and bounces it afterwards.
+        var domain = DomainOf(path);
+
+        if ((domain.Contains('[') || domain.Contains(']')) && !AddressLiteral.IsValid(domain))
+            return false;
 
         Mailbox = path;
         return true;

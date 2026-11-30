@@ -173,6 +173,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
         [TestCase("mail.example.org")]
         [TestCase("[mail.example.org]")]
+        [TestCase("[127.1]")]
+        [TestCase("[2130706433]")]
+        [TestCase("[::1]")]
+        [TestCase("[IPv6:127.0.0.1]")]
         public void A_name_is_no_address_literal(String Host)
         {
             Assert.That(PublicAddresses.TryParseLiteral(Host, out _), Is.False);
