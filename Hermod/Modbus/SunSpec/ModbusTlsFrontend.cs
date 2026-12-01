@@ -63,6 +63,15 @@ public sealed class ModbusTlsFrontend : IDisposable
 
     private long                               _connectionCounter;
 
+    // A socket somebody else bound and made listen - systemd, for a .socket
+    // unit - which RunAsync() accepts on rather than binding _listener. It
+    // stays its giver's: nothing here closes it. See ListenOn().
+    private Socket?                            _handedOver;
+
+    // Whether RunAsync() is between its start and its end: a socket to accept
+    // on is given before.
+    private Int32                              _running;
+
     // Completed once RunAsync() has bound the listener - see BoundEndPoint.
     private readonly TaskCompletionSource<System.Net.IPEndPoint> _boundEndPoint =
         new (TaskCreationOptions.RunContinuationsAsynchronously);
@@ -149,16 +158,116 @@ public sealed class ModbusTlsFrontend : IDisposable
 
     }
 
+    #region ListenOn(ListeningSocket)
+
+    /// <summary>
+    /// Accept on the given socket from the next <see cref="RunAsync"/> on,
+    /// rather than binding the address and port of the options: a socket
+    /// somebody else bound and made listen - systemd, which hands a service
+    /// the sockets of its .socket unit when it starts it (socket activation).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <see cref="BoundEndPoint"/> then names the address and port the socket
+    /// is bound to, whatever the options said: the socket is where clients
+    /// reach this frontend. A client of IPv4 on a socket of both families
+    /// (BindIPv6Only=both) is named by its IPv4 address, as it would be on a
+    /// listener of IPv4, and not as ::ffff:a.b.c.d.
+    /// </para>
+    /// <para>
+    /// The socket stays its giver's. The end of <see cref="RunAsync"/> stops
+    /// accepting on it and leaves it open, and so does <see cref="Dispose"/>:
+    /// under systemd it is one of the sockets of the unit, which outlive the
+    /// process, and a frontend run again accepts on it again.
+    /// </para>
+    /// </remarks>
+    /// <param name="ListeningSocket">A TCP socket, bound to an IP address and listening.</param>
+    /// <exception cref="ArgumentException">Where it is not a TCP socket that is bound to an IP address and listening.</exception>
+    /// <exception cref="InvalidOperationException">Where this frontend is running.</exception>
+    public void ListenOn(Socket ListeningSocket)
+    {
+
+        ArgumentNullException.ThrowIfNull(ListeningSocket);
+
+        if (Volatile.Read(ref _running) != 0)
+            throw new InvalidOperationException("The Modbus/TLS frontend is running: it is given a socket to accept on before RunAsync().");
+
+        if (ListeningSocket.SocketType != SocketType.Stream ||
+            ListeningSocket.LocalEndPoint is not System.Net.IPEndPoint localEndPoint)
+        {
+            throw new ArgumentException("Not a TCP socket bound to an IP address.", nameof(ListeningSocket));
+        }
+
+        if (!IsListening(ListeningSocket))
+            throw new ArgumentException($"The socket on {localEndPoint} is not listening.", nameof(ListeningSocket));
+
+        _handedOver = ListeningSocket;
+
+    }
+
+    /// <summary>
+    /// Whether the given socket listens (SO_ACCEPTCONN), where the operating
+    /// system says; true where it does not.
+    /// </summary>
+    private static Boolean IsListening(Socket Socket)
+    {
+        try
+        {
+            return Socket.GetSocketOption(SocketOptionLevel.Socket, SocketOptionName.AcceptConnection) is Int32 accepting
+                       ? accepting != 0
+                       : true;
+        }
+        catch (SocketException)
+        {
+            return true;
+        }
+    }
+
+    #endregion
+
     public async Task RunAsync(CancellationToken externalCt = default)
+    {
+
+        if (Interlocked.Exchange(ref _running, 1) != 0)
+            throw new InvalidOperationException("The Modbus/TLS frontend is running already.");
+
+        try
+        {
+            await AcceptAsync(externalCt).ConfigureAwait(false);
+        }
+        finally
+        {
+            Volatile.Write(ref _running, 0);
+        }
+
+    }
+
+    private async Task AcceptAsync(CancellationToken externalCt)
     {
 
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(externalCt, _cts.Token);
 
-        var ct = linked.Token;
+        var ct         = linked.Token;
+        var handedOver = _handedOver;
+
+        // Only a listener of this frontend's own is stopped: a socket that was
+        // handed over stays open for whoever gave it.
+        void StopListening()
+        {
+            if (handedOver is null)
+                _listener.Stop();
+        }
+
+        System.Net.IPEndPoint boundEndPoint;
 
         try
         {
-            _listener.Start();
+
+            if (handedOver is null)
+                _listener.Start();
+
+            boundEndPoint = (System.Net.IPEndPoint) (handedOver?.LocalEndPoint ?? _listener.LocalEndpoint);
+
         }
         catch (Exception e)
         {
@@ -167,8 +276,6 @@ public sealed class ModbusTlsFrontend : IDisposable
             _boundEndPoint.TrySetException(e);
             throw;
         }
-
-        var boundEndPoint = (System.Net.IPEndPoint) _listener.LocalEndpoint;
 
         _logger.LogInformation("mbaps frontend listening on {Endpoint} (TLS-only, mutual auth)",
             boundEndPoint);
@@ -190,7 +297,7 @@ public sealed class ModbusTlsFrontend : IDisposable
         }
         catch (Exception e)
         {
-            _listener.Stop();
+            StopListening();
             _boundEndPoint.TrySetException(e);
             throw;
         }
@@ -213,7 +320,7 @@ public sealed class ModbusTlsFrontend : IDisposable
         }
         catch (Exception e)
         {
-            _listener.Stop();
+            StopListening();
             _boundEndPoint.TrySetException(e);
             throw;
         }
@@ -224,7 +331,9 @@ public sealed class ModbusTlsFrontend : IDisposable
         {
             while (!ct.IsCancellationRequested)
             {
-                var tcp = await _listener.AcceptTcpClientAsync(ct).ConfigureAwait(false);
+                var tcp = handedOver is not null
+                              ? new TcpClient { Client = await handedOver.AcceptAsync(ct).ConfigureAwait(false) }
+                              : await _listener.AcceptTcpClientAsync(ct).ConfigureAwait(false);
                 var connId = Interlocked.Increment(ref _connectionCounter);
                 _ = HandleConnectionAsync(tcp, connId, ct);
             }
@@ -232,7 +341,7 @@ public sealed class ModbusTlsFrontend : IDisposable
         catch (OperationCanceledException) { /* shutdown */ }
         finally
         {
-            _listener.Stop();
+            StopListening();
         }
 
     }
@@ -240,7 +349,11 @@ public sealed class ModbusTlsFrontend : IDisposable
     private async Task HandleConnectionAsync(TcpClient tcp, long connId, CancellationToken ct)
     {
 
-        var remote = tcp.Client.RemoteEndPoint?.ToString() ?? "?";
+        // An IPv4 client on a socket of both families - one systemd handed
+        // over, BindIPv6Only=both - is named by its IPv4 address.
+        var remote = (tcp.Client.RemoteEndPoint is System.Net.IPEndPoint { Address.IsIPv4MappedToIPv6: true } mapped
+                          ? new System.Net.IPEndPoint(mapped.Address.MapToIPv4(), mapped.Port)
+                          : tcp.Client.RemoteEndPoint)?.ToString() ?? "?";
 
         // Outer activity covers the entire connection lifetime - handshake plus request loop.
         using var connActivity = Telemetry.ActivitySource.StartActivity(

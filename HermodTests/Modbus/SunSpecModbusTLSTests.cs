@@ -1081,6 +1081,221 @@ public class SunSpecModbusTLSTests
     #endregion
 
 
+    #region Hermod_ModbusTLSFrontend_AcceptsOnAHandedOverSocket_AndLeavesItOpen_Test()
+
+    /// <summary>
+    /// A frontend given a socket somebody else bound and made listen - as
+    /// systemd hands a service the sockets of its .socket unit - accepts on
+    /// it and not on the port of its options, says its port as the bound
+    /// endpoint, and leaves the socket open when it stops: a frontend run
+    /// on it afterwards accepts on it again.
+    /// </summary>
+    [Test]
+    public async Task Hermod_ModbusTLSFrontend_AcceptsOnAHandedOverSocket_AndLeavesItOpen_Test()
+    {
+
+        var pkiDirectory = Path.Combine(
+                               TestContext.CurrentContext.WorkDirectory,
+                               "SunSpecModbusTLS",
+                               Guid.NewGuid().ToString("N")
+                           );
+
+        await new ModbusPKI().BuildPKI(pkiDirectory);
+
+        using var socket = new Socket(System.Net.Sockets.AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        socket.Bind(new System.Net.IPEndPoint(NetIPAddress.Loopback, 0));
+        socket.Listen();
+
+        var socketPort = IPPort.Parse(((System.Net.IPEndPoint) socket.LocalEndPoint!).Port);
+
+        try
+        {
+
+            for (var run = 1; run <= 2; run++)
+            {
+
+                using var meter        = new SunSpecMeterDevice($"meter-handed-over-{run}", SunSpecMeterMode.ImportOnly);
+                using var frontendCts  = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+                using var frontend     = new ModbusTlsFrontend(
+                                             new ModbusTlsFrontendOptions(
+                                                 NetIPAddress.Loopback,
+                                                 IPPort.Zero,  // not bound: the socket is
+                                                 Path.Combine(pkiDirectory, "server.pfx"),
+                                                 "demo",
+                                                 Path.Combine(pkiDirectory, "issuing-clients-ca.crt"),
+                                                 TimeSpan.FromSeconds(5),
+                                                 TimeSpan.FromSeconds(5),
+                                                 TimeSpan.FromSeconds(5)
+                                             ),
+                                             new SunSpecBackendFactory(meter),
+                                             new AuthorizationPolicy(meter),
+                                             new NUnitLogger<ModbusTlsFrontend>()
+                                         );
+
+                frontend.ListenOn(socket);
+
+                var frontendTask = frontend.RunAsync(frontendCts.Token);
+
+                Assert.That(await ListenPortOf(frontend), Is.EqualTo(socketPort), $"Run {run}: the bound endpoint is not the socket's.");
+
+                Assert.That(() => frontend.ListenOn(socket),
+                            Throws.InstanceOf<InvalidOperationException>(),
+                            $"Run {run}: a running frontend was given a socket.");
+
+                await ReadAndAssertEnergyMeterAsync(
+                          socketPort,
+                          null,
+                          pkiDirectory,
+                          frontendCts.Token
+                      );
+
+                await frontendCts.CancelAsync();
+                await frontendTask.WaitAsync(TimeSpan.FromSeconds(2));
+
+                // Stopped, and the socket is still open and listening.
+                Assert.That(socket.SafeHandle.IsClosed, Is.False, $"Run {run}: the frontend closed the socket it was handed.");
+                Assert.That(socket.GetSocketOption(SocketOptionLevel.Socket, SocketOptionName.AcceptConnection), Is.Not.EqualTo(0), $"Run {run}: the socket no longer listens.");
+
+            }
+
+        }
+        finally
+        {
+            RemoveInstalledAuthorities(pkiDirectory);
+        }
+
+    }
+
+    #endregion
+
+    #region Hermod_ModbusTLSFrontend_NamesAnIPv4ClientOfADualStackSocketByItsIPv4Address_Test()
+
+    /// <summary>
+    /// A client of IPv4 on a socket of both families - BindIPv6Only=both of a
+    /// .socket unit - is named by its IPv4 address in the connection said to
+    /// be open, and not as ::ffff:127.0.0.1.
+    /// </summary>
+    [Test]
+    public async Task Hermod_ModbusTLSFrontend_NamesAnIPv4ClientOfADualStackSocketByItsIPv4Address_Test()
+    {
+
+        Socket socket;
+
+        try
+        {
+            socket = new Socket(System.Net.Sockets.AddressFamily.InterNetworkV6, SocketType.Stream, ProtocolType.Tcp) { DualMode = true };
+            socket.Bind(new System.Net.IPEndPoint(NetIPAddress.IPv6Any, 0));
+            socket.Listen();
+        }
+        catch (SocketException e)
+        {
+            Assert.Ignore($"No socket of both families here: {e.Message}");
+            return;
+        }
+
+        var pkiDirectory = Path.Combine(
+                               TestContext.CurrentContext.WorkDirectory,
+                               "SunSpecModbusTLS",
+                               Guid.NewGuid().ToString("N")
+                           );
+
+        await new ModbusPKI().BuildPKI(pkiDirectory);
+
+        try
+        {
+
+            using var meter        = new SunSpecMeterDevice("meter-dual-stack", SunSpecMeterMode.ImportOnly);
+            using var frontendCts  = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            using var frontend     = new ModbusTlsFrontend(
+                                         new ModbusTlsFrontendOptions(
+                                             NetIPAddress.Loopback,
+                                             IPPort.Zero,
+                                             Path.Combine(pkiDirectory, "server.pfx"),
+                                             "demo",
+                                             Path.Combine(pkiDirectory, "issuing-clients-ca.crt"),
+                                             TimeSpan.FromSeconds(5),
+                                             TimeSpan.FromSeconds(5),
+                                             TimeSpan.FromSeconds(5)
+                                         ),
+                                         new SunSpecBackendFactory(meter),
+                                         new AuthorizationPolicy(meter),
+                                         new NUnitLogger<ModbusTlsFrontend>()
+                                     );
+
+            var peers = new ConcurrentQueue<String?>();
+            frontend.OnConnectionOpened += connection => peers.Enqueue(connection.Peer);
+
+            frontend.ListenOn(socket);
+
+            var frontendTask = frontend.RunAsync(frontendCts.Token);
+
+            await ReadAndAssertEnergyMeterAsync(
+                      await ListenPortOf(frontend),
+                      null,
+                      pkiDirectory,
+                      frontendCts.Token
+                  );
+
+            await frontendCts.CancelAsync();
+            await frontendTask.WaitAsync(TimeSpan.FromSeconds(2));
+
+            Assert.That(peers,                                          Is.Not.Empty,               "No connection was said to be open.");
+            Assert.That(peers.All(peer => peer?.StartsWith("127.0.0.1:") == true), Is.True, $"Named as: {String.Join(", ", peers)}");
+
+        }
+        finally
+        {
+            socket.Dispose();
+            RemoveInstalledAuthorities(pkiDirectory);
+        }
+
+    }
+
+    #endregion
+
+    #region Hermod_ModbusTLSFrontend_IsGivenNoSocketThatDoesNotListen_Test()
+
+    /// <summary>
+    /// A socket that is bound and does not listen, and one of UDP, are not
+    /// taken for one to accept on.
+    /// </summary>
+    [Test]
+    public void Hermod_ModbusTLSFrontend_IsGivenNoSocketThatDoesNotListen_Test()
+    {
+
+        using var meter     = new SunSpecMeterDevice("meter-refuses-sockets", SunSpecMeterMode.ImportOnly);
+        using var frontend  = new ModbusTlsFrontend(
+                                  new ModbusTlsFrontendOptions(
+                                      NetIPAddress.Loopback,
+                                      IPPort.Zero,
+                                      null,
+                                      null,
+                                      null,
+                                      TimeSpan.FromSeconds(5),
+                                      TimeSpan.FromSeconds(5),
+                                      TimeSpan.FromSeconds(5),
+                                      ServerCertificateSelector:  serverName => throw new InvalidOperationException("not asked"),
+                                      ClientTrustAnchors:         () => []
+                                  ),
+                                  new SunSpecBackendFactory(meter),
+                                  new AuthorizationPolicy(meter),
+                                  new NUnitLogger<ModbusTlsFrontend>()
+                              );
+
+        using var bound = new Socket(System.Net.Sockets.AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        bound.Bind(new System.Net.IPEndPoint(NetIPAddress.Loopback, 0));
+
+        using var udp   = new Socket(System.Net.Sockets.AddressFamily.InterNetwork, SocketType.Dgram,  ProtocolType.Udp);
+        udp.Bind(new System.Net.IPEndPoint(NetIPAddress.Loopback, 0));
+
+        Assert.That(() => frontend.ListenOn(bound), Throws.ArgumentException, "A socket that does not listen was taken.");
+        Assert.That(() => frontend.ListenOn(udp),   Throws.ArgumentException, "A UDP socket was taken.");
+
+    }
+
+    #endregion
+
+
     /// <summary>
     /// A server's certificate chain out of its PKCS#12 file, as the frontend
     /// reads it: the certificate with the private key, and everything else
