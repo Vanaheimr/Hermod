@@ -1480,8 +1480,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
                         // The HTTP API's own limits, before its handler reads a byte.
                         if (httpDelegate is not null &&
-                            !Request.NarrowBodyLimits(parsedRequest.RequestHandlers.HTTPAPI?.MaxHTTPBodySize,
-                                                      parsedRequest.RequestHandlers.HTTPAPI?.MaxBufferedHTTPBodySize))
+                            !Request.NarrowBodyLimits(parsedRequest.RequestHandlers.HTTPAPI.MaxHTTPBodySize,
+                                                      parsedRequest.RequestHandlers.HTTPAPI.MaxBufferedHTTPBodySize))
                         {
                             httpResponse = CreateRequestBodyTooLargeResponse(Request);
                         }
