@@ -361,6 +361,21 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Server
             return ValueTask.CompletedTask;
         }
 
+        /// <summary>
+        /// Start accepting connections on a socket somebody else bound and made listen - systemd, which
+        /// hands a service the sockets of its .socket unit when it starts it (socket activation). The
+        /// socket stays its giver's: a stop stops accepting on it, and leaves it open.
+        /// </summary>
+        /// <param name="ListeningSocket">A TCP socket, bound to an IP address and listening.</param>
+        /// <param name="CancellationToken">An optional token to stop accepting.</param>
+        public ValueTask StartAsync(Socket ListeningSocket, CancellationToken CancellationToken = default)
+        {
+            listener   = SshTcpListener.On(ListeningSocket);
+            cts        = CancellationTokenSource.CreateLinkedTokenSource(CancellationToken);
+            acceptLoop = Task.Run(() => AcceptLoopAsync(cts.Token));
+            return ValueTask.CompletedTask;
+        }
+
         #endregion
 
 
@@ -368,6 +383,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Server
 
         private async Task AcceptLoopAsync(CancellationToken CancellationToken)
         {
+
+            // An accept waiting is ended by a stop as well: closing the socket
+            // ended it before, but a socket handed over (StartAsync(Socket)) is
+            // not closed, and would keep a stop waiting for the next client.
+            using var acceptCancellation = CancellationTokenSource.CreateLinkedTokenSource(CancellationToken, stopping.Token);
+
             while (!CancellationToken.IsCancellationRequested && !stopping.IsCancellationRequested)
             {
 
@@ -377,7 +398,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Server
 
                 try
                 {
-                    (pipe, peer, local) = await listener!.AcceptWithEndpointsAsync(CancellationToken).ConfigureAwait(false);
+                    (pipe, peer, local) = await listener!.AcceptWithEndpointsAsync(acceptCancellation.Token).ConfigureAwait(false);
                 }
                 catch (Exception) when (CancellationToken.IsCancellationRequested || stopping.IsCancellationRequested)
                 {

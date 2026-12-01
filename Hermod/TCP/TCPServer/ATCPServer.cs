@@ -79,6 +79,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod
         /// </summary>
         private                    Boolean                                    listenersStopped;
 
+        /// <summary>
+        /// A socket somebody else bound and made listen - systemd, handing it
+        /// over at a start by socket activation - which this server accepts on
+        /// instead of listeners of its own; null where it makes its own.
+        /// </summary>
+        private                    Socket?                                    listeningSocket;
+
         private          readonly  TCPEchoLoggingDelegate?                    loggingHandler;
         /// <summary>
         /// What stops the accept loop. Not readonly, because a server that was
@@ -152,7 +159,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod
         /// <summary>
         /// The IP address this TCP EchoTest server is listening on.
         /// </summary>
-        public IPAddress   IPAddress         { get; }
+        public IPAddress   IPAddress         { get; private set; }
 
         /// <summary>
         /// The TCP port this TCP EchoTest server is listening on.
@@ -805,6 +812,84 @@ namespace org.GraphDefined.Vanaheimr.Hermod
         #endregion
 
 
+        #region ListenOn  (ListeningSocket)
+
+        /// <summary>
+        /// Accept on the given socket from the next start on, rather than on
+        /// listeners of this server's own: a socket somebody else bound and
+        /// made listen - systemd, which hands a service the sockets of its
+        /// .socket unit when it starts it (socket activation).
+        /// </summary>
+        /// <remarks>
+        /// <para>
+        /// The address and port of this server become those the socket is bound
+        /// to, whatever it was made with: the socket is where clients reach it.
+        /// A listener the constructor had bound already - for a port of the
+        /// system's choosing - is let go of.
+        /// </para>
+        /// <para>
+        /// The socket stays its giver's. Stop() stops accepting on it and leaves
+        /// it open, so that a server started again accepts on it again, and
+        /// nothing here ever closes it: under systemd it is one of the sockets
+        /// of the unit, which outlive the process.
+        /// </para>
+        /// </remarks>
+        /// <param name="ListeningSocket">A TCP socket, bound and listening.</param>
+        /// <exception cref="ArgumentException">Where it is not a TCP socket that is bound to an IP address and listening.</exception>
+        /// <exception cref="InvalidOperationException">Where this server is running.</exception>
+        public void ListenOn(Socket ListeningSocket)
+        {
+
+            ArgumentNullException.ThrowIfNull(ListeningSocket);
+
+            if (IsRunning)
+                throw new InvalidOperationException($"The TCP server on {IPSocket} is running: stop it before it is given a socket to accept on.");
+
+            if (ListeningSocket.SocketType != SocketType.Stream ||
+                ListeningSocket.LocalEndPoint is not IPEndPoint localEndPoint)
+            {
+                throw new ArgumentException("Not a TCP socket bound to an IP address.", nameof(ListeningSocket));
+            }
+
+            if (!IsListening(ListeningSocket))
+                throw new ArgumentException($"The socket on {localEndPoint} is not listening.", nameof(ListeningSocket));
+
+            try { tcpListenerIPv6?.Stop(); } catch { }
+            try { tcpListenerIPv4?.Stop(); } catch { }
+
+            tcpListenerIPv6   = null;
+            tcpListenerIPv4   = null;
+
+            listeningSocket   = ListeningSocket;
+
+            var bound         = IPSocket.FromIPEndPoint(localEndPoint);
+
+            IPAddress         = bound.IPAddress;
+            TCPPort           = bound.Port;
+            IPSocket          = bound;
+
+        }
+
+        /// <summary>
+        /// Whether the given socket listens (SO_ACCEPTCONN), where the operating
+        /// system says; true where it does not.
+        /// </summary>
+        private static Boolean IsListening(Socket Socket)
+        {
+            try
+            {
+                return Socket.GetSocketOption(SocketOptionLevel.Socket, SocketOptionName.AcceptConnection) is Int32 accepting
+                           ? accepting != 0
+                           : true;
+            }
+            catch (SocketException)
+            {
+                return true;
+            }
+        }
+
+        #endregion
+
         #region Start     (EventTrackingId = null)
 
         /// <summary>
@@ -884,9 +969,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod
                 // So they are made again, the way the constructor made them, at
                 // the port this server names: the one it had, where whoever was
                 // told it will look for it.
-                if (listenersStopped)
+                if (listenersStopped && listeningSocket is null)
                     MakeListeners();
 
+                // A socket handed over is listening already: nothing to bind.
+                if (listeningSocket is null)
                 try
                 {
 
@@ -936,7 +1023,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod
                 // IPv6 first, because on a dual-mode socket that is the one
                 // that was bound and the IPv4 listener is not separately
                 // started.
-                var bound = (IPAddress.IsIPv6 ? tcpListenerIPv6 : tcpListenerIPv4)?.LocalEndpoint
+                var bound = (listeningSocket?.LocalEndPoint ??
+                             (IPAddress.IsIPv6 ? tcpListenerIPv6 : tcpListenerIPv4)?.LocalEndpoint)
                                 as System.Net.IPEndPoint;
 
                 // IPSocket too, and not only TCPPort: it is built from the port
@@ -975,7 +1063,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod
                         )
                     );
 
-                    async Task AcceptClientsAsync(TcpListener tcpListener)
+                    async Task AcceptClientsAsync(Func<CancellationToken, ValueTask<TcpClient>> Accept)
                     {
 
                         while (!cts.IsCancellationRequested)
@@ -985,7 +1073,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod
                             try
                             {
 
-                                var client = await tcpListener.AcceptTcpClientAsync(cts.Token);
+                                var client = await Accept(cts.Token);
 
                                 #region Check MaxClientConnections
 
@@ -1099,11 +1187,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod
 
                     var listenerTasks = new List<Task>();
 
-                    if (IPAddress.IsIPv6 && tcpListenerIPv6 is not null)
-                        listenerTasks.Add(AcceptClientsAsync(tcpListenerIPv6));
+                    if (listeningSocket is Socket handedOver)
+                        listenerTasks.Add(AcceptClientsAsync(async cancellationToken => new TcpClient { Client = await handedOver.AcceptAsync(cancellationToken) }));
 
-                    if (IPAddress.IsIPv4 && tcpListenerIPv4 is not null)
-                        listenerTasks.Add(AcceptClientsAsync(tcpListenerIPv4));
+                    else
+                    {
+
+                        if (IPAddress.IsIPv6 && tcpListenerIPv6 is TcpListener ipv6)
+                            listenerTasks.Add(AcceptClientsAsync(ipv6.AcceptTcpClientAsync));
+
+                        if (IPAddress.IsIPv4 && tcpListenerIPv4 is TcpListener ipv4)
+                            listenerTasks.Add(AcceptClientsAsync(ipv4.AcceptTcpClientAsync));
+
+                    }
 
                     if (listenerTasks.Count == 0)
                         throw new InvalidOperationException("No TCP listener available for accepting clients!");

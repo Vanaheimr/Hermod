@@ -211,7 +211,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
         #region Data
 
-        private readonly Socket socket;
+        private readonly Socket   socket;
+
+        /// <summary>
+        /// Whether the socket is this listener's to close: not where it was
+        /// handed over (<see cref="On"/>).
+        /// </summary>
+        private readonly Boolean  ownsSocket;
 
         #endregion
 
@@ -227,9 +233,39 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
         #region Constructor(s)
 
-        private SshTcpListener(Socket Socket)
+        private SshTcpListener(Socket   Socket,
+                               Boolean  OwnsSocket = true)
         {
-            this.socket = Socket;
+            this.socket      = Socket;
+            this.ownsSocket  = OwnsSocket;
+        }
+
+        #endregion
+
+
+        #region (static) On(ListeningSocket)
+
+        /// <summary>
+        /// Accept on a socket somebody else bound and made listen - systemd,
+        /// which hands a service the sockets of its .socket unit when it starts
+        /// it (socket activation). The socket stays its giver's: disposing of
+        /// this listener stops nothing but this listener, and leaves it open.
+        /// </summary>
+        /// <param name="ListeningSocket">A TCP socket, bound to an IP address and listening.</param>
+        /// <exception cref="ArgumentException">Where it is not a TCP socket bound to an IP address.</exception>
+        public static SshTcpListener On(Socket ListeningSocket)
+        {
+
+            ArgumentNullException.ThrowIfNull(ListeningSocket);
+
+            if (ListeningSocket.SocketType != SocketType.Stream ||
+                ListeningSocket.LocalEndPoint is not IPEndPoint)
+            {
+                throw new ArgumentException("Not a TCP socket bound to an IP address.", nameof(ListeningSocket));
+            }
+
+            return new SshTcpListener(ListeningSocket, OwnsSocket: false);
+
         }
 
         #endregion
@@ -318,10 +354,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         #region Dispose()
 
         /// <summary>
-        /// Stop listening.
+        /// Stop listening - and close the socket, where it is this listener's own.
         /// </summary>
         public void Dispose()
-            => socket.Dispose();
+        {
+            if (ownsSocket)
+                socket.Dispose();
+        }
 
         #endregion
 
