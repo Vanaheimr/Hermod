@@ -18,6 +18,7 @@
 #region Usings
 
 using System.Net.Security;
+using System.Net.Sockets;
 using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
 
@@ -74,6 +75,35 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         public IPSocket  UDPUnicastSocket       { get; init; } = new(IPvXAddress.Any, IPPort.Parse(63));
 
         public IPSocket  TCPUnicastSocket       { get; init; } = new(IPvXAddress.Any, IPPort.Parse(63));
+
+        /// <summary>
+        /// UDP sockets somebody else has bound already - a service manager, as
+        /// systemd does with a .socket unit -, answered on instead of binding
+        /// <see cref="UDPUnicastSocket"/>.
+        /// </summary>
+        /// <remarks>
+        /// <para>
+        /// The point of being handed a socket is not having to bind it: port 53
+        /// is below 1024, and a process that is given the socket needs neither
+        /// root nor CAP_NET_BIND_SERVICE. Where it is bound is then the
+        /// handing side's to say, and <see cref="UDPUnicastSocket"/> is not
+        /// looked at.
+        /// </para>
+        /// <para>
+        /// They stay the caller's: <see cref="DNSServer.Stop"/> stops reading
+        /// them and does not close them, so that a later
+        /// <see cref="DNSServer.Start"/> answers on them again - a closed one
+        /// could not be had back, since binding it is what the server was spared.
+        /// </para>
+        /// </remarks>
+        public IReadOnlyList<Socket>  InheritedUDPUnicastSockets  { get; init; } = [];
+
+        /// <summary>
+        /// Listening TCP sockets somebody else has bound already, accepted on
+        /// instead of binding <see cref="TCPUnicastSocket"/>; as
+        /// <see cref="InheritedUDPUnicastSockets"/>, and the caller's as well.
+        /// </summary>
+        public IReadOnlyList<Socket>  InheritedTCPUnicastSockets  { get; init; } = [];
 
         public IPSocket  TLSUnicastSocket       { get; init; } = new(IPvXAddress.Any, IPPort.DNS_TLS);
 

@@ -110,9 +110,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// </summary>
         private readonly         List<UdpClient>           udpUnicastListeners = [];
 
-        private readonly         List<TcpListener>         tcpUnicastListeners = [];
+        private readonly         List<Socket>              tcpUnicastListeners = [];
         private                  UdpClient?                udpMulticastListener;
-        private                  TcpListener?              tcpUnicastListener;
+        private                  Socket?                   tcpUnicastListener;
         private                  TcpListener?              tlsUnicastListener;
         private                  DNSOverHTTPSServer?       httpsUnicastListener;
         private                  DNSOverHTTP2Server?       http2UnicastListener;
@@ -397,6 +397,25 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         #endregion
 
+        #region (private static) Unmapped(RemoteEndPoint)
+
+        /// <summary>
+        /// Where a request came from, as the client is: an IPv4 client that
+        /// reached an IPv6 socket of both families - one systemd handed over
+        /// for ListenDatagram=53 with BindIPv6Only=both - is seen as
+        /// ::ffff:192.0.2.53, and a zone that is transferred to 192.0.2.53, or
+        /// a DNS cookie of its address (RFC 7873), would not know it as itself.
+        /// The answer is sent back where the request came from, as it came.
+        /// </summary>
+        /// <param name="RemoteEndPoint">The endpoint as the socket says it.</param>
+        private static IPSocket Unmapped(System.Net.EndPoint? RemoteEndPoint)
+
+            => RemoteEndPoint is System.Net.IPEndPoint { Address.IsIPv4MappedToIPv6: true } mapped
+                   ? IPSocket.FromIPEndPoint(new System.Net.IPEndPoint(mapped.Address.MapToIPv4(), mapped.Port))
+                   : IPSocket.FromIPEndPoint(RemoteEndPoint) ?? IPSocket.Zero;
+
+        #endregion
+
         #region (private) ListenUDPUnicastAsync   (CancellationToken token)
 
         private async Task ListenUDPUnicastAsync(CancellationToken CancellationToken)
@@ -406,38 +425,55 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             var loops        = new List<Task>();
 
             udpUnicastListeners.AddRange(
-                BindBothFamilies(
-                    localSocket,
-                    endPoint => {
+                Options.InheritedUDPUnicastSockets.Count > 0
+                    ? Options.InheritedUDPUnicastSockets.Select(Wrap)
+                    : BindBothFamilies(
+                          localSocket,
+                          endPoint => {
 
-                        // Constructed for the family and then bound, rather than
-                        // built around a socket assigned afterwards: a UdpClient
-                        // tracks its own address family, and handing it a socket
-                        // of a family it does not believe it has makes
-                        // ReceiveAsync wait for a datagram that can never arrive.
-                        var listener = new UdpClient(endPoint.AddressFamily);
+                              // Constructed for the family and then bound, rather than
+                              // built around a socket assigned afterwards: a UdpClient
+                              // tracks its own address family, and handing it a socket
+                              // of a family it does not believe it has makes
+                              // ReceiveAsync wait for a datagram that can never arrive.
+                              var listener = new UdpClient(endPoint.AddressFamily);
 
-                        // Belt beside braces, and honestly labelled as such:
-                        // with the IPv4 listener below actually bound, this flag
-                        // is never consulted — IPv4 datagrams go to the IPv4
-                        // socket, and a mutation turning it back on changes
-                        // nothing any test can see. It states the intent and
-                        // guards the degraded case where the second bind is ever
-                        // removed; it is not what keeps a client's address
-                        // unmapped. The second listener is.
-                        if (endPoint.AddressFamily == AddressFamily.InterNetworkV6)
-                            listener.Client.DualMode = false;
+                              // Belt beside braces, and honestly labelled as such:
+                              // with the IPv4 listener below actually bound, this flag
+                              // is never consulted — IPv4 datagrams go to the IPv4
+                              // socket, and a mutation turning it back on changes
+                              // nothing any test can see. It states the intent and
+                              // guards the degraded case where the second bind is ever
+                              // removed; it is not what keeps a client's address
+                              // unmapped. The second listener is.
+                              if (endPoint.AddressFamily == AddressFamily.InterNetworkV6)
+                                  listener.Client.DualMode = false;
 
-                        listener.Client.Bind(endPoint);
+                              listener.Client.Bind(endPoint);
 
-                        return listener;
+                              return listener;
 
-                    },
-                    listener => listener.Dispose(),
-                    listener => listener.Client.LocalEndPoint as System.Net.IPEndPoint,
-                    "UDP unicast"
-                )
+                          },
+                          listener => listener.Dispose(),
+                          listener => listener.Client.LocalEndPoint as System.Net.IPEndPoint,
+                          "UDP unicast"
+                      )
             );
+
+            // A socket that was handed over, around a UdpClient of its family
+            // for the same reason as above. The socket the client made for
+            // itself is closed first rather than left for the finalizer.
+            static UdpClient Wrap(Socket Inherited)
+            {
+
+                var listener = new UdpClient(Inherited.AddressFamily);
+
+                listener.Client.Dispose();
+                listener.Client = Inherited;
+
+                return listener;
+
+            }
 
             udpUnicastListener      = udpUnicastListeners[0];
             ActiveUDPUnicastSocket  = IPSocket.FromIPEndPoint(udpUnicastListener.Client.LocalEndPoint) ?? localSocket;
@@ -510,7 +546,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                     {
                         dnsRequest = DNSPacket.Parse(
                                          boundSocket,
-                                         IPSocket.FromIPEndPoint(dnsPacket.RemoteEndPoint),
+                                         Unmapped(dnsPacket.RemoteEndPoint),
                                          new MemoryStream(udpBody)
                                      );
                     }
@@ -557,7 +593,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
                         await udpUnicastListener.SendAsync(
                                   new ReadOnlyMemory<Byte>(DNSMessagePipeline.SignIfRequested(pipeline.SerializeDatagramResponse(dnsResponse, dnsRequest), tsigContext)),
-                                  dnsResponse.RemoteSocket.ToIPEndPoint(),
+                                  dnsPacket.RemoteEndPoint,
                                   CancellationToken
                               ).ConfigureAwait(false);
 
@@ -712,28 +748,44 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             try
             {
 
+                // Sockets rather than TcpListeners: a TcpListener cannot be
+                // built around a socket that is listening already, and one that
+                // was handed over is just that.
                 tcpUnicastListeners.AddRange(
-                    BindBothFamilies(
-                        localSocket,
-                        endPoint => {
+                    Options.InheritedTCPUnicastSockets.Count > 0
+                        ? Options.InheritedTCPUnicastSockets
+                        : BindBothFamilies(
+                              localSocket,
+                              endPoint => {
 
-                            var tcpListener = new TcpListener(endPoint);
+                                  var tcpListener = new Socket(endPoint.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
 
-                            // As on the UDP side: unobservable while the IPv4
-                            // listener exists, kept for intent and for the
-                            // degraded case.
-                            if (endPoint.AddressFamily == AddressFamily.InterNetworkV6)
-                                tcpListener.Server.DualMode = false;
+                                  try
+                                  {
 
-                            tcpListener.Start(Options.TCPBacklog);
+                                      // As on the UDP side: unobservable while the IPv4
+                                      // listener exists, kept for intent and for the
+                                      // degraded case.
+                                      if (endPoint.AddressFamily == AddressFamily.InterNetworkV6)
+                                          tcpListener.DualMode = false;
 
-                            return tcpListener;
+                                      tcpListener.Bind(endPoint);
+                                      tcpListener.Listen(Options.TCPBacklog);
 
-                        },
-                        tcpListener => tcpListener.Stop(),
-                        tcpListener => tcpListener.LocalEndpoint as System.Net.IPEndPoint,
-                        "TCP unicast"
-                    )
+                                  }
+                                  catch
+                                  {
+                                      tcpListener.Dispose();
+                                      throw;
+                                  }
+
+                                  return tcpListener;
+
+                              },
+                              tcpListener => tcpListener.Dispose(),
+                              tcpListener => tcpListener.LocalEndPoint as System.Net.IPEndPoint,
+                              "TCP unicast"
+                          )
                 );
 
             }
@@ -744,7 +796,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             }
 
             tcpUnicastListener      = tcpUnicastListeners[0];
-            ActiveTCPUnicastSocket  = IPSocket.FromIPEndPoint(tcpUnicastListener.LocalEndpoint) ?? localSocket;
+            ActiveTCPUnicastSocket  = IPSocket.FromIPEndPoint(tcpUnicastListener.LocalEndPoint) ?? localSocket;
 
             foreach (var tcpListener in tcpUnicastListeners)
             {
@@ -754,7 +806,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                       async loggingDelegate => await loggingDelegate.Invoke(
                           Timestamp.Now,
                           this,
-                          IPSocket.FromIPEndPoint(tcpListener.LocalEndpoint) ?? localSocket,
+                          IPSocket.FromIPEndPoint(tcpListener.LocalEndPoint) ?? localSocket,
                           CancellationToken
                       ).ConfigureAwait(false),
                       nameof(OnDNSTCPUnicastListenerStarted)
@@ -778,12 +830,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// reported against the wrong local endpoint is the same class of mistake
         /// as reporting the wrong remote one.
         /// </remarks>
-        private async Task AcceptTCPUnicastAsync(TcpListener        tcpListener,
+        private async Task AcceptTCPUnicastAsync(Socket             tcpListener,
                                                  IPSocket           localSocket,
                                                  CancellationToken  CancellationToken)
         {
 
-            var boundSocket = IPSocket.FromIPEndPoint(tcpListener.LocalEndpoint) ?? localSocket;
+            var boundSocket = IPSocket.FromIPEndPoint(tcpListener.LocalEndPoint) ?? localSocket;
 
             try
             {
@@ -793,11 +845,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                     try
                     {
 
-                        var tcpClient = await tcpListener.AcceptTcpClientAsync(CancellationToken).ConfigureAwait(false);
+                        var tcpClient = await tcpListener.AcceptAsync(CancellationToken).ConfigureAwait(false);
 
                         logger.LogDebug(
                             "New TCP connection from {RemoteEndPoint} accepted on {LocalSocket}",
-                            tcpClient.Client.RemoteEndPoint,
+                            tcpClient.RemoteEndPoint,
                             boundSocket
                         );
 
@@ -829,7 +881,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             finally
             {
 
-                tcpListener.Stop();
+                // One that was handed over stays open: it is its owner's, and a
+                // later Start() answers on it again.
+                if (!Options.InheritedTCPUnicastSockets.Contains(tcpListener))
+                    tcpListener.Dispose();
 
                 if (ReferenceEquals(tcpUnicastListener, tcpListener))
                     tcpUnicastListener = null;
@@ -838,7 +893,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         }
 
-        private async Task HandleTCPClientAsync(TcpClient          TCPClient,
+        private async Task HandleTCPClientAsync(Socket             TCPClient,
                                                 IPSocket           LocalSocket,
                                                 CancellationToken  CancellationToken   = default)
         {
@@ -848,15 +903,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 using (TCPClient)
                 {
 
-                    var stream        = TCPClient.GetStream();
-                    var remoteSocket  = IPSocket.FromIPEndPoint(TCPClient.Client.RemoteEndPoint) ?? IPSocket.Zero;
+                    var stream        = new NetworkStream(TCPClient, ownsSocket: true);
+                    var remoteSocket  = Unmapped(TCPClient.RemoteEndPoint);
 
                     try
                     {
 
                         logger.LogDebug(
                             "New TCP connection from {RemoteEndPoint}",
-                            TCPClient.Client.RemoteEndPoint
+                            TCPClient.RemoteEndPoint
                         );
 
                         await HandleFramedDNSStreamAsync(
@@ -1646,16 +1701,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
             cancellationTokenSource?.Cancel();
 
+            // What was bound here is closed; what was handed over is only no
+            // longer read - its loop ends with the token -, and stays open for
+            // the next Start().
             foreach (var listener in udpUnicastListeners)
-                listener.Dispose();
+                if (!Options.InheritedUDPUnicastSockets.Contains(listener.Client))
+                    listener.Dispose();
 
-            udpUnicastListener?.  Dispose();
             udpMulticastListener?.Dispose();
 
             foreach (var listener in tcpUnicastListeners)
-                listener.Stop();
+                if (!Options.InheritedTCPUnicastSockets.Contains(listener))
+                    listener.Dispose();
 
-            tcpUnicastListener?.  Stop();
             tlsUnicastListener?.  Stop();
 
             // Disposed of rather than only stopped: both are let go of below,
@@ -1709,6 +1767,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 ActiveHTTPSUnicastSocket  = null;
                 ActiveHTTP2UnicastSocket  = null;
                 listenerTasks.Clear();
+
+                // Or a second Start() would find the listeners of the first
+                // still in the lists, beside its own.
+                udpUnicastListeners.Clear();
+                tcpUnicastListeners.Clear();
 
                 cancellationTokenSource?.Dispose();
                 this.cancellationTokenSource = null;
