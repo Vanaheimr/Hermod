@@ -182,6 +182,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
             var stations = await station.ConnectAsync(CancellationToken);
             var refused  = await Assert.ThrowsAsync<SshMessageRefusedException>(async () => await intruder.ConnectAsync(CancellationToken));
 
+            // The client is answered before the server has its books and its event: WELCOME or the
+            // refusal goes out first, the connection is entered and the duplicate raised after it.
+            await Eventually(() => running.Duplicates.Count == 1, "The duplicate");
+
             Assert.Multiple(() => {
                 Assert.That(refused!.Code,                                  Is.EqualTo(SshMessageRefusal.ConnectionExists));
                 Assert.That(refused.RetryAfter,                              Is.InRange(TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(60)));
@@ -218,6 +222,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
             took.Stop();
 
             var frames     = await FramesToTheEndAsync(old);
+
+            // The client is answered before the server has its books and its event: WELCOME or the
+            // refusal goes out first, the connection is entered and the duplicate raised after it.
+            await Eventually(() => running.Messages.ConnectionsOf("cs001").Count == 1 && running.Duplicates.Count == 1, "The books holding the newcomer, and the duplicate");
 
             Assert.Multiple(() => {
                 Assert.That(connection.IsAlive,                                     Is.True);
@@ -261,6 +269,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
 
             var connection = await Within(secondConnects, "The second connection");
 
+            // The client is answered before the server has its books and its event: WELCOME or the
+            // refusal goes out first, the connection is entered and the duplicate raised after it.
+            await Eventually(() => running.Duplicates.Count == 2, "Both duplicates");
+
             Assert.Multiple(() => {
                 Assert.That(ping?.Type,                                                     Is.EqualTo(SshMessageFrameType.Ping));
                 Assert.That(refused!.Code,                                                  Is.EqualTo(SshMessageRefusal.ConnectionExists));
@@ -292,6 +304,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
             var seconds  = await second.ConnectAsync(CancellationToken);
 
             await Eventually(() => firsts.Ended.IsCancellationRequested, "The first connection's end");
+
+            // The client is answered before the server has its books and its event: WELCOME or the
+            // refusal goes out first, the connection is entered and the duplicate raised after it.
+            await Eventually(() => running.Duplicates.Count == 1, "The duplicate");
 
             Assert.Multiple(() => {
                 Assert.That(firsts.CloseInfo?.Code,                       Is.EqualTo(MessageCloseCode.Superseded));
@@ -328,6 +344,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
 
             var connection = await newcomer.ConnectAsync(CancellationToken);
 
+            // The client is answered before the server has its books and its event: WELCOME or the
+            // refusal goes out first, the connection is entered and the duplicate raised after it.
+            await Eventually(() => running.Duplicates.Count == 1, "The duplicate");
+
             Assert.Multiple(() => {
                 Assert.That(refused!.Code,                                Is.EqualTo(SshMessageRefusal.ConnectionExists));
                 Assert.That(connection.IsAlive,                           Is.True);
@@ -357,12 +377,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
             var realtimes = await realtime.ConnectAsync(CancellationToken);
             var refused   = await Assert.ThrowsAsync<SshMessageRefusedException>(async () => await bulk.ConnectAsync(CancellationToken));
 
+            // The client is answered before the server has its books and its event: WELCOME or the
+            // refusal goes out first, the connection is entered and the duplicate raised after it.
+            await Eventually(() => running.Messages.ConnectionsOf("cs001").Count == 2 && running.Duplicates.Count == 2, "The books holding both, and both duplicates");
+
             Assert.Multiple(() => {
                 Assert.That(controls. IsAlive,                                              Is.True);
                 Assert.That(realtimes.IsAlive,                                              Is.True);
                 Assert.That(refused!.Code,                                                  Is.EqualTo(SshMessageRefusal.ConnectionExists));
                 Assert.That(running.Messages.ConnectionsOf("cs001").Count,                  Is.EqualTo(2));
-                Assert.That(running.Duplicates.Select(duplicate => duplicate.Decision),    Is.EqualTo(new[] { SshDuplicateDecision.ServedAlongside, SshDuplicateDecision.RefusedOverLimit }));
+                Assert.That(running.Duplicates.Select(duplicate => duplicate.Decision),    Is.EquivalentTo(new[] { SshDuplicateDecision.ServedAlongside, SshDuplicateDecision.RefusedOverLimit }), "in either order: the one served alongside is raised once the gate is open, the one refused while it is held");
             });
 
         }
@@ -404,6 +428,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
             await otherNode.ConnectAsync(CancellationToken);
             await lcItself. ConnectAsync(CancellationToken);
             await lcAgain.  ConnectAsync(CancellationToken);
+
+            // The client is answered before the server has its books and its event: WELCOME or the
+            // refusal goes out first, the connection is entered and the duplicate raised after it.
+            await Eventually(() => running.Messages.ConnectionsOf("lc01").Count == 2, "The books holding both connections of lc01");
 
             Assert.Multiple(() => {
                 Assert.That(refused!.Code,                                  Is.EqualTo(SshMessageRefusal.ConnectionExists), "another login for the same node is a duplicate");
