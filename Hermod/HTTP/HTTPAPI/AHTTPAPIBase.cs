@@ -164,16 +164,28 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
             this.DisableLogging      = DisableLogging ?? false;
 
-            this.LoggingPath         = LoggingPath    ?? Path.Combine(
-                                                             AppContext.BaseDirectory,
-                                                             DefaultHTTPAPI_LoggingPath
-                                                         );
+            this.LoggingPath         = LoggingPath    ?? DefaultLoggingPath(Environment.GetEnvironmentVariable);
 
             if (this.LoggingPath[^1] != Path.DirectorySeparatorChar)
                 this.LoggingPath += Path.DirectorySeparatorChar;
 
-            if (this.LoggingPath.IsNotNullOrEmpty())
-                Directory.CreateDirectory(this.LoggingPath);
+            // An API that logs nothing creates no directory for its logs. And a default
+            // directory that cannot be created - next to a program on a read-only file
+            // system, as systemd's ProtectSystem=strict makes it - leaves this API without
+            // files instead of without a start; a path given explicitly still must work.
+            if (!this.DisableLogging)
+            {
+                try
+                {
+                    Directory.CreateDirectory(this.LoggingPath);
+                }
+                catch (Exception e) when (LoggingPath is null &&
+                                          e is IOException or UnauthorizedAccessException)
+                {
+                    DebugX.Log($"The default logging path '{this.LoggingPath}' could not be created, so '{Description.FirstText()}' logs nothing to files: {e.Message}");
+                    this.DisableLogging = true;
+                }
+            }
 
             this.LoggingContext      = LoggingContext ?? DefaultLoggingContext;
             this.LogfileName         = LogfileName    ?? DefaultHTTPAPI_LogfileName;
@@ -184,6 +196,44 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                                                                                                      Timestamp.Now.ToString("yyyy-MM", CultureInfo.InvariantCulture),
                                                                                                      ".log"
                                                                                                  ));
+
+        }
+
+        #endregion
+
+
+        #region (static) DefaultLoggingPath(GetEnvironmentVariable)
+
+        /// <summary>
+        /// The logging path of an HTTP API that was given none: below the state directory
+        /// systemd gave the service (StateDirectory=, else LogsDirectory=), as the program's
+        /// own directory is read-only there, and next to the program everywhere else.
+        /// Both directories count only for a process systemd started (INVOCATION_ID).
+        /// </summary>
+        /// <param name="GetEnvironmentVariable">How to read an environment variable.</param>
+        public static String DefaultLoggingPath(Func<String, String?> GetEnvironmentVariable)
+        {
+
+            if (GetEnvironmentVariable("INVOCATION_ID").IsNotNullOrEmpty())
+            {
+                foreach (var variable in new[] { "STATE_DIRECTORY", "LOGS_DIRECTORY" })
+                {
+
+                    // systemd separates several directories by ':' on every platform.
+                    var first = GetEnvironmentVariable(variable)?.
+                                    Split(':', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).
+                                    FirstOrDefault();
+
+                    if (first.IsNotNullOrEmpty())
+                        return Path.Combine(first, DefaultHTTPAPI_LoggingPath);
+
+                }
+            }
+
+            return Path.Combine(
+                       AppContext.BaseDirectory,
+                       DefaultHTTPAPI_LoggingPath
+                   );
 
         }
 
