@@ -505,8 +505,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
             this.tcpStream                   = TcpClient.GetStream();
             this.tlsStream                   = TLSStream;
             this.networkStream               = tlsStream ?? tcpStream;
-            this.LocalSocket                 = IPSocket.FromIPEndPoint(TcpClient.Client.LocalEndPoint)  ?? IPSocket.Zero;
-            this.RemoteSocket                = IPSocket.FromIPEndPoint(TcpClient.Client.RemoteEndPoint) ?? IPSocket.Zero;
+            this.LocalSocket                 = IPSocket.FromAcceptedEndPoint(TcpClient.Client.LocalEndPoint)  ?? IPSocket.Zero;
+            this.RemoteSocket                = IPSocket.FromAcceptedEndPoint(TcpClient.Client.RemoteEndPoint) ?? IPSocket.Zero;
             this.ClientCertificate           = ClientCertificate;
             this.HTTPRequest                 = HTTPRequest;
             this.HTTPResponse                = HTTPResponse;

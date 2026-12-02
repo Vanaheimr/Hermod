@@ -396,15 +396,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.TCP
 
             : base(
 
-                  new IPSocket(
-                      IPAddress.FromDotNet((         TCPClient.Client.LocalEndPoint  as IPEndPoint).Address),
-                      IPPort.   Parse     ((UInt16) (TCPClient.Client.LocalEndPoint  as IPEndPoint).Port)
-                  ),
-
-                  new IPSocket(
-                      IPAddress.FromDotNet((         TCPClient.Client.RemoteEndPoint as IPEndPoint).Address),
-                      IPPort.   Parse     ((UInt16) (TCPClient.Client.RemoteEndPoint as IPEndPoint).Port)
-                  )
+                  // An IPv4 client of a listener on [::] in dual mode is its IPv4
+                  // address, not ::ffff:a.b.c.d.
+                  IPSocket.FromAcceptedEndPoint((TCPClient.Client.LocalEndPoint  as IPEndPoint)!),
+                  IPSocket.FromAcceptedEndPoint((TCPClient.Client.RemoteEndPoint as IPEndPoint)!)
 
               )
 

@@ -92,7 +92,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.WebSockets
         /// does not: the UDP port of the number of a TCP port the operating
         /// system handed out may be another socket's.
         /// </summary>
-        private async Task TheServerTakesHTTP3()
+        private async Task TheServerTakesHTTP3(IPAddress? OnAddress = null)
         {
 
             webSocketServer!.AcceptHTTP3 = true;
@@ -101,7 +101,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.WebSockets
             // handed out may not be the server's to have: see APortFreeForBoth.
             // Then it is another server, on a port that was free for both a
             // moment ago.
-            for (var attempt = 0; attempt < 20 && webSocketServer.HTTP3Port is null; attempt++)
+            // A server on another address than the one SetUp started is always a new one.
+            for (var attempt = 0; attempt < 20 && (webSocketServer.HTTP3Port is null || (OnAddress is not null && attempt == 0)); attempt++)
             {
 
                 await Shutdown_WebSocketTLSServer();
@@ -112,6 +113,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.WebSockets
                 {
 
                     webSocketServer = new WebSocketMirrorServer(
+                                          IPAddress:                   OnAddress,
                                           HTTPPort:                    port,
                                           RequireAuthentication:       false,
                                           ServerCertificateSelector:   (tcpServer, tcpClient) => serverCertificate!,
@@ -441,6 +443,53 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.WebSockets
 
             Assert.That(SpinWait.SpinUntil(() => !webSocketServer.WebSocketConnections.Any(), TimeSpan.FromSeconds(10)), Is.True,
                         "The server kept the WebSocket its client closed.");
+
+        }
+
+        #endregion
+
+        #region AnIPv4ClientOfAServerOnAnyIsIPv4OverEveryHTTPVersion()
+
+        /// <summary>
+        /// A server on IPAddress.Any - [::] in dual mode, as a node started
+        /// with --any - sees a client that came over 127.0.0.1 as 127.0.0.1,
+        /// not as ::ffff:127.0.0.1, whichever HTTP version the WebSocket was
+        /// opened over. See IPv4MappedPeerTests.
+        /// </summary>
+        [Test]
+        public async Task AnIPv4ClientOfAServerOnAnyIsIPv4OverEveryHTTPVersion()
+        {
+
+            if (!System.Net.Sockets.Socket.OSSupportsIPv6)
+                Assert.Ignore("IPv6 is not available on this host.");
+
+            await TheServerTakesHTTP3(IPAddress.Any);
+
+            Assert.That(webSocketServer!.IPAddress.IsAny, Is.True, "the server is on IPAddress.Any");
+
+            webSocketServer.AcceptHTTP2 = true;
+
+            foreach (var version in new[] { WebSocketHTTPVersion.HTTP1_1, WebSocketHTTPVersion.HTTP2, WebSocketHTTPVersion.HTTP3 })
+            {
+
+                accepted.Clear();
+
+                var client         = ClientOver(version);
+                var (_, response)  = await client.Connect();
+
+                Assert.That(SpinWait.SpinUntil(() => !accepted.IsEmpty, TimeSpan.FromSeconds(10)), Is.True,
+                            $"{version}: the server took no WebSocket: " + response.EntirePDU);
+
+                Assert.That(accepted.First().RemoteSocket.IPAddress.ToString(), Is.EqualTo("127.0.0.1"), $"{version}: where the server says its client is");
+
+                // Over HTTP/3 the local socket is the server's own, as it was
+                // given, not the address the datagram came to.
+                if (version != WebSocketHTTPVersion.HTTP3)
+                    Assert.That(accepted.First().LocalSocket.IPAddress.ToString(), Is.EqualTo("127.0.0.1"), $"{version}: where the server says it was reached");
+
+                await client.Close();
+
+            }
 
         }
 

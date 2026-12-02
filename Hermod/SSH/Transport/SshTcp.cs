@@ -337,13 +337,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
             var client = await socket.AcceptAsync(CancellationToken).ConfigureAwait(false);
             SshTcp.ConfigureConnectedSocket(client);
 
-            var peer  = client.RemoteEndPoint is IPEndPoint remote
-                            ? IPSocket.FromIPEndPoint(remote)
-                            : (IPSocket?) null;
-
-            var local = client.LocalEndPoint  is IPEndPoint here
-                            ? IPSocket.FromIPEndPoint(here)
-                            : (IPSocket?) null;
+            // A client over IPv4 to a listener on [::] in dual mode is its IPv4
+            // address, not ::ffff:a.b.c.d - in the log, in `who`, and wherever
+            // its address is checked.
+            var peer  = IPSocket.FromAcceptedEndPoint(client.RemoteEndPoint);
+            var local = IPSocket.FromAcceptedEndPoint(client.LocalEndPoint);
 
             return (SshTcp.AsDuplexPipe(client), peer, local);
 

@@ -281,6 +281,38 @@ namespace org.GraphDefined.Vanaheimr.Hermod
 
         #endregion
 
+        #region (static) FromAcceptedEndPoint(this IPEndPoint)
+
+        /// <summary>
+        /// One end of an accepted connection as an IP socket. An IPv4 address
+        /// that a socket listening on [::] in dual mode sees as ::ffff:a.b.c.d
+        /// is given back as the IPv4 address it is: that is what a log, `who`
+        /// or an address check is to show and compare, not the form only the
+        /// socket uses. An IPv6 or IPv4 address is kept as it is.
+        /// </summary>
+        /// <param name="IPEndPoint">A .NET IPEndPoint, as Socket.RemoteEndPoint or Socket.LocalEndPoint says it.</param>
+        public static IPSocket FromAcceptedEndPoint(IPEndPoint IPEndPoint)
+
+            => FromIPEndPoint(
+                   IPEndPoint.Address.IsIPv4MappedToIPv6
+                       ? new IPEndPoint(IPEndPoint.Address.MapToIPv4(), IPEndPoint.Port)
+                       : IPEndPoint
+               );
+
+
+        /// <summary>
+        /// One end of an accepted connection as an IP socket, an IPv4 address
+        /// mapped into IPv6 given back as IPv4; null where it is no IP endpoint.
+        /// </summary>
+        /// <param name="EndPoint">A .NET EndPoint, as Socket.RemoteEndPoint or Socket.LocalEndPoint says it.</param>
+        public static IPSocket? FromAcceptedEndPoint(EndPoint? EndPoint)
+
+            => EndPoint is IPEndPoint ipEndPoint
+                   ? FromAcceptedEndPoint(ipEndPoint)
+                   : null;
+
+        #endregion
+
 
         #region Operator overloading
 

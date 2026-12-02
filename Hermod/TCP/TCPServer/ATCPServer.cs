@@ -1081,7 +1081,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod
                                 {
 
                                     var remoteIPEndPoint  = (client.Client.RemoteEndPoint as IPEndPoint)!;
-                                    var remoteSocket      = IPSocket.FromIPEndPoint(remoteIPEndPoint);
+                                    var remoteSocket      = IPSocket.FromAcceptedEndPoint(remoteIPEndPoint);
 
                                     // This will/might cause a TCP RST (Reset) packet being send!
                                     client.LingerState    = new LingerOption(false, 0);

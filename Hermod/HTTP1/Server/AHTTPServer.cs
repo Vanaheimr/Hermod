@@ -496,8 +496,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
                 await HandleHTTPStreamAsync(
                           stream,
-                          IPSocket.FromIPEndPoint((networkstream.Socket.LocalEndPoint  as IPEndPoint)!),
-                          IPSocket.FromIPEndPoint((networkstream.Socket.RemoteEndPoint as IPEndPoint)!),
+                          IPSocket.FromAcceptedEndPoint((networkstream.Socket.LocalEndPoint  as IPEndPoint)!),
+                          IPSocket.FromAcceptedEndPoint((networkstream.Socket.RemoteEndPoint as IPEndPoint)!),
                           TCPConnection.ServerCertificate,
                           TCPConnection.ClientCertificate,
                           connection,

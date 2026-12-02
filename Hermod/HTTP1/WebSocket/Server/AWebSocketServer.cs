@@ -1172,7 +1172,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
                                                                                         HandleHTTP3Connect(
                                                                                             connection!,
                                                                                             IPSocket,
-                                                                                            IPSocket.FromIPEndPoint(remoteEndPoint),
+                                                                                            IPSocket.FromAcceptedEndPoint(remoteEndPoint),
                                                                                             webSockets,
                                                                                             request,
                                                                                             cancellation.Token,
