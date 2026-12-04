@@ -123,6 +123,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
         private           Int32                                  closeStarted;
 
         /// <summary>
+        /// The probe this connection is being asked, if any: the payload of
+        /// its ping, and what is completed once the connection has answered.
+        /// </summary>
+        private readonly  Lock                                   probeLock              = new ();
+        private           Byte[]?                                probePayload;
+        private           TaskCompletionSource?                  probeAnswered;
+
+        /// <summary>
         /// Completed when the close is done, for those who close while it is being closed.
         /// </summary>
         private readonly  TaskCompletionSource                   closeEnded             = new (TaskCreationOptions.RunContinuationsAsynchronously);
@@ -853,6 +861,69 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
         public void IncFramesReceivedCounter()
         {
             Interlocked.Increment(ref framesReceivedCounter);
+        }
+
+        #endregion
+
+        #region (internal) Probing(Payload) / Heard(Frame) / ProbeOver()
+
+        /// <summary>
+        /// A probe with a ping of the given payload is about to be sent: what
+        /// is returned completes once the connection has answered it - with a
+        /// pong of the same payload, or with any frame other than a pong.
+        /// </summary>
+        /// <param name="Payload">The payload of the probe's ping.</param>
+        internal Task Probing(Byte[] Payload)
+        {
+            lock (probeLock)
+            {
+
+                probePayload   = Payload;
+                probeAnswered  = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+                return probeAnswered.Task;
+
+            }
+        }
+
+        /// <summary>
+        /// A frame was received on this connection. A pong to an earlier ping
+        /// of the server's own does not answer a probe: it may have been on
+        /// its way long before the probe was sent.
+        /// </summary>
+        /// <param name="Frame">The frame received.</param>
+        internal void Heard(WebSocketFrame Frame)
+        {
+            lock (probeLock)
+            {
+
+                if (probeAnswered is null)
+                    return;
+
+                if (Frame.Opcode == Opcodes.Pong &&
+                   !Frame.Payload.AsSpan().SequenceEqual(probePayload))
+                {
+                    return;
+                }
+
+                probeAnswered.TrySetResult();
+
+                probePayload   = null;
+                probeAnswered  = null;
+
+            }
+        }
+
+        /// <summary>
+        /// The probe is over, answered or not.
+        /// </summary>
+        internal void ProbeOver()
+        {
+            lock (probeLock)
+            {
+                probePayload   = null;
+                probeAnswered  = null;
+            }
         }
 
         #endregion

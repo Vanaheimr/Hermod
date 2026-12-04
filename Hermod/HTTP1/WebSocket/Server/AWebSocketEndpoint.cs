@@ -176,8 +176,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
     /// <b>A server is an endpoint that listens.</b> <see cref="AWebSocketServer"/> adds a TCP listener of
     /// its own, and everything said here holds for it alike.
     /// </remarks>
-    public abstract class AWebSocketEndpoint : IAsyncDisposable,
-                                               IDisposable
+    public abstract partial class AWebSocketEndpoint : IAsyncDisposable,
+                                                       IDisposable
     {
 
         #region Data
@@ -816,6 +816,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
         /// </remarks>
         private Boolean ForgetConnection(WebSocketServerConnection Connection)
         {
+
+            // Off the books of its identity as well, whatever its remote socket
+            // has become: a successor of the same identity is not touched.
+            ForgetIdentityOf(Connection);
 
             while (webSocketConnections.TryGetValue(Connection.RemoteSocket, out var weakReference))
             {
@@ -2106,6 +2110,20 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
 
                                                         #endregion
 
+                                                        #region A second connection of an identity that is still connected?
+
+                                                        // After the client authenticated, and before anything
+                                                        // knows of its connection: a newcomer refused here never
+                                                        // got near the identity's connection, and one let in is
+                                                        // on the books of its identity before its 101 goes out.
+                                                        if (httpResponse.HTTPStatusCode == HTTPStatusCode.SwitchingProtocols &&
+                                                            await AdmitAsync(webSocketConnection, httpRequest, token2) is HTTPResponse refused)
+                                                        {
+                                                            httpResponse = SayingClose(refused);
+                                                        }
+
+                                                        #endregion
+
                                                         #region Send OnWebSocketConnectionAccepted event
 
                                                         // Before the 101 goes out, not after it. A peer that has read the 101
@@ -2260,6 +2278,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
                                                             var now = Timestamp.Now;
                                                             webSocketConnection.LastReceivedTimestamp = now;
                                                             webSocketConnection.IncFramesReceivedCounter();
+
+                                                            // Whatever it is, it answers a probe that is
+                                                            // waiting - unless it is a pong to another ping.
+                                                            webSocketConnection.Heard(frame);
 
                                                             if (frame.IsFinal)
                                                                 webSocketConnection.IncMessagesReceivedCounter();
