@@ -43,6 +43,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.Timers
     /// test waited for a thread.
     /// </remarks>
     [TestFixture]
+    [NonParallelizable] // Measures process-wide TimerQueue.ActiveCount via TimerCount.
     public class DisposeStopsTimersTests
     {
 

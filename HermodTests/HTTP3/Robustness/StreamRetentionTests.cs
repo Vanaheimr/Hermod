@@ -32,6 +32,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP3.Robustness;
 /// A long-lived connection must not keep what its finished responses needed.
 /// </summary>
 [TestFixture]
+[NonParallelizable] // Measures process-wide GC.GetTotalMemory heap delta.
 public class StreamRetentionTests
 {
     [Test]

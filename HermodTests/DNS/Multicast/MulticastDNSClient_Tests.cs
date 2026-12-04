@@ -34,6 +34,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Multicast
     /// hybrid client routing link-local names to Multicast DNS.
     /// </summary>
     [TestFixture]
+    [NonParallelizable] // Measures process-wide TimerQueue.ActiveCount via TimerCount.
     public class MulticastDNSClient_Tests
     {
 

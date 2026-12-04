@@ -36,6 +36,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.QUIC.Diagnostics;
 /// by calling the instruments directly, so the wiring is what is under test, not the API.
 /// </summary>
 [TestFixture]
+[NonParallelizable] // Subscribes to process-wide QUIC EventSource/DiagnosticListener telemetry.
 public class QuicDiagnosticsTests
 {
 

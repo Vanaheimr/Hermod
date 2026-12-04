@@ -59,6 +59,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP2
     /// client's RST_STREAM (Section 5.4.2).
     /// </summary>
     [TestFixture]
+    [NonParallelizable] // Subscribes to process-wide HTTP/2 EventSource/DiagnosticListener telemetry.
     public class ServerHandlerFailureTests
     {
 

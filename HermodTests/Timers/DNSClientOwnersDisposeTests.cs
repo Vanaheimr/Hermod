@@ -40,6 +40,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.Timers
     /// pool for the rest of the process.
     /// </remarks>
     [TestFixture]
+    [NonParallelizable] // Measures process-wide TimerQueue.ActiveCount via TimerCount.
     public class DNSClientOwnersDisposeTests
     {
 

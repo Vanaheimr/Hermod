@@ -45,6 +45,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP2
     /// server in it, so these tests meet the race on every run.
     /// </summary>
     [TestFixture]
+    [NonParallelizable] // Subscribes to process-wide HTTP/2 EventSource/DiagnosticListener telemetry.
     public class ServerHalfCloseRaceTests
     {
 

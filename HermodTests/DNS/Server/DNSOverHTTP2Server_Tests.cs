@@ -45,6 +45,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Server
     /// really there.
     /// </remarks>
     [TestFixture]
+    [NonParallelizable] // Measures process-wide TimerQueue.ActiveCount via TimerCount.
     public class DNSOverHTTP2Server_Tests
     {
 

@@ -52,6 +52,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP2
     /// writes for a handler that returns carries no such field.)
     /// </summary>
     [TestFixture]
+    [NonParallelizable] // Subscribes to process-wide HTTP/2 EventSource/DiagnosticListener telemetry.
     public class ServerHeadersAfterResetTests
     {
 

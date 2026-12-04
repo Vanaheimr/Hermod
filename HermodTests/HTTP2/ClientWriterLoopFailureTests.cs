@@ -42,6 +42,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP2
     /// whose bodies nothing would send.
     /// </summary>
     [TestFixture]
+    [NonParallelizable] // Subscribes to process-wide HTTP/2 EventSource/DiagnosticListener telemetry.
     public class ClientWriterLoopFailureTests
     {
 

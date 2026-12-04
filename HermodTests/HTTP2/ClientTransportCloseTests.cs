@@ -58,6 +58,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP2
     /// within <see cref="EndTimeout"/>.
     /// </summary>
     [TestFixture]
+    [NonParallelizable] // Subscribes to process-wide HTTP/2 EventSource/DiagnosticListener telemetry.
     public class ClientTransportCloseTests
     {
 
