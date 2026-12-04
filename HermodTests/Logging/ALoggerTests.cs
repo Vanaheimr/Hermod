@@ -91,14 +91,21 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.Logging
                           TimeSpan.FromMilliseconds(42)
                       );
 
+                static String ReadSharedText(String path)
+                {
+                    using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                    using var reader = new StreamReader(stream);
+                    return reader.ReadToEnd();
+                }
+
                 await AsyncTestSync.WaitUntilAsync(() => {
                     if (!File.Exists(expectedFile))
                         return false;
-                    var text = File.ReadAllText(expectedFile);
+                    var text = ReadSharedText(expectedFile);
                     return text.Contains("REQ-PAYLOAD") && text.Contains("RES-OK") && text.Contains("42ms");
                 }, TimeSpan.FromSeconds(5), "ALogger did not flush request and response entries to disk.");
 
-                var content = await File.ReadAllTextAsync(expectedFile);
+                var content = ReadSharedText(expectedFile);
 
                 Assert.Multiple(() => {
                     Assert.That(content, Does.Contain("UnitTestCtx/PingEvent REQ-PAYLOAD"));

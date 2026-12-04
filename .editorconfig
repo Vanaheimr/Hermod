@@ -21,6 +21,11 @@ dotnet_diagnostic.CA2007.severity = warning
 [Hermod/HTTP3/**.cs]
 dotnet_diagnostic.CA2007.severity = warning
 
+# WebSocketConnection.cs under HTTP3 is verified by WebSocketCopyTests to stay
+# byte-identical (apart from its namespace line) to HTTP2/WebSocket/WebSocketConnection.cs.
+[Hermod/HTTP3/WebSocket/WebSocketConnection.cs]
+dotnet_diagnostic.CA2007.severity = none
+
 [Hermod/SSH/**.cs]
 dotnet_diagnostic.CA2007.severity = warning
 

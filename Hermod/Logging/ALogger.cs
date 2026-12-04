@@ -328,7 +328,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Logging
                         catch (IOException e)
                         {
 
-                            if (e.HResult != -2147024864)
+                            if (e.HResult == -2147024864)
                             {
                                 DebugX.LogT("File access error while logging to '" + this.LogfileCreator(this.LoggingPath, this.Context, loggingData.LogEventName) + "' (retry: " + retry + "): " + e.Message);
                                 await Task.Delay(100, cancellationTokenSource.Token).ConfigureAwait(false);
@@ -396,7 +396,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Logging
                         catch (IOException e)
                         {
 
-                            if (e.HResult != -2147024864)
+                            if (e.HResult == -2147024864)
                             {
                                 DebugX.LogT("File access error while logging to '" + this.LogfileCreator(this.LoggingPath, this.Context, loggingData.LogEventName) + "' (retry: " + retry + "): " + e.Message);
                                 await Task.Delay(100, cancellationTokenSource.Token).ConfigureAwait(false);
