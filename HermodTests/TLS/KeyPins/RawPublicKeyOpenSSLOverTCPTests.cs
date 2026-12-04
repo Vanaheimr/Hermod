@@ -122,6 +122,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.TLS.KeyPins
 
             var answer = await ReadToEnd(stream);
 
+            await server.Says("depth=0 <no cert>", Guard);
+
             TestContext.Out.WriteLine(answer);
             TestContext.Out.WriteLine(server.Output);
 

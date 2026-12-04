@@ -190,17 +190,32 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
         {
 
             using var listener = SshTcpListener.Start(new IPSocket(Loopback, IPPort.Auto));
-            _                  = listener.AcceptAsync(CancellationToken);
+            // Keep a strong reference to the accepted socket until the assertion completes so
+            // GC finalization under parallel load cannot reset the peer before caller cancels.
+            var acceptTask     = listener.AcceptAsync(CancellationToken);
 
             using var caller   = CancellationTokenSource.CreateLinkedTokenSource(CancellationToken);
             caller.CancelAfter(TimeSpan.FromMilliseconds(300));
 
-            Assert.That(async () => await SSHClient.Connect("127.0.0.1", listener.LocalEndPoint.Port, new SSHClientOptions {
-                                              Username        = User_Id.Parse("achim"),
-                                              VerifyHostKey   = SshHostKeyVerification.AcceptAnyUnsafe,
-                                              ConnectTimeout  = TimeSpan.FromSeconds(30)
-                                          }, caller.Token),
-                        Throws.InstanceOf<OperationCanceledException>());
+            try
+            {
+                await Assert.ThrowsAsync<OperationCanceledException>(async () =>
+                    await SSHClient.Connect("127.0.0.1", listener.LocalEndPoint.Port, new SSHClientOptions {
+                        Username        = User_Id.Parse("achim"),
+                        VerifyHostKey   = SshHostKeyVerification.AcceptAnyUnsafe,
+                        ConnectTimeout  = TimeSpan.FromSeconds(30)
+                    }, caller.Token));
+            }
+            finally
+            {
+                if (acceptTask.IsCompletedSuccessfully)
+                {
+                    if (acceptTask.Result is IAsyncDisposable asyncDisposable)
+                        await asyncDisposable.DisposeAsync();
+                    else if (acceptTask.Result is IDisposable disposable)
+                        disposable.Dispose();
+                }
+            }
 
         }
 
