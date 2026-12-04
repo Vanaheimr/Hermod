@@ -153,8 +153,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.WebSockets
             #region Check HTTP request
 
             // Wait a bit, because running multiple tests at once has timing issues!
-            while (newWebSocketConnection.Count == 0)
-                Thread.Sleep(10);
+            await AsyncTestSync.WaitUntilAsync(() => newWebSocketConnection.Count > 0, FailureMessage: "WebSocket connection was not established.");
 
             Assert.That(validatedTCP.          Count, Is.EqualTo(1), validatedTCP.          AggregateCSV());
             Assert.That(newTCPConnection.      Count, Is.EqualTo(1), newTCPConnection.      AggregateCSV());
@@ -217,34 +216,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.WebSockets
                                             cancellationToken:  CancellationToken.None);
 
             // The WebSocket frame was received by the WebSocket server
-            var sleepCounter = 0;
-            while (framesReceived.Count == 0 && sleepCounter < 50)
-            {
-                Thread.Sleep(10);
-                sleepCounter++;
-            }
-
-            Assert.That(framesReceived.Count,   Is.GreaterThan(0), $"No WebSocket frame was received by the WebSocket server after {sleepCounter * 10} ms!");
+            await AsyncTestSync.WaitUntilAsync(() => framesReceived.Count > 0,
+                                               FailureMessage: "No WebSocket frame was received by the WebSocket server.");
 
             // The text message was received by the WebSocket server
-            sleepCounter = 0;
-            while (textMessageRequests.Count == 0 && sleepCounter < 50)
-            {
-                Thread.Sleep(10);
-                sleepCounter++;
-            }
-
-            Assert.That(textMessageRequests.Count,   Is.GreaterThan(0), $"No text message was received by the WebSocket server after {sleepCounter * 10} ms!");
+            await AsyncTestSync.WaitUntilAsync(() => textMessageRequests.Count > 0,
+                                               FailureMessage: "No text message was received by the WebSocket server.");
 
             // The response is received from the WebSocket server
-            sleepCounter = 0;
-            while (textMessageResponses.Count == 0 && sleepCounter < 50)
-            {
-                Thread.Sleep(10);
-                sleepCounter++;
-            }
-
-            Assert.That(textMessageResponses.Count,   Is.GreaterThan(0), $"No text message response received after {sleepCounter * 10} ms!");
+            await AsyncTestSync.WaitUntilAsync(() => textMessageResponses.Count > 0,
+                                               FailureMessage: "No text message response received.");
 
             #endregion
 
@@ -255,14 +236,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.WebSockets
                                             endOfMessage:       true,
                                             cancellationToken:  CancellationToken.None);
 
-            sleepCounter = 0;
-            while (binaryMessageResponses.Count == 0 && sleepCounter < 50)
-            {
-                Thread.Sleep(10);
-                sleepCounter++;
-            }
-
-            Assert.That(binaryMessageResponses.Count,   Is.GreaterThan(0), $"No binary message response received after {sleepCounter * 10} ms!");
+            await AsyncTestSync.WaitUntilAsync(() => binaryMessageResponses.Count > 0,
+                                               FailureMessage: "No binary message response received.");
 
             #endregion
 
@@ -423,8 +398,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.WebSockets
             #region Check HTTP request
 
             // Wait a bit, because running multiple tests at once has timing issues!
-            while (newWebSocketConnection.Count == 0)
-                Thread.Sleep(10);
+            await AsyncTestSync.WaitUntilAsync(() => newWebSocketConnection.Count > 0, FailureMessage: "WebSocket connection was not established.");
 
             Assert.That(validatedTCP.          Count, Is.EqualTo(1), validatedTCP.          AggregateCSV());
             Assert.That(newTCPConnection.      Count, Is.EqualTo(1), newTCPConnection.      AggregateCSV());
@@ -487,16 +461,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.WebSockets
                                             endOfMessage:       true,
                                             cancellationToken:  CancellationToken.None);
 
-            while (textMessageResponses.  Count == 0)
-                Thread.Sleep(10);
+            await AsyncTestSync.WaitUntilAsync(() => textMessageResponses.Count > 0, FailureMessage: "No text message response received.");
 
             await clientWebSocket.SendAsync(buffer:             new ArraySegment<Byte>(Encoding.UTF8.GetBytes("ABCD")),
                                             messageType:        WebSocketMessageType.Binary,
                                             endOfMessage:       true,
                                             cancellationToken:  CancellationToken.None);
 
-            while (binaryMessageResponses.Count == 0)
-                Thread.Sleep(10);
+            await AsyncTestSync.WaitUntilAsync(() => binaryMessageResponses.Count > 0, FailureMessage: "No binary message response received.");
 
             #endregion
 
@@ -657,8 +629,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.WebSockets
             #region Check HTTP request
 
             // Wait a bit, because running multiple tests at once has timing issues!
-            while (newWebSocketConnection.Count == 0)
-                Thread.Sleep(10);
+            await AsyncTestSync.WaitUntilAsync(() => newWebSocketConnection.Count > 0, FailureMessage: "WebSocket connection was not established.");
 
             Assert.That(validatedTCP.          Count, Is.EqualTo(1), validatedTCP.          AggregateCSV());
             Assert.That(newTCPConnection.      Count, Is.EqualTo(1), newTCPConnection.      AggregateCSV());
@@ -722,16 +693,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.WebSockets
                                             endOfMessage:       true,
                                             cancellationToken:  CancellationToken.None);
 
-            while (textMessageResponses.  Count == 0)
-                Thread.Sleep(10);
+            await AsyncTestSync.WaitUntilAsync(() => textMessageResponses.Count > 0, FailureMessage: "No text message response received.");
 
             await clientWebSocket.SendAsync(buffer:             new ArraySegment<Byte>(Encoding.UTF8.GetBytes("ABCD")),
                                             messageType:        WebSocketMessageType.Binary,
                                             endOfMessage:       true,
                                             cancellationToken:  CancellationToken.None);
 
-            while (binaryMessageResponses.Count == 0)
-                Thread.Sleep(10);
+            await AsyncTestSync.WaitUntilAsync(() => binaryMessageResponses.Count > 0, FailureMessage: "No binary message response received.");
 
             #endregion
 
@@ -894,8 +863,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.WebSockets
             #region Check HTTP request
 
             // Wait a bit, because running multiple tests at once has timing issues!
-            while (newWebSocketConnection.Count == 0)
-                Thread.Sleep(10);
+            await AsyncTestSync.WaitUntilAsync(() => newWebSocketConnection.Count > 0, FailureMessage: "WebSocket connection was not established.");
 
             Assert.That(validatedTCP.          Count, Is.EqualTo(1), validatedTCP.          AggregateCSV());
             Assert.That(newTCPConnection.      Count, Is.EqualTo(1), newTCPConnection.      AggregateCSV());
@@ -959,16 +927,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.WebSockets
                                             endOfMessage:       true,
                                             cancellationToken:  CancellationToken.None);
 
-            while (textMessageResponses.  Count == 0)
-                Thread.Sleep(10);
+            await AsyncTestSync.WaitUntilAsync(() => textMessageResponses.Count > 0, FailureMessage: "No text message response received.");
 
             await clientWebSocket.SendAsync(buffer:             new ArraySegment<Byte>(Encoding.UTF8.GetBytes("ABCD")),
                                             messageType:        WebSocketMessageType.Binary,
                                             endOfMessage:       true,
                                             cancellationToken:  CancellationToken.None);
 
-            while (binaryMessageResponses.Count == 0)
-                Thread.Sleep(10);
+            await AsyncTestSync.WaitUntilAsync(() => binaryMessageResponses.Count > 0, FailureMessage: "No binary message response received.");
 
             #endregion
 
@@ -1130,8 +1096,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.WebSockets
             #region Check HTTP request
 
             // Wait a bit, because running multiple tests at once has timing issues!
-            while (newWebSocketConnection.Count == 0)
-                Thread.Sleep(10);
+            await AsyncTestSync.WaitUntilAsync(() => newWebSocketConnection.Count > 0, FailureMessage: "WebSocket connection was not established.");
 
             Assert.That(validatedTCP.          Count, Is.EqualTo(1), validatedTCP.          AggregateCSV());
             Assert.That(newTCPConnection.      Count, Is.EqualTo(1), newTCPConnection.      AggregateCSV());
@@ -1199,16 +1164,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.WebSockets
                                             endOfMessage:       true,
                                             cancellationToken:  CancellationToken.None);
 
-            while (textMessageResponses.  Count == 0)
-                Thread.Sleep(10);
+            await AsyncTestSync.WaitUntilAsync(() => textMessageResponses.Count > 0, FailureMessage: "No text message response received.");
 
             await clientWebSocket.SendAsync(buffer:             new ArraySegment<Byte>(Encoding.UTF8.GetBytes("ABCD")),
                                             messageType:        WebSocketMessageType.Binary,
                                             endOfMessage:       true,
                                             cancellationToken:  CancellationToken.None);
 
-            while (binaryMessageResponses.Count == 0)
-                Thread.Sleep(10);
+            await AsyncTestSync.WaitUntilAsync(() => binaryMessageResponses.Count > 0, FailureMessage: "No binary message response received.");
 
             #endregion
 
@@ -1388,8 +1351,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.WebSockets
             #region Check HTTP request
 
             // Wait a bit, because running multiple tests at once has timing issues!
-            while (newWebSocketConnection.Count == 0)
-                Thread.Sleep(10);
+            await AsyncTestSync.WaitUntilAsync(() => newWebSocketConnection.Count > 0, FailureMessage: "WebSocket connection was not established.");
 
             // The 401 of the first connection may be reported after the second one has opened.
             Assert.That(
@@ -1485,16 +1447,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.WebSockets
                                             endOfMessage:       true,
                                             cancellationToken:  CancellationToken.None);
 
-            while (textMessageResponses.  Count == 0)
-                Thread.Sleep(10);
+            await AsyncTestSync.WaitUntilAsync(() => textMessageResponses.Count > 0, FailureMessage: "No text message response received.");
 
             await clientWebSocket.SendAsync(buffer:             new ArraySegment<Byte>(Encoding.UTF8.GetBytes("ABCD")),
                                             messageType:        WebSocketMessageType.Binary,
                                             endOfMessage:       true,
                                             cancellationToken:  CancellationToken.None);
 
-            while (binaryMessageResponses.Count == 0)
-                Thread.Sleep(10);
+            await AsyncTestSync.WaitUntilAsync(() => binaryMessageResponses.Count > 0, FailureMessage: "No binary message response received.");
 
             #endregion
 

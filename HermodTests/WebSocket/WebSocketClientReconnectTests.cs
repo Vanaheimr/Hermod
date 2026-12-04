@@ -178,17 +178,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.WebSockets
 
             await client!.Close();
 
-            var giveUp = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(3);
-
-            while (DateTimeOffset.UtcNow < giveUp && server!.WebSocketConnections.Any())
-                await Task.Delay(50);
-
-            Assert.That(server!.WebSocketConnections.Any(), Is.False,
-                        "The client closed by its application was still connected.");
+            await AsyncTestSync.WaitUntilAsync(() => !server!.WebSocketConnections.Any(),
+                                               TimeSpan.FromSeconds(3),
+                                               "The client closed by its application was still connected.");
 
             await Task.Delay(TimeSpan.FromSeconds(2));
 
-            Assert.That(server.WebSocketConnections.Any(), Is.False,
+            Assert.That(server!.WebSocketConnections.Any(), Is.False,
                         "The client closed by its application came back.");
 
         }
@@ -229,13 +225,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.WebSockets
 
             // At least three attempts into the silence, however the backoff
             // falls.
-            var giveUp = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(5);
-
-            while (DateTimeOffset.UtcNow < giveUp && Volatile.Read(ref attempts) < 3)
-                await Task.Delay(50);
-
-            Assert.That(attempts, Is.GreaterThanOrEqualTo(3),
-                        $"The client made {attempts} attempt(s) while its server was away, and stopped trying.");
+            await AsyncTestSync.WaitUntilAsync(() => Volatile.Read(ref attempts) >= 3,
+                                               TimeSpan.FromSeconds(5),
+                                               $"The client made {Volatile.Read(ref attempts)} attempt(s) while its server was away, and stopped trying.");
 
             Assert.That(await ComesBack(port, TimeSpan.FromSeconds(10)), Is.True,
                         "The server came back after a while, and the client did not.");
@@ -350,13 +342,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.WebSockets
 
             await client.Connect();
 
-            var giveUp = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(5);
-
-            while (DateTimeOffset.UtcNow < giveUp && !server.WebSocketConnections.Any())
-                await Task.Delay(50);
-
-            Assert.That(server.WebSocketConnections.Any(), Is.True,
-                        "The client did not get connected to begin with.");
+            await AsyncTestSync.WaitUntilAsync(() => server.WebSocketConnections.Any(),
+                                               TimeSpan.FromSeconds(5),
+                                               "The client did not get connected to begin with.");
 
         }
 

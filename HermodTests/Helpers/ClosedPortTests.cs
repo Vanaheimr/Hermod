@@ -131,12 +131,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests
                 await client.ConnectAsync(System.Net.IPAddress.Loopback, port.Number.ToInt32());
 
                 // Until the server has accepted it, Stop() would not close it.
-                var giveUp = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(5);
-
-                while (DateTimeOffset.UtcNow < giveUp && server.NumberOfConnectedClients == 0)
-                    await Task.Delay(20);
-
-                Assert.That(server.NumberOfConnectedClients, Is.EqualTo(1), "The server did not accept the connection, so this test tested nothing.");
+                await AsyncTestSync.WaitUntilAsync(() => server.NumberOfConnectedClients > 0,
+                                                   TimeSpan.FromSeconds(5),
+                                                   "The server did not accept the connection, so this test tested nothing.");
 
             }
             finally

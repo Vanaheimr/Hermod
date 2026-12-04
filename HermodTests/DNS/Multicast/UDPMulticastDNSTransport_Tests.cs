@@ -144,9 +144,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Multicast
 
             var browser = await client.BrowseAsync(DNSServiceName.Parse("_mdnstest._tcp.local."));
 
-            var deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(5);
-            while (browser.Instances.Count == 0 && DateTimeOffset.UtcNow < deadline)
-                await Task.Delay(50);
+            await AsyncTestSync.WaitUntilAsync(() => browser.Instances.Count > 0,
+                                               TimeSpan.FromSeconds(5),
+                                               "Expected mDNS browser to discover the published instance.");
 
             Assert.That(browser.Instances, Has.Count.EqualTo(1));
 
@@ -161,9 +161,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Multicast
 
             await publication.WithdrawAsync();
 
-            deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(5);
-            while (browser.Instances.Count > 0 && DateTimeOffset.UtcNow < deadline)
-                await Task.Delay(50);
+            await AsyncTestSync.WaitUntilAsync(() => browser.Instances.Count == 0,
+                                               TimeSpan.FromSeconds(5),
+                                               "Expected mDNS browser to remove the withdrawn instance.");
 
             Assert.That(browser.Instances, Is.Empty);
 

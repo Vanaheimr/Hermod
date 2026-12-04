@@ -725,11 +725,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
             clock.Advance(TimeSpan.FromSeconds(90));
             var stale = await Get(client, "r");
 
-            for (var i = 0; i < 100 && origin.Hits(HTTPMethod.GET) < 2; i++)
-                await Task.Delay(50);
+            await AsyncTestSync.WaitUntilAsync(() => origin.Hits(HTTPMethod.GET) >= 2,
+                                               TimeSpan.FromSeconds(5),
+                                               "Expected background revalidation request to hit origin.");
 
-            for (var i = 0; i < 100 && cache.Revalidations < 1; i++)
-                await Task.Delay(50);
+            await AsyncTestSync.WaitUntilAsync(() => cache.Revalidations >= 1,
+                                               TimeSpan.FromSeconds(5),
+                                               "Expected cache revalidation counter to increment.");
 
             await Task.Delay(200);
             var after = await Get(client, "r");

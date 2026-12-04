@@ -90,16 +90,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests
                 var memoryStream  = new MemoryStream();
                 var buffer        = new Byte[65335];
 
-                var timeoutAt = DateTime.UtcNow + TimeSpan.FromSeconds(2);
-
-                while (!TCPStream.DataAvailable && DateTime.UtcNow < timeoutAt)
-                    Thread.Sleep(1);
+                if (!TCPStream.DataAvailable)
+                    TCPClient.Client.Poll(2_000_000, SelectMode.SelectRead);
 
                 while (TCPStream.DataAvailable)
                 {
                     var read = TCPStream.Read(buffer, 0, buffer.Length);
+                    if (read <= 0)
+                        break;
                     memoryStream.Write(buffer, 0, read);
-                    Thread.Sleep(10);
+                    if (!TCPStream.DataAvailable)
+                        TCPClient.Client.Poll(10_000, SelectMode.SelectRead);
                 }
 
                 TCPClient.Close();

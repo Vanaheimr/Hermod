@@ -1,0 +1,144 @@
+/*
+ * Copyright (c) 2010-2026 GraphDefined GmbH <achim.friedland@graphdefined.com>
+ * This file is part of Vanaheimr Hermod <https://www.github.com/Vanaheimr/Hermod>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+#region Usings
+
+using org.GraphDefined.Vanaheimr.Hermod.Logging;
+
+#endregion
+
+namespace org.GraphDefined.Vanaheimr.Hermod.Tests.Logging
+{
+
+    [TestFixture]
+    public class ALoggerTests
+    {
+
+        private sealed class TestLogger : ALogger
+        {
+            public List<(String EventName, LogTargets Target)> DebugCalls   { get; } = [];
+            public List<(String EventName, LogTargets Target)> UndebugCalls { get; } = [];
+
+            public TestLogger(String                   LoggingPath,
+                              String                   Context,
+                              LogfileCreatorDelegate?  LogfileCreator = null)
+                : base(LoggingPath:    LoggingPath,
+                       Context:        Context,
+                       LogfileCreator: LogfileCreator)
+            { }
+
+            protected override Boolean InternalDebug(String      LogEventName,
+                                                     LogTargets  LogTarget)
+            {
+                DebugCalls.Add((LogEventName, LogTarget));
+                return true;
+            }
+
+            protected override Boolean InternalUndebug(String      LogEventName,
+                                                       LogTargets  LogTarget)
+            {
+                UndebugCalls.Add((LogEventName, LogTarget));
+                return true;
+            }
+        }
+
+        #region Default_LogRequestAndResponse_toDisc_WritesFormattedLogEntries()
+
+        [Test]
+        public async Task Default_LogRequestAndResponse_toDisc_WritesFormattedLogEntries()
+        {
+
+            var tempDir = Path.Combine(Path.GetTempPath(), $"hermod-logger-test-{Guid.NewGuid():N}");
+
+            try
+            {
+
+                var logger = new TestLogger(
+                                 LoggingPath:    tempDir,
+                                 Context:        "UnitTestCtx",
+                                 LogfileCreator: (path, ctx, name) => Path.Combine(path, $"{ctx}_{name}.log")
+                             );
+
+                var expectedFile = Path.Combine(tempDir, "UnitTestCtx_PingEvent.log");
+
+                await logger.Default_LogRequest_toDisc(
+                          tempDir,
+                          "UnitTestCtx",
+                          "PingEvent",
+                          " REQ-PAYLOAD"
+                      );
+
+                await logger.Default_LogResponse_toDisc(
+                          tempDir,
+                          "UnitTestCtx",
+                          "PingEvent",
+                          " REQ-PAYLOAD",
+                          "RES-OK",
+                          TimeSpan.FromMilliseconds(42)
+                      );
+
+                await AsyncTestSync.WaitUntilAsync(() => {
+                    if (!File.Exists(expectedFile))
+                        return false;
+                    var text = File.ReadAllText(expectedFile);
+                    return text.Contains("REQ-PAYLOAD") && text.Contains("RES-OK") && text.Contains("42ms");
+                }, TimeSpan.FromSeconds(5), "ALogger did not flush request and response entries to disk.");
+
+                var content = await File.ReadAllTextAsync(expectedFile);
+
+                Assert.Multiple(() => {
+                    Assert.That(content, Does.Contain("UnitTestCtx/PingEvent REQ-PAYLOAD"));
+                    Assert.That(content, Does.Contain("=> RES-OK in 42ms"));
+                });
+
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir))
+                    Directory.Delete(tempDir, recursive: true);
+            }
+
+        }
+
+        #endregion
+
+        #region RequestAndResponseData_StoreProperties()
+
+        [Test]
+        public void RequestAndResponseData_StoreProperties()
+        {
+
+            var req = new ALogger.RequestData("/tmp", "Ctx", "Ev", "body");
+            var res = new ALogger.ResponseData("/tmp", "Ctx", "Ev", "body", "resp", TimeSpan.FromMilliseconds(15));
+
+            Assert.Multiple(() => {
+                Assert.That(req.LoggingPath,  Is.EqualTo("/tmp"));
+                Assert.That(req.Context,      Is.EqualTo("Ctx"));
+                Assert.That(req.LogEventName, Is.EqualTo("Ev"));
+                Assert.That(req.Request,      Is.EqualTo("body"));
+
+                Assert.That(res.Response,     Is.EqualTo("resp"));
+                Assert.That(res.Runtime,      Is.EqualTo(TimeSpan.FromMilliseconds(15)));
+            });
+
+        }
+
+        #endregion
+
+    }
+
+}
