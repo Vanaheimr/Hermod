@@ -16,7 +16,26 @@ certbot or a restart.
 The client works with HTTP-01 and DNS-01 identifiers, wildcards, and IP
 addresses (RFC 8738). Certificate keys can be ECDSA P-256 (the default) or
 P-384, or RSA with 2048 or 4096 bits. The client also supports certificate
-profiles, such as Let's Encrypt's `shortlived`, where the CA offers them.
+profiles, such as Let's Encrypt's `shortlived`, where the CA offers them. It
+refuses a profile the directory does not advertise, unless the client was
+made with `AllowUnadvertisedProfiles` for one agreed with the CA out of band.
+
+What the client holds to, beyond the happy path:
+
+- the `url` and `kid` of every request are the exact strings the server
+  handed out, not re-encoded (RFC 8555, sections 6.2 and 6.4);
+- the retry after a `badNonce` carries the nonce of that answer, and a
+  `Replay-Nonce` that is no base64url is ignored (section 6.5);
+- a downloaded chain with anything but certificates in it, such as a private
+  key of the server's choosing, is rejected (section 11.4);
+- a `mailto:` contact with header fields or more than one address is refused
+  before it is sent (section 7.3);
+- an authorization is polled only after the http-01 responder has served the
+  CA's validation request, or after `ValidationRequestTimeout` (ten seconds by
+  default) (section 7.5.1);
+- every request names `Hermod-ACME/<version> .NET/<version>` as its
+  User-Agent and sends `Accept-Language: en` by default (section 6.1);
+- a `Retry-After` date is read by the client's `TimeProvider`.
 
 ## A server reachable on port 80
 
@@ -70,8 +89,13 @@ proven this way.
 
 - **When the CA suggests**: where the CA offers renewal information (ARI), the
   manager picks a random time inside the suggested window. It looks again
-  every `CheckInterval` (six hours by default), so a window the CA moves, ahead
-  of a revocation for instance, is noticed.
+  when the answer's `Retry-After` says (kept between a minute and a day), or
+  every `CheckInterval` (six hours by default) where there is none, so a
+  window the CA moves, ahead of a revocation for instance, is noticed. The
+  window of a renewed certificate is asked for right after its issuance. A
+  window that ends when it starts is no window (RFC 9773, section 4.2). The
+  page that explains a window (`explanationURL`) is logged and kept in
+  `RenewalInfo`.
 - **Otherwise by lifetime**: when a third of the certificate's lifetime is
   left. That is 30 days of a 90-day certificate, and two days of a six-day one.
 - **At once** when there is no certificate, or it is for other names than
@@ -81,7 +105,8 @@ A failed renewal keeps the old certificate. `LastError` and `OnRenewalFailed`
 say why, and the renewal is tried again after `RetryInterval` (one hour by
 default). A renewal order names the certificate it replaces (ARI `replaces`).
 
-The files are written atomically, key first. A `ServerCertificateFile` in
+The files are written atomically, key first, and each ends with a newline as
+certbot's do, so `cat privkey.pem fullchain.pem` gives a usable combined file. A `ServerCertificateFile` in
 another process therefore reads them exactly as it reads certbot's files. On
 the next start the manager finds them and asks the CA for nothing until they
 are due.
@@ -114,7 +139,15 @@ The tests cover:
 - `badNonce` retries, refused answers, and responders that are cleaned up;
 - the RFC 9773 example identifier;
 - the manager's files, ARI windows, the one-third rule, failures, and the
-  background loop.
+  background loop;
+- the RFC points listed above: exact nonces after a `badNonce`, base64url
+  nonces, chains of certificates only, `mailto:` contacts, advertised
+  profiles, windows of no length, `Retry-After` and `explanationURL` of
+  renewal information, and the window of a renewed certificate.
+
+The PKI conformance suite (Vanaheimr/PKIConformanceTests) tests the client
+from outside as well: against its own scripted ACME server and against real
+ones.
 
 One `External` test fetches Let's Encrypt staging's directory and asks it
 whether a new key has an account. That needs a correctly signed request.

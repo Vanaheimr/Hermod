@@ -17,6 +17,11 @@
 
 #region Usings
 
+using System.Collections.Concurrent;
+using System.Threading.Channels;
+
+using Microsoft.Extensions.Logging;
+
 using org.GraphDefined.Vanaheimr.Hermod.ACME;
 using org.GraphDefined.Vanaheimr.Hermod.HTTP;
 
@@ -102,14 +107,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
         private ACMECertificateManager NewManager(ACMEClient                             Client,
                                                   String[]?                              Names        = null,
                                                   IACMEChallengeResponder[]?             Responders   = null,
-                                                  TimeProvider?                          TimeProvider = null)
+                                                  TimeProvider?                          TimeProvider = null,
+                                                  ILogger?                               Logger       = null)
 
             => new (Client,
                     Names      ?? [ "time.example.org" ],
                     Responders ?? [ http01! ],
                     Directory:     directory!.FullName,
                     RetryInterval: TimeSpan.FromSeconds(1),
-                    TimeProvider:  TimeProvider);
+                    TimeProvider:  TimeProvider,
+                    Logger:        Logger);
 
         #endregion
 
@@ -332,6 +339,276 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
 
         #endregion
 
+        #region TheFilesEndWithANewlineAsCertbotsDo()
+
+        /// <summary>
+        /// certbot ends privkey.pem and fullchain.pem with a newline - and
+        /// "cat privkey.pem fullchain.pem", a file as HAProxy takes one, relies on it.
+        /// </summary>
+        [Test]
+        public async Task TheFilesEndWithANewlineAsCertbotsDo()
+        {
+
+            using var client        = NewClient();
+            await using var manager = NewManager(client);
+
+            await manager.RenewAsync();
+
+            Assert.That(File.ReadAllText(manager.PrivateKeyPath!), Does.EndWith("-----END PRIVATE KEY-----\n"));
+            Assert.That(File.ReadAllText(manager.FullChainPath!),  Does.EndWith("-----END CERTIFICATE-----\n"));
+
+        }
+
+        #endregion
+
+        #region AWindowOfNoLengthLeavesTheManagersOwnSchedule()
+
+        /// <summary>
+        /// RFC 9773, section 4.2: a window that ends when it starts is no window -
+        /// then a third of the lifetime decides, as without one.
+        /// </summary>
+        [Test]
+        public async Task AWindowOfNoLengthLeavesTheManagersOwnSchedule()
+        {
+
+            using var client        = NewClient();
+            await using var manager = NewManager(client);
+
+            var certificate = await manager.RenewAsync();
+
+            ca!.RenewalWindowOfNoLength = true;
+
+            Assert.That(await manager.WhenDueAsync(), Is.EqualTo(certificate.NotAfter - (certificate.NotAfter - certificate.NotBefore) / 3));
+
+        }
+
+        #endregion
+
+        #region TheExplanationURLReachesTheOperator()
+
+        /// <summary>
+        /// RFC 9773, section 4.2: the explanationURL of a window is for the
+        /// operator - in the log, and in RenewalInfo.
+        /// </summary>
+        [Test]
+        public async Task TheExplanationURLReachesTheOperator()
+        {
+
+            const String why = "https://ca.example.org/incidents/2026-12-05";
+
+            ca!.RenewalExplanationURL = why;
+
+            var logger              = new ListLogger();
+            using var client        = NewClient();
+            await using var manager = NewManager(client, Logger: logger);
+
+            await manager.RenewAsync();
+            await manager.WhenDueAsync();
+
+            Assert.That(manager.RenewalInfo?.ExplanationURL?.OriginalString, Is.EqualTo(why));
+            Assert.That(logger.Messages,                                     Has.Some.Contains(why));
+
+        }
+
+        #endregion
+
+        #region TheWindowIsAskedForAgainWhenItsRetryAfterSays()
+
+        /// <summary>
+        /// RFC 9773, section 4.3.2: the window is asked for again when the
+        /// Retry-After of the last answer says - an hour here, not the six
+        /// hours of CheckInterval.
+        /// </summary>
+        [Test]
+        public async Task TheWindowIsAskedForAgainWhenItsRetryAfterSays()
+        {
+
+            ca!.RenewalRetryAfter = "3600";
+
+            var clock               = new SteppedClock(DateTimeOffset.UtcNow);
+            using var client        = NewClient();
+            await using var manager = NewManager(client, TimeProvider: clock);
+
+            await manager.StartAsync();
+
+            Assert.That(await clock.NextDelayAsync(), Is.EqualTo(TimeSpan.FromHours(1)));
+
+            var asked = ca.RenewalInfoAsked.Count;
+            clock.Advance(TimeSpan.FromHours(1));
+
+            Assert.That(await clock.NextDelayAsync(), Is.EqualTo(TimeSpan.FromHours(1)));
+            Assert.That(ca.RenewalInfoAsked.Count,     Is.EqualTo(asked + 1));
+
+            // Within reasonable limits: a second is a minute, a week a day.
+            ca.RenewalRetryAfter = "1";
+            clock.Advance(TimeSpan.FromHours(1));
+            Assert.That(await clock.NextDelayAsync(), Is.EqualTo(TimeSpan.FromMinutes(1)));
+
+            ca.RenewalRetryAfter = "604800";
+            clock.Advance(TimeSpan.FromMinutes(1));
+            Assert.That(await clock.NextDelayAsync(), Is.EqualTo(TimeSpan.FromDays(1)));
+
+        }
+
+        #endregion
+
+        #region TheWindowOfARenewedCertificateIsAskedForAtOnce()
+
+        /// <summary>
+        /// RFC 9773, section 4.3: the window of a certificate is asked for right
+        /// after its issuance - by the background loop as well, before it waits.
+        /// </summary>
+        [Test]
+        public async Task TheWindowOfARenewedCertificateIsAskedForAtOnce()
+        {
+
+            var clock               = new SteppedClock(DateTimeOffset.UtcNow);
+            using var client        = NewClient();
+            await using var manager = NewManager(client, TimeProvider: clock);
+
+            await manager.StartAsync();
+            var first = manager.Certificate!;
+
+            Assert.That(await clock.NextDelayAsync(), Is.EqualTo(manager.CheckInterval));
+
+            // The window moved into the past: the loop's next look renews.
+            ca!.DueAtOnce[first.Certificate.Thumbprint] = 0;
+            clock.Advance(manager.CheckInterval);
+
+            await clock.NextDelayAsync();
+
+            var second = manager.Certificate!;
+
+            Assert.That(second.Certificate.Thumbprint, Is.Not.EqualTo(first.Certificate.Thumbprint), "renewed by the loop");
+            Assert.That(ca.RenewalInfoAsked,           Does.Contain(ACMEClient.CertificateIdentifier(second.Certificate)), "its window asked for before the loop waits");
+
+        }
+
+        #endregion
+
+
+        #region (private) SteppedClock
+
+        /// <summary>
+        /// A clock whose time goes on only by <see cref="Advance"/> - and its
+        /// timers with it: a Task.Delay on it is over when the clock is moved past
+        /// its end. Every delay asked for is handed out by <see cref="NextDelayAsync"/>.
+        /// </summary>
+        private sealed class SteppedClock(DateTimeOffset Start) : TimeProvider
+        {
+
+            private readonly Lock                      gate    = new ();
+            private readonly List<SteppedTimer>        timers  = [];
+            private readonly Channel<TimeSpan>         delays  = Channel.CreateUnbounded<TimeSpan>();
+            private          DateTimeOffset            now     = Start;
+
+            public override DateTimeOffset GetUtcNow()
+            {
+                lock (gate)
+                    return now;
+            }
+
+            /// <summary>The next delay a timer was made with - waited for, in real time, for ten seconds at most.</summary>
+            public async Task<TimeSpan> NextDelayAsync()
+                => await delays.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+
+            public void Advance(TimeSpan By)
+            {
+
+                List<SteppedTimer> due;
+
+                lock (gate)
+                {
+                    now += By;
+                    due  = timers.Where(timer => timer.DueAt <= now).ToList();
+                    timers.RemoveAll(due.Contains);
+                }
+
+                foreach (var timer in due)
+                    timer.Fire();
+
+            }
+
+            public override ITimer CreateTimer(TimerCallback  Callback,
+                                               Object?        State,
+                                               TimeSpan       DueTime,
+                                               TimeSpan       Period)
+            {
+
+                var timer = new SteppedTimer(this, Callback, State);
+
+                delays.Writer.TryWrite(DueTime);
+                timer.Change(DueTime, Period);
+
+                return timer;
+
+            }
+
+            private sealed class SteppedTimer(SteppedClock Clock, TimerCallback Callback, Object? State) : ITimer
+            {
+
+                public DateTimeOffset DueAt { get; private set; }
+
+                public Boolean Change(TimeSpan DueTime, TimeSpan Period)
+                {
+
+                    lock (Clock.gate)
+                    {
+
+                        Clock.timers.Remove(this);
+
+                        if (DueTime == Timeout.InfiniteTimeSpan)
+                            return true;
+
+                        DueAt = Clock.now + DueTime;
+                        Clock.timers.Add(this);
+
+                    }
+
+                    return true;
+
+                }
+
+                public void Fire()
+                    => ThreadPool.QueueUserWorkItem(_ => Callback(State));
+
+                public void Dispose()
+                {
+                    lock (Clock.gate)
+                        Clock.timers.Remove(this);
+                }
+
+                public ValueTask DisposeAsync()
+                {
+                    Dispose();
+                    return ValueTask.CompletedTask;
+                }
+
+            }
+
+        }
+
+        #endregion
+
+        #region (private) ListLogger
+
+        private sealed class ListLogger : ILogger
+        {
+
+            public ConcurrentQueue<String> Messages { get; } = new ();
+
+            public IDisposable? BeginScope<TState>(TState State) where TState : notnull
+                => null;
+
+            public Boolean IsEnabled(LogLevel LogLevel)
+                => true;
+
+            public void Log<TState>(LogLevel LogLevel, EventId EventId, TState State, Exception? Exception, Func<TState, Exception?, String> Formatter)
+                => Messages.Enqueue(Formatter(State, Exception));
+
+        }
+
+        #endregion
 
         #region (private) ManualTimeProvider
 

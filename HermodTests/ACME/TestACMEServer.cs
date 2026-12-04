@@ -128,6 +128,23 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
         /// <summary>The ARI identifiers of the certificates issued, as the authority sees them.</summary>
         public ConcurrentDictionary<String, String>       CertificateIdentifiers { get; } = new ();
 
+        /// <summary>The Retry-After of every answer of renewal information, if any.</summary>
+        public String?                                    RenewalRetryAfter      { get; set; }
+
+        /// <summary>The explanationURL of every answer of renewal information, if any.</summary>
+        public String?                                    RenewalExplanationURL  { get; set; }
+
+        /// <summary>Whether every suggested window ends when it starts - which RFC 9773, section 4.2 calls no window.</summary>
+        public Boolean                                    RenewalWindowOfNoLength { get; set; }
+
+        /// <summary>The ARI identifiers whose renewal information was asked for, in order.</summary>
+        public ConcurrentQueue<String>                    RenewalInfoAsked       { get; } = new ();
+
+        /// <summary>For the request after every badNonce: the nonce of the badNonce answer, and the one the request carried.</summary>
+        public ConcurrentQueue<(String Answered, String Carried)>  NoncesAfterBadNonce  { get; } = new ();
+
+        private volatile String?                          badNonceAnswer;
+
         #endregion
 
         #region Constructor(s)
@@ -267,6 +284,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
                 throw new ProblemException(400, "badSignatureAlgorithm", "ES256 only.");
 
             var nonce      = header["nonce"]?.Value<String>() ?? "";
+
+            if (Interlocked.Exchange(ref badNonceAnswer, null) is String answered)
+                NoncesAfterBadNonce.Enqueue((answered, nonce));
 
             if (!nonces.TryRemove(nonce, out _))
                 throw new ProblemException(400, "badNonce", $"Nonce '{nonce}' was never handed out, or used already.");
@@ -635,6 +655,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
 
             var issued = certificates.Values.FirstOrDefault(certificate => CertificateIdentifiers.TryGetValue(certificate.Id, out var id) && id == Id);
 
+            RenewalInfoAsked.Enqueue(Id);
+
             if (issued is null)
                 return Problem(Request, 404, "malformed", $"No certificate '{Id}'.");
 
@@ -643,13 +665,31 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
                                    : (new DateTimeOffset(issued.Certificate.NotAfter.ToUniversalTime()) - CertificateLifetime / 3,
                                       new DateTimeOffset(issued.Certificate.NotAfter.ToUniversalTime()) - CertificateLifetime / 4);
 
-            return Json(Request, HTTPStatusCode.OK,
-                        new JObject(
-                            new JProperty("suggestedWindow", new JObject(
-                                new JProperty("start", start.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ssZ")),
-                                new JProperty("end",   end.  UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ssZ"))
-                            ))
-                        ));
+            // Half the lifetime before the end: apart from the third a client takes
+            // where there is no window, so that the two can be told apart.
+            if (RenewalWindowOfNoLength)
+                start = end = new DateTimeOffset(issued.Certificate.NotAfter.ToUniversalTime()) - CertificateLifetime / 2;
+
+            var json = new JObject(
+                           new JProperty("suggestedWindow", new JObject(
+                               new JProperty("start", start.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ssZ")),
+                               new JProperty("end",   end.  UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ssZ"))
+                           ))
+                       );
+
+            if (RenewalExplanationURL is not null)
+                json["explanationURL"] = RenewalExplanationURL;
+
+            var builder = new HTTPResponse.Builder(Request) {
+                              HTTPStatusCode  = HTTPStatusCode.OK,
+                              ContentType     = HTTPContentType.Application.JSON_UTF8,
+                              Content         = Encoding.UTF8.GetBytes(json.ToString(Formatting.None))
+                          };
+
+            if (RenewalRetryAfter is not null)
+                builder.Set("Retry-After", RenewalRetryAfter);
+
+            return builder.AsImmutable;
 
         }
 
@@ -800,16 +840,24 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
                                      Int32        Status,
                                      String       Type,
                                      String       Detail)
+        {
 
-            => new HTTPResponse.Builder(Request) {
-                   HTTPStatusCode  = HTTPStatusCode.TryParseUInt16((UInt16) Status, out var statusCode) ? statusCode : HTTPStatusCode.BadRequest,
-                   ContentType     = ContentType("application/problem+json"),
-                   Content         = Encoding.UTF8.GetBytes(new JObject(
-                                                                new JProperty("type",    $"urn:ietf:params:acme:error:{Type}"),
-                                                                new JProperty("detail",  Detail),
-                                                                new JProperty("status",  Status)
-                                                            ).ToString(Formatting.None))
-               }.Set("Replay-Nonce", NewNonce()).AsImmutable;
+            var nonce = NewNonce();
+
+            if (Type == "badNonce")
+                badNonceAnswer = nonce;
+
+            return new HTTPResponse.Builder(Request) {
+                       HTTPStatusCode  = HTTPStatusCode.TryParseUInt16((UInt16) Status, out var statusCode) ? statusCode : HTTPStatusCode.BadRequest,
+                       ContentType     = ContentType("application/problem+json"),
+                       Content         = Encoding.UTF8.GetBytes(new JObject(
+                                                                    new JProperty("type",    $"urn:ietf:params:acme:error:{Type}"),
+                                                                    new JProperty("detail",  Detail),
+                                                                    new JProperty("status",  Status)
+                                                                ).ToString(Formatting.None))
+                   }.Set("Replay-Nonce", nonce).AsImmutable;
+
+        }
 
         private static T Owned<T>(ConcurrentDictionary<String, T>  Resources,
                                   String                           Id,

@@ -482,6 +482,204 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
         #endregion
 
 
+        #region AChainOfAnythingButCertificatesIsRejected()
+
+        /// <summary>
+        /// RFC 8555, section 11.4: a chain with anything but certificates in it -
+        /// a private key of the server's choosing, say - is rejected as invalid.
+        /// </summary>
+        [Test]
+        public void AChainOfAnythingButCertificatesIsRejected()
+        {
+
+            using var key         = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            using var certificate = new CertificateRequest("CN=example.org", key, HashAlgorithmName.SHA256).CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
+
+            var chain  = certificate.ExportCertificatePem() + "\n" + certificate.ExportCertificatePem() + "\n";
+            var source = new Uri("https://ca.example.org/cert/1");
+
+            Assert.DoesNotThrow(() => ACMEClient.CheckCertificatesOnly(chain, source));
+            Assert.DoesNotThrow(() => ACMEClient.CheckCertificatesOnly("Explanatory text, as RFC 7468 allows.\n" + chain, source));
+
+            foreach (var block in new[] { key.ExportPkcs8PrivateKeyPem(), key.ExportECPrivateKeyPem(), key.ExportSubjectPublicKeyInfoPem() })
+            {
+                Assert.Throws<ACMEException>(() => ACMEClient.CheckCertificatesOnly(chain + block + "\n", source),                   block[..30]);
+                Assert.Throws<ACMEException>(() => ACMEClient.CheckCertificatesOnly(block + "\n" + chain, source),                   block[..30]);
+            }
+
+            Assert.Throws<ACMEException>(() => ACMEClient.CheckCertificatesOnly("",                                                  source), "no certificate at all");
+            Assert.Throws<ACMEException>(() => ACMEClient.CheckCertificatesOnly(chain.Replace("BEGIN CERTIFICATE", "BEGIN X509 CRL"), source));
+
+        }
+
+        #endregion
+
+        #region OnlyBase64URLIsANonce()
+
+        /// <summary>
+        /// RFC 8555, section 6.5.1: a Replay-Nonce is base64url; any other value
+        /// is ignored.
+        /// </summary>
+        [TestCase("oFvnlFP1wIhRlYS2jTaXbA",  true)]
+        [TestCase("a-b_c",                   true)]
+        [TestCase("",                        false)]
+        [TestCase("not base64url!",          false)]
+        [TestCase("padded+/base64==",        false)]
+        [TestCase("a.b",                     false)]
+        public void OnlyBase64URLIsANonce(String Nonce, Boolean Valid)
+
+            => Assert.That(ACMEClient.IsValidNonce(Nonce), Is.EqualTo(Valid));
+
+        #endregion
+
+        #region AMailtoWithHeaderFieldsOrTwoAddressesIsRefusedBeforeItIsSent()
+
+        /// <summary>
+        /// RFC 8555, section 7.3: no "mailto" URL with hfields or more than one
+        /// address - refused by the client, so no account is opened with it.
+        /// </summary>
+        [TestCase("admin@example.org?subject=renewal")]
+        [TestCase("mailto:admin@example.org?cc=boss@example.org")]
+        [TestCase("admin@example.org,boss@example.org")]
+        public async Task AMailtoWithHeaderFieldsOrTwoAddressesIsRefusedBeforeItIsSent(String Contact)
+        {
+
+            using var client = NewClient();
+
+            await Assert.ThrowsAsync<ArgumentException>(() => client.CreateAccountAsync([ Contact ], TermsOfServiceAgreed: true));
+            Assert.That(await client.FindAccountAsync(), Is.Null, "no account was opened");
+
+        }
+
+        #endregion
+
+        #region AProfileTheServerDoesNotOfferIsNotAskedFor()
+
+        /// <summary>
+        /// draft-ietf-acme-profiles, section 4: a profile the directory does not
+        /// advertise is not asked for - the server here offers "classic" only.
+        /// </summary>
+        [Test]
+        public async Task AProfileTheServerDoesNotOfferIsNotAskedFor()
+        {
+
+            using var client = NewClient();
+            await client.CreateAccountAsync(TermsOfServiceAgreed: true);
+
+            var e = await Assert.ThrowsAsync<ACMEException>(() => client.ObtainCertificateAsync(["time.example.org"], [ http01! ], Profile: "shortlived"));
+
+            Assert.That(e!.Message,  Does.Contain("'shortlived'").And.Contain("'classic'"));
+            Assert.That(ca!.Orders,  Is.EqualTo(0), "nothing was ordered");
+
+            var certificate = await client.ObtainCertificateAsync(["time.example.org"], [ http01! ], Profile: "classic");
+            Assert.That(certificate.Identifiers.Single().Value, Is.EqualTo("time.example.org"));
+
+        }
+
+        #endregion
+
+        #region TheRetryAfterABadNonceCarriesTheNonceOfTheBadNonce()
+
+        /// <summary>
+        /// RFC 8555, section 6.5: the retry after a badNonce carries the nonce of
+        /// the badNonce answer - not the oldest of the pool, which six looks at
+        /// once leave full.
+        /// </summary>
+        [Test]
+        public async Task TheRetryAfterABadNonceCarriesTheNonceOfTheBadNonce()
+        {
+
+            using var client = NewClient();
+            await client.CreateAccountAsync(TermsOfServiceAgreed: true);
+
+            var order = await client.NewOrderAsync([ ACMEIdentifier.From("time.example.org") ]);
+            await Task.WhenAll(Enumerable.Range(0, 6).Select(_ => client.GetOrderAsync(order.URL)));
+
+            ca!.RefuseNextNonces = 1;
+
+            await client.NewOrderAsync([ ACMEIdentifier.From("ntp.example.org") ]);
+
+            var (answered, carried) = ca.NoncesAfterBadNonce.Single();
+
+            Assert.That(carried, Is.EqualTo(answered));
+
+        }
+
+        #endregion
+
+        #region TheUserAgentNamesTheACMESoftwareAndTheHTTPClient()
+
+        /// <summary>
+        /// RFC 8555, section 6.1: the User-Agent names the ACME software and the
+        /// HTTP client below it, each with its version.
+        /// </summary>
+        [Test]
+        public void TheUserAgentNamesTheACMESoftwareAndTheHTTPClient()
+
+            => Assert.That(ACMEClient.UserAgent, Does.Match(@"^Hermod-ACME/\d+\.\d+\.\d+ \.NET/\d+\.\d+\.\d+$"));
+
+        #endregion
+
+        #region TheHTTP01ResponderTellsWhenTheAnswerWasFetched()
+
+        /// <summary>
+        /// RFC 8555, section 7.5.1: the http-01 responder can tell when the
+        /// certificate authority fetched the answer, and the client does not
+        /// poll before.
+        /// </summary>
+        [Test]
+        public async Task TheHTTP01ResponderTellsWhenTheAnswerWasFetched()
+        {
+
+            var responder  = new HTTP01ChallengeResponder();
+            var task       = new ACMEChallengeTask(ACMEIdentifier.From("time.example.org"), false, "http-01", "token", "token.thumbprint");
+
+            await responder.PrepareAsync(task, CancellationToken.None);
+
+            var fetched    = responder.AwaitValidationAsync(task, CancellationToken.None);
+
+            Assert.That(responder.TryGetKeyAuthorization("other", out _),  Is.False);
+            Assert.That(fetched.IsCompleted,                                Is.False, "not fetched yet");
+
+            Assert.That(responder.TryGetKeyAuthorization("token", out var keyAuthorization), Is.True);
+            Assert.That(keyAuthorization,                                   Is.EqualTo("token.thumbprint"));
+
+            await fetched.WaitAsync(TimeSpan.FromSeconds(5));
+
+            await responder.CleanUpAsync(task, CancellationToken.None);
+
+            Assert.That(responder.AwaitValidationAsync(task, CancellationToken.None).IsCompleted, Is.True, "nothing to wait for once taken away");
+
+        }
+
+        #endregion
+
+        #region AWindowThatEndsWhenItStartsIsNoWindow()
+
+        /// <summary>
+        /// RFC 9773, section 4.2: a window whose end equals its start is invalid,
+        /// and taken as no answer.
+        /// </summary>
+        [Test]
+        public async Task AWindowThatEndsWhenItStartsIsNoWindow()
+        {
+
+            using var client = NewClient();
+            await client.CreateAccountAsync(TermsOfServiceAgreed: true);
+
+            var certificate = await client.ObtainCertificateAsync(["time.example.org"], [ http01! ]);
+
+            ca!.RenewalWindowOfNoLength = true;
+
+            var e = await Assert.ThrowsAsync<ACMEException>(() => client.GetRenewalInfoAsync(certificate.Certificate));
+
+            Assert.That(e!.Message, Does.Contain("no window"));
+
+        }
+
+        #endregion
+
+
         #region LetsEncryptStagingHandsOutItsDirectory()
 
         /// <summary>
