@@ -88,9 +88,19 @@ jobs:
         with:
           dotnet-version: '11.0.x'
 
+      - name: Cache NuGet packages
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/.nuget/packages
+          key: ${{ matrix.leg }}-nuget-${{ hashFiles('Hermod/**/*.csproj', 'Styx/**/*.csproj') }}
+          restore-keys: |
+            ${{ matrix.leg }}-nuget-
+
       - name: Build
         working-directory: Hermod
-        run: dotnet build HermodTests/HermodTests.csproj --configuration Release
+        env:
+          NUGET_PACKAGES: ${{ github.workspace }}/.nuget/packages
+        run: dotnet build HermodTests/HermodTests.csproj --configuration Release -p:TreatWarningsAsErrors=true
 
       # Everything except the live DNS probes — none of these touch the
       # network. They run in-process against our own servers, so a failure
@@ -110,6 +120,8 @@ jobs:
       - name: Test (everything except live DNS)
         timeout-minutes: 45
         working-directory: Hermod
+        env:
+          NUGET_PACKAGES: ${{ github.workspace }}/.nuget/packages
         run: dotnet test HermodTests/HermodTests.csproj --configuration Release --no-build --filter "TestCategory!=LiveDNS" --logger "console;verbosity=normal" --logger "trx;LogFileName=${{ matrix.leg }}.trx" --results-directory artifacts
 
       # The console log answers "did it pass" and almost nothing else. Finding the single red
