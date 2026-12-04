@@ -1,0 +1,664 @@
+/*
+ * Copyright (c) 2010-2026 GraphDefined GmbH <achim.friedland@graphdefined.com>
+ * This file is part of Vanaheimr Hermod <https://www.github.com/Vanaheimr/Hermod>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+#region Usings
+
+using System.Collections.Concurrent;
+using System.Collections.Immutable;
+using System.Security.Cryptography;
+
+using Microsoft.Extensions.Logging;
+
+using org.GraphDefined.Vanaheimr.Illias;
+using org.GraphDefined.Vanaheimr.Hermod.HTTP;
+
+#endregion
+
+namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
+{
+
+    /// <summary>
+    /// What a second connection of an identity that is still connected gets (white paper "EVQI Transport",
+    /// section 12.3). "Newest wins" alone lets anyone with a station's credentials knock it off as often as
+    /// they like, and two stations configured alike knock each other off in a loop; "oldest wins" alone
+    /// locks a station out for as long as its server takes to notice that the old connection is dead.
+    /// </summary>
+    public enum WebSocketDuplicatePolicy
+    {
+
+        /// <summary>
+        /// The old connections are closed with <see cref="WebSocketFrame.ClosingStatusCode.Superseded"/>, and
+        /// the newcomer is answered 101: newest wins, whatever the old ones' state.
+        /// </summary>
+        Replace,
+
+        /// <summary>
+        /// The old connections are probed with a ping (<see cref="AWebSocketEndpoint.ProbeTimeout"/>). One
+        /// that is alive keeps the identity, and the newcomer is answered 409 with a Retry-After; those that
+        /// are not are closed with <see cref="WebSocketFrame.ClosingStatusCode.Unresponsive"/>, and the
+        /// newcomer is answered 101. While a probe of an identity runs, a further newcomer of it is refused
+        /// at once. The default.
+        /// </summary>
+        Probe,
+
+        /// <summary>
+        /// The newcomer is refused while the identity has a connection, alive or not: the server's own pings
+        /// (<see cref="AWebSocketEndpoint.MaxOutstandingPings"/>) remove a dead one. For strict sites that
+        /// accept being locked out after a path change until they do.
+        /// </summary>
+        KeepExisting,
+
+        /// <summary>
+        /// The newcomer is served beside the old connections, up to <see cref="AWebSocketEndpoint.MaxPerIdentity"/>:
+        /// the channels of one channel session, say.
+        /// </summary>
+        Parallel
+
+    }
+
+
+    /// <summary>
+    /// What became of a newcomer of an identity that had a connection already.
+    /// </summary>
+    public enum WebSocketDuplicateDecision
+    {
+
+        /// <summary>
+        /// Served, and the old connections closed with <see cref="WebSocketFrame.ClosingStatusCode.Superseded"/>.
+        /// </summary>
+        Replaced,
+
+        /// <summary>
+        /// Served, after the old connections did not answer the probe and were closed with
+        /// <see cref="WebSocketFrame.ClosingStatusCode.Unresponsive"/>.
+        /// </summary>
+        ReplacedUnresponsive,
+
+        /// <summary>
+        /// Served beside the old connections.
+        /// </summary>
+        ServedAlongside,
+
+        /// <summary>
+        /// Refused: an old connection is alive, or is kept regardless.
+        /// </summary>
+        Refused,
+
+        /// <summary>
+        /// Refused at once: a probe of the identity was running.
+        /// </summary>
+        RefusedWhileProbing,
+
+        /// <summary>
+        /// Refused: the identity has as many connections as <see cref="AWebSocketEndpoint.MaxPerIdentity"/> allows.
+        /// </summary>
+        RefusedOverLimit
+
+    }
+
+
+    /// <summary>
+    /// Whom a connection is of, as far as a second connection is concerned, and the policy for one where it
+    /// differs from the server's <see cref="AWebSocketEndpoint.DuplicatePolicy"/>.
+    /// </summary>
+    /// <param name="Identity">Whom the connection is of. Compared as it is, ordinal.</param>
+    /// <param name="Policy">The policy for a second connection of it, or null for the server's.</param>
+    public readonly record struct WebSocketDuplicateIdentity(String                     Identity,
+                                                             WebSocketDuplicatePolicy?  Policy   = null);
+
+
+    /// <summary>
+    /// A newcomer of an identity that had a connection already, and what became of it - for the node's log
+    /// and its alarms (white paper "EVQI Transport", section 12.7).
+    /// </summary>
+    /// <param name="Identity">Whom the connections are of.</param>
+    /// <param name="Policy">The policy that decided.</param>
+    /// <param name="Decision">What it decided.</param>
+    /// <param name="Existing">The identity's connections the newcomer found.</param>
+    /// <param name="Newcomer">The newcomer's connection: who it authenticated as, and from where.</param>
+    /// <param name="RetryAfter">What a refused newcomer was told about trying again.</param>
+    public sealed record WebSocketDuplicateConnection(String                                    Identity,
+                                                      WebSocketDuplicatePolicy                  Policy,
+                                                      WebSocketDuplicateDecision                Decision,
+                                                      IReadOnlyList<WebSocketServerConnection>  Existing,
+                                                      WebSocketServerConnection                 Newcomer,
+                                                      TimeSpan?                                 RetryAfter);
+
+
+    /// <summary>
+    /// A newcomer of an identity that had a connection already was decided about.
+    /// </summary>
+    public delegate Task OnWebSocketDuplicateConnectionDelegate(DateTimeOffset                Timestamp,
+                                                                AWebSocketEndpoint            Sender,
+                                                                WebSocketDuplicateConnection  Duplicate,
+                                                                CancellationToken             CancellationToken);
+
+
+    public abstract partial class AWebSocketEndpoint
+    {
+
+        #region Data
+
+        private readonly ConcurrentDictionary<WebSocketServerConnection, String>                identities  = new (ReferenceEqualityComparer.Instance);
+        private readonly ConcurrentDictionary<String, ImmutableList<WebSocketServerConnection>>  byIdentity  = new (StringComparer.Ordinal);
+        private readonly ConcurrentDictionary<String, SemaphoreSlim>                             deciding    = new (StringComparer.Ordinal);
+        private readonly ConcurrentDictionary<String, Byte>                                      probing     = new (StringComparer.Ordinal);
+
+        #endregion
+
+        #region Properties
+
+        /// <summary>
+        /// What a second connection of an identity that is still connected gets - see
+        /// <see cref="WebSocketDuplicatePolicy"/>: <see cref="WebSocketDuplicatePolicy.Probe"/> by default. Only
+        /// connections that <see cref="DuplicateIdentityOf"/> names an identity of are judged at all.
+        /// </summary>
+        public WebSocketDuplicatePolicy  DuplicatePolicy      { get; set; } = WebSocketDuplicatePolicy.Probe;
+
+        /// <summary>
+        /// How long a connection that is probed has to show it is alive: 3 seconds by default, well below the
+        /// handshake timeout the newcomer waits through, and below what clients wait for a 101.
+        /// </summary>
+        public TimeSpan                  ProbeTimeout         { get; set; } = TimeSpan.FromSeconds(3);
+
+        /// <summary>
+        /// How many connections an identity may have under <see cref="WebSocketDuplicatePolicy.Parallel"/>;
+        /// null for no limit.
+        /// </summary>
+        public UInt32?                   MaxPerIdentity       { get; set; }
+
+        /// <summary>
+        /// After how long a newcomer refused as a duplicate may try again: its 409 says this much and up to as
+        /// much again in Retry-After, chosen at random, so that two clients of one identity do not come back
+        /// in step. 30 seconds by default.
+        /// </summary>
+        public TimeSpan                  DuplicateRetryAfter  { get; set; } = TimeSpan.FromSeconds(30);
+
+        #endregion
+
+        #region Events
+
+        /// <summary>
+        /// A newcomer of an identity that had a connection already was decided about: replaced, served
+        /// alongside or refused.
+        /// </summary>
+        public event OnWebSocketDuplicateConnectionDelegate?  OnDuplicateConnection;
+
+        #endregion
+
+
+        #region ConnectionsOf(Identity)
+
+        /// <summary>
+        /// The connections of the given identity served now: one, as a rule; more under
+        /// <see cref="WebSocketDuplicatePolicy.Parallel"/>.
+        /// </summary>
+        /// <param name="Identity">The identity, as <see cref="DuplicateIdentityOf"/> named it.</param>
+        public IReadOnlyList<WebSocketServerConnection> ConnectionsOf(String Identity)
+
+            => byIdentity.TryGetValue(Identity, out var current)
+                   ? current
+                   : [];
+
+        #endregion
+
+        #region IdentityOf(Connection)
+
+        /// <summary>
+        /// The identity the given connection is of, while it is served - or null, where it was not judged
+        /// by one.
+        /// </summary>
+        /// <param name="Connection">A connection of this server.</param>
+        public String? IdentityOf(WebSocketServerConnection Connection)
+
+            => identities.TryGetValue(Connection, out var identity)
+                   ? identity
+                   : null;
+
+        #endregion
+
+        #region (protected virtual) DuplicateIdentityOf(Connection, Request)
+
+        /// <summary>
+        /// Whom the given connection is of, as far as a second connection is concerned - or null, where it is
+        /// not to be judged by an identity at all. Asked once the client has authenticated, before its 101.
+        /// </summary>
+        /// <remarks>
+        /// None by default, and so a server of its own changes nothing. Which identity is right is the
+        /// application's to say: for OCPP, the pair of who authenticated and which networking node it
+        /// connects as (white paper "EVQI Transport", section 12.3), as neither alone will do.
+        /// </remarks>
+        /// <param name="Connection">The newcomer's connection, with its <see cref="WebSocketServerConnection.Login"/>.</param>
+        /// <param name="Request">Its upgrade request.</param>
+        protected virtual WebSocketDuplicateIdentity? DuplicateIdentityOf(WebSocketServerConnection  Connection,
+                                                                          HTTPRequest                Request)
+
+            => null;
+
+        #endregion
+
+        #region ProbeAsync(Connection, Timeout, CancellationToken = default)
+
+        /// <summary>
+        /// Whether the given connection is alive: a ping of 16 random bytes, answered within the given time by
+        /// a pong of the same payload, or by any frame other than a pong.
+        /// </summary>
+        /// <param name="Connection">A connection of this server.</param>
+        /// <param name="Timeout">How long it has to answer.</param>
+        /// <param name="CancellationToken">An optional cancellation token: cancelled, the probe throws.</param>
+        public async Task<Boolean> ProbeAsync(WebSocketServerConnection  Connection,
+                                              TimeSpan                   Timeout,
+                                              CancellationToken          CancellationToken   = default)
+        {
+
+            if (Connection.IsClosed)
+                return false;
+
+            var payload   = RandomNumberGenerator.GetBytes(16);
+            var answered  = Connection.Probing(payload);
+
+            try
+            {
+
+                var sent = await SendWebSocketFrame(
+                                     Connection,
+                                     WebSocketFrame.Ping(payload),
+                                     EventTracking_Id.New,
+                                     CancellationToken
+                                 ).ConfigureAwait(false);
+
+                if (sent != SentStatus.Success)
+                    return false;
+
+                await answered.WaitAsync(Timeout, CancellationToken).ConfigureAwait(false);
+
+                return true;
+
+            }
+            catch (TimeoutException)
+            {
+                return false;
+            }
+            finally
+            {
+                Connection.ProbeOver();
+            }
+
+        }
+
+        #endregion
+
+
+        #region (private) AdmitAsync(Connection, Request, CancellationToken)
+
+        /// <summary>
+        /// Whether a newcomer that authenticated is let in as far as its identity goes: null where it is, and
+        /// is then on the books of its identity; otherwise the answer that refuses it.
+        /// </summary>
+        /// <remarks>
+        /// One newcomer of an identity is decided about at a time, and its connection is on the books before
+        /// the next one is decided about. While a probe runs, the next is not kept waiting but refused at once.
+        /// </remarks>
+        private async Task<HTTPResponse?> AdmitAsync(WebSocketServerConnection  Connection,
+                                                     HTTPRequest                Request,
+                                                     CancellationToken          CancellationToken)
+        {
+
+            WebSocketDuplicateIdentity? judged;
+
+            // An override is somebody else's code. What it throws refuses the
+            // newcomer as the server's fault, as a failing authentication does.
+            try
+            {
+                judged = DuplicateIdentityOf(Connection, Request);
+            }
+            catch (Exception e)
+            {
+
+                Logger.LogError(e, "Exception while naming the identity of the WebSocket upgrade from {RemoteSocket}.", Connection.RemoteSocket);
+
+                return new HTTPResponse.Builder(Request) {
+                           HTTPStatusCode  = HTTPStatusCode.InternalServerError,
+                           Server          = HTTPServiceName,
+                           Connection      = ConnectionType.Close,
+                           ContentType     = HTTPContentType.Text.PLAIN,
+                           Content         = "WebSocket identity failed.".ToUTF8Bytes()
+                       }.AsImmutable;
+
+            }
+
+            if (judged is not WebSocketDuplicateIdentity who)
+                return null;
+
+            var identity = who.Identity;
+            var policy   = who.Policy ?? DuplicatePolicy;
+
+            if (probing.ContainsKey(identity))
+                return await RefuseDuplicateAsync(Connection, Request, identity, policy, WebSocketDuplicateDecision.RefusedWhileProbing, ConnectionsOf(identity),
+                                                  $"Another connection of '{identity}' is being checked.").ConfigureAwait(false);
+
+            var gate = deciding.GetOrAdd(identity, _ => new SemaphoreSlim(1, 1));
+
+            try
+            {
+                await gate.WaitAsync(CancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                return CalledOff(Request);
+            }
+
+            WebSocketDuplicateConnection?  duplicate  = null;
+            HTTPResponse?                  refusal    = null;
+
+            try
+            {
+
+                var existing = ConnectionsOf(identity).Where(old => old.IsAlive && !old.IsClosed).ToArray();
+
+                if (existing.Length > 0)
+                {
+
+                    var (decision, replaced, code) = await DecideAsync(identity, policy, existing, CancellationToken).ConfigureAwait(false);
+
+                    if (decision is WebSocketDuplicateDecision.Refused or WebSocketDuplicateDecision.RefusedOverLimit)
+                    {
+
+                        var retryAfter = RetryAfterOfADuplicate();
+
+                        refusal   = DuplicateRefusal(Request,
+                                                     decision == WebSocketDuplicateDecision.RefusedOverLimit
+                                                         ? $"'{identity}' has as many connections as it may."
+                                                         : $"'{identity}' has a connection that is alive.",
+                                                     retryAfter);
+
+                        duplicate = new WebSocketDuplicateConnection(identity, policy, decision, existing, Connection, retryAfter);
+
+                    }
+
+                    else
+                    {
+
+                        // Off the books at once, so that nothing more goes to them; closed without holding
+                        // the newcomer up, as one that stopped reading may take long to take its close.
+                        foreach (var old in replaced)
+                        {
+                            old.IsAlive = false;
+                            ForgetIdentityOf(old);
+                            _ = EndReplacedAsync(old, code!.Value);
+                        }
+
+                        duplicate = new WebSocketDuplicateConnection(identity, policy, decision, existing, Connection, null);
+
+                    }
+
+                }
+
+                if (refusal is null)
+                {
+                    identities[Connection] = identity;
+                    Register(identity, Connection);
+                }
+
+            }
+            catch (OperationCanceledException) when (CancellationToken.IsCancellationRequested)
+            {
+                return CalledOff(Request);
+            }
+            finally
+            {
+                gate.Release();
+            }
+
+            if (duplicate is not null)
+                await RaiseDuplicateConnection(duplicate).ConfigureAwait(false);
+
+            return refusal;
+
+        }
+
+        #endregion
+
+        #region (private) DecideAsync(Identity, Policy, Existing, CancellationToken)
+
+        /// <summary>
+        /// What the policy makes of a newcomer of an identity that has the given live connections: the
+        /// decision, the connections to close, and the close code to close them with.
+        /// </summary>
+        private async Task<(WebSocketDuplicateDecision Decision, WebSocketServerConnection[] Replaced, WebSocketFrame.ClosingStatusCode? Code)>
+
+            DecideAsync(String                       Identity,
+                        WebSocketDuplicatePolicy     Policy,
+                        WebSocketServerConnection[]  Existing,
+                        CancellationToken            CancellationToken)
+
+        {
+
+            switch (Policy)
+            {
+
+                case WebSocketDuplicatePolicy.Replace:
+                    return (WebSocketDuplicateDecision.Replaced, Existing, WebSocketFrame.ClosingStatusCode.Superseded);
+
+                case WebSocketDuplicatePolicy.KeepExisting:
+                    return (WebSocketDuplicateDecision.Refused, [], null);
+
+                case WebSocketDuplicatePolicy.Parallel:
+                    return MaxPerIdentity is UInt32 most && Existing.Length >= most
+                               ? (WebSocketDuplicateDecision.RefusedOverLimit, [], null)
+                               : (WebSocketDuplicateDecision.ServedAlongside,  [], null);
+
+                default:
+
+                    probing.TryAdd(Identity, 0);
+
+                    try
+                    {
+
+                        var answered = await Task.WhenAll(Existing.Select(old => ProbeAsync(old, ProbeTimeout, CancellationToken))).ConfigureAwait(false);
+
+                        return answered.Any(alive => alive)
+                                   ? (WebSocketDuplicateDecision.Refused,              [],       null)
+                                   : (WebSocketDuplicateDecision.ReplacedUnresponsive, Existing, WebSocketFrame.ClosingStatusCode.Unresponsive);
+
+                    }
+                    finally
+                    {
+                        probing.TryRemove(Identity, out _);
+                    }
+
+            }
+
+        }
+
+        #endregion
+
+        #region (private) RefuseDuplicateAsync(Connection, Request, Identity, Policy, Decision, Existing, Description)
+
+        /// <summary>
+        /// The refusal of a newcomer decided about without waiting for the gate of its identity - and say so.
+        /// </summary>
+        private async Task<HTTPResponse> RefuseDuplicateAsync(WebSocketServerConnection                 Connection,
+                                                              HTTPRequest                               Request,
+                                                              String                                    Identity,
+                                                              WebSocketDuplicatePolicy                  Policy,
+                                                              WebSocketDuplicateDecision                Decision,
+                                                              IReadOnlyList<WebSocketServerConnection>  Existing,
+                                                              String                                    Description)
+        {
+
+            var retryAfter = RetryAfterOfADuplicate();
+
+            await RaiseDuplicateConnection(new WebSocketDuplicateConnection(Identity, Policy, Decision, Existing, Connection, retryAfter)).ConfigureAwait(false);
+
+            return DuplicateRefusal(Request, Description, retryAfter);
+
+        }
+
+        #endregion
+
+        #region (private) RetryAfterOfADuplicate()
+
+        /// <summary>
+        /// A time to try again after, in whole seconds, between <see cref="DuplicateRetryAfter"/> and twice that.
+        /// </summary>
+        private TimeSpan RetryAfterOfADuplicate()
+
+            => TimeSpan.FromSeconds(Math.Ceiling(DuplicateRetryAfter.TotalSeconds + Random.Shared.NextDouble() * DuplicateRetryAfter.TotalSeconds));
+
+        #endregion
+
+        #region (private) DuplicateRefusal(Request, Description, RetryAfter)
+
+        /// <summary>
+        /// 409 Conflict with a Retry-After: another connection of the identity is alive (white paper
+        /// "EVQI Transport", section 12.6). Not 429 or 403: it says what is wrong, and clients do not take it
+        /// as final.
+        /// </summary>
+        private HTTPResponse DuplicateRefusal(HTTPRequest  Request,
+                                              String       Description,
+                                              TimeSpan     RetryAfter)
+
+            => new HTTPResponse.Builder(Request) {
+                   HTTPStatusCode  = HTTPStatusCode.Conflict,
+                   Server          = HTTPServiceName,
+                   Connection      = ConnectionType.Close,
+                   RetryAfter      = ((UInt64) RetryAfter.TotalSeconds).ToString(),
+                   ContentType     = HTTPContentType.Text.PLAIN,
+                   Content         = Description.ToUTF8Bytes()
+               }.AsImmutable;
+
+        #endregion
+
+        #region (private static) EndReplacedAsync(Connection, Code)
+
+        /// <summary>
+        /// Close a replaced connection with the given code.
+        /// </summary>
+        private static async Task EndReplacedAsync(WebSocketServerConnection         Connection,
+                                                   WebSocketFrame.ClosingStatusCode  Code)
+        {
+            try
+            {
+                await Connection.Close(Code,
+                                       Code == WebSocketFrame.ClosingStatusCode.Superseded
+                                           ? "Superseded by a newer connection of the same identity."
+                                           : "Did not answer, and was replaced by a newer connection of the same identity.").ConfigureAwait(false);
+            }
+            catch
+            { }
+        }
+
+        #endregion
+
+        #region (private) Register(Identity, Connection) / Forget(Identity, Connection) / ForgetIdentityOf(Connection)
+
+        /// <summary>
+        /// Put the connection on the books of its identity.
+        /// </summary>
+        private void Register(String                     Identity,
+                              WebSocketServerConnection  Connection)
+
+            => byIdentity.AddOrUpdate(Identity,
+                                      _        => [ Connection ],
+                                      (_, all) => all.Add(Connection));
+
+        /// <summary>
+        /// Take the connection off the books of its identity - and no other one: a connection that was
+        /// replaced ends after its successor was registered, and its end is not the successor's.
+        /// </summary>
+        private void Forget(String                     Identity,
+                            WebSocketServerConnection  Connection)
+        {
+
+            while (byIdentity.TryGetValue(Identity, out var current) &&
+                   current.Any(registered => ReferenceEquals(registered, Connection)))
+            {
+
+                var rest = current.RemoveAll(registered => ReferenceEquals(registered, Connection));
+
+                if (rest.IsEmpty
+                        ? byIdentity.TryRemove(KeyValuePair.Create(Identity, current))
+                        : byIdentity.TryUpdate(Identity, rest, current))
+                {
+                    return;
+                }
+
+            }
+
+        }
+
+        /// <summary>
+        /// Take the connection off the books of whatever identity it is of.
+        /// </summary>
+        private void ForgetIdentityOf(WebSocketServerConnection Connection)
+        {
+            if (identities.TryRemove(Connection, out var identity))
+                Forget(identity, Connection);
+        }
+
+        #endregion
+
+        #region (private) RaiseDuplicateConnection(Duplicate)
+
+        /// <summary>
+        /// Log the decision - in every build, as a takeover and a refusal are what an operator has to see -
+        /// and run every handler of <see cref="OnDuplicateConnection"/>, one after the other: one that fails
+        /// is logged, and the others run on.
+        /// </summary>
+        private async Task RaiseDuplicateConnection(WebSocketDuplicateConnection Duplicate)
+        {
+
+            var level = Duplicate.Decision == WebSocketDuplicateDecision.ServedAlongside
+                            ? LogLevel.Information
+                            : LogLevel.Warning;
+
+            Logger.Log(level,
+                       "A second WebSocket connection of {Identity} from {RemoteSocket}, authenticated as {Login}, while {Existing} connection(s) from {ExistingRemoteSockets}: {Decision} under {Policy}{RetryAfter}.",
+                       Duplicate.Identity,
+                       Duplicate.Newcomer.RemoteSocket,
+                       Duplicate.Newcomer.Login ?? "nobody",
+                       Duplicate.Existing.Count,
+                       String.Join(", ", Duplicate.Existing.Select(existing => existing.RemoteSocket.ToString())),
+                       Duplicate.Decision,
+                       Duplicate.Policy,
+                       Duplicate.RetryAfter is TimeSpan retryAfter
+                           ? $", to try again after {retryAfter.TotalSeconds:0} s"
+                           : "");
+
+            if (OnDuplicateConnection is null)
+                return;
+
+            foreach (var handler in OnDuplicateConnection.GetInvocationList().Cast<OnWebSocketDuplicateConnectionDelegate>())
+            {
+                try
+                {
+                    await handler(Timestamp.Now, this, Duplicate, CancellationToken.None).ConfigureAwait(false);
+                }
+                catch (Exception exception)
+                {
+                    Logger.LogWarning(exception, "A handler of {Event} failed.", nameof(OnDuplicateConnection));
+                }
+            }
+
+        }
+
+        #endregion
+
+    }
+
+}

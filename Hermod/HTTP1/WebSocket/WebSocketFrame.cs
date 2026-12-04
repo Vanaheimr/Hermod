@@ -378,7 +378,23 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
             /// connection was closed due to a failure to perform a TLS handshake
             /// (e.g., the server certificate can't be verified).
             /// </summary>
-            TlsHandshakeFailure     = 1015
+            TlsHandshakeFailure     = 1015,
+
+            /// <summary>
+            /// 4000 (of the range for applications): replaced by a newer
+            /// connection of the same identity - one that proved it is the
+            /// same client, or under <see cref="WebSocketDuplicatePolicy.Replace"/>.
+            /// A client that has no newer connection of its own should not come
+            /// back at once (white paper "EVQI Transport", section 12.6).
+            /// </summary>
+            Superseded              = 4000,
+
+            /// <summary>
+            /// 4001 (of the range for applications): did not answer a probe,
+            /// and was replaced by a newer connection of the same identity. The
+            /// client may reconnect as usual: it was a network problem.
+            /// </summary>
+            Unresponsive            = 4001
 
         }
 

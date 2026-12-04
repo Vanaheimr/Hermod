@@ -218,6 +218,37 @@ the answer to an upgrade carries the `Sec-WebSocket-Accept` and what was
 negotiated, and the HTTP layer knows neither — and then ends the connection,
 because after a 101 there is no way back to HTTP.
 
+### A second connection of an identity
+
+A client whose connection broke without the server noticing connects again; so
+does somebody who has its credentials and should not. Who a connection is - its
+identity - is the endpoint's to say by overriding `DuplicateIdentityOf`; by
+default a connection has none, and nothing is judged. Once it has one, a
+newcomer of an identity that is still connected is decided about after it
+authenticated and before its 101 goes out - over HTTP/1.1, HTTP/2 and HTTP/3
+alike - by `DuplicatePolicy`, or the policy its identity names:
+
+- **Probe** (the default): each old connection is sent a PING with 16 random
+  bytes. Its PONG, or any other frame from it, within `ProbeTimeout` (3 s) means
+  it is alive - a PONG to another PING does not. One that is alive keeps the
+  identity, and the newcomer is answered `409 Conflict` with a `Retry-After`
+  between `DuplicateRetryAfter` (30 s) and twice that, randomized so that two
+  clients of one identity do not come back in step. Those that are not alive are
+  closed with **4001** (`Unresponsive`), and the newcomer is served. While the
+  probe of an identity runs, a further newcomer of it is refused at once.
+- **Replace**: newest wins; the old connections are closed with **4000**
+  (`Superseded`), alive or not.
+- **KeepExisting**: the old connection stays, alive or not; the newcomer is
+  refused.
+- **Parallel**: served side by side, up to `MaxPerIdentity` (no limit if null).
+
+`ConnectionsOf(identity)` and `IdentityOf(connection)` tell the books.
+Every decision is logged by the endpoint's `ILogger` - in release builds as
+well - with the identity, both remote sockets, the login, the policy and the
+`Retry-After`, and told to `OnDuplicateConnection`. `ProbeAsync` probes a
+connection on its own. The SSH message protocol decides the same way, see
+[SSH/Messaging/README.md](../../SSH/Messaging/README.md).
+
 ## Client usage
 
 ```csharp
