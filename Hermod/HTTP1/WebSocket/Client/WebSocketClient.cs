@@ -2961,22 +2961,25 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
 
         private UInt64 pingCounter;
 
-        private async void DoWebSocketPingSync(Object? State)
+        private void DoWebSocketPingSync(Object? State)
         {
             if (!DisableWebSocketPings)
-                await DoWebSocketPing(State);
+                _ = DoWebSocketPing(State);
         }
 
         private async Task DoWebSocketPing(Object? State)
         {
 
-            if (await MaintenanceSemaphore.WaitAsync(SemaphoreSlimTimeout).
-                                           ConfigureAwait(false))
-            {
-                try
-                {
+            var lockAcquired = false;
 
-                    var tokenSource = new CancellationTokenSource();
+            try
+            {
+
+                lockAcquired = await MaintenanceSemaphore.WaitAsync(SemaphoreSlimTimeout).
+                                                          ConfigureAwait(false);
+
+                if (lockAcquired)
+                {
 
                     if (HTTPStream is not null)
                     {
@@ -2991,32 +2994,42 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
                                       RandomExtensions.SecureRandomBytes(4)
                                   ),
                                   EventTracking_Id.New,
-                                  tokenSource.Token
-                              );
+                                  CancellationToken.None
+                              ).ConfigureAwait(false);
 
                     }
 
                 }
-                catch (ObjectDisposedException)
-                {
-                    WebSocketPingTimer.Dispose();
-                }
-                catch (Exception e)
-                {
+                else
+                    Logger.LogWarning("Could not acquire the HTTP WebSocket ping task lock.");
 
-                    while (e.InnerException is not null)
-                        e = e.InnerException;
+            }
+            catch (ObjectDisposedException)
+            {
+                WebSocketPingTimer.Dispose();
+            }
+            catch (Exception e)
+            {
 
-                    Logger.LogError(e, "Exception within the HTTP WebSocket ping task.");
+                while (e.InnerException is not null)
+                    e = e.InnerException;
 
-                }
-                finally
+                Logger.LogError(e, "Exception within the HTTP WebSocket ping task.");
+
+            }
+            finally
+            {
+                if (lockAcquired)
                 {
-                    MaintenanceSemaphore.Release();
+                    try
+                    {
+                        MaintenanceSemaphore.Release();
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                    }
                 }
             }
-            else
-                Logger.LogWarning("Could not acquire the HTTP WebSocket ping task lock.");
 
         }
 
@@ -3024,48 +3037,63 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
 
         #region (Timer) DoMaintenance(State)
 
-        private async void DoMaintenanceSync(Object? State)
+        private void DoMaintenanceSync(Object? State)
         {
             if (!DisableMaintenanceTasks)
-                await DoMaintenanceAsync(State);
+                _ = DoMaintenanceAsync(State);
         }
 
         private async Task DoMaintenanceAsync(Object? State)
         {
 
-            if (await MaintenanceSemaphore.WaitAsync(SemaphoreSlimTimeout).
-                                           ConfigureAwait(false))
+            var lockAcquired = false;
+
+            try
             {
-                try
+
+                lockAcquired = await MaintenanceSemaphore.WaitAsync(SemaphoreSlimTimeout).
+                                                          ConfigureAwait(false);
+
+                if (lockAcquired)
                 {
 
-                    await DoMaintenanceAsyncStep2(State);
+                    await DoMaintenanceAsyncStep2(State).ConfigureAwait(false);
 
                 }
-                catch (ObjectDisposedException)
-                {
-                    MaintenanceTimer.Dispose();
-                    HTTPStream = null;
-                }
-                catch (Exception e)
-                {
+                else
+                    Logger.LogWarning(
+                        "HTTP WebSocket client {Client} could not acquire the maintenance tasks lock.",
+                        Description.IsNotNullOrEmpty() ? Description.FirstText() : RemoteURL
+                    );
 
-                    while (e.InnerException is not null)
-                        e = e.InnerException;
+            }
+            catch (ObjectDisposedException)
+            {
+                MaintenanceTimer.Dispose();
+                HTTPStream = null;
+            }
+            catch (Exception e)
+            {
 
-                    Logger.LogError(e, "Exception within the HTTP WebSocket maintenance task.");
+                while (e.InnerException is not null)
+                    e = e.InnerException;
 
-                }
-                finally
+                Logger.LogError(e, "Exception within the HTTP WebSocket maintenance task.");
+
+            }
+            finally
+            {
+                if (lockAcquired)
                 {
-                    MaintenanceSemaphore.Release();
+                    try
+                    {
+                        MaintenanceSemaphore.Release();
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                    }
                 }
             }
-            else
-                Logger.LogWarning(
-                    "HTTP WebSocket client {Client} could not acquire the maintenance tasks lock.",
-                    Description.IsNotNullOrEmpty() ? Description.FirstText() : RemoteURL
-                );
 
         }
 

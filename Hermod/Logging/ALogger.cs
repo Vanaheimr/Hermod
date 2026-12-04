@@ -311,13 +311,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Logging
                         try
                         {
 
-                            File.AppendAllText(this.LogfileCreator(this.LoggingPath, this.Context, loggingData.LogEventName),
-                                               String.Concat($"[{Timestamp.Now.ToLocalTime():dd.MM.yyyy HH:mm:ss zzz} T:{Environment.CurrentManagedThreadId}] ",
-                                                             this.Context, "/",
-                                                             loggingData.LogEventName,
-                                                             loggingData.Request,
-                                                             Environment.NewLine),
-                                               Encoding.UTF8);
+                            await File.AppendAllTextAsync(
+                                this.LogfileCreator(this.LoggingPath, this.Context, loggingData.LogEventName),
+                                String.Concat($"[{Timestamp.Now.ToLocalTime():dd.MM.yyyy HH:mm:ss zzz} T:{Environment.CurrentManagedThreadId}] ",
+                                              this.Context, "/",
+                                              loggingData.LogEventName,
+                                              loggingData.Request,
+                                              Environment.NewLine),
+                                Encoding.UTF8,
+                                cancellationTokenSource.Token
+                            ).ConfigureAwait(false);
 
                             break;
 
@@ -328,7 +331,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Logging
                             if (e.HResult != -2147024864)
                             {
                                 DebugX.LogT("File access error while logging to '" + this.LogfileCreator(this.LoggingPath, this.Context, loggingData.LogEventName) + "' (retry: " + retry + "): " + e.Message);
-                                Thread.Sleep(100);
+                                await Task.Delay(100, cancellationTokenSource.Token).ConfigureAwait(false);
                             }
 
                             else
@@ -373,16 +376,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Logging
                         try
                         {
 
-                            File.AppendAllText(this.LogfileCreator(this.LoggingPath, this.Context, loggingData.LogEventName),
-                                               String.Concat($"[{Timestamp.Now.ToLocalTime().ToLocalTime():dd.MM.yyyy HH:mm:ss zzz} T:{Environment.CurrentManagedThreadId}] ",
-                                                             Context, "/",
-                                                             loggingData.LogEventName,
-                                                             loggingData.Request,
-                                                             " => ",
-                                                             loggingData.Response,
-                                                             " in ", Math.Round(loggingData.Runtime.TotalMilliseconds), "ms",
-                                                             Environment.NewLine),
-                                               Encoding.UTF8);
+                            await File.AppendAllTextAsync(
+                                this.LogfileCreator(this.LoggingPath, this.Context, loggingData.LogEventName),
+                                String.Concat($"[{Timestamp.Now.ToLocalTime():dd.MM.yyyy HH:mm:ss zzz} T:{Environment.CurrentManagedThreadId}] ",
+                                              Context, "/",
+                                              loggingData.LogEventName,
+                                              loggingData.Request,
+                                              " => ",
+                                              loggingData.Response,
+                                              " in ", Math.Round(loggingData.Runtime.TotalMilliseconds), "ms",
+                                              Environment.NewLine),
+                                Encoding.UTF8,
+                                cancellationTokenSource.Token
+                            ).ConfigureAwait(false);
 
                             break;
 
@@ -393,7 +399,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Logging
                             if (e.HResult != -2147024864)
                             {
                                 DebugX.LogT("File access error while logging to '" + this.LogfileCreator(this.LoggingPath, this.Context, loggingData.LogEventName) + "' (retry: " + retry + "): " + e.Message);
-                                Thread.Sleep(100);
+                                await Task.Delay(100, cancellationTokenSource.Token).ConfigureAwait(false);
                             }
 
                             else

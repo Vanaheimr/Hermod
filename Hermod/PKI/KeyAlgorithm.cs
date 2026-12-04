@@ -250,7 +250,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.PKI
                    _ => {
                        try
                        {
-                           return Handshake(Certificate).GetAwaiter().GetResult();
+                           // Offload to thread pool to prevent SynchronizationContext deadlocks
+                           // when called from UI or single-threaded async contexts.
+                           return Task.Run(() => Handshake(Certificate)).GetAwaiter().GetResult();
                        }
                        catch
                        {
@@ -258,6 +260,30 @@ namespace org.GraphDefined.Vanaheimr.Hermod.PKI
                        }
                    }
                );
+
+        /// <summary>
+        /// Async variant of <see cref="CanBePresented(String, X509Certificate2)"/> that avoids blocking the calling thread.
+        /// </summary>
+        public static async Task<Boolean> CanBePresentedAsync(String            Algorithm,
+                                                              X509Certificate2  Certificate)
+        {
+
+            if (presentable.TryGetValue(Algorithm, out var cached))
+                return cached;
+
+            Boolean result;
+            try
+            {
+                result = await Handshake(Certificate).ConfigureAwait(false);
+            }
+            catch
+            {
+                result = false;
+            }
+
+            return presentable.GetOrAdd(Algorithm, result);
+
+        }
 
         /// <summary>
         /// One TLS handshake against oneself.

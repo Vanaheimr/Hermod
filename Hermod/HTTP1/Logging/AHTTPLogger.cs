@@ -418,11 +418,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                             try
                             {
 
-                                File.AppendAllText(
+                                await File.AppendAllTextAsync(
                                     logFileName,
                                     data,
-                                    Encoding.UTF8
-                                );
+                                    Encoding.UTF8,
+                                    cancellationTokenSource.Token
+                                ).ConfigureAwait(false);
 
                                 break;
 
@@ -433,7 +434,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                                 if (e.HResult != -2147024864)
                                 {
                                     DebugX.LogT($"File access error while logging to '{logFileName}' (retry: {retry}): {e.Message}");
-                                    Thread.Sleep(100);
+                                    await Task.Delay(100, cancellationTokenSource.Token).ConfigureAwait(false);
                                 }
 
                                 else
@@ -534,11 +535,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                             try
                             {
 
-                                File.AppendAllText(
+                                await File.AppendAllTextAsync(
                                     logFileName,
                                     data,
-                                    Encoding.UTF8
-                                );
+                                    Encoding.UTF8,
+                                    cancellationTokenSource.Token
+                                ).ConfigureAwait(false);
 
                                 break;
 
@@ -549,7 +551,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                                 if (e.HResult != -2147024864)
                                 {
                                     DebugX.LogT($"File access error while logging to '{logFileName}' (retry: {retry}): {e.Message}");
-                                    Thread.Sleep(100);
+                                    await Task.Delay(100, cancellationTokenSource.Token).ConfigureAwait(false);
                                 }
 
                                 else

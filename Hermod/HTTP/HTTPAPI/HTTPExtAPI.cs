@@ -25136,10 +25136,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         public IEnumerable<NotificationMessage> GetNotificationMessages(IUser User)
         {
 
+            NotificationMessagesSemaphore.Wait();
+
             try
             {
-
-                UsersSemaphore.Wait();
 
                 var UserOrganizations = User.Organizations(Access_Levels.ReadOnly, Recursive: true).SafeSelect(org => org.Id).ToArray();
 
@@ -25148,7 +25148,28 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
             }
             finally
             {
-                UsersSemaphore.Release();
+                NotificationMessagesSemaphore.Release();
+            }
+
+        }
+
+        public async Task<IEnumerable<NotificationMessage>> GetNotificationMessagesAsync(IUser              User,
+                                                                                         CancellationToken  CancellationToken   = default)
+        {
+
+            await NotificationMessagesSemaphore.WaitAsync(CancellationToken).ConfigureAwait(false);
+
+            try
+            {
+
+                var UserOrganizations = User.Organizations(Access_Levels.ReadOnly, Recursive: true).SafeSelect(org => org.Id).ToArray();
+
+                return [.. notificationMessages.Values.Where(message => message.Owners.Intersect(UserOrganizations).Any())];
+
+            }
+            finally
+            {
+                NotificationMessagesSemaphore.Release();
             }
 
         }
@@ -28867,24 +28888,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         public IEnumerable<OrganizationGroup> SearchOrganizationGroupsByName(String OrganizationGroupName)
         {
 
-            try
-            {
+            var FoundOrganizationGroups = new List<OrganizationGroup>();
 
-                OrganizationGroupsSemaphore.Wait();
+            foreach (var group in organizationGroups.Values)
+                if (group.Name.Any(i18npair => i18npair.Text == OrganizationGroupName))
+                    FoundOrganizationGroups.Add(group);
 
-                var FoundOrganizationGroups = new List<OrganizationGroup>();
-
-                foreach (var group in organizationGroups.Values)
-                    if (group.Name.Any(i18npair => i18npair.Text == OrganizationGroupName))
-                        FoundOrganizationGroups.Add(group);
-
-                return FoundOrganizationGroups;
-
-            }
-            finally
-            {
-                OrganizationGroupsSemaphore.Release();
-            }
+            return FoundOrganizationGroups;
 
         }
 
@@ -28895,24 +28905,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         public IEnumerable<OrganizationGroup> SearchOrganizationGroupsByName(I18NString OrganizationGroupName)
         {
 
-            try
-            {
+            var FoundOrganizationGroups = new List<OrganizationGroup>();
 
-                OrganizationGroupsSemaphore.Wait();
+            foreach (var group in organizationGroups.Values)
+                if (group.Name == OrganizationGroupName)
+                    FoundOrganizationGroups.Add(group);
 
-                var FoundOrganizationGroups = new List<OrganizationGroup>();
-
-                foreach (var group in organizationGroups.Values)
-                    if (group.Name == OrganizationGroupName)
-                        FoundOrganizationGroups.Add(group);
-
-                return FoundOrganizationGroups;
-
-            }
-            finally
-            {
-                OrganizationGroupsSemaphore.Release();
-            }
+            return FoundOrganizationGroups;
 
         }
 
@@ -28928,26 +28927,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         public Boolean SearchOrganizationGroupsByName(String OrganizationGroupName, out IEnumerable<OrganizationGroup> OrganizationGroups)
         {
 
-            try
-            {
+            var FoundOrganizationGroups = new List<OrganizationGroup>();
 
-                OrganizationGroupsSemaphore.Wait();
+            foreach (var group in organizationGroups.Values)
+                if (group.Name.Any(i18npair => i18npair.Text == OrganizationGroupName))
+                    FoundOrganizationGroups.Add(group);
 
-                var FoundOrganizationGroups = new List<OrganizationGroup>();
+            OrganizationGroups = FoundOrganizationGroups;
 
-                foreach (var group in organizationGroups.Values)
-                    if (group.Name.Any(i18npair => i18npair.Text == OrganizationGroupName))
-                        FoundOrganizationGroups.Add(group);
-
-                OrganizationGroups = FoundOrganizationGroups;
-
-                return FoundOrganizationGroups.Count > 0;
-
-            }
-            finally
-            {
-                OrganizationGroupsSemaphore.Release();
-            }
+            return FoundOrganizationGroups.Count > 0;
 
         }
 
@@ -28959,26 +28947,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         public Boolean SearchOrganizationGroupsByName(I18NString OrganizationGroupName, out IEnumerable<OrganizationGroup> OrganizationGroups)
         {
 
-            try
-            {
+            var FoundOrganizationGroups = new List<OrganizationGroup>();
 
-                OrganizationGroupsSemaphore.Wait();
+            foreach (var group in organizationGroups.Values)
+                if (group.Name == OrganizationGroupName)
+                    FoundOrganizationGroups.Add(group);
 
-                var FoundOrganizationGroups = new List<OrganizationGroup>();
+            OrganizationGroups = FoundOrganizationGroups;
 
-                foreach (var group in organizationGroups.Values)
-                    if (group.Name == OrganizationGroupName)
-                        FoundOrganizationGroups.Add(group);
-
-                OrganizationGroups = FoundOrganizationGroups;
-
-                return FoundOrganizationGroups.Count > 0;
-
-            }
-            finally
-            {
-                OrganizationGroupsSemaphore.Release();
-            }
+            return FoundOrganizationGroups.Count > 0;
 
         }
 

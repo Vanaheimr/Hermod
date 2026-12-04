@@ -1178,12 +1178,37 @@ namespace org.GraphDefined.Vanaheimr.Hermod.TCP
         }
 
 
+        #region (private) WaitForDataAvailable(MaxInitialWaitingTimeMS)
+
+        private Boolean WaitForDataAvailable(Int32 MaxInitialWaitingTimeMS)
+        {
+
+            // SslStream may already hold decrypted bytes in its internal buffer even when
+            // NetworkStream.DataAvailable is false; let TLSStream.Read / ReadByte handle it.
+            if (TLSStream is not null)
+                return true;
+
+            if (NetworkStream.DataAvailable)
+                return true;
+
+            if (MaxInitialWaitingTimeMS <= 0)
+                return false;
+
+            var microSeconds = (Int32) Math.Min((Int64) MaxInitialWaitingTimeMS * 1000L, Int32.MaxValue);
+            TCPClient.Client.Poll(microSeconds, SelectMode.SelectRead);
+
+            return NetworkStream.DataAvailable;
+
+        }
+
+        #endregion
+
         #region Read(SleepingTimeMS = 5, MaxInitialWaitingTimeMS = 500)
 
         /// <summary>
         /// Read a byte value from the TCP connection.
         /// </summary>
-        /// <param name="SleepingTimeMS">When no data is currently available wait at least this amount of time [milliseconds].</param>
+        /// <param name="SleepingTimeMS">Retained for API compatibility; waiting uses OS socket polling.</param>
         /// <param name="MaxInitialWaitingTimeMS">When no data is currently available wait at most this amount of time [milliseconds].</param>
         /// <returns>The read byte OR 0x00 if nothing could be read.</returns>
         public Byte Read(UInt16 SleepingTimeMS = 5, UInt32 MaxInitialWaitingTimeMS = 500)
@@ -1192,16 +1217,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.TCP
             if (!NetworkStream.CanRead)
                 return 0x00;
 
-            var WaitingTimeMS = 0;
-            var Value         = -1;
+            var Value = -1;
 
-            while (!NetworkStream.DataAvailable && (WaitingTimeMS < MaxInitialWaitingTimeMS))
-            {
-                Thread.Sleep(SleepingTimeMS);
-                WaitingTimeMS += SleepingTimeMS;
-            }
-
-            if (NetworkStream.DataAvailable)
+            if (WaitForDataAvailable((Int32) Math.Min(MaxInitialWaitingTimeMS, Int32.MaxValue)))
             {
                 Value = TLSStream is not null
                             ? TLSStream.    ReadByte()
@@ -1223,7 +1241,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.TCP
         /// Try to read a byte value from the TCP connection.
         /// </summary>
         /// <param name="Byte">The byte value OR 0x00 if nothing could be read.</param>
-        /// <param name="SleepingTimeMS">When no data is currently available wait at least this amount of time [milliseconds].</param>
+        /// <param name="SleepingTimeMS">Retained for API compatibility; waiting uses OS socket polling.</param>
         /// <param name="MaxInitialWaitingTimeMS">When no data is currently available wait at most this amount of time [milliseconds].</param>
         /// <returns>True, if the byte value is valid; False otherwise.</returns>
         public TCPClientResponse TryRead(out Byte Byte, UInt16 SleepingTimeMS = 5, UInt32 MaxInitialWaitingTimeMS = 50)
@@ -1248,34 +1266,22 @@ namespace org.GraphDefined.Vanaheimr.Hermod.TCP
 
             }
 
-            var WaitingTimeMS  = 0;
-            var Value          = -1;
+            var Value = -1;
 
-
-            //if (TCPClientConnection.Client.Poll(1, SelectMode.SelectRead) &&
-            //    TCPClientConnection.Available == 0)
-
-
-            while (TCPClient.Client.Poll(1, SelectMode.SelectRead) == false &&
-                   NetworkStream.DataAvailable == false &&
-                   (WaitingTimeMS < MaxInitialWaitingTimeMS))
+            if (!NetworkStream.DataAvailable)
             {
-                Thread.Sleep(SleepingTimeMS);
-                WaitingTimeMS += SleepingTimeMS;
+                var microSeconds = (Int32) Math.Min((Int64) MaxInitialWaitingTimeMS * 1000L, Int32.MaxValue);
+                if (!TCPClient.Client.Poll(microSeconds, SelectMode.SelectRead))
+                    return TCPClientResponse.Timeout;
             }
 
             if (NetworkStream.DataAvailable)
             {
-                Value = TLSStream is not null
-                            ? TLSStream.    ReadByte()
-                            : NetworkStream.ReadByte();
+                Value = NetworkStream.ReadByte();
             }
             else
             {
-                if (WaitingTimeMS >= MaxInitialWaitingTimeMS)
-                    return TCPClientResponse.Timeout;
-                else
-                    return TCPClientResponse.ClientClose;
+                return TCPClientResponse.ClientClose;
             }
 
             if (Value == -1)
@@ -1295,7 +1301,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.TCP
         /// Read multiple byte values from the TCP connection into the given buffer.
         /// </summary>
         /// <param name="Buffer">An array of byte values.</param>
-        /// <param name="SleepingTimeMS">When no data is currently available wait at least this amount of time [milliseconds].</param>
+        /// <param name="SleepingTimeMS">Retained for API compatibility; waiting uses OS socket polling.</param>
         /// <param name="MaxInitialWaitingTimeMS">When no data is currently available wait at most this amount of time [milliseconds].</param>
         /// <returns>The number of read bytes.</returns>
         public Int32 Read(Byte[] Buffer, UInt16 SleepingTimeMS = 5, UInt32 MaxInitialWaitingTimeMS = 500)
@@ -1307,15 +1313,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.TCP
             if (!NetworkStream.CanRead)
                 return 0;
 
-            var WaitingTimeMS = 0;
-
-            while (!NetworkStream.DataAvailable && (WaitingTimeMS < MaxInitialWaitingTimeMS))
-            {
-                Thread.Sleep(SleepingTimeMS);
-                WaitingTimeMS += SleepingTimeMS;
-            }
-
-            if (NetworkStream.DataAvailable)
+            if (WaitForDataAvailable((Int32) Math.Min(MaxInitialWaitingTimeMS, Int32.MaxValue)))
             {
                 return TLSStream is not null
                            ? TLSStream.    Read(Buffer, 0, Buffer.Length)
@@ -1335,7 +1333,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.TCP
         /// </summary>
         /// <param name="MaxLength">The maximal length of the string.</param>
         /// <param name="Encoding">The character encoding of the string (default: UTF8).</param>
-        /// <param name="SleepingTimeMS">When no data is currently available wait at least this amount of time [milliseconds].</param>
+        /// <param name="SleepingTimeMS">Retained for API compatibility; waiting uses OS socket polling.</param>
         /// <param name="MaxInitialWaitingTimeMS">When no data is currently available wait at most this amount of time [milliseconds].</param>
         public String ReadString(Int32 MaxLength = 1024, Encoding? Encoding = null, UInt16 SleepingTimeMS = 5, UInt32 MaxInitialWaitingTimeMS = 500)
         {
@@ -1343,29 +1341,24 @@ namespace org.GraphDefined.Vanaheimr.Hermod.TCP
             if (!NetworkStream.CanRead)
                 return String.Empty;
 
-            var WaitingTimeMS = 0;
-
-            while (!NetworkStream.DataAvailable && (WaitingTimeMS < MaxInitialWaitingTimeMS))
-            {
-                Thread.Sleep(SleepingTimeMS);
-                WaitingTimeMS += SleepingTimeMS;
-            }
-
-            if (NetworkStream.DataAvailable)
+            if (WaitForDataAvailable((Int32) Math.Min(MaxInitialWaitingTimeMS, Int32.MaxValue)))
             {
 
-                Byte ByteValue;
+                Int32 ByteValue;
                 var ByteArray  = new Byte[MaxLength];
                 var Position   = 0U;
 
-                while (NetworkStream.DataAvailable)
+                while (TLSStream is not null || NetworkStream.DataAvailable)
                 {
 
                     ByteValue = TLSStream is not null
-                                    ? (Byte) TLSStream.    ReadByte()
-                                    : (Byte) NetworkStream.ReadByte();
+                                    ? TLSStream.    ReadByte()
+                                    : NetworkStream.ReadByte();
 
-                    ByteArray[Position++] = ByteValue;
+                    if (ByteValue == -1)
+                        break;
+
+                    ByteArray[Position++] = (Byte) ByteValue;
 
                     if (ByteValue == 0x00 ||
                         Position  == MaxLength)
@@ -1378,9 +1371,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.TCP
 
                     Encoding ??= Encoding.UTF8;
 
-                    Array.Resize(ref ByteArray, (Int32) Position - 1);
-
-                    return Encoding.GetString(ByteArray);
+                    var length = ByteArray[Position - 1] == 0x00 ? (Int32) Position - 1 : (Int32) Position;
+                    return Encoding.GetString(ByteArray, 0, length);
 
                 }
 
@@ -1399,7 +1391,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.TCP
         /// </summary>
         /// <param name="MaxLength">The maximal length of the string.</param>
         /// <param name="Encoding">The character encoding of the string (default: UTF8).</param>
-        /// <param name="SleepingTime">When no data is currently available wait at least this amount of time [5ms].</param>
+        /// <param name="SleepingTime">Retained for API compatibility; waiting uses OS socket polling.</param>
         /// <param name="MaxInitialWaitingTime">When no data is currently available wait at most this amount of time [500ms].</param>
         /// <param name="__ReadTimeout">The read timeout [20sec].</param>
         public String? ReadLine(Int32      MaxLength               = 65535,
@@ -1412,9 +1404,6 @@ namespace org.GraphDefined.Vanaheimr.Hermod.TCP
             if (!NetworkStream.CanRead)
                 return null;
 
-            if (!SleepingTime.HasValue)
-                SleepingTime = TimeSpan.FromMilliseconds(5);
-
             MaxInitialWaitingTime ??= TimeSpan.FromMilliseconds(500);
 
             if (__ReadTimeout.HasValue)
@@ -1423,19 +1412,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.TCP
                 TLSStream?.   ReadTimeout  = (Int32) __ReadTimeout.Value.TotalMilliseconds;
             }
 
-            var sleepingTimeMS           = (Int32) SleepingTime.Value.TotalMilliseconds;
-            var maxInitialWaitingTimeMS  = (Int32) MaxInitialWaitingTime.Value.TotalMilliseconds;
-            var totalWaitingTime         = 0;
+            var maxInitialWaitingTimeMS = (Int32) MaxInitialWaitingTime.Value.TotalMilliseconds;
+            var Started                 = Timestamp.Now;
 
-            while (!NetworkStream.DataAvailable && (totalWaitingTime < maxInitialWaitingTimeMS))
-            {
-                Thread.Sleep(sleepingTimeMS);
-                totalWaitingTime += sleepingTimeMS;
-            }
-
-            var Started = Timestamp.Now;
-
-            if (NetworkStream.DataAvailable)
+            if (WaitForDataAvailable(maxInitialWaitingTimeMS))
             {
 
                 Int32 ByteValue;
@@ -1456,12 +1436,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.TCP
 
                         #region Nothing or a '\r' or a '\n' was read!
 
-                        // Nothing was read!
+                        // End of stream (peer closed the connection)
                         if (ByteValue == -1)
-                        {
-                            Thread.Sleep(sleepingTimeMS);
-                            continue;
-                        }
+                            break;
 
                         // Last time a '\r' was read, thus this might be the '\n' of it!
                         if (SkipNextN && ByteValue == '\n')

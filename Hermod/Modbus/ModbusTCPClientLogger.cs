@@ -757,7 +757,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Modbus
                         try
                         {
 
-                            File.AppendAllText(
+                            await File.AppendAllTextAsync(
 
                                 LogfileCreator(
                                     LoggingPath,
@@ -775,7 +775,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Modbus
 
                                 Encoding.UTF8
 
-                            );
+                            ).ConfigureAwait(false);
 
                             break;
 
@@ -786,7 +786,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Modbus
                             if (e.HResult != -2147024864)
                             {
                                 DebugX.LogT("File access error while logging to '" + LogfileCreator(LoggingPath, Context, LogEventName) + "' (retry: " + retry + "): " + e.Message);
-                                Thread.Sleep(100);
+                                await Task.Delay(100).ConfigureAwait(false);
                             }
 
                             else
@@ -860,7 +860,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Modbus
                         try
                         {
 
-                            File.AppendAllText(
+                            await File.AppendAllTextAsync(
 
                                 LogfileCreator(
                                     LoggingPath,
@@ -883,7 +883,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Modbus
 
                                 Encoding.UTF8
 
-                            );
+                            ).ConfigureAwait(false);
 
                             break;
 
@@ -894,7 +894,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Modbus
                             if (e.HResult != -2147024864)
                             {
                                 DebugX.LogT("File access error while logging to '" + LogfileCreator(LoggingPath, Context, LogEventName) + "' (retry: " + retry + "): " + e.Message);
-                                Thread.Sleep(100);
+                                await Task.Delay(100).ConfigureAwait(false);
                             }
 
                             else

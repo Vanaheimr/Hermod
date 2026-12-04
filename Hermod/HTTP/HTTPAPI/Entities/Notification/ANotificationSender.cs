@@ -136,16 +136,18 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP.Notifications
         private void SendNotifications(Object? State)
         {
             if (!DisableSendNotifications)
-                SendNotifications2(State).Wait();
+                _ = SendNotifications2(State);
         }
 
         private async Task SendNotifications2(Object? State)
         {
 
-            var lockTaken = await SendNotificationsLock.WaitAsync(0).ConfigureAwait(false);
+            var lockTaken = false;
 
             try
             {
+
+                lockTaken = await SendNotificationsLock.WaitAsync(0).ConfigureAwait(false);
 
                 if (lockTaken)
                 {
@@ -168,6 +170,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP.Notifications
                 }
 
             }
+            catch (ObjectDisposedException)
+            {
+            }
             catch (Exception e)
             {
 
@@ -187,7 +192,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP.Notifications
 
                 if (lockTaken)
                 {
-                    SendNotificationsLock.Release();
+                    try
+                    {
+                        SendNotificationsLock.Release();
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                    }
                //     DebugX.LogT("SendNotificationsLock released!");
                 }
 

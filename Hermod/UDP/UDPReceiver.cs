@@ -418,7 +418,6 @@ namespace org.GraphDefined.Vanaheimr.Hermod.UDP
                     Byte[]          UDPPayload;
                     Int32           NumberOfReceivedBytes;
                     DateTimeOffset  timestamp;
-                    Int32           WaitForChildTaskCreation = 0;
 
                     Interlocked.Exchange(ref _IsRunning, 1);
 
@@ -445,22 +444,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.UDP
                             if (NumberOfReceivedBytes > 0)
                             {
 
-                                Interlocked.Exchange(ref WaitForChildTaskCreation, 1);
+                                // Capture per-packet locals before scheduling the task so the receive
+                                // loop can immediately continue without sleeping for task startup.
+                                var Timestamp_Local              = timestamp;
+                                var UDPPayload_Local             = UDPPayload;
+                                var OnNotificationLocal          = OnNotification;
+                                var RemoteSocket_Local           = IPSocket.FromIPEndPoint(RemoteEndPoint) ?? IPSocket.Zero;
+                                var NumberOfReceivedBytes_Local  = NumberOfReceivedBytes;
+                                var MapperLocal                  = Mapper;
+                                var MapReduceLocal               = MapReduce;
 
                                 #region Per packet task(s)...
 
                                 Task.Factory.StartNew(() => {
-
-                                    // Create a local copies as we do not want to wait
-                                    // till the new thread has accepted the packet
-                                    // (Behaviour may change in .NET 4.5!)
-                                    var Timestamp_Local                = timestamp;
-                                    var UDPPayload_Local               = UDPPayload;
-                                    var OnNotificationLocal            = OnNotification;
-                                    var RemoteSocket_Local             = IPSocket.FromIPEndPoint(RemoteEndPoint) ?? IPSocket.Zero;
-                                    var NumberOfReceivedBytes_Local    = NumberOfReceivedBytes;
-                                    var MapperLocal                    = Mapper;
-                                    var MapReduceLocal                 = MapReduce;
 
 #if __MonoCS__
                                     // Code for Mono C# compiler
@@ -469,22 +465,20 @@ namespace org.GraphDefined.Vanaheimr.Hermod.UDP
                                     Thread.CurrentThread.IsBackground  = PacketThreadsAreBackground;
 #endif
 
-                                    Interlocked.Exchange(ref WaitForChildTaskCreation, 0);
-
                                     Array.Resize(ref UDPPayload_Local, NumberOfReceivedBytes_Local);
 
-                                    if (Mapper is not null)
+                                    if (MapperLocal is not null)
                                     {
 
                                         var NewUDPPacket = new UDPPacket<TData>(this,
                                                                                 Timestamp_Local,
                                                                                 this.LocalSocket,
                                                                                 RemoteSocket_Local,
-                                                                                Mapper(this,
-                                                                                       Timestamp_Local,
-                                                                                       this.LocalSocket,
-                                                                                       RemoteSocket_Local,
-                                                                                       UDPPayload_Local)
+                                                                                MapperLocal(this,
+                                                                                            Timestamp_Local,
+                                                                                            this.LocalSocket,
+                                                                                            RemoteSocket_Local,
+                                                                                            UDPPayload_Local)
                                                                            );
 
 #if __MonoCS__
@@ -498,14 +492,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.UDP
 
                                     }
 
-                                    else if (MapReduce is not null)
+                                    else if (MapReduceLocal is not null)
                                     {
 
-                                        foreach (var aaa in MapReduce(this,
-                                                                      Timestamp_Local,
-                                                                      this.LocalSocket,
-                                                                      RemoteSocket_Local,
-                                                                      UDPPayload_Local))
+                                        foreach (var aaa in MapReduceLocal(this,
+                                                                           Timestamp_Local,
+                                                                           this.LocalSocket,
+                                                                           RemoteSocket_Local,
+                                                                           UDPPayload_Local))
                                         {
 
                                             // Start upper-layer protocol processing
@@ -530,11 +524,6 @@ namespace org.GraphDefined.Vanaheimr.Hermod.UDP
                                    TaskScheduler.Default);
 
                                 #endregion
-
-                                // Wait till the new Task had used some of its time to
-                                // make a copy of the given references.
-                                while (WaitForChildTaskCreation > 0)
-                                    Thread.Sleep(1);
 
                             }
 
@@ -606,8 +595,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.UDP
             {
                 await Task.Factory.StartNew(async () => {
 
-                    Thread.Sleep(Delay);
-                    await Start();
+                    await Task.Delay(Delay, CancellationTokenSource.Token).ConfigureAwait(false);
+                    await Start().ConfigureAwait(false);
 
                 }, CancellationTokenSource.Token,
                    TaskCreationOptions.AttachedToParent,
@@ -650,8 +639,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.UDP
             this.CancellationTokenSource.Cancel();
 
             if (Wait)
-                while (_IsRunning > 0)
-                    Thread.Sleep(10);
+                while (Volatile.Read(ref _IsRunning) > 0)
+                    await Task.Delay(10).ConfigureAwait(false);
 
             OnCompleted?.Invoke(
                 this,
