@@ -10,9 +10,18 @@ root = true
 # It accepts ConfigureAwait(true) just as readily: what it enforces is that the
 # choice is made, not which one.
 #
-# Scoped to DNS, the part of the library a conformance suite measures. The
-# rest of the library would raise it about fifteen hundred times.
+# Scoped to DNS, QUIC, HTTP/3 and SSH; further modules (e.g. HTTP/2) can be
+# added incrementally once their awaits specify ConfigureAwait explicitly.
 [Hermod/DNS/**.cs]
+dotnet_diagnostic.CA2007.severity = warning
+
+[Hermod/QUIC/**.cs]
+dotnet_diagnostic.CA2007.severity = warning
+
+[Hermod/HTTP3/**.cs]
+dotnet_diagnostic.CA2007.severity = warning
+
+[Hermod/SSH/**.cs]
 dotnet_diagnostic.CA2007.severity = warning
 
 # NUnit1034 - a test fixture that is used as a base class should be abstract.

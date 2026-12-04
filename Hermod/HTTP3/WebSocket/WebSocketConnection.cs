@@ -175,11 +175,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP3
 
                 try
                 {
-                    frame = await ReadRawFrameAsync(fragmentBuffer?.Count ?? 0, CancellationToken);
+                    frame = await ReadRawFrameAsync(fragmentBuffer?.Count ?? 0, CancellationToken).ConfigureAwait(false);
                 }
                 catch (WebSocketProtocolException ex)
                 {
-                    await CloseAsync(ex.CloseCode, ex.Message, CancellationToken);
+                    await CloseAsync(ex.CloseCode, ex.Message, CancellationToken).ConfigureAwait(false);
                     return null;
                 }
 
@@ -191,7 +191,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP3
                 // continuation frame that carries it is a protocol error.
                 if (frame.Rsv1 && frame.Opcode is not (WebSocketOpcode.Text or WebSocketOpcode.Binary))
                 {
-                    await CloseAsync(1002, "RSV1 set on a control or continuation frame", CancellationToken);
+                    await CloseAsync(1002, "RSV1 set on a control or continuation frame", CancellationToken).ConfigureAwait(false);
                     return null;
                 }
 
@@ -199,14 +199,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP3
                 {
 
                     case WebSocketOpcode.Ping:
-                        await SendFrameAsync(WebSocketOpcode.Pong, frame.Payload, CancellationToken);
+                        await SendFrameAsync(WebSocketOpcode.Pong, frame.Payload, CancellationToken).ConfigureAwait(false);
                         continue;
 
                     case WebSocketOpcode.Pong:
                         continue;   // Unsolicited pong — nothing to do
 
                     case WebSocketOpcode.Close:
-                        await HandleCloseAsync(frame.Payload, CancellationToken);
+                        await HandleCloseAsync(frame.Payload, CancellationToken).ConfigureAwait(false);
                         return null;
 
                     case WebSocketOpcode.Text:
@@ -214,7 +214,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP3
 
                         if (fragmentOpcode is not null)
                         {
-                            await CloseAsync(1002, "Expected a continuation frame", CancellationToken);
+                            await CloseAsync(1002, "Expected a continuation frame", CancellationToken).ConfigureAwait(false);
                             return null;
                         }
 
@@ -229,7 +229,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP3
                             // and so does a message that inflates too big).
                             if (frame.Rsv1)
                             {
-                                var inflated = await InflateOrCloseAsync(payload, CancellationToken);
+                                var inflated = await InflateOrCloseAsync(payload, CancellationToken).ConfigureAwait(false);
                                 if (inflated is null)
                                     return null;
                                 payload = inflated;
@@ -239,7 +239,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP3
                             // checked on the *decompressed* bytes.
                             if (frame.Opcode == WebSocketOpcode.Text && !IsValidUtf8(payload))
                             {
-                                await CloseAsync(1007, "Invalid UTF-8 in text message", CancellationToken);
+                                await CloseAsync(1007, "Invalid UTF-8 in text message", CancellationToken).ConfigureAwait(false);
                                 return null;
                             }
                             return new WebSocketMessage { Opcode = frame.Opcode, Payload = payload };
@@ -259,7 +259,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP3
                             textDecoder = StrictUtf8.GetDecoder();
                             if (!FeedUtf8(textDecoder, frame.Payload, Flush: false))
                             {
-                                await CloseAsync(1007, "Invalid UTF-8 in text message", CancellationToken);
+                                await CloseAsync(1007, "Invalid UTF-8 in text message", CancellationToken).ConfigureAwait(false);
                                 return null;
                             }
                         }
@@ -269,7 +269,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP3
 
                         if (fragmentOpcode is null)
                         {
-                            await CloseAsync(1002, "Unexpected continuation frame", CancellationToken);
+                            await CloseAsync(1002, "Unexpected continuation frame", CancellationToken).ConfigureAwait(false);
                             return null;
                         }
 
@@ -282,7 +282,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP3
                         // trailing partial sequence. (Compressed messages defer, below.)
                         if (textDecoder is not null && !FeedUtf8(textDecoder, frame.Payload, Flush: frame.Fin))
                         {
-                            await CloseAsync(1007, "Invalid UTF-8 in text message", CancellationToken);
+                            await CloseAsync(1007, "Invalid UTF-8 in text message", CancellationToken).ConfigureAwait(false);
                             return null;
                         }
 
@@ -295,14 +295,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP3
                         {
                             // Inflate the whole reassembled message, then UTF-8-check
                             // the decompressed text.
-                            var inflated = await InflateOrCloseAsync(body, CancellationToken);
+                            var inflated = await InflateOrCloseAsync(body, CancellationToken).ConfigureAwait(false);
                             if (inflated is null)
                                 return null;
                             body = inflated;
 
                             if (fragmentOpcode == WebSocketOpcode.Text && !IsValidUtf8(body))
                             {
-                                await CloseAsync(1007, "Invalid UTF-8 in text message", CancellationToken);
+                                await CloseAsync(1007, "Invalid UTF-8 in text message", CancellationToken).ConfigureAwait(false);
                                 return null;
                             }
                         }
@@ -310,7 +310,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP3
                         return new WebSocketMessage { Opcode = fragmentOpcode.Value, Payload = body };
 
                     default:
-                        await CloseAsync(1002, "Unknown opcode", CancellationToken);
+                        await CloseAsync(1002, "Unknown opcode", CancellationToken).ConfigureAwait(false);
                         return null;
 
                 }
@@ -419,7 +419,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP3
             if (inflated is null)
                 await (tooBig
                            ? CloseAsync(1009, $"Message too big (inflates to more than {maxMessageLength} bytes)", CancellationToken)
-                           : CloseAsync(1002, "permessage-deflate decode failed", CancellationToken));
+                           : CloseAsync(1002, "permessage-deflate decode failed", CancellationToken)).ConfigureAwait(false);
 
             return inflated;
 
@@ -466,7 +466,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP3
             // leftover byte (a truncated status code) is a protocol error → 1002.
             if (Payload.Length == 1)
             {
-                await CloseAsync(1002, "Malformed close frame (1-byte payload)", CancellationToken);
+                await CloseAsync(1002, "Malformed close frame (1-byte payload)", CancellationToken).ConfigureAwait(false);
                 return;
             }
 
@@ -478,7 +478,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP3
                 var code = BinaryPrimitives.ReadUInt16BigEndian(Payload);
                 if (!IsValidCloseCode(code))
                 {
-                    await CloseAsync(1002, "Invalid close status code", CancellationToken);
+                    await CloseAsync(1002, "Invalid close status code", CancellationToken).ConfigureAwait(false);
                     return;
                 }
 
@@ -486,7 +486,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP3
                 // valid UTF-8 → else 1007.
                 if (Payload.Length > 2 && !IsValidUtf8(Payload[2..]))
                 {
-                    await CloseAsync(1007, "Invalid UTF-8 in close reason", CancellationToken);
+                    await CloseAsync(1007, "Invalid UTF-8 in close reason", CancellationToken).ConfigureAwait(false);
                     return;
                 }
             }
@@ -494,7 +494,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP3
             // A well-formed (or empty) close: Section 5.5.1 — echo it back before
             // closing (the code/reason the peer sent us is a valid reply).
             if (!closeSent)
-                await SendFrameAsync(WebSocketOpcode.Close, Payload, CancellationToken);
+                await SendFrameAsync(WebSocketOpcode.Close, Payload, CancellationToken).ConfigureAwait(false);
 
         }
 
@@ -602,7 +602,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP3
             header.CopyTo(frameBytes);
             body.CopyTo(frameBytes, header.Count);
 
-            await tunnel.WriteAsync(frameBytes, CancellationToken);
+            await tunnel.WriteAsync(frameBytes, CancellationToken).ConfigureAwait(false);
 
         }
 
@@ -627,7 +627,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP3
         private async Task<RawFrame?> ReadRawFrameAsync(int MessageLength, CancellationToken CancellationToken)
         {
 
-            var header = await ReadExactAsync(2, CancellationToken);
+            var header = await ReadExactAsync(2, CancellationToken).ConfigureAwait(false);
             if (header is null)
                 return null;
 
@@ -657,13 +657,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP3
 
             if (len7 == 126)
             {
-                var ext = await ReadExactAsync(2, CancellationToken);
+                var ext = await ReadExactAsync(2, CancellationToken).ConfigureAwait(false);
                 if (ext is null) return null;
                 payloadLength = BinaryPrimitives.ReadUInt16BigEndian(ext);
             }
             else if (len7 == 127)
             {
-                var ext = await ReadExactAsync(8, CancellationToken);
+                var ext = await ReadExactAsync(8, CancellationToken).ConfigureAwait(false);
                 if (ext is null) return null;
                 payloadLength = (long) BinaryPrimitives.ReadUInt64BigEndian(ext);
 
@@ -694,12 +694,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP3
             byte[]? maskingKey = null;
             if (masked)
             {
-                maskingKey = await ReadExactAsync(4, CancellationToken);
+                maskingKey = await ReadExactAsync(4, CancellationToken).ConfigureAwait(false);
                 if (maskingKey is null) return null;
             }
 
             var rawPayload = payloadLength > 0
-                                 ? await ReadExactAsync((int) payloadLength, CancellationToken)
+                                 ? await ReadExactAsync((int) payloadLength, CancellationToken).ConfigureAwait(false)
                                  : [];
             if (rawPayload is null) return null;
 
@@ -754,7 +754,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP3
             while (available < Count)
             {
 
-                var chunk = await tunnel.ReadAsync(CancellationToken);
+                var chunk = await tunnel.ReadAsync(CancellationToken).ConfigureAwait(false);
 
                 if (chunk is null)
                     return null;

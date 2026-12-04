@@ -166,8 +166,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
                 await Transport.SendPacketAsync(BuildChannelOpenConfirmation(open.SenderChannel, localChannel, InitialWindow, MaxPacket), CancellationToken).ConfigureAwait(false);
 
                 var channel       = new SshChannelDuplex(Transport, open.SenderChannel, open.InitialWindow);
-                await using var channelStream = new SshChannelStream(channel);
-                await using var targetStream  = new NetworkStream(socket, ownsSocket: true);
+                var channelStream = new SshChannelStream(channel);
+                await using var channelStreamScope = channelStream.ConfigureAwait(false);
+                var targetStream  = new NetworkStream(socket, ownsSocket: true);
+                await using var targetStreamScope  = targetStream.ConfigureAwait(false);
 
                 await RelayAsync(channelStream, targetStream, CancellationToken).ConfigureAwait(false);
                 return;

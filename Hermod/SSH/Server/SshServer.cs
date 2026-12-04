@@ -759,9 +759,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Server
 
                 }
 
-                await using var mux = new SshChannelMultiplexer(transport) {
-                                          RekeyLimits = options.RekeyLimits
-                                      };
+                var mux = new SshChannelMultiplexer(transport) {
+                              RekeyLimits = options.RekeyLimits
+                          };
+                await using var muxScope = mux.ConfigureAwait(false);
 
                 transport.Rekeyed = count => _ = EmitAsync(audit, new RekeyedEvent(DateTimeOffset.UtcNow, count)).AsTask();
 
@@ -1403,7 +1404,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Server
 
                 await SshTcpRelay.RelayAsync(Channel, socket, CancellationToken).ConfigureAwait(false);
             }
-            catch { try { await Channel.CloseAsync(CancellationToken); } catch { } }
+            catch { try { await Channel.CloseAsync(CancellationToken).ConfigureAwait(false); } catch { } }
         }
 
         #endregion

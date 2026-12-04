@@ -67,7 +67,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
                 var up   = SocketToChannelAsync(stream, Channel, upwards.Token);
                 var down = ChannelToSocketAsync(Channel, stream, Connection, relayCts.Token);
 
-                if (!await await Task.WhenAny(up, down).ConfigureAwait(false))
+                var completed = await Task.WhenAny(up, down).ConfigureAwait(false);
+                if (!await completed.ConfigureAwait(false))
                 {
                     // A direction failed (error, not clean EOF): cancel BOTH directions so neither hangs.
                     await relayCts.CancelAsync().ConfigureAwait(false);

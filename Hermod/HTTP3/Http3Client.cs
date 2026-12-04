@@ -192,9 +192,9 @@ public sealed class Http3Client : IAsyncDisposable
         }
         finally { _mutex.Release(); }
 
-        await using CancellationTokenRegistration registration =
-            cancellationToken.Register(() => _ = CancelRequestAsync(streamId, tcs));
-        return await tcs.Task.ConfigureAwait(false);
+        var registration = cancellationToken.Register(() => _ = CancelRequestAsync(streamId, tcs));
+        await using (registration.ConfigureAwait(false))
+            return await tcs.Task.ConfigureAwait(false);
     }
 
     /// <summary>
