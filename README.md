@@ -10,8 +10,8 @@ Hermod is a .NET library for simplified advanced networking tasks...
 
 - Ethernet frames
 - IPv4 and IPv6 packets
-- Generic UDP clients / servers
-- Generic TCP clients / servers
+- [Generic UDP clients / servers](Hermod/UDP/README.md)
+- [Generic TCP clients / servers](Hermod/TCP/README.md)
 - [QUIC clients / servers (RFC 9000/9001/9002)](Hermod/QUIC/README.md) incl. the
   TLS 1.3 handshake it carries
 
@@ -40,7 +40,10 @@ Hermod is a .NET library for simplified advanced networking tasks...
   through delegates, and renewal before expiry as the CA suggests (ARI,
   RFC 9773). The renewed certificate goes into certbot-style files and is
   presented from the next handshake on, without a restart
-- ModbusTCP/TLS client / server
+- [ModbusTCP/TLS client / server](Hermod/Modbus/README.md)
+- TCP Rendezvous relay service (`Rendezvous`): dynamically pairs TCP data ports
+  for pipe or broadcast relaying, controlled over a signed, replay-protected
+  control protocol (`ControlServer` / `RendezvousControlClient`)
 - HTTP SOAP client / server
 - HTTP user and organization management (`HTTPExtAPI`): accounts with
   PBKDF2 passwords, sign-in sessions, passkeys and a hash-chained event log
@@ -49,7 +52,7 @@ Hermod is a .NET library for simplified advanced networking tasks...
   account, its password and passkeys) and self sign-up as an opt-in through
   `SelfSignUpAPI`
 - HTTP Passkeys
-- HTTP TOTP Authentication
+- [HTTP TOTP Authentication](Hermod/TOTP/README.md)
 - SSH TOTP Authentication: Hermod's one-time password over keyboard-interactive,
   also for an unmodified OpenSSH through
   [SSHTOTPTool](https://github.com/Vanaheimr/SSHTOTPTool) (`hermod-ssh-totp`:
@@ -68,9 +71,13 @@ Hermod is a .NET library for simplified advanced networking tasks...
   for whoever already reports somewhere — an overridable `HandleErrors`, a
   `DebugX` — and would lose that by handing over a logger.
 
-  Everything in this library that raises an event goes through it, the six
-  copies of the private `LogEvent` helper included. Three places deliberately
+  Everything in this library that raises an event goes through it, the private
+  `LogEvent` helpers included. Three places deliberately
   do not, and say so where they stand: `OnValidateWebSocketConnection`,
   `OnValidateTCPConnection` and `HTTPTestServer.ProcessHTTP` read what their
   handlers return, and an invoker that returns `Task` and swallows exceptions
   cannot carry a refusal.
+
+- [Benchmarks (`HermodBenchmarks`)](HermodBenchmarks/README.md) — BenchmarkDotNet
+  suite with allocation tracking (`[MemoryDiagnoser]`) for HTTP/1.1 parsing,
+  WebSocket framing, QPACK, and IP/Domain/URL parsing.
