@@ -41,7 +41,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.WebSockets
     /// Hermod's own, which answers every ping. One that is not to answer it is a
     /// plain TCP client that sends its upgrade and reads nothing after its 101,
     /// as a station whose path went away does - and whose bytes tell the close
-    /// code it was sent.
+    /// code it was sent. Over HTTP/2 (RFC 8441) the newcomer, or the one it
+    /// takes the place of, is a client of Hermod's own over HTTP/2: one
+    /// identity is one, whichever version of HTTP its connections came over.
     /// </remarks>
     [TestFixture]
     public class WebSocketDuplicateConnectionTests
@@ -285,6 +287,60 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.WebSockets
             return line is not null && UInt32.TryParse(line["Retry-After:".Length..].Trim(), out var seconds)
                        ? seconds
                        : null;
+
+        }
+
+        #endregion
+
+        #region (private) ConnectOverHTTP2(Port, Identity, Told)
+
+        /// <summary>
+        /// A WebSocket client of Hermod's own over HTTP/2 (RFC 8441), which
+        /// answers every ping and tells what it hears of a second connection
+        /// into the given queue: the client, and the server's answer.
+        /// </summary>
+        private async Task<(WebSocketClient Client, HTTPResponse Response)> ConnectOverHTTP2(IPPort                                    Port,
+                                                                                            String                                    Identity,
+                                                                                            ConcurrentQueue<WebSocketDuplicateSignal>  Told)
+        {
+
+            var client = new WebSocketClient(URL.Parse($"ws://127.0.0.1:{Port}/{Identity}")) {
+                             WebSocketOver = WebSocketHTTPVersion.HTTP2
+                         };
+
+            client.OnDuplicateSignal += (timestamp, sender, signal, refusalsInARow, nextAttemptIn, ct) => {
+                Told.Enqueue(signal);
+                return Task.CompletedTask;
+            };
+
+            clients.Add(client);
+
+            var (_, response) = await client.Connect().WaitAsync(TimeSpan.FromSeconds(20));
+
+            return (client, response);
+
+        }
+
+        #endregion
+
+        #region (private static) Eventually(Condition, Seconds = 10)
+
+        private static async Task<Boolean> Eventually(Func<Boolean> Condition, Int32 Seconds = 10)
+        {
+
+            var until = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(Seconds);
+
+            while (!Condition())
+            {
+
+                if (DateTimeOffset.UtcNow > until)
+                    return false;
+
+                await Task.Delay(20);
+
+            }
+
+            return true;
 
         }
 
@@ -599,6 +655,106 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.WebSockets
             Assert.Multiple(() => {
                 Assert.That(second,                            Does.StartWith("HTTP/1.1 101"));
                 Assert.That(duplicates,                        Is.Empty);
+            });
+
+        }
+
+        #endregion
+
+        #region OverHTTP2_ANewcomerOfALiveConnection_IsRefusedWith409AndARetryAfter()
+
+        /// <summary>
+        /// The first connection came over HTTP/1.1 and answers the probe; the
+        /// newcomer comes over HTTP/2. It is the same identity, and the newcomer
+        /// is refused as over HTTP/1.1: its extended CONNECT is answered 409
+        /// with a Retry-After between DuplicateRetryAfter and twice that, and
+        /// the client is told it was refused.
+        /// </summary>
+        [Test]
+        public async Task OverHTTP2_ANewcomerOfALiveConnection_IsRefusedWith409AndARetryAfter()
+        {
+
+            var byPath                          = Serve(server => server.AcceptHTTP2 = true);
+
+            var (_, firstResponse)              = await ConnectAnswering(byPath.IPPort, "cp1");
+
+            Assert.That(firstResponse.HTTPStatusCode, Is.EqualTo(HTTPStatusCode.SwitchingProtocols));
+
+            var served                          = byPath.ConnectionsOf("cp1").Single();
+
+            var told                            = new ConcurrentQueue<WebSocketDuplicateSignal>();
+            var (newcomer, newcomerResponse)    = await ConnectOverHTTP2(byPath.IPPort, "cp1", told);
+
+            var retryAfter                      = UInt32.TryParse(newcomerResponse.GetHeaderField("Retry-After"), out var seconds) ? seconds : (UInt32?) null;
+
+            Assert.Multiple(() => {
+
+                Assert.That(newcomer.HTTPVersionInUse,         Is.EqualTo(HTTPVersion.HTTP_2_0));
+                Assert.That(newcomerResponse.HTTPStatusCode,   Is.EqualTo(HTTPStatusCode.Conflict));
+                Assert.That(retryAfter,                        Is.InRange(30, 60));
+
+                Assert.That(byPath.ConnectionsOf("cp1"),       Is.EqualTo(new[] { served }), "The newcomer took the place of the live connection.");
+                Assert.That(served.IsClosed,                   Is.False);
+                Assert.That(served.HTTPVersion,                Is.EqualTo(HTTPVersion.HTTP_1_1));
+
+                Assert.That(duplicates.Single().Decision,      Is.EqualTo(WebSocketDuplicateDecision.Refused));
+                Assert.That(duplicates.Single().Existing,      Is.EqualTo(new[] { served }));
+                Assert.That(duplicates.Single().RetryAfter,    Is.EqualTo(TimeSpan.FromSeconds(retryAfter ?? 0)));
+
+            });
+
+            Assert.That(await Eventually(() => !told.IsEmpty), Is.True, "The refused client was not told.");
+            Assert.That(told.Single(),                         Is.EqualTo(WebSocketDuplicateSignal.Refused));
+
+        }
+
+        #endregion
+
+        #region OverHTTP2_UnderReplace_TheOldIsToldItWasSuperseded()
+
+        /// <summary>
+        /// Under Replace, the old connection came over HTTP/2 and the newcomer
+        /// over HTTP/1.1: the newcomer is answered 101, and the old connection
+        /// - a stream of an HTTP/2 connection - is closed with 4000, which its
+        /// client hears as being superseded.
+        /// </summary>
+        [Test]
+        public async Task OverHTTP2_UnderReplace_TheOldIsToldItWasSuperseded()
+        {
+
+            var byPath                          = Serve(server => {
+                                                      server.AcceptHTTP2      = true;
+                                                      server.DuplicatePolicy  = WebSocketDuplicatePolicy.Replace;
+                                                  });
+
+            var told                            = new ConcurrentQueue<WebSocketDuplicateSignal>();
+            var (old, oldResponse)              = await ConnectOverHTTP2(byPath.IPPort, "cp1", told);
+
+            Assert.That(oldResponse.HTTPStatusCode, Is.EqualTo(HTTPStatusCode.SwitchingProtocols));
+
+            var served                          = byPath.ConnectionsOf("cp1").Single();
+
+            var (_, newcomerResponse)           = await ConnectAnswering(byPath.IPPort, "cp1");
+
+            Assert.Multiple(() => {
+
+                Assert.That(old.HTTPVersionInUse,              Is.EqualTo(HTTPVersion.HTTP_2_0));
+                Assert.That(served.HTTPVersion,                Is.EqualTo(HTTPVersion.HTTP_2_0));
+
+                Assert.That(newcomerResponse.HTTPStatusCode,   Is.EqualTo(HTTPStatusCode.SwitchingProtocols));
+                Assert.That(byPath.ConnectionsOf("cp1"),       Has.Count.EqualTo(1));
+                Assert.That(byPath.ConnectionsOf("cp1"),       Does.Not.Contain(served));
+
+                Assert.That(duplicates.Single().Decision,      Is.EqualTo(WebSocketDuplicateDecision.Replaced));
+                Assert.That(duplicates.Single().Existing,      Is.EqualTo(new[] { served }));
+
+            });
+
+            Assert.That(await Eventually(() => !told.IsEmpty), Is.True, "The superseded client was not told.");
+
+            Assert.Multiple(() => {
+                Assert.That(told.Single(),                     Is.EqualTo(WebSocketDuplicateSignal.Superseded));
+                Assert.That(served.IsClosed,                   Is.True);
             });
 
         }
