@@ -111,6 +111,26 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             => ToAscii(Domain.TrimEnd('.')).ToLowerInvariant();
 
 
+        /// <summary>
+        /// The one name of a mailbox, however its domain is written: the local-part as it is, the
+        /// domain as <see cref="Key"/> has it - "Smith@Example.org" is "Smith@example.org", and not
+        /// "smith@example.org". RFC 5321 §2.4: "The local-part of a mailbox MUST BE treated as case
+        /// sensitive ... for some hosts, the user "smith" is different from the user "Smith""; only
+        /// the host of the domain can say whether two local-parts are one mailbox.
+        /// </summary>
+        /// <param name="Mailbox">A mailbox, local-part "@" domain; the domain follows the last "@".</param>
+        public static String MailboxKey(String Mailbox)
+        {
+
+            var at = Mailbox.LastIndexOf('@');
+
+            return at < 0
+                       ? Mailbox
+                       : Mailbox[..(at + 1)] + Key(Mailbox[(at + 1)..]);
+
+        }
+
+
         private static Boolean IsAscii(String Text)
         {
 
