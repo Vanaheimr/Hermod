@@ -176,14 +176,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
 
         /// <summary>
         /// Everybody the mail is for: To, Cc - and Bcc, the blind copies, whom only the
-        /// envelope names. Each once.
+        /// envelope names. Each mailbox once: the domain in any case, the local-part as it is
+        /// written - RFC 5321 §2.4: "The local-part of a mailbox MUST BE treated as case
+        /// sensitive", so Smith@ and smith@ are two recipients.
         /// </summary>
         private static EMailAddressList Recipients(EMail EMail)
 
             => EMailAddressList.Create(EMail.To.
                                              Concat(EMail.Cc).
                                              Concat(EMail.Bcc).
-                                             DistinctBy(recipient => recipient.Address.ToString().ToLowerInvariant()));
+                                             DistinctBy(recipient => Idna.MailboxKey(recipient.Address.ToString())));
 
         #endregion
 

@@ -102,13 +102,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
 
         /// <summary>
         /// Everybody the mail goes to - To, Cc and Bcc - each address once, in that
-        /// order: the RCPT TO of its envelope.
+        /// order: the RCPT TO of its envelope. Once means the domain in any case and the
+        /// local-part as it is written (RFC 5321 §2.4): Smith@ and smith@ are two.
         /// </summary>
         public IReadOnlyList<String> Recipients
 
             => [ .. To.Concat(Cc).Concat(Bcc).
                        Select(mailbox => mailbox.Address).
-                       DistinctBy(address => address.ToLowerInvariant()) ];
+                       DistinctBy(SMTP.Idna.MailboxKey) ];
 
         #endregion
 
