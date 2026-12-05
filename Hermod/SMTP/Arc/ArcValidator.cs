@@ -28,7 +28,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
     /// <summary>
     /// Pure ARC (RFC 8617) chain validation, independent of DNS: the public key for a
     /// <c>(domain, selector)</c> is obtained through the injected resolver (which returns the
-    /// base64 <c>p=</c> SubjectPublicKeyInfo, or null). <see cref="DNSVerifier"/> supplies a
+    /// base64 <c>p=</c> SubjectPublicKeyInfo, or null - also for a key record not to be used). <see cref="DNSVerifier"/> supplies a
     /// resolver backed by DNS; tests supply an in-memory one.
     /// </summary>
     public sealed class ArcValidator(
@@ -112,10 +112,18 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             var p = ArcChain.ParseTags(sigField.RawValue);
 
             if (!p.TryGetValue("d", out var domain) || !p.TryGetValue("s", out var selector) ||
-                !p.TryGetValue("b", out var signature) || !p.TryGetValue("bh", out var bodyHash))
+                !p.TryGetValue("b", out var signature) || !p.TryGetValue("bh", out var bodyHash) ||
+                !p.TryGetValue("h", out var signedFields))
                 return false;
 
             if (!IsRsaSha256(p))
+                return false;
+
+            // RFC 8617 §4.1.2: the AMS "has the same syntax and semantics as the DKIM-Signature
+            // field", and RFC 6376 §6.1.1: "If the "h=" tag does not include the From header
+            // field, the Verifier MUST ignore the DKIM-Signature header field and return PERMFAIL
+            // (From field not signed)".
+            if (!signedFields.Split(':').Any(name => name.Trim().Equals("from", StringComparison.OrdinalIgnoreCase)))
                 return false;
 
             var publicKey = await publicKeyResolver(domain, selector, ct);
@@ -134,7 +142,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                 return false;
 
             var signingInput = DkimCanonicalization.BuildHeaderHashInput(
-                                   fields, p.GetValueOrDefault("h", "").Split(':'), sigField, hdrCanon);
+                                   fields, signedFields.Split(':'), sigField, hdrCanon);
 
             return RsaVerify(publicKey, signingInput, signature, HashAlgorithmName.SHA256);
         }
@@ -171,13 +179,18 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         #region (private) IsRsaSha256(tags)
 
         /// <summary>
-        /// Whether the a= of an AMS or AS is rsa-sha256 - the one algorithm verified here
-        /// (rsa-sha256 if a= is missing). ARC signs as DKIM does, and RFC 8301 §3.1: "rsa-sha1
-        /// MUST NOT be used for signing or verifying" - its signatures "have permanently
-        /// failed evaluation"; an algorithm not known is not verified with another either.
+        /// Whether the a= of an AMS or AS is rsa-sha256 - the one algorithm verified here. ARC
+        /// signs as DKIM does, and RFC 8301 §3.1: "rsa-sha1 MUST NOT be used for signing or
+        /// verifying" - its signatures "have permanently failed evaluation"; an algorithm not
+        /// known is not verified with another either. Nor is a signature without a=: RFC 6376
+        /// §3.5 requires it, the AMS "has the same syntax and semantics as the DKIM-Signature
+        /// field" (RFC 8617 §4.1.2) and the AS takes a= from there (§4.1.3), and RFC 6376 §6.1.1:
+        /// "If any tag listed as "required" in Section 3.5 is omitted from the DKIM-Signature
+        /// header field, the Verifier MUST ignore the DKIM-Signature header field".
         /// </summary>
         private static Boolean IsRsaSha256(Dictionary<String, String> tags)
-            => tags.GetValueOrDefault("a", "rsa-sha256").Equals("rsa-sha256", StringComparison.OrdinalIgnoreCase);
+            => tags.TryGetValue("a", out var algorithm) &&
+               algorithm.Equals("rsa-sha256", StringComparison.OrdinalIgnoreCase);
 
         #endregion
 
@@ -189,6 +202,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             {
                 using var rsa = RSA.Create();
                 rsa.ImportSubjectPublicKeyInfo(Convert.FromBase64String(publicKeyBase64), out _);
+
+                // RFC 8617 §5.2 imports the signature validation of RFC 6376, which RFC 8301
+                // updates - §3.2: "Verifiers MUST NOT consider signatures using RSA keys of less
+                // than 1024 bits as valid signatures".
+                if (rsa.KeySize < 1024)
+                {
+                    logger.Log(LogLevel.Debug, $"ARC: an RSA key of {rsa.KeySize} bits (RFC 8301 §3.2: at least 1024)");
+                    return false;
+                }
                 var sig = Convert.FromBase64String(signatureBase64.Replace(" ", "").Replace("\r", "").Replace("\n", "").Replace("\t", ""));
                 return rsa.VerifyData(octets.GetBytes(signingInput), sig, hash, RSASignaturePadding.Pkcs1);
             }

@@ -101,9 +101,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
             return message;
         }
 
-        private Task<ArcResult> Validate(String Message)
+        private Task<ArcResult> Validate(String Message, String? Spki = null)
 
-            => new ArcValidator((domain, selector, ct) => Task.FromResult<String?>(spki), new QuietLogger()).
+            => new ArcValidator((domain, selector, ct) => Task.FromResult<String?>(Spki ?? spki), new QuietLogger()).
                    ValidateAsync(Message);
 
         private static String Relaxed(String Name, String Value)
@@ -112,15 +112,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
         private static String Place(String Tags, String Signature, Boolean First)
             => First ? $"b={Signature}; {Tags}" : $"{Tags}; b={Signature}";
 
-        private String Sign(String Input, HashAlgorithmName Hash)
-            => Convert.ToBase64String(key.SignData(Encoding.UTF8.GetBytes(Input), Hash, RSASignaturePadding.Pkcs1));
+        private static String Sign(RSA Key, String Input, HashAlgorithmName Hash)
+            => Convert.ToBase64String(Key.SignData(Encoding.UTF8.GetBytes(Input), Hash, RSASignaturePadding.Pkcs1));
 
         /// <summary>
         /// One more set sealed by hand after RFC 8617 §4.1 and §5.1.1 - without Hermod's sealer,
         /// and without its removal of the b= value, so that it can carry what a sealer must
         /// not write: any instance and cv= as given, another algorithm, more tags in the AS,
         /// b= as the first tag; the AMS with c= as given or none, canonicalized as RFC 6376 §3.5
-        /// reads it, and its tags as a test changes them.
+        /// reads it, over the fields given, and the tags of the AMS and the AS as a test changes
+        /// them; signed with the key given, or the fixture's.
         /// </summary>
         private String HandSeal(String                 Message,
                                 Int32                  Instance,
@@ -129,8 +130,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
                                 String?                ExtraSealTags        = null,
                                 Boolean                SignatureFirst       = false,
                                 String?                AmsCanonicalization  = "relaxed/relaxed",
-                                Func<String, String>?  AmsTags              = null)
+                                Func<String, String>?  AmsTags              = null,
+                                Func<String, String>?  SealTags             = null,
+                                String[]?              SignedFields         = null,
+                                RSA?                   Key                  = null)
         {
+
+            Key          ??= key;
+            SignedFields ??= [ "from", "to", "subject" ];
 
             var (head, body) = DkimCanonicalization.Split(Message);
             var fields       = DkimCanonicalization.ParseFields(head);
@@ -140,8 +147,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
             // §4.1.1
             var aar          = $"i={Instance}; forwarder.example; spf=pass smtp.mailfrom=origin.example";
 
-            // §4.1.2: a DKIM signature over From, To and Subject - no c= is simple/simple, one
-            // name is that name for the header and simple for the body (RFC 6376 §3.5).
+            // §4.1.2: a DKIM signature over From, To and Subject, or the fields given - no c= is
+            // simple/simple, one name is that name for the header and simple for the body (RFC
+            // 6376 §3.5).
             var methods      = (AmsCanonicalization ?? "simple/simple").Split('/');
             var headerMethod = methods[0];
             var bodyMethod   = methods.Length > 1 ? methods[1] : "simple";
@@ -150,21 +158,21 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
             var bh           = Convert.ToBase64String(hash == HashAlgorithmName.SHA1 ? SHA1.HashData(bodyOctets) : SHA256.HashData(bodyOctets));
             var amsTags      = (AmsTags ?? (tags => tags))($"i={Instance}; a={Algorithm}; " +
                                                            (AmsCanonicalization is null ? "" : $"c={AmsCanonicalization}; ") +
-                                                           $"d=forwarder.example; s=arc; t=1763546400; h=from:to:subject; bh={bh}");
+                                                           $"d=forwarder.example; s=arc; t=1763546400; h={String.Join(':', SignedFields)}; bh={bh}");
             var amsInput     = new StringBuilder();
 
-            foreach (var name in new[] { "from", "to", "subject" })
+            foreach (var name in SignedFields)
                 amsInput.Append(DkimCanonicalization.CanonicalizeHeader(fields.Last(field => field.Name.Equals(name, StringComparison.OrdinalIgnoreCase)), headerMethod)).Append("\r\n");
 
             amsInput.Append(headerMethod == "relaxed"
                                 ? Relaxed(AMS, Place(amsTags, "", SignatureFirst))
                                 : $"{AMS}: {Place(amsTags, "", SignatureFirst)}");
-            var ams          = Place(amsTags, Sign(amsInput.ToString(), hash), SignatureFirst);
+            var ams          = Place(amsTags, Sign(Key, amsInput.ToString(), hash), SignatureFirst);
 
             // §4.1.3, §5.1.1: the sets 1..i, each AAR, AMS, AS - the new AS with b= empty and
             // without its final CRLF.
-            var asTags       = $"i={Instance}; a={Algorithm}; cv={Cv}; d=forwarder.example; s=arc; t=1763546400" +
-                               (ExtraSealTags is null ? "" : "; " + ExtraSealTags);
+            var asTags       = (SealTags ?? (tags => tags))($"i={Instance}; a={Algorithm}; cv={Cv}; d=forwarder.example; s=arc; t=1763546400" +
+                                                            (ExtraSealTags is null ? "" : "; " + ExtraSealTags));
             var asInput      = new StringBuilder();
 
             for (var i = 1; i < Instance; i++)
@@ -176,7 +184,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
             asInput.Append(Relaxed(AMS, ams)).Append("\r\n");
             asInput.Append(Relaxed(AS,  Place(asTags, "", SignatureFirst)));
 
-            var seal         = Place(asTags, Sign(asInput.ToString(), hash), SignatureFirst);
+            var seal         = Place(asTags, Sign(Key, asInput.ToString(), hash), SignatureFirst);
 
             return $"{AS}: {seal}\r\n{AMS}: {ams}\r\n{AAR}: {aar}\r\n{Message}";
 
