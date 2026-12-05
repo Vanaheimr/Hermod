@@ -71,6 +71,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP2
         private static readonly TimeSpan EndTimeout = TimeSpan.FromSeconds(5);
 
         /// <summary>
+        /// How long the peer waits for a connection to be set up: the client's
+        /// connect, the TLS handshake, the client's preface, and its connect to
+        /// return. None of it is what a test here is about, and none of it is
+        /// expected to fail, so the wait is generous: a TLS handshake by Schannel
+        /// took up to 15 s on a Windows machine whose cores were all busy, where
+        /// the same tests over h2c set up within half a second. With the end's
+        /// 5 s, the peer gave up on the client's preface.
+        /// </summary>
+        private static readonly TimeSpan SetupTimeout = TimeSpan.FromSeconds(30);
+
+        /// <summary>
         /// The peer's certificate over TLS, made once: making one takes a while.
         /// </summary>
         private static readonly Lazy<X509Certificate2> Certificate = new (() => H2.MakeCert());
@@ -266,7 +277,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP2
                 var accepted  = listener.AcceptTcpClientAsync();
                 var client    = Connect(port);
 
-                var tcp       = await accepted.WaitAsync(EndTimeout);
+                var tcp       = await accepted.WaitAsync(SetupTimeout);
                 Stream stream = tcp.GetStream();
 
                 if (Tls)
@@ -277,7 +288,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP2
                     await ssl.AuthenticateAsServerAsync(new SslServerAuthenticationOptions {
                               ServerCertificate     = Certificate.Value,
                               ApplicationProtocols  = Alpn ? [SslApplicationProtocol.Http2] : null
-                          }).WaitAsync(EndTimeout);
+                          }).WaitAsync(SetupTimeout);
 
                     stream = ssl;
 
@@ -285,7 +296,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP2
 
                 await Server(stream);
 
-                var (connection, recorded) = await client.WaitAsync(EndTimeout);
+                var (connection, recorded) = await client.WaitAsync(SetupTimeout);
 
                 return (connection, new Peer(listener, tcp, stream, recorded));
 
@@ -381,7 +392,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP2
             /// </summary>
             public static async Task ReadPrefaceAsync(Stream Stream)
             {
-                using var timeout = new CancellationTokenSource(EndTimeout);
+                using var timeout = new CancellationTokenSource(SetupTimeout);
                 var preface = new Byte[H2Raw.Preface.Length];
                 Assert.That(await H2Raw.ReadExactAsync(Stream, preface, timeout.Token), Is.True, "the client's preface");
             }
