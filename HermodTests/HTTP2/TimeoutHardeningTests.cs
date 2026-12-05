@@ -29,26 +29,39 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP2
 {
 
     /// <summary>
-    /// Slowloris / timeout hardening: a server with deliberately short timeouts is
-    /// driven by raw TCP/TLS clients that stall at each stage (preface, partial
-    /// header block, withheld payload, missing SETTINGS-ACK, no TLS ClientHello),
-    /// verifying the server reclaims each one promptly, while normal requests keep
-    /// working. In-process.
+    /// Slowloris / timeout hardening: a server is driven by raw TCP/TLS clients
+    /// that stall at each stage (preface, partial header block, withheld payload,
+    /// missing SETTINGS-ACK, no TLS ClientHello), verifying the server reclaims
+    /// each one when its timeout is up, while normal requests keep working.
+    /// In-process.
+    ///
+    /// The server's timeouts run on a clock whose timers the test fires. They
+    /// used to be the wall clock's, a second or two long, with a second or two
+    /// of margin, and under load that was too little in both directions: a TLS
+    /// handshake of the test outlasted the server's two seconds, and the
+    /// server's handshake timer fired more than two seconds late. With the test
+    /// fixtures run in parallel, one of these tests failed in five runs of 21
+    /// of the HTTP/2 tests. Now a timeout is up when the test says so, and only
+    /// then; that it is the one configured is checked by its length.
     /// </summary>
     [TestFixture]
     public class TimeoutHardeningTests
     {
 
-        #region Server (short timeouts)
+        #region Server (held timeouts)
 
-        private static readonly HTTP2Timeouts Timeouts = new()
-        {
-            Handshake   = TimeSpan.FromSeconds(2),
-            Preface     = TimeSpan.FromSeconds(1),
-            SettingsAck = TimeSpan.FromSeconds(1),
-            Idle        = TimeSpan.FromSeconds(30),
-            InProgress  = TimeSpan.FromSeconds(1),
-        };
+        // Each timeout of its own length, so that a held timer says which one
+        // it is. Their lengths do not matter otherwise: the test fires them.
+        // Idle and every other length run on the system's clock.
+        private static readonly TimeSpan Handshake   = TimeSpan.FromSeconds(6);
+        private static readonly TimeSpan Preface     = TimeSpan.FromSeconds(3);
+        private static readonly TimeSpan SettingsAck = TimeSpan.FromSeconds(4);
+        private static readonly TimeSpan InProgress  = TimeSpan.FromSeconds(5);
+
+        // How long the test waits for the server's side of a step.
+        private static readonly TimeSpan Step        = TimeSpan.FromSeconds(10);
+
+        private readonly HeldTimeouts clock = new(Handshake, Preface, SettingsAck, InProgress);
 
         private static Task<(List<(String, String)>, Byte[]?)> Handler(UInt32 sid, List<(String Name, String Value)> h, Byte[]? body, CancellationToken ct)
             => Task.FromResult<(List<(String, String)>, Byte[]?)>(
@@ -58,7 +71,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP2
 
         [OneTimeSetUp]
         public async Task StartServer()
-            => srv = await TestH2Server.StartAsync(Handler, Timeouts: Timeouts);
+            => srv = await TestH2Server.StartAsync(Handler,
+                                                   Timeouts: new HTTP2Timeouts {
+                                                                 Handshake    = Handshake,
+                                                                 Preface      = Preface,
+                                                                 SettingsAck  = SettingsAck,
+                                                                 Idle         = TimeSpan.FromSeconds(30),
+                                                                 InProgress   = InProgress,
+                                                                 TimeProvider = clock
+                                                             });
 
         [OneTimeTearDown]
         public async Task StopServer()
@@ -103,10 +124,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP2
             await ssl.WriteAsync(HTTP2Frame.CreateSettings().Serialize());
             await ssl.FlushAsync();
 
-            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(3);
+            var deadline = DateTime.UtcNow + Step;
             while (DateTime.UtcNow < deadline)
             {
-                var f = await ReadFrameAsync(ssl, TimeSpan.FromSeconds(2));
+                var f = await ReadFrameAsync(ssl, Step);
                 if (f is null) break;
                 if (f.Type == HTTP2FrameType.SETTINGS && !f.IsAck)
                 {
@@ -129,10 +150,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP2
             await ssl.FlushAsync();
 
             var dec      = new HPACKDecoder();
-            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(3);
+            var deadline = DateTime.UtcNow + Step;
             while (DateTime.UtcNow < deadline)
             {
-                var f = await ReadFrameAsync(ssl, TimeSpan.FromSeconds(2));
+                var f = await ReadFrameAsync(ssl, Step);
                 if (f is null) break;
                 if (f.Type == HTTP2FrameType.HEADERS)
                     return dec.DecodeHeaderBlock(f.Payload).FirstOrDefault(h => h.Name == ":status").Value;
@@ -159,10 +180,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP2
         [Test]
         public async Task StalledPreface_ConnectionClosed()
         {
+            var since = clock.Mark;
             using var ssl = await H2Raw.ConnectTlsAsync(srv.Port);
             // Send nothing after TLS — the preface timeout must reclaim us.
-            var closed = await ClosesWithinAsync(ssl, Timeouts.Preface + TimeSpan.FromSeconds(2));
-            Assert.That(closed, Is.True, "connection closed after preface timeout");
+            Assert.That(await clock.FireAsync(Preface, since, Step), Is.True, "the server set its preface timeout");
+            Assert.That(await ClosesWithinAsync(ssl, Step),         Is.True, "connection closed after preface timeout");
         }
 
         #endregion
@@ -175,6 +197,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP2
             using var ssl = await H2Raw.ConnectTlsAsync(srv.Port);
             await HandshakeAsync(ssl, ackServerSettings: true);
 
+            var since = clock.Mark;
             var enc   = new HPACKEncoder();
             var block = enc.EncodeHeaderBlock(
                 [(":method", "GET"), (":scheme", "https"), (":authority", $"localhost:{srv.Port}"), (":path", "/")]);
@@ -182,8 +205,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP2
             await ssl.WriteAsync(HTTP2Frame.CreateHeaders(1, block, EndStream: false, EndHeaders: false).Serialize());
             await ssl.FlushAsync();
 
-            var closed = await ClosesWithinAsync(ssl, Timeouts.InProgress + TimeSpan.FromSeconds(2));
-            Assert.That(closed, Is.True, "connection closed after in-progress (header block) timeout");
+            Assert.That(await clock.FireAsync(InProgress, since, Step), Is.True, "the server set its in-progress timeout");
+            Assert.That(await ClosesWithinAsync(ssl, Step),            Is.True, "connection closed after in-progress (header block) timeout");
         }
 
         #endregion
@@ -197,7 +220,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP2
             await HandshakeAsync(ssl, ackServerSettings: true);
 
             // A DATA frame header on stream 1 declaring 100 payload bytes — then nothing.
-            var hdr = new Byte[9];
+            var since = clock.Mark;
+            var hdr   = new Byte[9];
             hdr[0] = 0; hdr[1] = 0; hdr[2] = 100;                     // length = 100
             hdr[3] = (Byte) HTTP2FrameType.DATA;                      // type = DATA
             hdr[4] = 0;                                               // flags
@@ -205,8 +229,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP2
             await ssl.WriteAsync(hdr);
             await ssl.FlushAsync();
 
-            var closed = await ClosesWithinAsync(ssl, Timeouts.InProgress + TimeSpan.FromSeconds(2));
-            Assert.That(closed, Is.True, "connection closed after in-progress (payload) timeout");
+            Assert.That(await clock.FireAsync(InProgress, since, Step), Is.True, "the server set its in-progress timeout");
+            Assert.That(await ClosesWithinAsync(ssl, Step),            Is.True, "connection closed after in-progress (payload) timeout");
         }
 
         #endregion
@@ -216,14 +240,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP2
         [Test]
         public async Task SettingsAckTimeout_Goaway()
         {
+            var since = clock.Mark;
             using var ssl = await H2Raw.ConnectTlsAsync(srv.Port);
             await HandshakeAsync(ssl, ackServerSettings: false);   // deliberately never ACK
 
+            Assert.That(await clock.FireAsync(SettingsAck, since, Step), Is.True, "the server set its SETTINGS-ACK timeout");
+
             HTTP2ErrorCode? goawayCode = null;
-            var deadline = DateTime.UtcNow + Timeouts.SettingsAck + TimeSpan.FromSeconds(2);
+            var deadline = DateTime.UtcNow + Step;
             while (DateTime.UtcNow < deadline)
             {
-                var f = await ReadFrameAsync(ssl, TimeSpan.FromSeconds(2));
+                var f = await ReadFrameAsync(ssl, Step);
                 if (f is null) break;
                 if (f.Type == HTTP2FrameType.GOAWAY)
                 {
@@ -241,12 +268,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP2
         [Test]
         public async Task TlsHandshakeTimeout_RawTcpDropped()
         {
+            var since = clock.Mark;
             using var tcp = new TcpClient();
             await tcp.ConnectAsync("127.0.0.1", srv.Port.ToInt32());
             var raw = tcp.GetStream();
             // Never start TLS — the handshake timeout must drop the raw TCP.
-            var closed = await ClosesWithinAsync(raw, Timeouts.Handshake + TimeSpan.FromSeconds(2));
-            Assert.That(closed, Is.True, "raw TCP dropped after handshake timeout");
+            Assert.That(await clock.FireAsync(Handshake, since, Step), Is.True, "the server set its handshake timeout");
+            Assert.That(await ClosesWithinAsync(raw, Step),           Is.True, "raw TCP dropped after handshake timeout");
         }
 
         #endregion
@@ -259,6 +287,153 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP2
             using var ssl = await H2Raw.ConnectTlsAsync(srv.Port);
             await HandshakeAsync(ssl, ackServerSettings: true);
             Assert.That(await SendGetAndReadStatusAsync(ssl), Is.EqualTo("200"), "follow-up GET still returns 200");
+        }
+
+        #endregion
+
+
+        #region (class) HeldTimeouts
+
+        /// <summary>
+        /// A clock that holds every timer of one of the given lengths until the
+        /// test fires it, and leaves the rest to the system's clock.
+        /// </summary>
+        private sealed class HeldTimeouts(params TimeSpan[] Held) : TimeProvider
+        {
+
+            private readonly Lock             sync    = new();
+            private readonly List<HeldTimer>  timers  = [];
+            private          TaskCompletionSource changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            /// <summary>
+            /// The number of timers held so far: the timers a step sets are
+            /// those held after its mark.
+            /// </summary>
+            public Int32 Mark
+            {
+                get
+                {
+                    lock (sync)
+                        return timers.Count;
+                }
+            }
+
+            public override ITimer CreateTimer(TimerCallback  Callback,
+                                               Object?        State,
+                                               TimeSpan       DueTime,
+                                               TimeSpan       Period)
+            {
+
+                if (!Held.Contains(DueTime))
+                    return TimeProvider.System.CreateTimer(Callback, State, DueTime, Period);
+
+                var timer = new HeldTimer(Callback, State, DueTime);
+
+                lock (sync)
+                    timers.Add(timer);
+
+                Changed();
+
+                return timer;
+
+            }
+
+            /// <summary>
+            /// Fire the timers of the given length held since the mark and not
+            /// yet disposed of, once there is one; false if there is none within
+            /// the timeout.
+            /// </summary>
+            public async Task<Boolean> FireAsync(TimeSpan DueTime, Int32 Since, TimeSpan Timeout)
+            {
+
+                using var timeout = new CancellationTokenSource(Timeout);
+
+                while (true)
+                {
+
+                    List<HeldTimer> due;
+                    Task            next;
+
+                    lock (sync)
+                    {
+                        due  = [.. timers.Skip(Since).Where(timer => timer.DueTime == DueTime)];
+                        next = changed.Task;
+                    }
+
+                    var fired = false;
+
+                    foreach (var timer in due)
+                        fired |= timer.Fire();
+
+                    if (fired)
+                        return true;
+
+                    try
+                    {
+                        await next.WaitAsync(timeout.Token);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        return false;
+                    }
+
+                }
+
+            }
+
+            private void Changed()
+            {
+
+                TaskCompletionSource previous;
+
+                lock (sync)
+                {
+                    previous = changed;
+                    changed  = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                }
+
+                previous.TrySetResult();
+
+            }
+
+            private sealed class HeldTimer(TimerCallback  Callback,
+                                           Object?        State,
+                                           TimeSpan       DueTime) : ITimer
+            {
+
+                private Int32 done;
+
+                public TimeSpan DueTime { get; } = DueTime;
+
+                /// <summary>
+                /// Run the callback on the thread pool, as a timer would, unless
+                /// the timer was disposed of or has fired already.
+                /// </summary>
+                public Boolean Fire()
+                {
+
+                    if (Interlocked.Exchange(ref done, 1) != 0)
+                        return false;
+
+                    ThreadPool.UnsafeQueueUserWorkItem(_ => Callback(State), null);
+                    return true;
+
+                }
+
+                public Boolean Change(TimeSpan DueTime, TimeSpan Period)
+                    => Volatile.Read(ref done) == 0;
+
+                public void Dispose()
+                    => Volatile.Write(ref done, 1);
+
+                public ValueTask DisposeAsync()
+                {
+                    Dispose();
+                    return ValueTask.CompletedTask;
+                }
+
+            }
+
         }
 
         #endregion
