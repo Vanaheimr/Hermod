@@ -137,6 +137,24 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP2
         }
 
         /// <summary>
+        /// Wait, at most for the step timeout, until both sides have ended the
+        /// stream. The writer loop ends the server's side only once it has
+        /// written the frame that carries END_STREAM, and the frame may be on the
+        /// wire, and read by the test, before the writer loop gets there. The
+        /// test asserts the state afterwards: if it never changes, the assertion
+        /// says what it is.
+        /// </summary>
+        private static async Task ClosedAsync(HTTP2Stream Stream)
+        {
+
+            var waited = Stopwatch.StartNew();
+
+            while (Stream.State != HTTP2StreamState.Closed && waited.Elapsed < PipedH2ServerConnection.StepTimeout)
+                await Task.Delay(1);
+
+        }
+
+        /// <summary>
         /// Wait until the condition holds, or fail once the step timeout is over.
         /// </summary>
         private static async Task UntilAsync(Func<Boolean> Condition, String What)
@@ -365,6 +383,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP2
 
             var response  = await ResponseOn(peer, StreamId);
             var outcome   = await events.OutcomeAsync(StreamId);
+
+            await ClosedAsync(stream);
 
             Assert.Multiple(() =>
             {
@@ -610,6 +630,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP2
                 await ReadingEndedAsync(peer, stream);
 
                 var outcome = await events.OutcomeAsync(StreamId);
+
+                await ClosedAsync(stream);
 
                 Assert.Multiple(() =>
                 {
