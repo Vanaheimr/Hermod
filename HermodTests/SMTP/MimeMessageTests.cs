@@ -198,6 +198,20 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
             });
         }
 
+        [TestCase("\"a<b\"@victim.example",              new[] { "\"a<b\"@victim.example" })]
+        [TestCase("Name <\"a>b\"@victim.example>",       new[] { "\"a>b\"@victim.example" })]
+        [TestCase("Name <\"a<b\"@victim.example>",       new[] { "\"a<b\"@victim.example" })]
+        [TestCase("a.\"b<c\".d@victim.example",          new[] { "a.\"b<c\".d@victim.example" })]
+        [TestCase("Group: \"a<b\"@victim.example;",      new[] { "\"a<b\"@victim.example" })]
+        [TestCase("\"a<b\"@victim.example, me@evil.example", new[] { "\"a<b\"@victim.example", "me@evil.example" })]
+        [TestCase("\"The CEO, <ceo@board.example>\" <ceo@victim.example>", new[] { "ceo@victim.example" })]
+        [TestCase("jdoe@[192.0.2.1]",                    new[] { "jdoe@[192.0.2.1]" })]
+        [Test(Description = "RFC 5322 §3.2.4: qtext = %d33 / %d35-91 / %d93-126 - \"<\" and \">\" are text in a quoted-string, of a local-part (§3.4.1), of a word of an obsolete one (§4.4) and of a display-name; the angle-addr is the one outside them. The finding E-31 of SMTPConformanceTests")]
+        public void An_angle_bracket_in_a_quoted_string_is_text(String Header, String[] Addresses)
+        {
+            Assert.That(MailAddressParser.ParseAddressList(Header), Is.EqualTo(Addresses));
+        }
+
         #endregion
 
         #region Dates
