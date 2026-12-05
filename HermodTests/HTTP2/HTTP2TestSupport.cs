@@ -57,6 +57,18 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP2
         public static readonly RemoteCertificateValidationCallback AcceptAnyServerCert = (_, _, _, _) => true;
 
         /// <summary>
+        /// How long setting up a connection may take where setting it up is not
+        /// what a test is about: the TLS handshake on either side, and the
+        /// client's preface after it. Generous, because none of it is expected
+        /// to fail, and under load it takes long: a TLS handshake by Schannel
+        /// took up to 15 s on a Windows machine whose cores were all busy, where
+        /// the same tests over h2c set up within half a second. The server's
+        /// own default for each is 10 s, and an HttpClient here used to give up
+        /// after 8 s.
+        /// </summary>
+        public static readonly TimeSpan SetupTimeout = TimeSpan.FromSeconds(30);
+
+        /// <summary>
         /// A self-signed certificate for <paramref name="CN"/> with localhost /
         /// loopback SANs and either the serverAuth (default) or clientAuth EKU.
         /// </summary>
@@ -86,7 +98,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP2
         /// <summary>
         /// A .NET <see cref="HttpClient"/> forced to HTTP/2 (exact version) that
         /// trusts our self-signed test certificate, optionally presenting a client
-        /// certificate for mTLS.
+        /// certificate for mTLS. Its timeout covers setting up the connection as
+        /// well as the request, so it is the <see cref="SetupTimeout"/>.
         /// </summary>
         public static HttpClient MakeHttpClient(X509Certificate2? ClientCert = null)
         {
@@ -103,7 +116,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP2
             return new HttpClient(handler) {
                 DefaultRequestVersion = HttpVersion.Version20,
                 DefaultVersionPolicy  = HttpVersionPolicy.RequestVersionExact,
-                Timeout               = TimeSpan.FromSeconds(8)
+                Timeout               = SetupTimeout
             };
 
         }
@@ -227,6 +240,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP2
         {
 
             var cert   = Cleartext ? null : (Certificate ?? H2.MakeCert());
+
+            // A test that is not about the server's timeouts gives the setup of
+            // a connection the generous wait. With the server's own 10 s, its
+            // handshake timer closed a handshake by Grpc.Net.Client under load:
+            // "The SSL connection could not be established", after 14.4 s.
+            // A test that is about them passes timeouts of its own.
+            Timeouts ??= new HTTP2Timeouts {
+                             Handshake = H2.SetupTimeout,
+                             Preface   = H2.SetupTimeout
+                         };
 
             // Port zero, and the listener says which one it got. Picking a free
             // port here and binding it a moment later is a race no test can win:

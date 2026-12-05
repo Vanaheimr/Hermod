@@ -296,7 +296,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP2
             using var httpDigest = new HttpClient(handler)
             {
                 DefaultRequestVersion = HttpVersion.Version20, DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact,
-                Timeout = TimeSpan.FromSeconds(8)
+                Timeout = H2.SetupTimeout
             };
             var dReq = new HttpRequestMessage(HttpMethod.Get, $"https://127.0.0.1:{srv.Port}/digest")
             {
