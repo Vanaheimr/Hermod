@@ -36,6 +36,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP3.Connection;
 /// complete server path: QUIC server handshake, HTTP/3 server, QPACK-encoded response.
 /// </summary>
 [TestFixture]
+[NonParallelizable] // The idle timeout is at least 3·PTO, and an in-process RTT sample is handshake CPU time: beside other fixtures, past its deadline.
 public class Http3ClientServerTests
 {
     [Test]
@@ -296,6 +297,8 @@ public class Http3ClientServerTests
         // and on an in-process pair the RTT estimate measures the handshake's own signature and
         // verification work rather than any network delay. Measured here, 25–90 ms of "RTT" put
         // 3·PTO anywhere between roughly 250 ms and 750 ms — the upper end being a cold process.
+        // On 2026-12-05, in Debug beside other test suites on the same machine, it took 2.0–3.6 s
+        // and now and then more than the 5 s this deadline once had.
         // Hence a deadline instead of a fixed sleep; the exact timing is pinned down deterministically
         // by TimeProviderTests.IdleTimeout_Expires_WhenOnlyTheFakeClockAdvances.
         var serverParams = new TransportParameters { MaxIdleTimeoutMs = 300 };
@@ -316,7 +319,7 @@ public class Http3ClientServerTests
         Assert.That(server.IsIdleTimedOut, Is.False);
 
         // Without further packet exchange the connection falls silent and must die on its own.
-        var deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(5);
+        var deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(20);
         while (!server.IsIdleTimedOut && DateTimeOffset.UtcNow < deadline)
         {
             Thread.Sleep(50);
