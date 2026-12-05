@@ -82,7 +82,8 @@ byte[]  payload   length - 1 bytes
      - A refusal is final: the client does not try again by itself.
      - Except where it carries `retryAfter`, a whole number of seconds from 0 to 86400: the client may
        try again once that time has passed, as after an HTTP `409` with `Retry-After`. Hermod's
-       client waits at least that long before its next attempt. The code
+       client waits at least that long before its next attempt, up to its reconnect policy's
+       `MaxRetryAfter` (5 minutes by default). The code
        `connection-exists` says the client's identity has a connection this one may not take over
        (see "A second connection of an identity").
 4. After WELCOME, both sides send TEXT, BINARY, PING and PONG in any order. Neither sends a message
@@ -124,6 +125,26 @@ The two close codes say different things to a client:
 - `4001`: it did not answer in time, which most likely means a network problem. Reconnect as usual.
 - `4000`: another connection now holds the identity. A client that did not open that connection
   itself does not reconnect at once, since somebody else may be using its identity.
+
+### The client's side of a second connection
+
+Hermod's `SshMessageClient`, with a reconnect policy, acts on what such a server tells it (white paper
+"EVQI Transport", section 12.6):
+
+| The server says | The client |
+|---|---|
+| REFUSED `connection-exists` | tries again no sooner than the `retryAfter` |
+| CLOSE `4000` (superseded) | stays away for the policy's `SupersededBackOff` (5 minutes, jitter on top), then reconnects |
+| CLOSE `4001` (unresponsive) | reconnects as after any other loss |
+
+Under "Replace", two clients of one identity that came back at once would take each other's place
+every second for as long as both ran. `SupersededBackOff` keeps that to one takeover in five minutes.
+
+Each of the three is logged as a warning and raised as `OnDuplicateSignal`, with how many HELLOs in a
+row were refused since the last connection (`DuplicateRefusalsInARow`) and when the next attempt is
+made. A first `ConnectAsync` that is refused is the caller's to try again; one who does sees the
+refusals counted all the same. What to make of the signals is the application's to say: WWCP_OCPP's
+charging station tells its CSMS with a security event once it is connected again.
 
 ## The end
 

@@ -30,6 +30,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
     /// the server's <see cref="WebSocketDuplicatePolicy"/> decided, as the
     /// client hears of it.
     /// </summary>
+    /// <remarks>
+    /// An <see cref="SSH.SshMessageClient"/> hears the same three: a HELLO
+    /// refused with "connection-exists" for the 409, and the same close codes.
+    /// </remarks>
     public enum WebSocketDuplicateSignal
     {
 
