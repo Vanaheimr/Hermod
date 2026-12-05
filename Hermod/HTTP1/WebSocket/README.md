@@ -63,6 +63,8 @@ Implemented (both server and client, unless noted):
   is tried again; one that also says when, in a `Retry-After` (seconds or an
   HTTP date, counted from the server's own `Date`), is not tried again before
   then, up to `MaxRetryAfter`, with the jitter after it rather than either side.
+  So is a `409`: another connection of the client's identity is alive (see
+  [the client's side](#the-clients-side-of-a-second-connection)).
 - The client waits five seconds for the answer to its upgrade, or as long as
   the request's `Timeout` says, and the deadline holds against a server that
   takes the connection and then says nothing at all: the attempt ends with a
@@ -266,7 +268,8 @@ client.ReconnectPolicy = new WebSocketClientReconnectPolicy(
                              BackoffFactor:  2.0,
                              JitterRatio:    0.2,    // ±20 %
                              MaxAttempts:    null,   // unlimited
-                             MaxRetryAfter:  TimeSpan.FromMinutes(5)   // the longest a Retry-After is waited for
+                             MaxRetryAfter:  TimeSpan.FromMinutes(5),  // the longest a Retry-After is waited for
+                             SupersededBackOff: TimeSpan.FromMinutes(5) // how long a client closed with 4000 stays away
                          );
 
 client.OnTextMessageReceived += async (timestamp, cl, connection, frame, eventTrackingId, text, ct) => {
@@ -276,6 +279,28 @@ client.OnTextMessageReceived += async (timestamp, cl, connection, frame, eventTr
 var (connection, httpResponse) = await client.Connect();
 await client.SendTextMessage("[2,\"19223201\",\"BootNotification\",{}]");
 ```
+
+### The client's side of a second connection
+
+A server that judges a second connection of an identity
+([above](#a-second-connection-of-an-identity)) tells the client what it
+decided, and with a reconnect policy the client acts on it:
+
+| The server says | The client |
+|---|---|
+| `409 Conflict` on the upgrade: another connection of the identity is alive | tries again after the `Retry-After`, as after a `503`; without a policy, stops |
+| close **4000** (`Superseded`): a newer connection took this one's place | stays away for `SupersededBackOff` (5 min), with the jitter on top |
+| close **4001** (`Unresponsive`): it did not answer the server's probe | comes back at its backoff, as after any loss |
+
+Two clients of one identity used to replace each other every second under a
+server that lets the newest win: each came back at once, and its backoff,
+reset by the connection it had just had, never grew. The one superseded now
+stays away, and the one refused waits as long as it was asked to.
+`DuplicateRefusalsInARow` counts the `409`s since the last connection, and
+`OnDuplicateSignal` tells each signal with when the next attempt comes - or
+`null` where none does. What to make of them - a security event once connected,
+a warning on the station's own page, closing a client whose identity has a newer
+connection of its own elsewhere - is the application's to say.
 
 ### Through a forward proxy
 

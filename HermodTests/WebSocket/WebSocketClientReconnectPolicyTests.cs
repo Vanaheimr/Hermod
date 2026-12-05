@@ -312,6 +312,60 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.WebSockets
 
         #endregion
 
+
+        #region DelayAfterSuperseded_IsAtLeastTheSupersededBackOff_Test()
+
+        /// <summary>
+        /// A client a newer connection of its identity took the place of stays
+        /// away for SupersededBackOff, five minutes by default, with the jitter
+        /// after it: had it come back at its backoff, it would have taken that
+        /// connection's place in turn.
+        /// </summary>
+        [Test]
+        public void DelayAfterSuperseded_IsAtLeastTheSupersededBackOff_Test()
+        {
+
+            var byDefault  = new WebSocketClientReconnectPolicy();
+            var policy     = new WebSocketClientReconnectPolicy(JitterRatio: 0.2, SupersededBackOff: TimeSpan.FromSeconds(10));
+            var delays     = Enumerable.Range(0, 1000).Select(_ => policy.DelayAfterSuperseded(1).TotalSeconds).ToArray();
+
+            Assert.Multiple(() => {
+                Assert.That(byDefault.SupersededBackOff,       Is.EqualTo(TimeSpan.FromMinutes(5)));
+                Assert.That(byDefault.DelayAfterSuperseded(1), Is.GreaterThanOrEqualTo(TimeSpan.FromMinutes(5)));
+                Assert.That(delays.Min(),                      Is.GreaterThanOrEqualTo(10.0));
+                Assert.That(delays.Max(),                      Is.LessThanOrEqualTo(  12.0 + 0.001));
+                Assert.That(delays.Max() - delays.Min(),       Is.GreaterThan(1.0),
+                            "Two clients superseded by the same newcomer would come back in step.");
+            });
+
+        }
+
+        #endregion
+
+        #region DelayAfterSuperseded_ZeroOrShorter_IsTheBackoff_Test()
+
+        /// <summary>
+        /// A SupersededBackOff of zero takes a 4000 as any other loss, and one
+        /// shorter than the backoff does not hurry the client.
+        /// </summary>
+        [Test]
+        public void DelayAfterSuperseded_ZeroOrShorter_IsTheBackoff_Test()
+        {
+
+            var none     = new WebSocketClientReconnectPolicy(InitialDelay: TimeSpan.FromSeconds(1), JitterRatio: 0.0, SupersededBackOff: TimeSpan.Zero);
+            var shorter  = new WebSocketClientReconnectPolicy(InitialDelay: TimeSpan.FromSeconds(1), JitterRatio: 0.0, SupersededBackOff: TimeSpan.FromMilliseconds(500));
+
+            Assert.Multiple(() => {
+                Assert.That(none.   SupersededBackOff,        Is.EqualTo(TimeSpan.Zero));
+                Assert.That(none.   DelayAfterSuperseded(1),  Is.EqualTo(TimeSpan.FromSeconds(1)));
+                Assert.That(none.   DelayAfterSuperseded(3),  Is.EqualTo(TimeSpan.FromSeconds(4)));
+                Assert.That(shorter.DelayAfterSuperseded(1),  Is.EqualTo(TimeSpan.FromSeconds(1)));
+            });
+
+        }
+
+        #endregion
+
     }
 
 }

@@ -43,6 +43,24 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
                                                                           CancellationToken                  CancellationToken);
 
     /// <summary>
+    /// An event sent whenever the server told the client that another
+    /// connection of its identity is there: the upgrade answered 409, or the
+    /// connection closed with 4000 or 4001.
+    /// </summary>
+    /// <param name="Timestamp">The timestamp of the event.</param>
+    /// <param name="Client">The WebSocket client.</param>
+    /// <param name="Signal">What the server said.</param>
+    /// <param name="RefusalsInARow">How many upgrades in a row were answered 409, this one included where it is one.</param>
+    /// <param name="NextAttemptIn">How long the client waits before it tries again, or null where it does not.</param>
+    /// <param name="CancellationToken">A cancellation token.</param>
+    public delegate Task  OnWebSocketClientDuplicateSignalDelegate       (DateTimeOffset                     Timestamp,
+                                                                          WebSocketClient                    Client,
+                                                                          WebSocketDuplicateSignal           Signal,
+                                                                          UInt32                             RefusalsInARow,
+                                                                          TimeSpan?                          NextAttemptIn,
+                                                                          CancellationToken                  CancellationToken);
+
+    /// <summary>
     /// An event sent whenever the server has accepted the upgrade: its 101
     /// Switching Protocols has been validated, the connection is open, and
     /// nothing the server sent after the 101 has been read yet.
