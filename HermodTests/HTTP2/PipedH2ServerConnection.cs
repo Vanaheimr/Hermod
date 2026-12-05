@@ -95,10 +95,18 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP2
         private (TaskCompletionSource Started, TaskCompletionSource Release)?  writeHold;
 
         /// <summary>
-        /// The thread that last read from the client — see
-        /// <see cref="HoldDataAfterStateCheckAsync"/>.
+        /// The octets the test has sent the server so far.
         /// </summary>
-        private volatile Thread?  lastReader;
+        private Int64  sentToServer;
+
+        /// <summary>
+        /// The octets the server has read so far, and the thread its last read
+        /// completed on, which the read loop goes on on — see
+        /// <see cref="WaitUntilReaderBlockedAsync"/>.
+        /// </summary>
+        private volatile ReadThrough?  lastRead;
+
+        private sealed record ReadThrough(Int64 Octets, Thread Reader);
 
         /// <summary>
         /// The stream the <see cref="HTTP2Connection"/> runs on.
@@ -207,6 +215,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP2
                            });
 
             await peer.toServer.WriteAsync(H2Raw.Preface);
+            Interlocked.Add(ref peer.sentToServer, H2Raw.Preface.Length);
             await peer.SendAsync(HTTP2Frame.CreateSettings());
 
             var settings     = false;
@@ -242,8 +251,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP2
         /// </summary>
         public async Task SendAsync(HTTP2Frame Frame)
         {
-            await toServer.WriteAsync(Frame.Serialize());
+            var octets = Frame.Serialize();
+            await toServer.WriteAsync(octets);
             await toServer.FlushAsync();
+            Interlocked.Add(ref sentToServer, octets.Length);
         }
 
         /// <summary>
@@ -977,26 +988,53 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP2
                                        GetValue(Connection)!;
 
         /// <summary>
-        /// Wait until the thread that last read from the client is blocked, as
-        /// <see cref="WaitUntilBlockedAsync"/> waits for a writer.
+        /// Wait until the server has read everything the test has sent, and the
+        /// thread its last read completed on is blocked, as
+        /// <see cref="WaitUntilBlockedAsync"/> waits for a writer. The read loop
+        /// goes on on that thread, from the read to the frame it completes.
+        ///
+        /// It waited for the thread that last called a read instead. That was
+        /// the thread that had asked for the next frame header, before the frame
+        /// was sent; the read of the frame's own octets came later, and named its
+        /// thread only then. Meanwhile the earlier thread had gone back to the
+        /// pool, where it may block in anything, and with the test fixtures run
+        /// in parallel there is a lot to block in. Seen blocked there, it ended
+        /// the wait before the read loop was anywhere near the frame, and the
+        /// reset came before the read loop's check of the stream's state rather
+        /// than after it. The tests that stage that moment failed in 4 runs of
+        /// 10 of the HTTP/2 tests, each seeing its frame handled as on a closed
+        /// stream.
         /// </summary>
         private async Task WaitUntilReaderBlockedAsync()
         {
 
+            var sent   = Interlocked.Read(ref sentToServer);
             var waited = Stopwatch.StartNew();
 
             // Looked up anew each time: the read that completes the frame may come
             // after the wait has begun.
-            while (lastReader is not { } reader || (reader.ThreadState & System.Threading.ThreadState.WaitSleepJoin) == 0)
+            while (lastRead is not { } read                                           ||
+                   read.Octets < sent                                                 ||
+                   (read.Reader.ThreadState & System.Threading.ThreadState.WaitSleepJoin) == 0)
             {
 
                 if (waited.Elapsed > StepTimeout)
-                    throw new TimeoutException($"The read loop never blocked after reading the frame; its thread is {lastReader?.ThreadState}");
+                    throw new TimeoutException($"The read loop never blocked after reading the frame; it read {lastRead?.Octets} of {sent} octets, and its thread is {lastRead?.Reader.ThreadState}");
 
                 await Task.Delay(1);
 
             }
 
+        }
+
+        /// <summary>
+        /// The server has read this many octets more, and its read completed on
+        /// this thread.
+        /// </summary>
+        private void ReadByServer(Int32 Octets)
+        {
+            if (Octets > 0)
+                lastRead = new ReadThrough((lastRead?.Octets ?? 0) + Octets, Thread.CurrentThread);
         }
 
         /// <summary>
@@ -1572,11 +1610,27 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP2
             {
 
                 // A read of bytes already sent completes at once, on this thread,
-                // and the read loop goes on here to the frame it completes.
-                Peer.lastReader = Thread.CurrentThread;
+                // and the read loop goes on here to the frame it completes. One
+                // that waits for bytes completes on the thread that gets them,
+                // and the read loop goes on there.
+                var read = fromClient.ReadAsync(Buffer, CancellationToken);
 
-                return fromClient.ReadAsync(Buffer, CancellationToken);
+                if (read.IsCompletedSuccessfully)
+                {
+                    var octets = read.Result;
+                    Peer.ReadByServer(octets);
+                    return new ValueTask<Int32>(octets);
+                }
 
+                return ReadCompletedAsync(read);
+
+            }
+
+            private async ValueTask<Int32> ReadCompletedAsync(ValueTask<Int32> Read)
+            {
+                var octets = await Read;
+                Peer.ReadByServer(octets);
+                return octets;
             }
 
             public override ValueTask WriteAsync(ReadOnlyMemory<Byte> Buffer, CancellationToken CancellationToken = default)
