@@ -311,25 +311,34 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP2
         // sends one is let go after HTTP2Timeouts.Preface, as on any connection —
         // not earlier (that would be the old fixed grace period again), and not
         // never.
+        //
+        // The server's preface timer runs on a clock whose timer the test fires.
+        // It used to be the wall clock's, 1.5 s, against a stopwatch the test
+        // started when the client's handshake returned. But the server starts its
+        // timer when its own side of the handshake completes, and under load the
+        // client's side returned more than a second later: the stopwatch saw the
+        // close after 0.31 s. Now the timeout is up when the test fires it, and
+        // that it is the configured one is checked by its length.
         [Test]
         public async Task TLS12Handshake_Rejected_SilentClient_ClosedAfterPrefaceTimeout()
         {
 
-            var prefaceTimeout = TimeSpan.FromMilliseconds(1500);
+            var prefaceTimeout = TimeSpan.FromSeconds(3);
+            var clock          = new HeldTimeouts(prefaceTimeout);
 
             await using var srv = await TestH2Server.StartAsync(
                                       (s, h, b, ct) => Task.FromResult<(List<(String, String)>, Byte[]?)>(
                                           ([(":status", "200")], null)),
-                                      Timeouts:                 new HTTP2Timeouts { Preface = prefaceTimeout },
+                                      Timeouts:                 new HTTP2Timeouts { Preface = prefaceTimeout, TimeProvider = clock },
                                       IsBlocklistedCipherSuite: _ => true);
 
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            // Generous: a TLS handshake by Schannel took up to 15 s on a machine
+            // whose cores were all busy.
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
 
             await using var ssl = await H2Raw.ConnectTlsAsync(srv.Port,
                                                               Protocols:         SslProtocols.Tls12,
                                                               CancellationToken: cts.Token);
-
-            var connected = System.Diagnostics.Stopwatch.StartNew();
 
             var settings = await H2Raw.ReadFrameAsync(ssl, cts.Token);
             var goAway   = await H2Raw.ReadFrameAsync(ssl, cts.Token);
@@ -341,23 +350,41 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP2
             });
 
             // Nothing written: the next read ends when the server closes.
+            var closed = ClosedAsync(ssl, cts.Token);
+
+            // Not earlier: the old grace period closed 250 ms after the GOAWAY.
+            // A server slower than this second cannot fail the test, only let a
+            // close too early go unseen.
+            await Task.WhenAny(closed, Task.Delay(TimeSpan.FromSeconds(1), cts.Token));
+
+            Assert.That(closed.IsCompleted, Is.False, "the server closed before its preface timeout was up");
+
+            // Not never: the server waits on a timer of the configured length,
+            // and closes once it fires.
+            Assert.That(await clock.FireAsync(prefaceTimeout, 0, TimeSpan.FromSeconds(10)), Is.True, "a timer of the preface timeout's length");
+            Assert.That(await closed.WaitAsync(TimeSpan.FromSeconds(10)),                   Is.True, "nothing follows the GOAWAY before the close");
+
+        }
+
+        #endregion
+
+
+        #region (helpers)
+
+        /// <summary>
+        /// Read on until the peer closes: true if no frame came before the close.
+        /// </summary>
+        private static async Task<Boolean> ClosedAsync(Stream Stream, CancellationToken CancellationToken)
+        {
             try
             {
-                var next = await H2Raw.ReadFrameAsync(ssl, cts.Token);
-                Assert.That(next, Is.Null, "nothing follows the GOAWAY");
+                return await H2Raw.ReadFrameAsync(Stream, CancellationToken) is null;
             }
             catch (IOException)
             {
                 // A close without close_notify may surface as an exception — closed all the same.
+                return true;
             }
-
-            Assert.That(cts.IsCancellationRequested, Is.False, "the server never closed the connection");
-
-            // The lower bound tells this apart from the old 250 ms grace period;
-            // the upper one only guards against waiting far longer than asked.
-            Assert.That(connected.Elapsed, Is.GreaterThanOrEqualTo(prefaceTimeout - TimeSpan.FromMilliseconds(300))
-                                              .And.LessThan(prefaceTimeout + TimeSpan.FromSeconds(5)));
-
         }
 
         #endregion
