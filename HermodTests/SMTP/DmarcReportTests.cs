@@ -39,7 +39,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
     /// to R-6 of SMTPConformanceTests.
     /// </summary>
     [TestFixture]
-    public class DmarcReportTests
+    public partial class DmarcReportTests
     {
 
         #region Setup
@@ -648,7 +648,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
             Assert.Multiple(() => {
                 Assert.That(evaluation.Failed,                                    Is.False, "DMARC passed");
                 Assert.That(queued,                                               Has.Count.EqualTo(1));
-                Assert.That(feedback.GetValueOrDefault("Auth-Failure"),           Is.EqualTo("signature"));
+                Assert.That(feedback.GetValueOrDefault("Auth-Failure"),           Is.EqualTo("bodyhash"), "RFC 6591 §3.3: the body was changed");
                 Assert.That(feedback.GetValueOrDefault("DKIM-Domain"),            Is.EqualTo("client.example"));
                 Assert.That(feedback.GetValueOrDefault("DKIM-Selector"),          Is.EqualTo("test"));
                 Assert.That(feedback.GetValueOrDefault("Authentication-Results"), Is.EqualTo("mx.hermod.test; dkim=fail header.d=client.example"),
@@ -692,7 +692,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
             var evaluation = await reporter.Evaluate(message, Client: elsewhere);
             var queued     = await reporter.FailureReport(evaluation, message);
 
-            Assert.That(queued.Select(mail => Feedback(mail).GetValueOrDefault("Auth-Failure")), Is.EquivalentTo(new[] { "signature", "spf" }));
+            Assert.That(queued.Select(mail => Feedback(mail).GetValueOrDefault("Auth-Failure")), Is.EquivalentTo(new[] { "bodyhash", "spf" }));
 
         }
 
@@ -906,7 +906,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
             var queued     = await reporter.FailureReport(evaluation, message);
 
             Assert.Multiple(() => {
-                Assert.That(queued.Select(mail => Feedback(mail).GetValueOrDefault("Auth-Failure")),  Is.EquivalentTo(new[] { "dmarc", "signature", "spf" }));
+                Assert.That(queued.Select(mail => Feedback(mail).GetValueOrDefault("Auth-Failure")),  Is.EquivalentTo(new[] { "dmarc", "bodyhash", "spf" }));
                 Assert.That(queued.Select(AutoSubmitted),                                             Has.All.EqualTo("auto-replied"));
             });
 

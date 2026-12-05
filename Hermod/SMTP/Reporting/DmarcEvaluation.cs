@@ -57,7 +57,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
         // What a failure report names (RFC 7489 §7.3.1: SPF-DNS; DKIM-Domain, DKIM-Identity, DKIM-Selector)
         String?           SpfRecord           = null,    // the SPF record evaluated for SpfDomain, if there was one
-        IReadOnlyList<DkimSignatureOutcome>?  DkimSignatures  = null   // every DKIM signature tried; none: not signed, or not known
+        IReadOnlyList<DkimSignatureOutcome>?  DkimSignatures  = null,  // every DKIM signature tried; none: not signed, or not known
+        IReadOnlyList<SpfRecordUsed>?         SpfRecordsLedTo = null   // the SPF records SpfRecord led to through include: and redirect=,
+                                                                       // each used to obtain the result as well (RFC 6591 §3.2.6)
 
     )
     {

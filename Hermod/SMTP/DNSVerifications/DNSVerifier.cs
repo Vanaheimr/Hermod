@@ -61,7 +61,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             // to ask; DKIM and DMARC still are.
             var spfTask   = (checkSpf || checkDmarc) && !String.IsNullOrEmpty(senderDomain)
                                 ? VerifySpfAsync(senderDomain, clientIp, mailFrom, heloHostname, ct)
-                                : Task.FromResult<(SPFResult Result, String? Record)>((SPFResult.None, null));
+                                : Task.FromResult<(SPFResult Result, String? Record, IReadOnlyList<SpfRecordUsed> LedTo)>((SPFResult.None, null, []));
             var dkimTask  = checkDkim || checkDmarc
                                 ? VerifyDkimSignaturesAsync(message, ct)
                                 : Task.FromResult<(DkimResult Result, String? Details, String? Domain, IReadOnlyList<String> Passing, IReadOnlyList<DkimSignatureOutcome> Signatures)>((DkimResult.None, null, null, [], []));
@@ -82,7 +82,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                                  : null;
             var heloTask   = heloDomain is not null
                                  ? VerifySpfAsync(heloDomain, clientIp, "", heloHostname, ct)
-                                 : Task.FromResult<(SPFResult Result, String? Record)>((SPFResult.None, null));
+                                 : Task.FromResult<(SPFResult Result, String? Record, IReadOnlyList<SpfRecordUsed> LedTo)>((SPFResult.None, null, []));
 
             await Task.WhenAll(spfTask, dkimTask, mxTask, arcTask, heloTask);
 
@@ -99,8 +99,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                                              dkim.Passing,             // d= of every signature that holds
                                              DomainOf(mailFrom),       // the RFC5321.MailFrom domain - none for a null reverse-path,
                                                                        // whose SPF result is the HELO identity's (RFC 7208 §2.4)
-                                             spfTask.Result.Record,    // the SPF record evaluated, and every DKIM signature tried:
-                                             dkim.Signatures,          // what a failure report names (RFC 7489 §7.3.1)
+                                             spfTask.Result.Record,    // the SPF record evaluated, every one it led to, and every
+                                             spfTask.Result.LedTo,     // DKIM signature tried: what a failure report names
+                                             dkim.Signatures,          // (RFC 7489 §7.3.1, RFC 6591 §3.2.3, §3.2.6)
                                              ct
                                          )
                                  : (DmarcResult.None, null, null);
@@ -175,6 +176,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             public int                     VoidLookups;
             // The validated domain names of the client, once a %{p} has asked for them (RFC 7208 §7.3).
             public IReadOnlyList<String>?  ValidatedNames;
+            // The SPF records the domain's own led to, through include: and redirect=, in the
+            // order they were evaluated - each used to obtain the result (RFC 6591 §3.2.6).
+            public readonly List<SpfRecordUsed> LedTo = [];
         }
 
         /// <summary>
@@ -196,14 +200,18 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         /// <param name="ClientIp">The address mail would come from.</param>
         /// <param name="HeloHostname">The name that server greets with, for %{h} macros; the domain by default.</param>
         /// <returns>The result, and the record it came from (null when there is none).</returns>
-        public Task<(SPFResult Result, String? Record)> CheckSpfAsync(String                Domain,
-                                                                      System.Net.IPAddress  ClientIp,
-                                                                      String?               HeloHostname   = null,
-                                                                      CancellationToken     ct             = default)
+        public async Task<(SPFResult Result, String? Record)> CheckSpfAsync(String                Domain,
+                                                                            System.Net.IPAddress  ClientIp,
+                                                                            String?               HeloHostname   = null,
+                                                                            CancellationToken     ct             = default)
+        {
+            var (result, record, _) = await VerifySpfAsync(Domain, ClientIp, $"postmaster@{Domain}", HeloHostname ?? Domain, ct);
+            return (result, record);
+        }
 
-            => VerifySpfAsync(Domain, ClientIp, $"postmaster@{Domain}", HeloHostname ?? Domain, ct);
-
-        private async Task<(SPFResult Result, string? Record)> VerifySpfAsync(
+        /// <returns>The result, the record of the domain (null when there is none), and the
+        /// records its include: and redirect= led to, in the order they were evaluated.</returns>
+        private async Task<(SPFResult Result, string? Record, IReadOnlyList<SpfRecordUsed> LedTo)> VerifySpfAsync(
             string               domain,
             System.Net.IPAddress clientIp,
             string               mailFrom,
@@ -212,6 +220,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         {
 
             string? spfRecord = null;
+            var     state     = new SpfLookupState();
 
             // RFC 8616 §4: "An IDN in MAIL FROM can be either U-labels or A-labels. All U-labels
             // MUST be converted to A-labels before being used for an SPF validation. This includes
@@ -236,7 +245,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
                 spfRecord = await LookupSpfRecordAsync(domain, ct);
                 if (spfRecord is null)
-                    return (SPFResult.None, null);
+                    return (SPFResult.None, null, []);
 
                 Logger.Log(LogLevel.Debug, $"SPF record for {domain}: {spfRecord}");
 
@@ -255,19 +264,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                 }
                 var ctx = new SpfMacroContext(sender, local, senderDom, heloHostname);
 
-                var result = await EvaluateSpfAsync(spfRecord, clientIp, domain, ctx, new SpfLookupState(), ct);
-                return (result, spfRecord);
+                var result = await EvaluateSpfAsync(spfRecord, clientIp, domain, ctx, state, ct);
+                return (result, spfRecord, state.LedTo);
 
             }
             catch (SpfAbort abort)
             {
                 Logger.Log(LogLevel.Debug, $"SPF evaluation for {domain} ended with {abort.Result}");
-                return (abort.Result, spfRecord);
+                return (abort.Result, spfRecord, state.LedTo);
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
             {
                 Logger.Log(LogLevel.Warning, $"SPF verification error for {domain}: {ex.Message}");
-                return (SPFResult.TempError, spfRecord);
+                return (SPFResult.TempError, spfRecord, state.LedTo);
             }
 
         }
@@ -390,6 +399,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                         var includeRecord = await LookupSpfRecordAsync(includeDomain, ct)
                                                 ?? throw new SpfAbort(SPFResult.PermError);
 
+                        state.LedTo.Add(new SpfRecordUsed(includeDomain, includeRecord));
+
                         var includeResult = await EvaluateSpfAsync(includeRecord, clientIp, includeDomain, ctx, state, ct);
                         if (includeResult == SPFResult.Pass)
                             return qualifier;
@@ -430,6 +441,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                 // the result is a "permerror" rather than "none"".
                 var redirectRecord = await LookupSpfRecordAsync(redirectTarget, ct)
                                          ?? throw new SpfAbort(SPFResult.PermError);
+
+                state.LedTo.Add(new SpfRecordUsed(redirectTarget, redirectRecord));
 
                 return await EvaluateSpfAsync(redirectRecord, clientIp, redirectTarget, ctx, state, ct);
 
@@ -1161,7 +1174,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                     var result = await VerifySingleDkimSignature(dkimField, fields, body, ct);
 
                     if (!String.IsNullOrEmpty(domain))
-                        signatures.Add(new DkimSignatureOutcome(domain, tags.GetValueOrDefault("i"), tags.GetValueOrDefault("s"), result.Result));
+                        signatures.Add(new DkimSignatureOutcome(domain, tags.GetValueOrDefault("i"), tags.GetValueOrDefault("s"), result.Result,
+                                                                result.Result == DkimResult.Pass ? null : result.AuthFailure ?? "signature"));
 
                     if (result.Result == DkimResult.Pass)
                     {
@@ -1171,7 +1185,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                     }
                     else
                     {
-                        last       = result;
+                        last       = (result.Result, result.Details);
                         lastDomain = domain;
                     }
 
@@ -1188,7 +1202,18 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             }
         }
 
-        private async Task<(DkimResult Result, string? Details)> VerifySingleDkimSignature(
+        /// <summary>
+        /// What the verification of one DKIM signature came to: its result, why, and - where it
+        /// failed in one of the ways RFC 6591 §3.3 tells apart from "signature" - that way:
+        /// "bodyhash" or "revoked".
+        /// </summary>
+        private readonly record struct DkimCheck(DkimResult Result, String? Details, String? AuthFailure = null)
+        {
+            public static implicit operator DkimCheck((DkimResult Result, String? Details) Check)
+                => new (Check.Result, Check.Details);
+        }
+
+        private async Task<DkimCheck> VerifySingleDkimSignature(
             DkimHeaderField        dkimField,
             List<DkimHeaderField>  fields,
             string                 body,
@@ -1297,7 +1322,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             // §6.1.2: "If the "p=" tag is empty, the key has been revoked; the Verifier MUST treat
             // this as a failed signature check and return PERMFAIL (key revoked)".
             if (String.IsNullOrWhiteSpace(publicKeyBase64))
-                return (DkimResult.Fail, "The DKIM key has been revoked (RFC 6376 §6.1.2: p= is empty)");
+                // RFC 6591 §3.3: "revoked: The DKIM key referenced by the signature on the
+                // message has been revoked".
+                return new DkimCheck(DkimResult.Fail, "The DKIM key has been revoked (RFC 6376 §6.1.2: p= is empty)", "revoked");
 
             // RFC 6376 §6.1.2: "If the public-key data is not suitable for use with the algorithm
             // and key types defined by the "a=" and "k=" tags in the DKIM-Signature header field,
@@ -1346,7 +1373,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
             // §3.5, bh=: "Whitespace is ignored in this value".
             if (!DkimCanonicalization.SameBase64(computedBodyHash, bodyHash))
-                return (DkimResult.Fail, $"Body hash mismatch: expected {bodyHash}, got {computedBodyHash}");
+                // RFC 6591 §3.3: "bodyhash: The body hash in the signature and the body hash
+                // computed by the verifier did not match".
+                return new DkimCheck(DkimResult.Fail, $"Body hash mismatch: expected {bodyHash}, got {computedBodyHash}", "bodyhash");
 
             // §6.1.3: "All data beyond that limit is not validated by DKIM. Hence, Verifiers might
             // treat a message that contains bytes beyond the indicated body length with suspicion
@@ -1590,6 +1619,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         /// <param name="dkimPassing">The d= domain of every DKIM signature that holds.</param>
         /// <param name="envelopeFromDomain">The RFC5321.MailFrom domain; empty for a null reverse-path, when SPF checked the HELO identity.</param>
         /// <param name="spfRecord">The SPF record evaluated, if there was one.</param>
+        /// <param name="spfRecordsLedTo">The SPF records that one led to, through include: and redirect=.</param>
         /// <param name="dkimSignatures">Every DKIM signature tried, with its d=, i=, s= and result.</param>
         private async Task<(DmarcResult Result, string? Policy, DmarcEvaluation? Detail)> VerifyDmarcAsync(
             string                               fromDomain,
@@ -1599,6 +1629,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             IReadOnlyList<String>                dkimPassing,
             string                               envelopeFromDomain,
             string?                              spfRecord,
+            IReadOnlyList<SpfRecordUsed>         spfRecordsLedTo,
             IReadOnlyList<DkimSignatureOutcome>  dkimSignatures,
             CancellationToken                    ct)
         {
@@ -1728,7 +1759,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                     EnvelopeFromDomain: envelopeFromDomain,
                     SpfOnHelo:          envelopeFromDomain.Length == 0,
                     SpfRecord:          spfRecord,
-                    DkimSignatures:     dkimSignatures
+                    DkimSignatures:     dkimSignatures,
+                    SpfRecordsLedTo:    spfRecordsLedTo
                 );
 
                 return (detail.Result, effectivePolicy, detail);
