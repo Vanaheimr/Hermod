@@ -118,8 +118,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
             await wire.SendAsync("NOOP " + new String('x', 2000) + "\r\n");
             var reply = await wire.ReplyAsync();
 
+            // A syntax error (RFC 3463 §3.6: X.5.2), not a failed authentication exchange
+            // (RFC 4954 §6: X.5.6) - no exchange was under way.
             Assert.That(reply.Code, Is.EqualTo(500));
-            Assert.That(reply.Text, Does.StartWith("5.5.6 "));
+            Assert.That(reply.Text, Does.StartWith("5.5.2 "));
             Assert.That(await wire.CommandAsync("NOOP"), Is.EqualTo(250));
 
         }
