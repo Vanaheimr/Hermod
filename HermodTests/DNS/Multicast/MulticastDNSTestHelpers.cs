@@ -321,7 +321,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Multicast
 
         #endregion
 
-        #region ServiceRecords(Host, Address, Port, ServiceType = "_test._tcp.local.", Instance = null, TXTStrings = null, PTRTimeToLive = null)
+        #region ServiceRecords(Host, Address, Port, ServiceType = "_test._tcp.local.", Instance = null, TXTStrings = null, PTRTimeToLive = null, HostTimeToLive = null)
 
         /// <summary>
         /// The DNS-SD record set of a service instance: A, SRV, TXT and the service type PTR.
@@ -333,13 +333,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Multicast
         /// <param name="Instance">The instance label (default: the first label of the host name).</param>
         /// <param name="TXTStrings">The TXT character-strings (default: "txtver=1" and an URL).</param>
         /// <param name="PTRTimeToLive">The time-to-live of the PTR record (default: 4500 s).</param>
+        /// <param name="HostTimeToLive">The time-to-live of the A and SRV records (default: 120 s).</param>
         public static IDNSResourceRecord[] ServiceRecords(String                Host,
                                                           String                Address,
                                                           IPPort                Port,
                                                           String                ServiceType     = "_test._tcp.local.",
                                                           String?               Instance        = null,
                                                           IEnumerable<String>?  TXTStrings      = null,
-                                                          TimeSpan?             PTRTimeToLive   = null)
+                                                          TimeSpan?             PTRTimeToLive   = null,
+                                                          TimeSpan?             HostTimeToLive  = null)
         {
 
             var hostName      = DomainName.    Parse(Host);
@@ -347,8 +349,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Multicast
             var instanceName  = DNSServiceName.Parse($"{Instance ?? Host.Split('.')[0]}.{ServiceType}");
 
             return [
-                new A  (hostName,     DNSQueryClasses.IN, TimeSpan.FromSeconds(120),                     IPv4Address.Parse(Address)),
-                new SRV(instanceName, DNSQueryClasses.IN, TimeSpan.FromSeconds(120),                     0, 0, Port, hostName),
+                new A  (hostName,     DNSQueryClasses.IN, HostTimeToLive ?? TimeSpan.FromSeconds(120),   IPv4Address.Parse(Address)),
+                new SRV(instanceName, DNSQueryClasses.IN, HostTimeToLive ?? TimeSpan.FromSeconds(120),   0, 0, Port, hostName),
                 new TXT(instanceName, DNSQueryClasses.IN, TimeSpan.FromSeconds(4500),                    TXTStrings ?? new[] { "txtver=1", $"url=https://{Host}:{Port}/" }),
                 new PTR(serviceName,  DNSQueryClasses.IN, PTRTimeToLive ?? TimeSpan.FromSeconds(4500),   instanceName)
             ];

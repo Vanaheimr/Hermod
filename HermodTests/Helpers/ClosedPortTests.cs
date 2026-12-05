@@ -221,9 +221,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests
 
             using var client = new TcpClient(Address.AddressFamily);
 
+            // Refused on Windows only after ~2 s of SYN retries; the bound just stops a
+            // connect that never ends. 10 s ran out once in a full run at 100 % CPU, in the
+            // same seconds as several mDNS tests waiting in vain.
             try
             {
-                await client.ConnectAsync(Address, Port.Number.ToInt32()).WaitAsync(TimeSpan.FromSeconds(10));
+                await client.ConnectAsync(Address, Port.Number.ToInt32()).WaitAsync(TimeSpan.FromSeconds(60));
                 return SocketError.Success;
             }
             catch (SocketException e)
