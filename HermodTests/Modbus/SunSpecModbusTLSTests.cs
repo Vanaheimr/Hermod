@@ -57,7 +57,7 @@ public class SunSpecModbusTLSTests
         {
 
             using var meter        = new SunSpecMeterDevice("meter-test-001",     SunSpecMeterMode.ImportOnly);
-            using var frontendCts  = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            using var frontendCts  = new CancellationTokenSource(StartUpTo + TimeoutsUpTo + TimeSpan.FromSeconds(20));
             using var frontend     = new ModbusTlsFrontend(
                                          new ModbusTlsFrontendOptions(
                                              NetIPAddress.Loopback,
@@ -65,9 +65,9 @@ public class SunSpecModbusTLSTests
                                              Path.Combine(pkiDirectory, "server.pfx"),
                                              "demo",
                                              Path.Combine(pkiDirectory, "issuing-clients-ca.crt"),
-                                             TimeSpan.FromSeconds(5),
-                                             TimeSpan.FromSeconds(5),
-                                             TimeSpan.FromSeconds(5)
+                                             TimeoutsUpTo,
+                                             TimeoutsUpTo,
+                                             TimeoutsUpTo
                                          ),
                                          new SunSpecBackendFactory(meter),
                                          new AuthorizationPolicy(meter),
@@ -122,7 +122,7 @@ public class SunSpecModbusTLSTests
             const String sniRootB = "meter-b.sunspec.test";
 
             using var meter        = new SunSpecMeterDevice("meter-test-sni-001", SunSpecMeterMode.ImportOnly);
-            using var frontendCts  = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            using var frontendCts  = new CancellationTokenSource(StartUpTo + TimeoutsUpTo + TimeSpan.FromSeconds(20));
             using var frontend     = new ModbusTlsFrontend(
                                          new ModbusTlsFrontendOptions(
                                              NetIPAddress.Loopback,
@@ -130,9 +130,9 @@ public class SunSpecModbusTLSTests
                                              Path.Combine(rootA, "server.pfx"),
                                              "demo",
                                              Path.Combine(rootA, "issuing-clients-ca.crt"),
-                                             TimeSpan.FromSeconds(5),
-                                             TimeSpan.FromSeconds(5),
-                                             TimeSpan.FromSeconds(5),
+                                             TimeoutsUpTo,
+                                             TimeoutsUpTo,
+                                             TimeoutsUpTo,
                                              [
                                                  new ModbusTlsFrontendSNIBinding(
                                                      sniRootA,
@@ -479,9 +479,9 @@ public class SunSpecModbusTLSTests
                                          Path.Combine(pkiDirectory, "server.pfx"),
                                          "demo",
                                          Path.Combine(pkiDirectory, "issuing-clients-ca.crt"),
-                                         TimeSpan.FromSeconds(5),
-                                         TimeSpan.FromSeconds(5),
-                                         TimeSpan.FromSeconds(5)
+                                         TimeoutsUpTo,
+                                         TimeoutsUpTo,
+                                         TimeoutsUpTo
                                      ),
                                      new SunSpecBackendFactory(meter),
                                      new AuthorizationPolicy(meter),
@@ -534,7 +534,7 @@ public class SunSpecModbusTLSTests
         {
 
             using var meter        = new SunSpecMeterDevice("meter-test-contexts", SunSpecMeterMode.ImportOnly);
-            using var frontendCts  = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            using var frontendCts  = new CancellationTokenSource(StartUpTo + TimeoutsUpTo + TimeSpan.FromSeconds(20));
             using var frontend     = new ModbusTlsFrontend(
                                          new ModbusTlsFrontendOptions(
                                              NetIPAddress.Loopback,
@@ -542,9 +542,9 @@ public class SunSpecModbusTLSTests
                                              Path.Combine(rootA, "server.pfx"),
                                              "demo",
                                              Path.Combine(rootA, "issuing-clients-ca.crt"),
-                                             TimeSpan.FromSeconds(5),
-                                             TimeSpan.FromSeconds(5),
-                                             TimeSpan.FromSeconds(5),
+                                             TimeoutsUpTo,
+                                             TimeoutsUpTo,
+                                             TimeoutsUpTo,
                                              [
                                                  new ModbusTlsFrontendSNIBinding(
                                                      "meter-b.sunspec.test",
@@ -619,7 +619,7 @@ public class SunSpecModbusTLSTests
         {
 
             using var meter        = new SunSpecMeterDevice("meter-test-selector", SunSpecMeterMode.ImportOnly);
-            using var frontendCts  = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            using var frontendCts  = new CancellationTokenSource(StartUpTo + TimeoutsUpTo + TimeSpan.FromSeconds(20));
             using var frontend     = new ModbusTlsFrontend(
                                          new ModbusTlsFrontendOptions(
                                              NetIPAddress.Loopback,
@@ -627,9 +627,9 @@ public class SunSpecModbusTLSTests
                                              null,
                                              null,
                                              null,
-                                             TimeSpan.FromSeconds(5),
-                                             TimeSpan.FromSeconds(5),
-                                             TimeSpan.FromSeconds(5),
+                                             TimeoutsUpTo,
+                                             TimeoutsUpTo,
+                                             TimeoutsUpTo,
                                              ServerCertificateSelector:  serverName => current,
                                              ClientTrustAnchors:         () => [ anchorA, anchorB ]
                                          ),
@@ -696,9 +696,9 @@ public class SunSpecModbusTLSTests
                                          null,
                                          null,
                                          null,
-                                         TimeSpan.FromSeconds(5),
-                                         TimeSpan.FromSeconds(5),
-                                         TimeSpan.FromSeconds(5),
+                                         TimeoutsUpTo,
+                                         TimeoutsUpTo,
+                                         TimeoutsUpTo,
                                          ServerCertificateSelector:  serverName => throw noCertificate,
                                          ClientTrustAnchors:         () => []
                                      ),
@@ -757,9 +757,9 @@ public class SunSpecModbusTLSTests
                                          null,
                                          null,
                                          null,
-                                         TimeSpan.FromSeconds(5),
-                                         TimeSpan.FromSeconds(5),
-                                         TimeSpan.FromSeconds(5),
+                                         TimeoutsUpTo,
+                                         TimeoutsUpTo,
+                                         TimeoutsUpTo,
                                          ServerCertificateSelector:  serverName => chain,
                                          // Asked once at start, after the certificate was
                                          // logged and before its TLS context is built: the
@@ -815,7 +815,7 @@ public class SunSpecModbusTLSTests
 
         using var anchor       = X509CertificateLoader.LoadCertificateFromFile(Path.Combine(PKIDirectory, "issuing-clients-ca.crt"));
         using var meter        = new SunSpecMeterDevice(MeterName, SunSpecMeterMode.ImportOnly);
-        using var frontendCts  = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var frontendCts  = new CancellationTokenSource(StartUpTo + TimeoutsUpTo + TimeSpan.FromSeconds(20));
         using var frontend     = new ModbusTlsFrontend(
                                      new ModbusTlsFrontendOptions(
                                          NetIPAddress.Loopback,
@@ -823,9 +823,9 @@ public class SunSpecModbusTLSTests
                                          null,
                                          null,
                                          null,
-                                         TimeSpan.FromSeconds(5),
-                                         TimeSpan.FromSeconds(5),
-                                         TimeSpan.FromSeconds(5),
+                                         TimeoutsUpTo,
+                                         TimeoutsUpTo,
+                                         TimeoutsUpTo,
                                          ServerCertificateSelector:  serverName => Chain,
                                          ClientTrustAnchors:         () => [ anchor ]
                                      ),
@@ -997,7 +997,7 @@ public class SunSpecModbusTLSTests
 
             using var first        = new SunSpecMeterDevice("meter-test-resume-1", SunSpecMeterMode.ImportOnly);
             using var second       = new SunSpecMeterDevice("meter-test-resume-2", SunSpecMeterMode.ImportOnly);
-            using var frontendCts  = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            using var frontendCts  = new CancellationTokenSource(StartUpTo + TimeoutsUpTo + TimeSpan.FromSeconds(30));
 
             ModbusTlsFrontend FrontendOf(SunSpecMeterDevice Meter, ServerCertificateChain Chain)
 
@@ -1008,9 +1008,9 @@ public class SunSpecModbusTLSTests
                            null,
                            null,
                            null,
-                           TimeSpan.FromSeconds(5),
-                           TimeSpan.FromSeconds(5),
-                           TimeSpan.FromSeconds(5),
+                           TimeoutsUpTo,
+                           TimeoutsUpTo,
+                           TimeoutsUpTo,
                            ServerCertificateSelector:  serverName => Chain,
                            ClientTrustAnchors:         () => [ anchor ]
                        ),
@@ -1115,7 +1115,7 @@ public class SunSpecModbusTLSTests
             {
 
                 using var meter        = new SunSpecMeterDevice($"meter-handed-over-{run}", SunSpecMeterMode.ImportOnly);
-                using var frontendCts  = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+                using var frontendCts  = new CancellationTokenSource(StartUpTo + TimeoutsUpTo + TimeSpan.FromSeconds(20));
                 using var frontend     = new ModbusTlsFrontend(
                                              new ModbusTlsFrontendOptions(
                                                  NetIPAddress.Loopback,
@@ -1123,9 +1123,9 @@ public class SunSpecModbusTLSTests
                                                  Path.Combine(pkiDirectory, "server.pfx"),
                                                  "demo",
                                                  Path.Combine(pkiDirectory, "issuing-clients-ca.crt"),
-                                                 TimeSpan.FromSeconds(5),
-                                                 TimeSpan.FromSeconds(5),
-                                                 TimeSpan.FromSeconds(5)
+                                                 TimeoutsUpTo,
+                                                 TimeoutsUpTo,
+                                                 TimeoutsUpTo
                                              ),
                                              new SunSpecBackendFactory(meter),
                                              new AuthorizationPolicy(meter),
@@ -1205,7 +1205,7 @@ public class SunSpecModbusTLSTests
         {
 
             using var meter        = new SunSpecMeterDevice("meter-dual-stack", SunSpecMeterMode.ImportOnly);
-            using var frontendCts  = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            using var frontendCts  = new CancellationTokenSource(StartUpTo + TimeoutsUpTo + TimeSpan.FromSeconds(20));
             using var frontend     = new ModbusTlsFrontend(
                                          new ModbusTlsFrontendOptions(
                                              NetIPAddress.Loopback,
@@ -1213,9 +1213,9 @@ public class SunSpecModbusTLSTests
                                              Path.Combine(pkiDirectory, "server.pfx"),
                                              "demo",
                                              Path.Combine(pkiDirectory, "issuing-clients-ca.crt"),
-                                             TimeSpan.FromSeconds(5),
-                                             TimeSpan.FromSeconds(5),
-                                             TimeSpan.FromSeconds(5)
+                                             TimeoutsUpTo,
+                                             TimeoutsUpTo,
+                                             TimeoutsUpTo
                                          ),
                                          new SunSpecBackendFactory(meter),
                                          new AuthorizationPolicy(meter),
@@ -1271,9 +1271,9 @@ public class SunSpecModbusTLSTests
                                       null,
                                       null,
                                       null,
-                                      TimeSpan.FromSeconds(5),
-                                      TimeSpan.FromSeconds(5),
-                                      TimeSpan.FromSeconds(5),
+                                      TimeoutsUpTo,
+                                      TimeoutsUpTo,
+                                      TimeoutsUpTo,
                                       ServerCertificateSelector:  serverName => throw new InvalidOperationException("not asked"),
                                       ClientTrustAnchors:         () => []
                                   ),
@@ -1339,11 +1339,35 @@ public class SunSpecModbusTLSTests
     }
 
     /// <summary>
+    /// How long a frontend may take to say where it listens. It builds the TLS
+    /// contexts of its certificates first, which on Windows opens the
+    /// intermediate CA store and took 6 to 15 seconds on a loaded machine (see
+    /// ModbusTlsFrontend.AcceptAsync). Five seconds, as here once, ran out
+    /// whenever other test fixtures or test suites kept the machine busy. The
+    /// bound is only there so that a frontend which never says fails the test.
+    /// Every frontend's own deadline starts before this and is longer by it,
+    /// and by TimeoutsUpTo.
+    /// </summary>
+    private static readonly TimeSpan StartUpTo = TimeSpan.FromSeconds(60);
+
+    /// <summary>
+    /// The frontend's handshake, idle and write timeouts, and the client's
+    /// request timeout, which bounds its connect and handshake as well. They
+    /// were 5 seconds, and beside other test suites that ran out: a frontend
+    /// whose selector answers with a new certificate builds its TLS context in
+    /// the first handshake that needs it, a client of a test builds its own
+    /// while the frontend's handshake clock runs, and a client that waits 1.1 s
+    /// before its first read was closed for 5 s of idleness. None of the tests
+    /// here is about these timeouts.
+    /// </summary>
+    private static readonly TimeSpan TimeoutsUpTo = TimeSpan.FromSeconds(30);
+
+    /// <summary>
     /// The port the frontend was given for port 0 - known once it has bound
     /// its listener, which is also when a client may connect.
     /// </summary>
     private static async Task<IPPort> ListenPortOf(ModbusTlsFrontend Frontend)
-        => IPPort.Parse((await Frontend.BoundEndPoint.WaitAsync(TimeSpan.FromSeconds(5))).Port);
+        => IPPort.Parse((await Frontend.BoundEndPoint.WaitAsync(StartUpTo)).Port);
 
     /// <summary>
     /// Take the certificate authorities of a test PKI out of the intermediate
@@ -1416,7 +1440,7 @@ public class SunSpecModbusTLSTests
                                TLSHostname:                TLSHostname,
                                TLSProtocol:                SslProtocols.Tls12 | SslProtocols.Tls13,
                                PreferIPv4:                 true,
-                               RequestTimeout:             TimeSpan.FromSeconds(5),
+                               RequestTimeout:             TimeoutsUpTo,  // its connect and TLS handshake too
                                MaxNumberOfRetries:         1
                            );
 
@@ -1593,15 +1617,15 @@ public class SunSpecModbusTLSTests
                                             Path.Combine(pkiDirectory, "server.pfx"),
                                             "demo",
                                             Path.Combine(pkiDirectory, "issuing-clients-ca.crt"),
-                                            TimeSpan.FromSeconds(5),
-                                            TimeSpan.FromSeconds(5),
-                                            TimeSpan.FromSeconds(5)
+                                            TimeoutsUpTo,
+                                            TimeoutsUpTo,
+                                            TimeoutsUpTo
                                         ),
                                         new SunSpecBackendFactory(Meter),
                                         new AuthorizationPolicy(Meter),
                                         new NUnitLogger<ModbusTlsFrontend>()
                                     ),
-                                    new CancellationTokenSource(TimeSpan.FromSeconds(20))
+                                    new CancellationTokenSource(StartUpTo + TimeoutsUpTo + TimeSpan.FromSeconds(20))
                                 );
 
                 server.ListenPort = await ListenPortOf(server.frontend);
@@ -1669,7 +1693,7 @@ public class SunSpecModbusTLSTests
                                                  ClientCertificateChain:     clientCertificateChain,
                                                  TLSProtocol:                SslProtocols.Tls12 | SslProtocols.Tls13,
                                                  PreferIPv4:                 true,
-                                                 RequestTimeout:             TimeSpan.FromSeconds(5),
+                                                 RequestTimeout:             TimeoutsUpTo,  // its connect and TLS handshake too
                                                  MaxNumberOfRetries:         1
                                              );
 
