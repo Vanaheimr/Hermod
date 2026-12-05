@@ -144,7 +144,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.WebSockets
 
         #endregion
 
-        #region (private static) APortFreeForBoth()
+        #region (internal static) APortFreeForBoth()
 
         /// <summary>
         /// A port that is free for UDP as for TCP, on both loopback addresses, and
@@ -152,7 +152,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.WebSockets
         /// ranges of ports for itself, for UDP and TCP apart, and the UDP port of
         /// the number of a TCP port the system handed out may be a client's.
         /// </summary>
-        private static IPPort APortFreeForBoth()
+        internal static IPPort APortFreeForBoth()
         {
 
             for (var attempt = 0; attempt < 200; attempt++)
