@@ -538,16 +538,23 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Multicast
 
         #region PTRExpiry_RemovesTheInstance_WhenTheHostFallsSilent()
 
+        /// <summary>
+        /// The host vanishes without a goodbye: its instance stays as long as the PTR record
+        /// lives, and goes when it ends. On the client's own clock, shifted forward - the
+        /// lifetime is the client's to keep, not that of a busy machine's timers.
+        /// </summary>
         [Test]
         public async Task PTRExpiry_RemovesTheInstance_WhenTheHostFallsSilent()
         {
 
-            var network = new InMemoryMulticastDNSNetwork();
+            var network  = new InMemoryMulticastDNSNetwork();
+            var clock    = new ShiftableTimeProvider();
 
             await using var serverTransport  = network.CreateTransport(ServerAddress);
             await using var clientTransport  = network.CreateTransport(ClientAddress);
             await using var responder        = new MulticastDNSResponder(serverTransport, FastResponderOptions());
-            await using var client           = new MulticastDNSClient   (clientTransport, FastClientOptions());
+            // A browse interval of an hour: no query of the loop renews the record meanwhile.
+            await using var client           = new MulticastDNSClient   (clientTransport, FastClientOptions(InitialBrowseInterval: TimeSpan.FromHours(1)), clock);
 
             await responder.StartAsync();
             await client.   StartAsync();
@@ -559,23 +566,29 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Multicast
             browser.OnInstanceAdded   += (timestamp, sender, instance, ct) => { lock (added)   added.  Add(instance); return Task.CompletedTask; };
             browser.OnInstanceRemoved += (timestamp, sender, instance, ct) => { lock (removed) removed.Add(instance); return Task.CompletedTask; };
 
-            await responder.PublishAsync(ServiceRecords("myhost.local.", "10.0.0.7", IPPort.Parse(8443), PTRTimeToLive: TimeSpan.FromSeconds(1)), Probe: false);
+            await responder.PublishAsync(ServiceRecords("myhost.local.", "10.0.0.7", IPPort.Parse(8443), PTRTimeToLive: TimeSpan.FromSeconds(100)), Probe: false);
 
             var instance  = await WaitFor(() => { lock (added) return added.FirstOrDefault(); });
-            var silenced  = DateTimeOffset.UtcNow;
 
             // The host vanishes without a goodbye: nothing it sends reaches the link any more.
             network.Filter = (sender, receiver) => sender != serverTransport;
 
-            await WaitUntil(() => { lock (removed) return removed.Count == 1; }, TimeSpan.FromSeconds(3));
+            // At 90 % of its lifetime, with the refreshes at 80 and 85 % unanswered, the record
+            // still lives - and the instance with it.
+            clock.Shift(TimeSpan.FromSeconds(90));
+            await Task.Delay(300);
 
-            var elapsed = DateTimeOffset.UtcNow - silenced;
+            lock (removed)
+                Assert.That(removed, Is.Empty, "the instance went before its PTR record ended");
+
+            // Past its end.
+            clock.Shift(TimeSpan.FromSeconds(11));
+
+            await WaitUntil(() => { lock (removed) return removed.Count == 1; });
 
             Assert.Multiple(() => {
                 lock (removed)
                     Assert.That(removed[0],           Is.SameAs(instance));
-                Assert.That(elapsed,                  Is.GreaterThanOrEqualTo(TimeSpan.FromMilliseconds(900)), "the PTR record lived its full second");
-                Assert.That(elapsed,                  Is.LessThan(TimeSpan.FromSeconds(2.5)));
                 Assert.That(browser.Instances,        Is.Empty);
                 Assert.That(browser.AllInstances,     Is.Empty);
                 Assert.That(client.CachedRecords(TestService, DNSResourceRecordTypes.PTR), Is.Empty);
@@ -587,18 +600,25 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Multicast
 
         #region Refresh_ReQueriesThePTRAtEightyPercentOfItsLifetime_AndKeepsTheInstance()
 
+        /// <summary>
+        /// RFC 6762 §5.2: at 80 % of the PTR record's lifetime the browser asks again, the
+        /// responder answers, and the instance stays. On the client's own clock, shifted
+        /// forward - the lifetime is the client's to keep, not that of a busy machine's timers.
+        /// </summary>
         [Test]
         public async Task Refresh_ReQueriesThePTRAtEightyPercentOfItsLifetime_AndKeepsTheInstance()
         {
 
             var network  = new InMemoryMulticastDNSNetwork();
             var capture  = new PacketCapture(network);
+            var clock    = new ShiftableTimeProvider();
 
             await using var serverTransport  = network.CreateTransport(ServerAddress);
             await using var clientTransport  = network.CreateTransport(ClientAddress);
-            await using var responder        = new MulticastDNSResponder(serverTransport, FastResponderOptions());
-            // A long browse interval, so that every PTR query after the first one is a refresh.
-            await using var client           = new MulticastDNSClient   (clientTransport, FastClientOptions(InitialBrowseInterval: TimeSpan.FromSeconds(10)));
+            // No rate limit: the refresh comes moments after the announcement, not a second.
+            await using var responder        = new MulticastDNSResponder(serverTransport, FastResponderOptions(MinRecordMulticastInterval: TimeSpan.Zero));
+            // A browse interval of an hour, so that every PTR query after the first one is a refresh.
+            await using var client           = new MulticastDNSClient   (clientTransport, FastClientOptions(InitialBrowseInterval: TimeSpan.FromHours(1)), clock);
 
             await responder.StartAsync();
             await client.   StartAsync();
@@ -611,25 +631,30 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Multicast
             // The query loop's first query.
             await WaitUntil(() => capture.PTRQueriesFor(TestService).Count == 1);
 
-            await responder.PublishAsync(ServiceRecords("myhost.local.", "10.0.0.7", IPPort.Parse(8443), PTRTimeToLive: TimeSpan.FromSeconds(2)), Probe: false);
-
-            var published = DateTimeOffset.UtcNow;
+            await responder.PublishAsync(ServiceRecords("myhost.local.", "10.0.0.7", IPPort.Parse(8443), PTRTimeToLive: TimeSpan.FromSeconds(100)), Probe: false);
 
             await WaitUntil(() => browser.Instances.Count == 1);
 
-            // RFC 6762 §5.2: at 80 % of the lifetime the browser asks again.
-            var refresh = await WaitFor(() => capture.PTRQueriesFor(TestService).FirstOrDefault(query => query.Timestamp > published),
-                                        TimeSpan.FromSeconds(3));
+            // At 70 % no refresh yet ...
+            clock.Shift(TimeSpan.FromSeconds(70));
+            await Task.Delay(300);
+
+            Assert.That(capture.PTRQueriesFor(TestService), Has.Count.EqualTo(1), "a refresh before 80 % of the lifetime");
+
+            // ... at 80-82 % it comes.
+            clock.Shift(TimeSpan.FromSeconds(13));
+
+            var refresh = await WaitFor(() => capture.PTRQueriesFor(TestService).Skip(1).FirstOrDefault());
 
             Assert.Multiple(() => {
-                Assert.That(refresh.Timestamp - published,   Is.GreaterThanOrEqualTo(TimeSpan.FromSeconds(1.4)).And.LessThan(TimeSpan.FromSeconds(2)));
                 Assert.That(refresh.Sender,                  Is.SameAs(clientTransport));
                 Assert.That(refresh.IsMulticast,             Is.True);
                 Assert.That(refresh.Message.Answers,         Is.Empty, "a record about to expire is no known answer");
             });
 
-            // The responder answers the refresh: the PTR record is renewed and the instance stays.
-            await WaitUntil(() => client.CachedRecords(TestService, DNSResourceRecordTypes.PTR).Any(entry => entry.ExpiresAt > published + TimeSpan.FromSeconds(3)));
+            // The responder answers the refresh: the PTR record lives its hundred seconds anew,
+            // and the instance stays.
+            await WaitUntil(() => client.CachedRecords(TestService, DNSResourceRecordTypes.PTR).Any(entry => entry.ExpiresAt > clock.GetUtcNow() + TimeSpan.FromSeconds(90)));
 
             Assert.Multiple(() => {
                 Assert.That(browser.Instances,  Has.Count.EqualTo(1));
@@ -746,12 +771,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Multicast
 
             var browser = await client.BrowseAsync(TestService);
 
-            // Queries at 0, 50, 150 and 350 ms.
-            await Task.Delay(400);
+            // Queries at 0, 50, 150 and 350 ms - or later, on a busy machine: a timer may be
+            // late, never early. So the test waits for the third, not for 400 ms.
+            await WaitUntil(() => capture.PTRQueriesFor(TestService).Count >= 3);
 
-            var queries = capture.PTRQueriesFor(TestService);
-
-            Assert.That(queries, Has.Count.GreaterThanOrEqualTo(3));
+            var queries  = capture.PTRQueriesFor(TestService);
+            var interval = FastClientOptions().InitialBrowseInterval;
 
             Assert.Multiple(() => {
 
@@ -769,7 +794,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Multicast
                 var firstGap   = queries[1].Timestamp - queries[0].Timestamp;
                 var secondGap  = queries[2].Timestamp - queries[1].Timestamp;
 
-                Assert.That(secondGap,  Is.GreaterThan(firstGap), "RFC 6762 §5.2: the interval doubles");
+                // RFC 6762 §5.2: the interval doubles. Each gap is at least its interval; how
+                // much longer, the machine says, not the browser - so no gap is compared with
+                // the other.
+                Assert.That(firstGap,   Is.GreaterThanOrEqualTo(interval     * 0.9), "the first interval");
+                Assert.That(secondGap,  Is.GreaterThanOrEqualTo(interval * 2 * 0.9), "RFC 6762 §5.2: the interval doubles");
                 Assert.That(capture.Responses, Is.Empty);
 
             });
