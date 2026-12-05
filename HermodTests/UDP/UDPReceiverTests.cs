@@ -106,17 +106,20 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.UDP
         public async Task UDPReceiver_ReceivesLoopbackDatagramAndShutsDownCleanly()
         {
 
-            using var port = new ClosedPort();
-            var listenPort = port.Number;
-            port.Dispose();
-
             var received = AsyncTestSync.CreateSignal<String>();
 
+            // Port 0: a number taken from somewhere else and let go of may be bound by now.
+            // A ClosedPort's was not even free for UDP: it holds the TCP port, and in a busy
+            // test run another socket held the UDP port of that number (AccessDenied on bind).
             using var receiver = new UDPReceiver<String>(
-                                     new IPSocket(IPv4Address.Localhost, listenPort),
+                                     new IPSocket(IPv4Address.Localhost, IPPort.Zero),
                                      Mapper: (_, _, _, _, bytes) => Encoding.UTF8.GetString(bytes),
                                      AutoStart: false
                                  );
+
+            var listenPort = receiver.LocalSocket.Port;
+
+            Assert.That(listenPort, Is.Not.EqualTo(IPPort.Zero), "The receiver names the port it was given.");
 
             receiver.ReceiveTimeout = 200;
 

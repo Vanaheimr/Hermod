@@ -42,7 +42,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.UDP
 
         private          Task?                           ReceiverTask;
         private readonly Socket                          LocalDotNetSocket;
+
+        /// <summary>
+        /// The local socket the receiver is bound to; asked for port 0, with the port the operating system chose.
+        /// </summary>
         public  readonly IPSocket                        LocalSocket;
+
         private readonly Func<UDPPacket<TData>, String>  PacketThreadsNameCreator;
         private readonly MapperDelegate?                 Mapper;
         private readonly MapReduceDelegate?              MapReduce;
@@ -313,9 +318,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.UDP
             this.PacketThreadsAreBackground   = PacketThreadsAreBackground;
 
             var LocalIPEndPoint               = new IPEndPoint(new System.Net.IPAddress(this.IPAddress.GetBytes()), this.TCPPort.ToInt32());
-            this.LocalSocket                  = IPSocket.FromIPEndPoint(LocalIPEndPoint);
             this.LocalDotNetSocket            = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
             this.LocalDotNetSocket.Bind(LocalIPEndPoint);
+
+            // Where the socket was bound: on port 0, the port the operating system chose.
+            this.LocalSocket                  = IPSocket.FromIPEndPoint((IPEndPoint) LocalDotNetSocket.LocalEndPoint!);
 
             this.BufferSize                   = 65536;
             this.ReceiveTimeout               = 5000;

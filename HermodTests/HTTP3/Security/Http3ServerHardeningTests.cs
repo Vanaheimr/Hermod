@@ -61,9 +61,9 @@ public class Http3ServerHardeningTests
         server.Start();
 
         await using var first = new Http3Client("localhost", server.Port, validation);
-        await first.ConnectAsync(TimeSpan.FromSeconds(10));
+        await first.ConnectAsync(HandshakeUpTo);
         await using var second = new Http3Client("localhost", server.Port, validation);
-        await second.ConnectAsync(TimeSpan.FromSeconds(10));
+        await second.ConnectAsync(HandshakeUpTo);
         Assert.That(server.ConnectionCount, Is.EqualTo(2));
 
         // The third one must not get through — dropped silently, so it runs into its timeout.
@@ -74,7 +74,7 @@ public class Http3ServerHardeningTests
         Assert.That(server.ConnectionsRefused, Is.GreaterThan(0), "And the rejection is counted.");
 
         // Decisive: the existing connections keep working.
-        Http3Response response = await first.GetAsync("/still-alive").WaitAsync(TimeSpan.FromSeconds(10));
+        Http3Response response = await first.GetAsync("/still-alive").WaitAsync(HandshakeUpTo);
         Assert.That(response.Status, Is.EqualTo(200));
     }
 
@@ -98,14 +98,14 @@ public class Http3ServerHardeningTests
             for (int i = 0; i < clients; i++)
             {
                 var client = new Http3Client("localhost", server.Port, validation);
-                await client.ConnectAsync(TimeSpan.FromSeconds(10));
+                await client.ConnectAsync(HandshakeUpTo);
                 connections.Add(client);
             }
             Assert.That(server.ConnectionCount, Is.EqualTo(clients));
 
             // Every client must get exactly ITS answer — proof the routing stays correct.
             Http3Response[] responses = await Task.WhenAll(
-                connections.Select((c, i) => c.GetAsync($"/client-{i}").WaitAsync(TimeSpan.FromSeconds(15))));
+                connections.Select((c, i) => c.GetAsync($"/client-{i}").WaitAsync(HandshakeUpTo)));
             for (int i = 0; i < clients; i++)
                 Assert.That(responses[i].BodyText, Is.EqualTo($"/client-{i}"),
                             "A datagram was routed to the wrong connection.");
@@ -136,8 +136,8 @@ public class Http3ServerHardeningTests
         server.Start();
 
         await using var client = new Http3Client("localhost", server.Port, validation);
-        await client.ConnectAsync(TimeSpan.FromSeconds(10));
-        Http3Response response = await client.GetAsync("/after-the-failure").WaitAsync(TimeSpan.FromSeconds(10));
+        await client.ConnectAsync(HandshakeUpTo);
+        Http3Response response = await client.GetAsync("/after-the-failure").WaitAsync(HandshakeUpTo);
 
         Assert.That(response.Status, Is.EqualTo(200));
         Assert.That(receives, Is.GreaterThan(1), "The loop has to receive again after the failure.");
@@ -232,7 +232,7 @@ public class Http3ServerHardeningTests
 
         await using (var client = new Http3Client("localhost", server.Port, validation))
         {
-            await client.ConnectAsync(TimeSpan.FromSeconds(10));
+            await client.ConnectAsync(HandshakeUpTo);
             Assert.That(server.ConnectionCount, Is.EqualTo(1));
         } // says goodbye with CONNECTION_CLOSE
 
@@ -245,6 +245,14 @@ public class Http3ServerHardeningTests
         Assert.That(await HoldsNoConnectionWithin(server), Is.True,
                     "The closed connection is still held.");
     }
+
+
+    /// <summary>
+    /// How long a handshake or a request may take where neither is what a test is about. It only
+    /// stops a hang: 10 s ran out several times on a loaded machine (a full run at 100 % CPU, and
+    /// six test processes side by side), for handshakes that then completed in the next run.
+    /// </summary>
+    private static readonly TimeSpan HandshakeUpTo = TimeSpan.FromSeconds(30);
 
 
     #region Steady traffic (real sockets)
@@ -368,7 +376,7 @@ public class Http3ServerHardeningTests
         {
             Connection.Start();
             var waited = System.Diagnostics.Stopwatch.StartNew();
-            while (!Connection.HandshakeConfirmed && waited.Elapsed < TimeSpan.FromSeconds(10))
+            while (!Connection.HandshakeConfirmed && waited.Elapsed < HandshakeUpTo)
             {
                 Connection.CheckTimeouts();
                 Send();

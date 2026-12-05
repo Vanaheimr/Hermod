@@ -215,7 +215,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Multicast
                                  Probe: true
                              );
 
-            await clock.FirstTimerCreated.WaitAsync(TimeSpan.FromSeconds(1));
+            // The bounds of this test only stop a hang: three probes and the announcements
+            // take some 50 ms, and took more than 2 s once in a full run at 100 % CPU.
+            await clock.FirstTimerCreated.WaitAsync(TimeSpan.FromSeconds(30));
             await WaitUntil(() => responder.Publications.Any(publication => publication.State == MulticastDNSPublicationState.Probing));
 
             Assert.That(capture.Queries, Is.Empty, "the initial probe delay is still gated");
@@ -244,7 +246,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Multicast
 
             clock.ReleaseFirstTimer();
 
-            var publication = await publishing.WaitAsync(TimeSpan.FromSeconds(2));
+            var publication = await publishing.WaitAsync(TimeSpan.FromSeconds(30));
 
             Assert.Multiple(() => {
                 Assert.That(publication.State,        Is.EqualTo(MulticastDNSPublicationState.Published));
