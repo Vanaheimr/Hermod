@@ -2117,6 +2117,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
                                                         // got near the identity's connection, and one let in is
                                                         // on the books of its identity before its 101 goes out.
                                                         if (httpResponse.HTTPStatusCode == HTTPStatusCode.SwitchingProtocols &&
+                                                            httpRequest is not null &&
                                                             await AdmitAsync(webSocketConnection, httpRequest, token2) is HTTPResponse refused)
                                                         {
                                                             httpResponse = SayingClose(refused);
