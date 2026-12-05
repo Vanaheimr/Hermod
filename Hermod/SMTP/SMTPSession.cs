@@ -1900,6 +1900,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
             if (config.VerifySpf)
                 clauses.Add($"spf={Spf(v.Spf)}{spfIdentity}");
 
+            // The HELO identity, checked beside the reverse-path (RFC 7208 §2.3) - a result of
+            // its own, "helo" its ptype (RFC 8601 §2.7.2).
+            if (config.VerifySpf && v.HeloSpfDomain is not null)
+                clauses.Add($"spf={Spf(v.HeloSpf)} smtp.helo={v.HeloSpfDomain}");
+
             if (config.VerifyDkim)
                 clauses.Add(dkimClause);
 
@@ -1972,7 +1977,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
             var dkimIcon  = v.Dkim  == DkimResult. Pass ? "✓" : v.Dkim  == DkimResult. Fail ? "✗" : "?";
             var dmarcIcon = v.Dmarc == DmarcResult.Pass ? "✓" : v.Dmarc == DmarcResult.Fail ? "✗" : "?";
 
-            logger.Log(LogLevel.Info, $"Verification: SPF={spfIcon}{v.Spf} DKIM={dkimIcon}{v.Dkim} DMARC={dmarcIcon}{v.Dmarc}");
+            logger.Log(LogLevel.Info, $"Verification: SPF={spfIcon}{v.Spf} DKIM={dkimIcon}{v.Dkim} DMARC={dmarcIcon}{v.Dmarc}" +
+                                      (v.HeloSpfDomain is not null ? $" SPF(HELO {v.HeloSpfDomain})={v.HeloSpf}" : ""));
 
             if (v.MxRecords.Length > 0)
                 logger.Log(LogLevel.Debug, $"MX Records: {string.Join(", ", v.MxRecords)}");

@@ -54,6 +54,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
             private readonly Dictionary<(String, DNSResourceRecordTypes), DNSResponseCodes>          errors   = [];
             private readonly HashSet<(String, DNSResourceRecordTypes)>                                timeouts = [];
 
+            /// <summary>
+            /// Every name asked for, in order.
+            /// </summary>
+            public List<String> Queried { get; } = [];
+
             public ZoneDNS Add(String Name, DNSResourceRecordTypes Type, IDNSResourceRecord Record)
             {
                 var key = (Name, Type);
@@ -93,6 +98,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
                 var name    = Name.TrimEnd('.').ToLowerInvariant();
                 var answers = new List<IDNSResourceRecord>();
                 var code    = DNSResponseCodes.NoError;
+
+                Queried.Add(name);
 
                 foreach (var type in Types)
                 {
