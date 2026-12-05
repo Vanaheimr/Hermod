@@ -31,6 +31,27 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         public IReadOnlyList<System.Net.IPAddress> ListenAddresses { get; init; } = [ System.Net.IPAddress.Any ];
 
         /// <summary>
+        /// Listening sockets handed over for the MTA port - by systemd's socket activation, say,
+        /// which binds port 25 so that the server needs no privilege for it. With any, the server
+        /// accepts on them instead of binding <see cref="Port"/> on <see cref="ListenAddresses"/>.
+        /// They stay the caller's: <see cref="Server.SMTPServer.Stop"/> stops accepting on them
+        /// and leaves them open.
+        /// </summary>
+        public IReadOnlyList<System.Net.Sockets.Socket> InheritedMtaSockets          { get; init; } = [];
+
+        /// <summary>
+        /// Listening sockets handed over for the submission port, as <see cref="InheritedMtaSockets"/>.
+        /// </summary>
+        public IReadOnlyList<System.Net.Sockets.Socket> InheritedSubmissionSockets   { get; init; } = [];
+
+        /// <summary>
+        /// Listening sockets handed over for the implicit-TLS port, as <see cref="InheritedMtaSockets"/>.
+        /// Accepted on only where the port would be bound: with a certificate and
+        /// <see cref="EnableImplicitTls"/>.
+        /// </summary>
+        public IReadOnlyList<System.Net.Sockets.Socket> InheritedImplicitTlsSockets  { get; init; } = [];
+
+        /// <summary>
         /// The MTA port. 0 lets the system choose one; <see cref="Server.SMTPServer.MtaEndPoints"/>
         /// tells which (likewise for the other ports).
         /// </summary>

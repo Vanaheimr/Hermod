@@ -189,10 +189,31 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
             // Bind a port on every listen address. Done before the first await, so the end points
             // are known as soon as Start returns its task. An IPv6 listener is IPv6 only: with
             // both Any and IPv6Any listed, a dual-mode socket would collide with the IPv4 one.
-            IReadOnlyList<System.Net.IPEndPoint> Listen(IPPort port, Boolean isSubmissionPort, Boolean implicitTls)
+            // Sockets handed over for a port take its place: nothing is bound for it then.
+            IReadOnlyList<System.Net.IPEndPoint> Listen(IPPort port, IReadOnlyList<Socket> inherited, Boolean isSubmissionPort, Boolean implicitTls)
             {
 
                 var endPoints = new List<System.Net.IPEndPoint>();
+
+                if (inherited.Count > 0)
+                {
+
+                    foreach (var socket in inherited)
+                    {
+
+                        if (socket.LocalEndPoint is System.Net.IPEndPoint endPoint)
+                            endPoints.Add(endPoint);
+
+                        sessionLoops.Add(AcceptConnections(async token => AsTcpClient(await socket.AcceptAsync(token)),
+                                                           isSubmissionPort, implicitTls, _cts.Token));
+
+                    }
+
+                    _logger.Log(LogLevel.Info, $"Port {port}: {inherited.Count} socket(s) handed over, none bound");
+
+                    return endPoints;
+
+                }
 
                 foreach (var address in serverConfig.ListenAddresses)
                 {
@@ -206,7 +227,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                     _listeners.Add(listener);
                     endPoints.Add((System.Net.IPEndPoint) listener.LocalEndpoint);
 
-                    sessionLoops.Add(AcceptConnections(listener, isSubmissionPort, implicitTls, _cts.Token));
+                    sessionLoops.Add(AcceptConnections(listener.AcceptTcpClientAsync, isSubmissionPort, implicitTls, _cts.Token));
 
                 }
 
@@ -215,15 +236,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
             }
 
             // Port 25:  MTA-to-MTA (inbound)
-            MtaEndPoints         = Listen(serverConfig.Port,            isSubmissionPort: false, implicitTls: false);
+            MtaEndPoints         = Listen(serverConfig.Port,            serverConfig.InheritedMtaSockets,         isSubmissionPort: false, implicitTls: false);
 
             // Port 587: MUA-to-MTA (submission) RFC 6409 — AUTH required, STARTTLS offered.
-            SubmissionEndPoints  = Listen(serverConfig.SubmissionPort,  isSubmissionPort: true,  implicitTls: false);
+            SubmissionEndPoints  = Listen(serverConfig.SubmissionPort,  serverConfig.InheritedSubmissionSockets,  isSubmissionPort: true,  implicitTls: false);
 
             // Port 465: MUA-to-MTA implicit-TLS submission ("SMTPS", RFC 8314). Only bound when
             // a certificate is available, since the connection is TLS from the first byte.
             if (implicitTlsEnabled)
-                ImplicitTlsEndPoints = Listen(serverConfig.ImplicitTlsPort, isSubmissionPort: true, implicitTls: true);
+                ImplicitTlsEndPoints = Listen(serverConfig.ImplicitTlsPort, serverConfig.InheritedImplicitTlsSockets, isSubmissionPort: true, implicitTls: true);
             if (!implicitTlsEnabled && serverConfig.EnableImplicitTls)
             {
                 _logger.Log(LogLevel.Warning, $"Implicit-TLS port {serverConfig.ImplicitTlsPort} not bound: no certificate configured");
@@ -247,10 +268,27 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
 
         }
 
-        private async Task AcceptConnections(TcpListener        listener,
-                                             Boolean            isSubmissionPort,
-                                             Boolean            implicitTls,
-                                             CancellationToken  ct)
+        /// <summary>
+        /// A TcpClient around a socket accepted on a handed-over listener - the form a session
+        /// takes. TcpClient has no public constructor for a connected socket, and the one it
+        /// opens of its own is closed before it is replaced.
+        /// </summary>
+        private static TcpClient AsTcpClient(Socket Accepted)
+        {
+
+            var client = new TcpClient(Accepted.AddressFamily);
+
+            client.Client.Dispose();
+            client.Client = Accepted;
+
+            return client;
+
+        }
+
+        private async Task AcceptConnections(Func<CancellationToken, ValueTask<TcpClient>>  accept,
+                                             Boolean                                        isSubmissionPort,
+                                             Boolean                                        implicitTls,
+                                             CancellationToken                              ct)
         {
 
             var portType = implicitTls ? "SMTPS" : isSubmissionPort ? "Submission" : "MTA";
@@ -260,7 +298,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                 try
                 {
 
-                    var client    = await listener.AcceptTcpClientAsync(ct);
+                    var client    = await accept(ct);
                     var endpoint  = client.Client.RemoteEndPoint as IPEndPoint;
 
                     if (endpoint is null)
@@ -448,6 +486,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
             _logger.Log(LogLevel.Info, "Stopping server...");
             await _cts.CancelAsync();
 
+            // Only the listeners this server bound: handed-over sockets stay open for their owner,
+            // and their accept loops end with the cancellation above.
             foreach (var listener in _listeners)
             {
                 listener.Stop();
