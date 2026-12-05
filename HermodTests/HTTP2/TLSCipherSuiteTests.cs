@@ -329,7 +329,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP2
             await using var srv = await TestH2Server.StartAsync(
                                       (s, h, b, ct) => Task.FromResult<(List<(String, String)>, Byte[]?)>(
                                           ([(":status", "200")], null)),
-                                      Timeouts:                 new HTTP2Timeouts { Preface = prefaceTimeout, TimeProvider = clock },
+                                      Timeouts:                 new HTTP2Timeouts { Handshake = H2.SetupTimeout, Preface = prefaceTimeout, TimeProvider = clock },
                                       IsBlocklistedCipherSuite: _ => true);
 
             // Generous: a TLS handshake by Schannel took up to 15 s on a machine
