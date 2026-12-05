@@ -527,9 +527,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Channels
                     // Woken by CloseAsync as well, whether or not the transport ever completes.
                     lostWith = await channel.Completion.WaitAsync(stopping.Token).ConfigureAwait(false);
 
-                    if (!lostWith.ClosedByPeer && lostWith.Scope != ChannelCloseScope.Session)
+                    if (!lostWith.ClosedByPeer && lostWith.Scope == ChannelCloseScope.Channel)
                     {
-                        // The application closed the control channel: the session goes with it.
+                        // The application closed the control channel: the session goes with it. A lost
+                        // connection is never that, whoever noticed first.
                         await CloseAsync(lostWith.Code, lostWith.Reason ?? "The control channel was closed.").ConfigureAwait(false);
                         break;
                     }
@@ -737,7 +738,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Channels
                 if (Channel == control)
                     return;
 
-                if (Info.ClosedByPeer && Info.Code != (UInt16) MessageCloseCode.NormalClosure)
+                if ((Info.ClosedByPeer || Info.Scope == ChannelCloseScope.Connection) &&
+                    Info.Code != (UInt16) MessageCloseCode.NormalClosure)
                 {
 
                     lost.Add(Channel.Name);
