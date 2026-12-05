@@ -658,6 +658,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                         failureType    = stsPolicy.FailureType;
                         failureReason  = stsPolicy.FailureReason;
                     }
+                    // RFC 8461 §6: "Policy fetch failures of any kind when a valid policy exists in
+                    // the policy cache, except if that policy's mode is "none"" - the cached policy
+                    // applied, and a newer one, or its refresh, could not be had. What failed in the
+                    // session itself comes first.
+                    else if (!daneActive && success && stsMode is MtaStsMode.Enforce or MtaStsMode.Testing && stsPolicy.FailureType is not null)
+                    {
+                        success        = false;
+                        failureType    = stsPolicy.FailureType;
+                        failureReason  = stsPolicy.FailureReason;
+                    }
                     var policyType = daneActive
                                          ? TlsRptPolicyType.Tlsa
                                          : stsMode is MtaStsMode.Enforce or MtaStsMode.Testing || stsUnavailable

@@ -29,6 +29,7 @@ using System.Threading.Tasks;
 
 using org.GraphDefined.Vanaheimr.Hermod.DNS;
 using org.GraphDefined.Vanaheimr.Hermod.SMTP;
+using org.GraphDefined.Vanaheimr.Illias;
 
 #endregion
 
@@ -38,7 +39,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
     /// <summary>
     /// MTA-STS (RFC 8461): which TXT records and policies count, how a policy is fetched and
     /// kept, which MX hosts it allows, what the relay does under it, and why a policy could not be
-    /// had. The findings M-1 to M-7 and T-8 of SMTPConformanceTests.
+    /// had. The findings M-1 to M-7, M-9 to M-11 and T-8 of SMTPConformanceTests.
     /// </summary>
     public partial class SMTPOutboundClientTests
     {
@@ -104,7 +105,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
             public          String          Domain        = PolicyDomain;
             public volatile String          Policy        = EnforcePolicy;
-            public volatile String          ContentType   = "text/plain";
+
+            /// <summary>
+            /// The octets of the policy, when not <see cref="Policy"/> in UTF-8.
+            /// </summary>
+            public volatile Byte[]?         Body;
+
+            /// <summary>
+            /// The Content-Type header field as it is sent - parameters and all; none when null.
+            /// </summary>
+            public volatile String?         ContentType   = "text/plain";
             public          HttpStatusCode  Status        = HttpStatusCode.OK;
             public          Uri?            RedirectedTo;
             public          Exception?      Throws;
@@ -120,7 +130,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
                 if (Throws is not null)
                     return Task.FromException<HttpResponseMessage>(Throws);
 
-                var response = new HttpResponseMessage(Status) { Content = new StringContent(Policy, Encoding.UTF8, ContentType) };
+                var content  = new ByteArrayContent(Body ?? Encoding.UTF8.GetBytes(Policy));
+                if (ContentType is not null)
+                    content.Headers.TryAddWithoutValidation("Content-Type", ContentType);
+
+                var response = new HttpResponseMessage(Status) { Content = content };
 
                 if (Status is HttpStatusCode.MovedPermanently or HttpStatusCode.Found)
                     response.Headers.Location = new Uri($"https://elsewhere.example/policy.txt");
@@ -446,6 +460,198 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
                 Assert.That(host.Requests,  Is.EqualTo(2), "one GET for id 20261004, one for 20261005");
             });
 
+        }
+
+        #endregion
+
+        #region M-9: a cached policy is refreshed before it expires
+
+        [Test(Description = "M-9 - RFC 8461 §3.3: \"MTAs SHOULD proactively refresh cached policies before they expire; a suggested refresh frequency is once per day\"; §10.2: \"regardless of the state of the \"_mta-sts\" TXT record\" - the same id, after the refresh interval")]
+        public async Task A_cached_policy_is_fetched_again_after_the_refresh_interval()
+        {
+
+            var dns  = new PolicyDns();
+            var host = new PolicyHost();
+            using var resolver = new MtaStsResolver(dns, new QuietLogger(), host) { RefreshAfter = TimeSpan.Zero };
+
+            await resolver.GetPolicyAsync(PolicyDomain);
+            host.Policy = EnforcePolicy.Replace("mx: mail.next.example", "mx: mail2.next.example");
+            var refreshed = await resolver.GetPolicyAsync(PolicyDomain);
+
+            Assert.Multiple(() => {
+                Assert.That(host.Requests,          Is.EqualTo(2));
+                Assert.That(refreshed.MxPatterns,   Does.Contain("mail2.next.example"), "the policy as it is now");
+                Assert.That(refreshed.FailureType,  Is.Null);
+            });
+
+        }
+
+
+        [Test(Description = "M-9 - RFC 8461 §3.3: a suggested refresh frequency is \"once per day\" - within a day, the same id is not fetched again")]
+        [NonParallelizable]
+        public async Task Within_a_day_a_cached_policy_is_not_fetched_again()
+        {
+
+            var dns  = new PolicyDns();
+            var host = new PolicyHost();
+            using var resolver = new MtaStsResolver(dns, new QuietLogger(), host);
+
+            await resolver.GetPolicyAsync(PolicyDomain);
+
+            Timestamp.TravelForwardInTime(TimeSpan.FromHours(23));
+            try
+            {
+                await resolver.GetPolicyAsync(PolicyDomain);
+            }
+            finally
+            {
+                Timestamp.TravelBackInTime(TimeSpan.FromHours(23));
+            }
+
+            Assert.That(host.Requests, Is.EqualTo(1));
+
+        }
+
+
+        [Test(Description = "M-9 - RFC 8461 §10.2: \"an attacker would have to foil policy discovery consistently over the lifetime of a cached policy to prevent a successful refresh\" - a policy of max_age one week, refreshed on the second day, still applies on the eighth when its policy host fails from then on")]
+        [NonParallelizable]
+        public async Task A_refreshed_policy_outlives_a_policy_host_that_fails_afterwards()
+        {
+
+            var dns  = new PolicyDns();
+            var host = new PolicyHost();
+            using var resolver = new MtaStsResolver(dns, new QuietLogger(), host);
+
+            await resolver.GetPolicyAsync(PolicyDomain);
+
+            MtaStsPolicy secondDay, eighthDay;
+
+            Timestamp.TravelForwardInTime(TimeSpan.FromDays(2));
+            try
+            {
+
+                secondDay   = await resolver.GetPolicyAsync(PolicyDomain);
+                host.Status = HttpStatusCode.InternalServerError;
+
+                Timestamp.TravelForwardInTime(TimeSpan.FromDays(6));
+                try
+                {
+                    eighthDay = await resolver.GetPolicyAsync(PolicyDomain);
+                }
+                finally
+                {
+                    Timestamp.TravelBackInTime(TimeSpan.FromDays(6));
+                }
+
+            }
+            finally
+            {
+                Timestamp.TravelBackInTime(TimeSpan.FromDays(2));
+            }
+
+            Assert.Multiple(() => {
+                Assert.That(secondDay.Mode,         Is.EqualTo(MtaStsMode.Enforce));
+                Assert.That(eighthDay.Mode,         Is.EqualTo(MtaStsMode.Enforce),          "the policy refreshed on the second day");
+                Assert.That(eighthDay.FailureType,  Is.EqualTo("sts-policy-fetch-error"),    "and why it was not refreshed again");
+                Assert.That(host.Requests,          Is.EqualTo(3));
+            });
+
+        }
+
+
+        [TestCase("enforce", "sts-policy-fetch-error", TestName = "M-9: a refresh that fails leaves a cached enforce policy in force, and says why")]
+        [TestCase("testing", "sts-policy-fetch-error", TestName = "M-9: a refresh that fails leaves a cached testing policy in force, and says why")]
+        [TestCase("none",    null,                     TestName = "M-9: a refresh that fails leaves a cached policy of mode none as it is")]
+        [Description("RFC 8461 §3.3: \"if no 'live' policy can be ... fetched via HTTPS, but a valid (non-expired) policy exists in the sender's cache, the sender MUST apply that cached policy\"; §6: \"Policy fetch failures of any kind when a valid policy exists in the policy cache, except if that policy's mode is \"none\"\" are reportable failures")]
+        public async Task A_refresh_that_fails_leaves_the_cached_policy_in_force(String Mode, String? FailureType)
+        {
+
+            var dns  = new PolicyDns();
+            var host = new PolicyHost { Policy = $"version: STSv1\r\nmode: {Mode}\r\nmx: mail.next.example\r\nmax_age: 604800\r\n" };
+            using var resolver = new MtaStsResolver(dns, new QuietLogger(), host) { RefreshAfter = TimeSpan.Zero };
+
+            var fetched = await resolver.GetPolicyAsync(PolicyDomain);
+            host.Status = HttpStatusCode.InternalServerError;
+            var cached  = await resolver.GetPolicyAsync(PolicyDomain);
+            var held    = await resolver.GetPolicyAsync(PolicyDomain);
+
+            Assert.Multiple(() => {
+                Assert.That(cached.Mode,            Is.EqualTo(fetched.Mode));
+                Assert.That(cached.FailureType,     Is.EqualTo(FailureType));
+                Assert.That(held.Mode,              Is.EqualTo(fetched.Mode),   "while the failed refresh is held back");
+                Assert.That(held.FailureType,       Is.EqualTo(FailureType));
+                Assert.That(host.Requests,          Is.EqualTo(2),              "no GET again within five minutes (M-7)");
+            });
+
+        }
+
+        #endregion
+
+        #region M-10, M-11: the media type of the policy
+
+        [Test(Description = "M-10 - RFC 8461 §3.2: \"senders SHOULD validate that the media type is \"text/plain\"\" - an answer without a Content-Type has none (RFC 9110 §8.3)")]
+        public async Task A_policy_without_a_media_type_does_not_count()
+        {
+
+            var policy = await PolicyFor(new PolicyDns(), new PolicyHost { ContentType = null });
+
+            Assert.Multiple(() => {
+                Assert.That(policy.Mode,            Is.EqualTo(MtaStsMode.None));
+                Assert.That(policy.FailureType,     Is.EqualTo("sts-policy-invalid"));
+                Assert.That(policy.FailureReason,   Is.EqualTo("no media type"));
+            });
+
+        }
+
+
+        [TestCase("text/plain; charset=utf-16",       TestName = "M-11: a policy of text/plain; charset=utf-16 is read as UTF-8")]
+        [TestCase("text/plain; charset=x-unknown",    TestName = "M-11: a policy of text/plain; charset=x-unknown is read as UTF-8")]
+        [TestCase("text/plain; charset=\"utf-8\"",    TestName = "M-11: a policy of text/plain; charset=\"utf-8\" counts")]
+        [TestCase("text/plain; charset=us-ascii",     TestName = "M-11: a policy of text/plain; charset=us-ascii counts")]
+        [TestCase("text/plain; charset=iso-8859-1",   TestName = "M-11: a policy of text/plain; charset=iso-8859-1 is read as UTF-8")]
+        [TestCase("text/plain; format=flowed",        TestName = "M-11: a policy of text/plain; format=flowed counts")]
+        [TestCase("Text/Plain",                       TestName = "M-11: a policy of Text/Plain counts")]
+        [Description("RFC 8461 §3.2: \"All parameters other than charset=utf-8 or charset=us-ascii are ignored. Additional \"Content-Type\" parameters are also ignored.\"")]
+        public async Task A_policy_of_text_plain_counts_whatever_its_parameters(String ContentType)
+        {
+            Assert.That((await PolicyFor(new PolicyDns(), new PolicyHost { ContentType = ContentType })).Mode, Is.EqualTo(MtaStsMode.Enforce));
+        }
+
+
+        [Test(Description = "M-11 - RFC 8461 §3.2: an extension value of the policy is UTF-8 - \"sts-policy-vchar = %x21-7E / UTF8-2 / UTF8-3 / UTF8-4\" - and counts, whatever the charset parameter says")]
+        public async Task A_policy_with_UTF_8_in_an_extension_value_counts()
+        {
+
+            var policy = await PolicyFor(new PolicyDns(), new PolicyHost { Policy = EnforcePolicy + "note: Grüße\r\n", ContentType = "text/plain; charset=iso-8859-1" });
+
+            Assert.Multiple(() => {
+                Assert.That(policy.Mode,    Is.EqualTo(MtaStsMode.Enforce));
+                Assert.That(policy.Lines,   Does.Contain("note: Grüße"));
+            });
+
+        }
+
+
+        [Test(Description = "M-11 - RFC 8461 §3.2: a policy is UTF-8 - octets that are no UTF-8 are no policy")]
+        public async Task A_policy_that_is_no_UTF_8_does_not_count()
+        {
+
+            var policy = await PolicyFor(new PolicyDns(), new PolicyHost { Body = [ .. Encoding.ASCII.GetBytes(EnforcePolicy + "note: "), 0xFF, 0x0D, 0x0A ] });
+
+            Assert.Multiple(() => {
+                Assert.That(policy.Mode,            Is.EqualTo(MtaStsMode.None));
+                Assert.That(policy.FailureType,     Is.EqualTo("sts-policy-invalid"));
+                Assert.That(policy.FailureReason,   Is.EqualTo("not UTF-8"));
+            });
+
+        }
+
+
+        [Test(Description = "M-11 - a policy that begins with a UTF-8 byte order mark counts, as before")]
+        public async Task A_policy_with_a_byte_order_mark_counts()
+        {
+            Assert.That((await PolicyFor(new PolicyDns(), new PolicyHost { Body = [ 0xEF, 0xBB, 0xBF, .. Encoding.ASCII.GetBytes(EnforcePolicy) ] })).Mode,
+                        Is.EqualTo(MtaStsMode.Enforce));
         }
 
         #endregion

@@ -20,6 +20,7 @@
 using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
+using System.Text;
 using System.Text.RegularExpressions;
 
 using org.GraphDefined.Vanaheimr.Hermod.DNS;
@@ -75,6 +76,18 @@ public sealed partial class MtaStsResolver : IDisposable
     /// </summary>
     internal TimeSpan FailedFetchHold { get; set; } = TimeSpan.FromMinutes(5);
 
+    /// <summary>
+    /// How long a cached policy is used as it is before it is fetched again, whatever the TXT
+    /// record says (RFC 8461 §3.3: "MTAs SHOULD proactively refresh cached policies before they
+    /// expire; a suggested refresh frequency is once per day").
+    /// </summary>
+    internal TimeSpan RefreshAfter { get; set; } = TimeSpan.FromDays(1);
+
+    /// <summary>
+    /// UTF-8 that refuses what is not UTF-8.
+    /// </summary>
+    private static readonly UTF8Encoding StrictUtf8 = new (encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+
     public MtaStsResolver(IDNSClient dnsClient, ILogger logger, HttpMessageHandler? httpHandler = null, Func<System.Net.IPAddress, Boolean>? allowAddress = null)
     {
         _dnsClient = dnsClient;
@@ -114,7 +127,9 @@ public sealed partial class MtaStsResolver : IDisposable
     /// The MTA-STS policy of a Policy Domain: the one its TXT record announces, fetched when it is
     /// new, or the cached one while it is fresh and nothing newer can be had (RFC 8461 §3.3, §5.1).
     /// The TXT record is looked at on every call, so that a delivery that fails under a policy
-    /// has always checked for a new one first (§5).
+    /// has always checked for a new one first (§5). A cached policy is fetched again after
+    /// <see cref="RefreshAfter"/>, before it expires (§3.3, §10.2); when that fails, it still
+    /// applies, and says why its successor could not be had (§6).
     /// </summary>
     public async Task<MtaStsPolicy> GetPolicyAsync(string domain, CancellationToken ct = default)
     {
@@ -135,26 +150,30 @@ public sealed partial class MtaStsResolver : IDisposable
             return cached ?? MtaStsPolicy.None;
         }
 
-        // The cached policy is the current one.
-        if (cached is not null && cached.PolicyId == policyId)
+        // The cached policy is the current one - until a day has passed since it was fetched.
+        // §3.3: "MTAs SHOULD proactively refresh cached policies before they expire"; §10.2:
+        // "implementers SHOULD NOT wait until a cached policy has expired before checking for an
+        // update", "regardless of the state of the "_mta-sts" TXT record": whoever keeps the
+        // Policy Host from answering when the policy expires would remove it otherwise.
+        if (cached is not null && cached.PolicyId == policyId && !DueForRefresh(cached))
             return cached;
 
         // §3.3: "In the case where the HTTPS GET fails, implementers SHOULD limit further attempts
         // to a period of five minutes or longer per version ID, to avoid overwhelming
         // resource-constrained recipients with cascading failures" - this id failed a moment ago.
         if (RecentlyFailed(domain, policyId) is { } failed)
-            return cached ?? failed;
+            return Stale(cached, failed) ?? failed;
 
         await _fetchLock.WaitAsync(ct);
         try
         {
 
             // Double-check after acquiring lock
-            if (_cache.TryGetValue(domain, out entry) && entry.IsFresh && entry.PolicyId == policyId)
+            if (_cache.TryGetValue(domain, out entry) && entry.IsFresh && entry.PolicyId == policyId && !DueForRefresh(entry))
                 return entry;
 
             if (RecentlyFailed(domain, policyId) is { } failedMeanwhile)
-                return cached ?? failedMeanwhile;
+                return Stale(cached, failedMeanwhile) ?? failedMeanwhile;
 
             // Step 2: the policy. When it cannot be had, the cached one applies (§3.3: "if no
             // 'live' policy can be discovered ... but a valid (non-expired) policy exists in the
@@ -164,7 +183,7 @@ public sealed partial class MtaStsResolver : IDisposable
             if (policy is null)
             {
                 _failed[domain] = failure;
-                return cached ?? failure;
+                return Stale(cached, failure) ?? failure;
             }
 
             _failed.TryRemove(domain, out _);
@@ -178,6 +197,24 @@ public sealed partial class MtaStsResolver : IDisposable
         }
 
     }
+
+    /// <summary>
+    /// Whether a cached policy was fetched <see cref="RefreshAfter"/> ago or longer.
+    /// </summary>
+    private Boolean DueForRefresh(MtaStsPolicy cached)
+        => Timestamp.Now - cached.FetchedAt >= RefreshAfter;
+
+    /// <summary>
+    /// The cached policy, which applies when no newer one can be had (RFC 8461 §3.3) - with why
+    /// that is, unless its mode is "none": §6, "Policy fetch failures of any kind when a valid
+    /// policy exists in the policy cache, except if that policy's mode is "none"" are failures a
+    /// TLS report names. Null without a cached policy.
+    /// </summary>
+    private static MtaStsPolicy? Stale(MtaStsPolicy? cached, MtaStsPolicy failure)
+
+        => cached is null || cached.Mode == MtaStsMode.None
+               ? cached
+               : cached with { FailureType = failure.FailureType, FailureReason = failure.FailureReason };
 
     /// <summary>
     /// The failure of a fetch of this id that is younger than <see cref="FailedFetchHold"/>, or null.
@@ -225,15 +262,33 @@ public sealed partial class MtaStsResolver : IDisposable
                 return Failed("sts-policy-fetch-error", "redirected");
             }
 
-            // §3.2: "senders SHOULD validate that the media type is 'text/plain'".
+            // §3.2: "senders SHOULD validate that the media type is "text/plain"" - an answer
+            // without a Content-Type has none (RFC 9110 §8.3: the recipient "MAY either assume a
+            // media type of "application/octet-stream" ... or examine the data").
             var mediaType = response.Content.Headers.ContentType?.MediaType;
-            if (mediaType is not null && !mediaType.Equals("text/plain", StringComparison.OrdinalIgnoreCase))
+            if (mediaType is null || !mediaType.Equals("text/plain", StringComparison.OrdinalIgnoreCase))
             {
-                _logger.Log(LogLevel.Warning, $"MTA-STS policy for {domain} is {mediaType}, not text/plain; not taken");
-                return Failed("sts-policy-invalid", $"media type {mediaType}");
+                _logger.Log(LogLevel.Warning, $"MTA-STS policy for {domain} is {mediaType ?? "of no media type"}, not text/plain; not taken");
+                return Failed("sts-policy-invalid", mediaType is null ? "no media type" : $"media type {mediaType}");
             }
 
-            var policy = ParsePolicy(await response.Content.ReadAsStringAsync(ct), policyId);
+            // §3.2: "All parameters other than charset=utf-8 or charset=us-ascii are ignored" - the
+            // policy is read as UTF-8, of which US-ASCII is a part, whatever charset is named; and
+            // not in a charset the platform may not even know.
+            String policyText;
+            try
+            {
+                var body = await response.Content.ReadAsByteArrayAsync(ct);
+                var bom  = body.AsSpan().StartsWith((ReadOnlySpan<Byte>) [ 0xEF, 0xBB, 0xBF ]) ? 3 : 0;
+                policyText = StrictUtf8.GetString(body, bom, body.Length - bom);
+            }
+            catch (DecoderFallbackException)
+            {
+                _logger.Log(LogLevel.Warning, $"MTA-STS policy for {domain} is not UTF-8; not taken");
+                return Failed("sts-policy-invalid", "not UTF-8");
+            }
+
+            var policy = ParsePolicy(policyText, policyId);
 
             if (policy is null)
             {
