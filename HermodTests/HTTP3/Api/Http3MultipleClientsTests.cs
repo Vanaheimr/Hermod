@@ -17,6 +17,8 @@
 
 #region Usings
 
+using System.Collections.Concurrent;
+
 using org.GraphDefined.Vanaheimr.Hermod.HTTP3;
 using org.GraphDefined.Vanaheimr.Hermod.Quic.Tls;
 using org.GraphDefined.Vanaheimr.Hermod.Quic.Tls.Handshake;
@@ -38,19 +40,62 @@ public class Http3MultipleClientsTests
     private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(30);
 
-    // How long a closed connection may stay on the server. What is tested is that the close takes it,
-    // after the draining period of 3·PTO, and not the idle timeout of 30 s, which a connection the
-    // client left without a CONNECTION_CLOSE would wait for. In-process, PTO is the handshake's own
-    // CPU time, so the draining period grows with the load of the whole machine, which
-    // [NonParallelizable] does not keep away: on 2026-12-05, beside the test runs of other sessions,
-    // a bound of 5 s failed in 2 of 3 runs, once for each of the two tests below.
-    private static readonly TimeSpan GoneWithin = TimeSpan.FromSeconds(20);
+    // How long the tests below wait for closed connections to leave the server; only a guard against
+    // waiting forever. Whether the close took a connection, and not the idle timeout of 30 s, is read
+    // from the connection itself (AssertAllGoneByTheirClose), not from how long it took: the draining
+    // period of 3·PTO grows with the load of the whole machine, since PTO in-process is the
+    // handshake's own CPU time. On 2026-12-05, at 99-100 % CPU, a bound of 20 s failed for both tests,
+    // and a bound much closer to the idle timeout could no longer tell the two apart.
+    private static readonly TimeSpan GoneWithin = TimeSpan.FromMinutes(2);
 
     private static Http3Server StartServer(ServerCertificate cert)
     {
         var server = new Http3Server(cert, _ => new Http3Response { Status = 200, Body = "ok"u8.ToArray() }, port: IPPort.Zero);
         server.Start();
         return server;
+    }
+
+    /// <summary>
+    /// As <see cref="StartServer(ServerCertificate)"/>, but every connection the server makes is also
+    /// put into <paramref name="made"/>, so a test can ask it afterwards how it ended.
+    /// </summary>
+    private static Http3Server StartServer(ServerCertificate cert, ConcurrentQueue<Http3ServerConnection> made)
+    {
+        var server = new Http3Server(IPPort.Zero, retry =>
+        {
+            var connection = new Http3ServerConnection(cert, _ => new Http3Response { Status = 200, Body = "ok"u8.ToArray() },
+                                                       validatedRetry: retry);
+            made.Enqueue(connection);
+            return connection;
+        });
+        server.Start();
+        return server;
+    }
+
+    /// <summary>
+    /// Waits for the server to let go of all its connections, and asserts that each went because the
+    /// client closed it. Only the close leads to the Closed state, after the draining period
+    /// (RFC 9000 §10.2); the idle timeout discards a connection without it (§10.1). A server that
+    /// kept closed connections until their idle timeout would let them reach Closed as well, so the
+    /// idle timeout must not have struck either: once removed, a connection is not checked again.
+    /// </summary>
+    private static async Task AssertAllGoneByTheirClose(Http3Server server, ConcurrentQueue<Http3ServerConnection> made,
+                                                       string because)
+    {
+        var deadline = DateTimeOffset.UtcNow + GoneWithin;
+        while (server.ConnectionCount > 0 && DateTimeOffset.UtcNow < deadline)
+            await Task.Delay(20);
+
+        Assert.That(server.ConnectionCount, Is.Zero, because);
+        Assert.That(made, Is.Not.Empty, "The server must have made the connections in the first place.");
+        foreach (Http3ServerConnection connection in made)
+        {
+            Assert.That(connection.PeerCloseFrame, Is.Not.Null,
+                        "The client must say goodbye with CONNECTION_CLOSE (RFC 9000 §10.2) instead of vanishing.");
+            Assert.That(connection.IsClosed, Is.True, "The close must have run its course: draining, then Closed.");
+            Assert.That(connection.IsIdleTimedOut, Is.False,
+                        "The server must let a closed connection go after its draining period, not after the idle timeout.");
+        }
     }
 
     private static async Task<int> RequestAsync(IPPort port, CertificateValidationOptions validation)
@@ -105,11 +150,11 @@ public class Http3MultipleClientsTests
     {
         // The client sends CONNECTION_CLOSE on dispose (RFC 9000 §10.2) instead of vanishing, and
         // the server drops the connection once the close is done. Without either half the server
-        // would hold the streams and flow-control state for the full idle timeout — 30 s by default,
-        // which is what the bound below is really testing against.
+        // would hold the streams and flow-control state for the full idle timeout — 30 s by default.
         using var cert = ServerCertificate.CreateSelfSigned("localhost");
         var validation = new CertificateValidationOptions { CustomTrustRoots = [cert.Certificate] };
-        await using Http3Server server = StartServer(cert);
+        var made = new ConcurrentQueue<Http3ServerConnection>();
+        await using Http3Server server = StartServer(cert, made);
 
         var client = new Http3Client("localhost", server.Port, validation);
         await client.ConnectAsync(ConnectTimeout);
@@ -118,12 +163,7 @@ public class Http3MultipleClientsTests
 
         await client.DisposeAsync();
 
-        var deadline = DateTimeOffset.UtcNow + GoneWithin;
-        while (server.ConnectionCount > 0 && DateTimeOffset.UtcNow < deadline)
-            await Task.Delay(20);
-
-        Assert.That(server.ConnectionCount, Is.Zero,
-                    "A closed connection must not linger until the idle timeout.");
+        await AssertAllGoneByTheirClose(server, made, "A closed connection must not stay on the server.");
     }
 
     [Test]
@@ -131,16 +171,14 @@ public class Http3MultipleClientsTests
     {
         using var cert = ServerCertificate.CreateSelfSigned("localhost");
         var validation = new CertificateValidationOptions { CustomTrustRoots = [cert.Certificate] };
-        await using Http3Server server = StartServer(cert);
+        var made = new ConcurrentQueue<Http3ServerConnection>();
+        await using Http3Server server = StartServer(cert, made);
 
         for (int i = 0; i < 10; i++)
             Assert.That(await RequestAsync(server.Port, validation), Is.EqualTo(200), $"Client {i + 1}.");
 
-        var deadline = DateTimeOffset.UtcNow + GoneWithin;
-        while (server.ConnectionCount > 0 && DateTimeOffset.UtcNow < deadline)
-            await Task.Delay(20);
-
-        Assert.That(server.ConnectionCount, Is.Zero, "Ten clients came and went; none may be left behind.");
+        await AssertAllGoneByTheirClose(server, made, "Ten clients came and went; none may be left behind.");
+        Assert.That(made, Has.Count.EqualTo(10), "One connection per client.");
         Assert.That(server.ConnectionsRefused, Is.Zero);
     }
 
