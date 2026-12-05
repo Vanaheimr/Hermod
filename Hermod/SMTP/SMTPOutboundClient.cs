@@ -438,6 +438,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                 if (notPublic.Count == mxHosts.Count)
                     return SendResult.PermFail(550, $"5.4.4 No MX host of {targetDomain} has a public address: {String.Join("; ", notPublic)}");
 
+                // A smart host is no MX host of the recipient domain, but this relay's own setting:
+                // one without an address is a name mistyped, or a zone being changed - the domain is
+                // not at fault, and a bounce would go back for every message sent meanwhile. It is
+                // tried again later, and says which host it is (RFC 3463 X.4.4, "unable to route").
+                if (route.Host is not null && noAddress.Count > 0)
+                    return SendResult.TempFail(451, $"4.4.4 The smart host {route.Host} has no address, as its name servers say; " +
+                                                    "the message is tried again later - is the smart host's name right?");
+
                 // RFC 5321 §5.1: "If MX records are present, but none of them are usable, or the
                 // implicit MX is unusable, this situation MUST be reported as an error" - no MX host
                 // has an address, as its name servers say: not something a later attempt changes.

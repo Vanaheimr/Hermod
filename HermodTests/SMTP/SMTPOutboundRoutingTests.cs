@@ -132,12 +132,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
         private const String Own = "relay.hermod.test";
 
-        private static Task<SendResult> Send(ZoneDNS DNS, String Domain = "next.example")
+        private static Task<SendResult> Send(ZoneDNS DNS, String Domain = "next.example", String? SmartHost = null)
 
             => new SMTPOutboundClient(new SmtpOutboundConfig {
                                           LocalHostname     = Own,
                                           ConnectTimeoutMs  = 3_000,
-                                          ReadTimeoutMs     = 5_000
+                                          ReadTimeoutMs     = 5_000,
+                                          SmartHost         = SmartHost
                                       },
                                       null, DNS, new QuietLogger()).
                    SendAsync(Domain, "sender@client.example", [ $"you@{Domain}" ], "Subject: routing\r\n\r\nhello\r\n");
@@ -220,6 +221,32 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
                                                   Error("mx2.next.example", DNSResourceRecordTypes.AAAA));
 
             Assert.That(result.Status, Is.EqualTo(SendStatus.TempFail));
+
+        }
+
+        #endregion
+
+        #region A smart host without an address
+
+        [Test(Description = "A smart host without an address is this relay's setting, not the recipient domain's fault: the message is tried again later, and not bounced")]
+        [TestCase(DNSResponseCodes.NameError, TestName = "A smart host whose name does not exist is a temporary failure")]
+        [TestCase(DNSResponseCodes.NoError,   TestName = "A smart host whose name has no address record is a temporary failure")]
+        public async Task A_smart_host_without_an_address_is_a_temporary_failure(DNSResponseCodes Code)
+        {
+
+            var dns    = new ZoneDNS().Error("relay.isp.example", DNSResourceRecordTypes.A,    Code).
+                                       Error("relay.isp.example", DNSResourceRecordTypes.AAAA, Code);
+
+            var result = await Send(dns, SmartHost: "relay.isp.example");
+
+            Assert.Multiple(() => {
+                Assert.That(dns.LookedUpAddressOf("relay.isp.example"),  Is.True);
+                Assert.That(dns.Queries.Any(query => query.Type == DNSResourceRecordTypes.MX), Is.False, "the recipient domain's MX was looked up");
+                Assert.That(result.Status,                               Is.EqualTo(SendStatus.TempFail));
+                Assert.That(result.ResponseCode,                         Is.EqualTo(451));
+                Assert.That(result.ResponseText,                         Does.StartWith("4.4.4 The smart host relay.isp.example has no address"));
+                Assert.That(result.ResponseText,                         Does.Not.Contain("MX"));
+            });
 
         }
 
