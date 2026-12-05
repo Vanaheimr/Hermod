@@ -43,6 +43,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
     public class ClientContentDecodingTests
     {
 
+        /// <summary>
+        /// How long a request and its answer may take: none of these tests is
+        /// about a timeout. On a busy CI machine a connection can take seconds to
+        /// be set up and served (see #400, #405) - and a request that times out is
+        /// tried again on a new connection, which the server here, with one
+        /// canned answer per connection, never answers: "Giving up on this HTTP
+        /// request ... after 2 attempts", where the answer was merely slow.
+        /// </summary>
+        private static readonly TimeSpan Patience = TimeSpan.FromSeconds(30);
+
+
         #region (private) RawServer
 
         /// <summary>
@@ -217,8 +228,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
 
             using var client = new HTTPClient(server.URL) { AutomaticDecompression = true };
 
-            await client.GET(HTTPPath.Root, RequestTimeout: TimeSpan.FromSeconds(5));
-            await server.Served.WaitAsync(TimeSpan.FromSeconds(5));
+            await client.GET(HTTPPath.Root, RequestTimeout: Patience);
+            await server.Served.WaitAsync(Patience);
 
             Assert.That(server.Requests[0], Does.Contain("Accept-Encoding: br, zstd, gzip, deflate"), server.Requests[0]);
 
@@ -251,8 +262,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
 
             using var client   = new HTTPClient(server.URL);
 
-            var response = await client.GET(HTTPPath.Root, RequestTimeout: TimeSpan.FromSeconds(5));
-            await server.Served.WaitAsync(TimeSpan.FromSeconds(5));
+            var response = await client.GET(HTTPPath.Root, RequestTimeout: Patience);
+            await server.Served.WaitAsync(Patience);
 
             Assert.Multiple(() => {
                 Assert.That(server.Requests[0],               Does.Not.Contain("Accept-Encoding"));
@@ -285,10 +296,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
             await client.GET(
                       HTTPPath.Root,
                       RequestBuilder:  builder => builder.AcceptEncoding = "identity",
-                      RequestTimeout:  TimeSpan.FromSeconds(5)
+                      RequestTimeout:  Patience
                   );
 
-            await server.Served.WaitAsync(TimeSpan.FromSeconds(5));
+            await server.Served.WaitAsync(Patience);
 
             Assert.Multiple(() => {
                 Assert.That(server.Requests[0], Does.Contain("Accept-Encoding: identity"));
@@ -320,10 +331,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
 
             using var client = new HTTPClient(server.URL) { AutomaticDecompression = true };
 
-            var response = await client.GET(HTTPPath.Root, RequestTimeout: TimeSpan.FromSeconds(5));
+            var response = await client.GET(HTTPPath.Root, RequestTimeout: Patience);
 
             Assert.Multiple(() => {
-                Assert.That(response.HTTPBodyAsUTF8String,    Is.EqualTo(text));
+                Assert.That(response.HTTPBodyAsUTF8String,    Is.EqualTo(text), response.HTTPBodyAsUTF8String);
                 Assert.That(response.DecodedContentEncoding,  Is.EqualTo("gzip"));
                 Assert.That(response.ContentEncoding,         Is.Empty);
             });
@@ -364,7 +375,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
 
             using var client = new HTTPClient(server.URL) { AutomaticDecompression = true };
 
-            var response = await client.GET(HTTPPath.Root, RequestTimeout: TimeSpan.FromSeconds(5));
+            var response = await client.GET(HTTPPath.Root, RequestTimeout: Patience);
 
             Assert.Multiple(() => {
                 Assert.That(response.HTTPBodyAsUTF8String,    Is.EqualTo(text));
@@ -401,7 +412,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
 
             using var client = new HTTPClient(server.URL) { AutomaticDecompression = true };
 
-            var response = await client.GET(HTTPPath.Root, RequestTimeout: TimeSpan.FromSeconds(5));
+            var response = await client.GET(HTTPPath.Root, RequestTimeout: Patience);
 
             Assert.That(response.HTTPBodyAsUTF8String,    Is.EqualTo(text));
             Assert.That(response.DecodedContentEncoding,  Is.EqualTo("gzip"));
@@ -443,7 +454,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
             var response = await client.GET(
                                      HTTPPath.Root,
                                      ConsumeResponseChunkedTEImmediately:  true,
-                                     RequestTimeout:                       TimeSpan.FromSeconds(5)
+                                     RequestTimeout:                       Patience
                                  );
 
             Assert.Multiple(() => {
@@ -476,7 +487,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
 
             using var client = new HTTPClient(server.URL) { AutomaticDecompression = true };
 
-            var response = await client.GET(HTTPPath.Root, RequestTimeout: TimeSpan.FromSeconds(5));
+            var response = await client.GET(HTTPPath.Root, RequestTimeout: Patience);
 
             Assert.That(response.HTTPBodyAsUTF8String, Is.EqualTo(text));
 
@@ -510,10 +521,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
 
             using var client = new HTTPClient(server.URL) { AutomaticDecompression = true };
 
-            var response1 = await client.GET(HTTPPath.Root, Connection: ConnectionType.KeepAlive, RequestTimeout: TimeSpan.FromSeconds(5));
-            var response2 = await client.GET(HTTPPath.Root, Connection: ConnectionType.KeepAlive, RequestTimeout: TimeSpan.FromSeconds(5));
+            var response1 = await client.GET(HTTPPath.Root, Connection: ConnectionType.KeepAlive, RequestTimeout: Patience);
+            var response2 = await client.GET(HTTPPath.Root, Connection: ConnectionType.KeepAlive, RequestTimeout: Patience);
 
-            await server.Served.WaitAsync(TimeSpan.FromSeconds(5));
+            await server.Served.WaitAsync(Patience);
 
             Assert.Multiple(() => {
                 Assert.That(response1.HTTPBodyAsUTF8String,  Is.EqualTo("first"));
@@ -551,7 +562,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
 
             using var client = new HTTPClient(server.URL) { AutomaticDecompression = true };
 
-            var response = await client.GET(HTTPPath.Root, RequestTimeout: TimeSpan.FromSeconds(5));
+            var response = await client.GET(HTTPPath.Root, RequestTimeout: Patience);
 
             Assert.Multiple(() => {
                 Assert.That(response.HTTPBody,                Is.EqualTo(body));
@@ -587,13 +598,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
 
             using var client = new HTTPClient(server.URL) { AutomaticDecompression = true };
 
-            var response = await client.GET(HTTPPath.Root, RequestTimeout: TimeSpan.FromSeconds(5));
+            var response = await client.GET(HTTPPath.Root, RequestTimeout: Patience);
 
             Assert.That(response.HTTPBodyStream,          Is.Not.Null, "an event stream is handed over as a stream");
             Assert.That(response.DecodedContentEncoding,  Is.EqualTo("gzip"));
 
             var buffer  = new Byte[128];
-            var read    = await response.HTTPBodyStream!.ReadAsync(buffer).AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+            var read    = await response.HTTPBodyStream!.ReadAsync(buffer).AsTask().WaitAsync(Patience);
 
             Assert.That(Encoding.UTF8.GetString(buffer, 0, read), Does.StartWith("retry: 1000\n\nevent: tick\ndata: 1\n\n"));
 
@@ -627,7 +638,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
 
             using var client = new HTTPClient(server.URL) { AutomaticDecompression = true };
 
-            var response = await client.GET(HTTPPath.Root, RequestTimeout: TimeSpan.FromSeconds(5));
+            var response = await client.GET(HTTPPath.Root, RequestTimeout: Patience);
 
             Assert.Multiple(() => {
                 Assert.That(response.HTTPBodyAsUTF8String,    Is.EqualTo(text));
