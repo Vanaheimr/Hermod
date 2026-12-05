@@ -37,16 +37,21 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
     {
 
         /// <summary>
-        /// The TXT record of the forwarder's key; every other query has no answer.
+        /// The TXT record of the forwarder's key, at the name given; every other query has no
+        /// answer, and every one is noted.
         /// </summary>
-        private sealed class KeyDNS(String Text) : IDNSClient
+        private sealed class KeyDNS(String Text, String name = "arc._domainkey.forwarder.example") : IDNSClient
         {
 
-            private const           String           name   = "arc._domainkey.forwarder.example";
             private static readonly DNSServerConfig  origin = new (IPv4Address.Localhost, IPPort.Parse(53));
+
+            public List<String> Queried { get; } = [];
 
             private Task<DNSInfo> Answer(String Owner, IEnumerable<DNSResourceRecordTypes> Types)
             {
+
+                lock (Queried)
+                    Queried.Add(Owner);
 
                 var answers = Owner.TrimEnd('.').Equals(name, StringComparison.OrdinalIgnoreCase) && Types.Contains(DNSResourceRecordTypes.TXT)
                                   ? new IDNSResourceRecord[] { new TXT(DNSServiceName.Parse(name), DNSQueryClasses.IN, TimeSpan.FromMinutes(5), Text) }

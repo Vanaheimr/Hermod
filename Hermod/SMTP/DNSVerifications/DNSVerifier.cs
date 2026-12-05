@@ -1420,7 +1420,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         /// What is wrong with the t=, x=, l= and q= of a DKIM-Signature (RFC 6376 §3.5), or null;
         /// and the body length its l= gives, or null for the whole body.
         /// </summary>
-        private static String? OptionalTagError(Dictionary<String, String> Tags, out Int64? BodyLength)
+        internal static String? OptionalTagError(Dictionary<String, String> Tags, out Int64? BodyLength)
         {
 
             BodyLength = null;
@@ -1548,7 +1548,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         /// Text read one character per octet, decoded as the UTF-8 it is; as it is when it is
         /// ASCII, or no UTF-8.
         /// </summary>
-        private static String Utf8OfOctets(String Octets)
+        internal static String Utf8OfOctets(String Octets)
         {
 
             if (Octets.All(c => c < 0x80) || Octets.Any(c => c > 0xFF))

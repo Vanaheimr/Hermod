@@ -34,12 +34,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
         /// <summary>
         /// The base64 p= public key for a (domain, selector), from its DKIM key record - or null
-        /// when there is none, or the record is not to be used for an ARC signature.
+        /// when there is none, or the record is not to be used for an ARC signature. RFC 8617
+        /// §4.1.4: "In all ARC header fields, the d= and s= tags can contain U-labels", and RFC
+        /// 8616 §3: "those labels are translated to A-labels before being looked up in the DNS".
         /// </summary>
         private async Task<string?> ResolveDkimPublicKeyAsync(string domain, string selector, CancellationToken ct)
         {
 
-            var (_, record) = await GetDkimKeyRecordAsync($"{selector}._domainkey.{domain}", ct);
+            var (_, record) = await GetDkimKeyRecordAsync(Idna.ToAscii($"{selector}._domainkey.{domain}"), ct);
             if (record is null)
                 return null;
 

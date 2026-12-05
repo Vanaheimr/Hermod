@@ -121,7 +121,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
         /// not write: any instance and cv= as given, another algorithm, more tags in the AS,
         /// b= as the first tag; the AMS with c= as given or none, canonicalized as RFC 6376 §3.5
         /// reads it, over the fields given, and the tags of the AMS and the AS as a test changes
-        /// them; signed with the key given, or the fixture's.
+        /// them; signed with the key given, or the fixture's, under the d= and s= given.
         /// </summary>
         private String HandSeal(String                 Message,
                                 Int32                  Instance,
@@ -133,7 +133,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
                                 Func<String, String>?  AmsTags              = null,
                                 Func<String, String>?  SealTags             = null,
                                 String[]?              SignedFields         = null,
-                                RSA?                   Key                  = null)
+                                RSA?                   Key                  = null,
+                                String                 Domain               = "forwarder.example",
+                                String                 Selector             = "arc")
         {
 
             Key          ??= key;
@@ -158,7 +160,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
             var bh           = Convert.ToBase64String(hash == HashAlgorithmName.SHA1 ? SHA1.HashData(bodyOctets) : SHA256.HashData(bodyOctets));
             var amsTags      = (AmsTags ?? (tags => tags))($"i={Instance}; a={Algorithm}; " +
                                                            (AmsCanonicalization is null ? "" : $"c={AmsCanonicalization}; ") +
-                                                           $"d=forwarder.example; s=arc; t=1763546400; h={String.Join(':', SignedFields)}; bh={bh}");
+                                                           $"d={Domain}; s={Selector}; t=1763546400; h={String.Join(':', SignedFields)}; bh={bh}");
             var amsInput     = new StringBuilder();
 
             foreach (var name in SignedFields)
@@ -171,7 +173,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
             // §4.1.3, §5.1.1: the sets 1..i, each AAR, AMS, AS - the new AS with b= empty and
             // without its final CRLF.
-            var asTags       = (SealTags ?? (tags => tags))($"i={Instance}; a={Algorithm}; cv={Cv}; d=forwarder.example; s=arc; t=1763546400" +
+            var asTags       = (SealTags ?? (tags => tags))($"i={Instance}; a={Algorithm}; cv={Cv}; d={Domain}; s={Selector}; t=1763546400" +
                                                             (ExtraSealTags is null ? "" : "; " + ExtraSealTags));
             var asInput      = new StringBuilder();
 

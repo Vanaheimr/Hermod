@@ -126,7 +126,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             if (!signedFields.Split(':').Any(name => name.Trim().Equals("from", StringComparison.OrdinalIgnoreCase)))
                 return false;
 
-            var publicKey = await publicKeyResolver(domain, selector, ct);
+            // RFC 6376 §6.1.1: "any inconsistency or unexpected values MUST cause the header field
+            // to be completely ignored and the Verifier to return PERMFAIL (signature syntax
+            // error)" - the t=, x=, l= and q= of the AMS, as the DKIM verifier reads them.
+            if (DNSVerifier.OptionalTagError(p, out var bodyLength) is { } tagError)
+            {
+                logger.Log(LogLevel.Debug, $"ARC: the newest ARC-Message-Signature: {tagError}");
+                return false;
+            }
+
+            var publicKey = await publicKeyResolver(Text(domain), Text(selector), ct);
             if (publicKey is null)
                 return false;
 
@@ -137,7 +146,18 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             var (hdrCanon, bodyCanon) = DkimCanonicalization.ParseMethods(p.GetValueOrDefault("c"));
 
             var canonBody = DkimCanonicalization.CanonicalizeBody(body, bodyCanon);
-            var computed  = Convert.ToBase64String(SHA256.HashData(octets.GetBytes(canonBody)));
+            var bodyBytes = octets.GetBytes(canonBody);
+
+            // RFC 6376 §3.5, l=: "This value MUST NOT be larger than the actual number of octets in
+            // the canonicalized message body"; and as the DKIM verifier, what follows a shorter
+            // l= is not taken as signed (§6.1.3: "PERMFAIL (unsigned content)").
+            if (bodyLength is { } length && length != bodyBytes.Length)
+            {
+                logger.Log(LogLevel.Debug, $"ARC: the newest ARC-Message-Signature has l={length}, the body {bodyBytes.Length} octets");
+                return false;
+            }
+
+            var computed  = Convert.ToBase64String(SHA256.HashData(bodyBytes));
             if (!DkimCanonicalization.SameBase64(computed, bodyHash))
                 return false;
 
@@ -167,12 +187,33 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             if (!IsRsaSha256(tags))
                 return false;
 
-            var publicKey = await publicKeyResolver(domain, selector, ct);
+            // §4.1.3: the AS takes t= from RFC 6376 §3.5 - 1*12DIGIT, and §6.1.1: "unexpected
+            // values MUST cause the header field to be completely ignored".
+            if (tags.TryGetValue("t", out var timestamp) &&
+                DNSVerifier.OptionalTagError(new (StringComparer.OrdinalIgnoreCase) { ["t"] = timestamp }, out _) is { } tagError)
+            {
+                logger.Log(LogLevel.Debug, $"ARC: the seal at instance {set.Instance}: {tagError}");
+                return false;
+            }
+
+            var publicKey = await publicKeyResolver(Text(domain), Text(selector), ct);
             if (publicKey is null)
                 return false;
 
             return RsaVerify(publicKey, chain.BuildSealSigningInput(set.Instance), signature, HashAlgorithmName.SHA256);
         }
+
+        #endregion
+
+        #region (private) Text(value)
+
+        /// <summary>
+        /// The value of a tag as text: of a message given as octets, read one character per
+        /// octet, the UTF-8 those octets are - a d= or s= in U-labels (RFC 8617 §4.1.4) is the
+        /// name it says, not its octets read as Latin-1.
+        /// </summary>
+        private String Text(String Value)
+            => octets == Encoding.Latin1 ? DNSVerifier.Utf8OfOctets(Value) : Value;
 
         #endregion
 
