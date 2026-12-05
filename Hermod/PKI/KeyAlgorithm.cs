@@ -118,12 +118,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.PKI
         /// <summary>
         /// What was found out about presenting each kind, by trying it. Keyed
         /// by identification, because the answer belongs to the algorithm and
-        /// to this machine, not to one certificate.
+        /// to this machine, not to one certificate. Only answers are kept: a
+        /// question that went unanswered is not in here.
         /// </summary>
         private static readonly ConcurrentDictionary<String, Boolean> presentable = [];
 
         /// <summary>
-        /// How long the question is given before the answer is no.
+        /// How long the question is given. Without an answer by then it is no
+        /// for the one who asked, and asked again by the next.
         /// </summary>
         public static readonly TimeSpan ProbeTimeout = TimeSpan.FromSeconds(5);
 
@@ -239,66 +241,129 @@ namespace org.GraphDefined.Vanaheimr.Hermod.PKI
         /// and doing it for every connection would spend them on every
         /// connection.
         ///
-        /// Anything that goes wrong is a no. The question is not why it failed,
-        /// it is whether the other side would get in.
+        /// Anything that goes wrong in the handshake is a no. The question is
+        /// not why it failed, it is whether the other side would get in.
+        ///
+        /// <b>No answer is not a no to keep.</b> Where the handshake is not
+        /// through within <see cref="ProbeTimeout"/>, or the two ends could not
+        /// even be connected on the loopback address, nothing was learned about
+        /// the algorithm: the one who asked is told no, and the next one asks
+        /// again. Kept, a machine too busy for five seconds would have said for
+        /// the rest of the process that it cannot present the most common key
+        /// there is - as it did in a test run of WWCP_Node that shared its
+        /// machine with ten others, where every test after the first that asked
+        /// about ECDSA P-256 was told no.
         /// </remarks>
         public static Boolean CanBePresented(String            Algorithm,
                                              X509Certificate2  Certificate)
 
-            => presentable.GetOrAdd(
-                   Algorithm,
-                   _ => {
-                       try
-                       {
-                           // Offload to thread pool to prevent SynchronizationContext deadlocks
-                           // when called from UI or single-threaded async contexts.
-                           return Task.Run(() => Handshake(Certificate)).GetAwaiter().GetResult();
-                       }
-                       catch
-                       {
-                           return false;
-                       }
-                   }
-               );
+            => CanBePresented(Algorithm,
+                              Certificate,
+                              ProbeTimeout);
 
         /// <summary>
-        /// Async variant of <see cref="CanBePresented(String, X509Certificate2)"/> that avoids blocking the calling thread.
+        /// Whether this machine can hold a certificate of this kind up to
+        /// somebody during a TLS handshake, given the handshake as long as
+        /// Timeout.
         /// </summary>
-        public static async Task<Boolean> CanBePresentedAsync(String            Algorithm,
-                                                              X509Certificate2  Certificate)
+        internal static Boolean CanBePresented(String            Algorithm,
+                                               X509Certificate2  Certificate,
+                                               TimeSpan          Timeout)
         {
 
-            if (presentable.TryGetValue(Algorithm, out var cached))
-                return cached;
+            if (presentable.TryGetValue(Algorithm, out var known))
+                return known;
 
-            Boolean result;
+            Boolean? answer;
+
             try
             {
-                result = await Handshake(Certificate).ConfigureAwait(false);
+                // Offload to thread pool to prevent SynchronizationContext deadlocks
+                // when called from UI or single-threaded async contexts.
+                answer = Task.Run(() => Handshake(Certificate, Timeout)).GetAwaiter().GetResult();
             }
             catch
             {
-                result = false;
+                answer = false;
             }
 
-            return presentable.GetOrAdd(Algorithm, result);
+            return Kept(Algorithm, answer);
 
         }
 
         /// <summary>
-        /// One TLS handshake against oneself.
+        /// Async variant of <see cref="CanBePresented(String, X509Certificate2)"/> that avoids blocking the calling thread.
         /// </summary>
-        private static async Task<Boolean> Handshake(X509Certificate2 Certificate)
+        public static Task<Boolean> CanBePresentedAsync(String            Algorithm,
+                                                        X509Certificate2  Certificate)
+
+            => CanBePresentedAsync(Algorithm,
+                                   Certificate,
+                                   ProbeTimeout);
+
+        /// <summary>
+        /// Async variant of <see cref="CanBePresented(String, X509Certificate2, TimeSpan)"/>.
+        /// </summary>
+        internal static async Task<Boolean> CanBePresentedAsync(String            Algorithm,
+                                                                X509Certificate2  Certificate,
+                                                                TimeSpan          Timeout)
+        {
+
+            if (presentable.TryGetValue(Algorithm, out var known))
+                return known;
+
+            Boolean? answer;
+
+            try
+            {
+                answer = await Handshake(Certificate, Timeout).ConfigureAwait(false);
+            }
+            catch
+            {
+                answer = false;
+            }
+
+            return Kept(Algorithm, answer);
+
+        }
+
+        /// <summary>
+        /// The answer, kept for the algorithm - the one kept first, where two
+        /// were asked at once - or no, and nothing kept, where there was none.
+        /// </summary>
+        private static Boolean Kept(String    Algorithm,
+                                    Boolean?  Answer)
+
+            => Answer.HasValue
+                   ? presentable.GetOrAdd(Algorithm, Answer.Value)
+                   : false;
+
+        /// <summary>
+        /// One TLS handshake against oneself: whether it got through, or null
+        /// where there was no answer - the deadline passed, or the loopback
+        /// connection it needs could not be made.
+        /// </summary>
+        private static async Task<Boolean?> Handshake(X509Certificate2  Certificate,
+                                                      TimeSpan          Timeout)
         {
 
             // A deadline, because this runs while something is starting: a TLS
             // stack that neither completes nor refuses would otherwise hold up
             // a whole device over a question about an algorithm.
-            using var deadline = new CancellationTokenSource(ProbeTimeout);
+            using var deadline = new CancellationTokenSource(Timeout);
 
             using var listener = new TcpListener(System.Net.IPAddress.Loopback, 0);
 
-            listener.Start();
+            try
+            {
+                listener.Start();
+            }
+            catch (SocketException)
+            {
+                // No room for a socket, as on a machine with every port in use:
+                // nothing about the certificate.
+                return null;
+            }
 
             try
             {
@@ -335,6 +400,24 @@ namespace org.GraphDefined.Vanaheimr.Hermod.PKI
 
                 return true;
 
+            }
+            catch (Exception) when (deadline.IsCancellationRequested)
+            {
+                // Whatever either end ran into once the deadline had passed -
+                // its own cancellation, or the other end giving up - it is no
+                // answer.
+                return null;
+            }
+            catch (SocketException)
+            {
+                // The two ends were never connected: nothing about the
+                // certificate either. A refused handshake ends in an
+                // AuthenticationException or an IOException instead.
+                return null;
+            }
+            catch (Exception)
+            {
+                return false;
             }
             finally
             {

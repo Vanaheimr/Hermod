@@ -389,6 +389,122 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.PKI
 
         #endregion
 
+        #region (private static) AServerCertificate(Algorithm, WithItsKey = true)
+
+        /// <summary>
+        /// A server certificate with a key of the given kind, signed by a P-256
+        /// certificate authority of its own - with its private key, unless it
+        /// is to be one no server could present.
+        /// </summary>
+        private static dotNetX509.X509Certificate2 AServerCertificate(String   Algorithm,
+                                                                      Boolean  WithItsKey = true)
+        {
+
+            var caKeyPair      = KeyAlgorithm.Find("ecdsa-p256")!.Generate();
+            var caCertificate  = PKIFactory.CreateRootCACertificate(
+                                     RootKeyPair:  caKeyPair,
+                                     SubjectName:  "Hermod probe CA"
+                                 );
+
+            var algorithm      = KeyAlgorithm.Find(Algorithm)!;
+            var pair           = algorithm.Generate();
+
+            var signed         = PKIFactory.SignServerCertificate(
+                                     PKIFactory.GenerateCertificateSigningRequest(
+                                         pair,
+                                         new X509Name("CN=probe.example.org"),
+                                         algorithm,
+                                         [ "probe.example.org", "127.0.0.1" ]
+                                     ),
+                                     caKeyPair.Private,
+                                     caCertificate
+                                 );
+
+            var certificate    = dotNetX509.X509CertificateLoader.LoadCertificate(signed.GetEncoded());
+
+            return WithItsKey
+                       ? PKIFactory.WithPrivateKey(certificate, pair.Private)
+                       : certificate;
+
+        }
+
+        #endregion
+
+        #region NoAnswerInTime_IsNoForTheOneWhoAsked_AndNotKept()
+
+        /// <summary>
+        /// A handshake that is not through by its deadline says nothing about
+        /// the algorithm: the one who asked is told no, nothing is kept, and
+        /// the next one to ask is answered - and that answer is kept. Kept, the
+        /// first no would have stood for the rest of the process.
+        /// </summary>
+        /// <remarks>
+        /// Asked under an identification of its own, so that what the test
+        /// leaves behind in the process-wide answers is nobody else's; the
+        /// certificate is a P-256 one, which every platform presents.
+        /// </remarks>
+        [Test]
+        [CancelAfter(60_000)]
+        public async Task NoAnswerInTime_IsNoForTheOneWhoAsked_AndNotKept()
+        {
+
+            var id           = "probe-test-" + Guid.NewGuid().ToString("N")[..12];
+            var asKnown      = new KeyAlgorithm(id, "Probe test", "SHA256withECDSA", "Only for this test.");
+
+            using var certificate = AServerCertificate("ecdsa-p256");
+
+            var noTime       = KeyAlgorithm.CanBePresented     (id, certificate, TimeSpan.Zero);
+            var noTimeAsync  = await KeyAlgorithm.CanBePresentedAsync(id, certificate, TimeSpan.Zero);
+            var keptAfter    = asKnown.KnownToBePresentable;
+
+            var inTime       = KeyAlgorithm.CanBePresented     (id, certificate, KeyAlgorithm.ProbeTimeout);
+            var keptThen     = asKnown.KnownToBePresentable;
+
+            Assert.Multiple(() => {
+                Assert.That(noTime,       Is.False, "without time");
+                Assert.That(noTimeAsync,  Is.False, "without time, asked async");
+                Assert.That(keptAfter,    Is.Null,  "kept without an answer");
+                Assert.That(inTime,       Is.True,  "asked again, in time");
+                Assert.That(keptThen,     Is.True,  "the answer is kept");
+            });
+
+        }
+
+        #endregion
+
+        #region ARefusal_IsKept()
+
+        /// <summary>
+        /// A handshake that is refused is an answer, and kept: a certificate
+        /// without its private key, which no server can present, is no -
+        /// without waiting for the deadline - and stays no even where the next
+        /// one to ask brings a certificate that could be presented.
+        /// </summary>
+        [Test]
+        [CancelAfter(60_000)]
+        public void ARefusal_IsKept()
+        {
+
+            var id                  = "probe-test-" + Guid.NewGuid().ToString("N")[..12];
+            var asKnown             = new KeyAlgorithm(id, "Probe test", "SHA256withECDSA", "Only for this test.");
+
+            using var withoutItsKey = AServerCertificate("ecdsa-p256", WithItsKey: false);
+            using var withItsKey    = AServerCertificate("ecdsa-p256");
+
+            var refused             = KeyAlgorithm.CanBePresented(id, withoutItsKey, TimeSpan.FromMinutes(1));
+            var kept                = asKnown.KnownToBePresentable;
+            var askedAgain          = KeyAlgorithm.CanBePresented(id, withItsKey);
+
+            Assert.Multiple(() => {
+                Assert.That(refused,     Is.False, "a certificate without its key");
+                Assert.That(kept,        Is.False, "the refusal is kept");
+                Assert.That(askedAgain,  Is.False, "asked again");
+            });
+
+        }
+
+        #endregion
+
         #region TheListIsUsableAsAList()
 
         /// <summary>
