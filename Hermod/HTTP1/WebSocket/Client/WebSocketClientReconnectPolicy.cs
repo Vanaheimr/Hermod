@@ -90,6 +90,24 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
         /// </remarks>
         public TimeSpan  MaxRetryAfter    { get; }
 
+        /// <summary>
+        /// How long a client whose connection the server closed with 4000
+        /// (Superseded) stays away at least: a newer connection of its identity
+        /// took its place. Default: 5 minutes; zero takes it as any other loss.
+        /// </summary>
+        /// <remarks>
+        /// Two clients of one identity - a station and a copy of it, or whoever
+        /// has its password - replaced each other for as long as both ran under
+        /// a server that lets the newest win: each came back within a second
+        /// and took the place of the other, and its backoff, reset by the
+        /// connection it had just had, never grew. The one superseded now waits
+        /// this long, with the jitter on top, so that such a server ends the
+        /// loop instead of driving it - and an application that knows of a
+        /// newer connection of its own elsewhere has the time to close this
+        /// client for good (white paper "EVQI Transport", section 12.6).
+        /// </remarks>
+        public TimeSpan  SupersededBackOff    { get; }
+
         #endregion
 
         #region Constructor(s)
@@ -103,12 +121,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
         /// <param name="JitterRatio">The relative random jitter in [0, 1] (default: 0.2).</param>
         /// <param name="MaxAttempts">The maximum number of consecutive attempts, or null for unlimited (default: null).</param>
         /// <param name="MaxRetryAfter">The longest a Retry-After is waited for (default: 5 minutes; zero ignores it).</param>
-        public WebSocketClientReconnectPolicy(TimeSpan?  InitialDelay    = null,
-                                              TimeSpan?  MaxDelay        = null,
-                                              Double     BackoffFactor   = 2.0,
-                                              Double     JitterRatio     = 0.2,
-                                              UInt32?    MaxAttempts     = null,
-                                              TimeSpan?  MaxRetryAfter   = null)
+        /// <param name="SupersededBackOff">How long a client the server closed with 4000 (Superseded) stays away at least (default: 5 minutes; zero takes it as any other loss).</param>
+        public WebSocketClientReconnectPolicy(TimeSpan?  InitialDelay        = null,
+                                              TimeSpan?  MaxDelay            = null,
+                                              Double     BackoffFactor       = 2.0,
+                                              Double     JitterRatio         = 0.2,
+                                              UInt32?    MaxAttempts         = null,
+                                              TimeSpan?  MaxRetryAfter       = null,
+                                              TimeSpan?  SupersededBackOff   = null)
         {
 
             this.InitialDelay   = InitialDelay ?? TimeSpan.FromSeconds(1);
@@ -121,6 +141,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
                                       : MaxRetryAfter.HasValue
                                             ? TimeSpan.Zero
                                             : TimeSpan.FromMinutes(5);
+            this.SupersededBackOff  = SupersededBackOff is TimeSpan supersededBackOff
+                                          ? supersededBackOff > TimeSpan.Zero
+                                                ? supersededBackOff
+                                                : TimeSpan.Zero
+                                          : TimeSpan.FromMinutes(5);
 
             if (this.MaxDelay < this.InitialDelay)
                 this.MaxDelay = this.InitialDelay;
@@ -207,6 +232,35 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
 
         #endregion
 
+        #region DelayAfterSuperseded(Attempt)
+
+        /// <summary>
+        /// Compute the delay to wait before the given reconnect attempt of a
+        /// client whose connection the server closed with 4000 (Superseded).
+        /// </summary>
+        /// <remarks>
+        /// The later of the backoff and <see cref="SupersededBackOff"/>, with
+        /// the jitter on top of the latter, as on top of a Retry-After: never
+        /// sooner than it, and two clients superseded by the same newcomer do
+        /// not come back in step.
+        /// </remarks>
+        /// <param name="Attempt">The 1-based reconnect attempt number.</param>
+        public TimeSpan DelayAfterSuperseded(UInt32 Attempt)
+        {
+
+            var backoff = DelayForAttempt(Attempt);
+
+            if (SupersededBackOff <= backoff)
+                return backoff;
+
+            return JitterRatio > 0.0
+                       ? SupersededBackOff + TimeSpan.FromMilliseconds(SupersededBackOff.TotalMilliseconds * JitterRatio * Random.Shared.NextDouble())
+                       : SupersededBackOff;
+
+        }
+
+        #endregion
+
         #region (static) RetryAfter(Value, Now)
 
         /// <summary>
@@ -259,7 +313,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
         /// </summary>
         public override String ToString()
 
-            => $"reconnect: {InitialDelay.TotalSeconds:F1}s..{MaxDelay.TotalSeconds:F1}s, x{BackoffFactor}, ±{JitterRatio:P0} jitter, {(MaxAttempts.HasValue ? $"max {MaxAttempts} attempts" : "unlimited")}, Retry-After up to {MaxRetryAfter.TotalSeconds:F0}s";
+            => $"reconnect: {InitialDelay.TotalSeconds:F1}s..{MaxDelay.TotalSeconds:F1}s, x{BackoffFactor}, ±{JitterRatio:P0} jitter, {(MaxAttempts.HasValue ? $"max {MaxAttempts} attempts" : "unlimited")}, Retry-After up to {MaxRetryAfter.TotalSeconds:F0}s, at least {SupersededBackOff.TotalSeconds:F0}s after a 4000";
 
         #endregion
 

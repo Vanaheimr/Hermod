@@ -371,6 +371,20 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
         public UInt32                               ReconnectAttempts                    { get; private set; }
 
         /// <summary>
+        /// The number of upgrades in a row the server answered 409 (Conflict):
+        /// another connection of this client's identity is alive. Reset to zero
+        /// whenever a connection is established.
+        /// </summary>
+        /// <remarks>
+        /// A client refused again and again is either not the only one with its
+        /// credentials, or its own old connection is still there - which the
+        /// server's probe tells apart within seconds. What to make of several in
+        /// a row - a security event, a warning on the station's own page - is the
+        /// application's to say, told by <see cref="OnDuplicateSignal"/>.
+        /// </remarks>
+        public UInt32                               DuplicateRefusalsInARow              { get; private set; }
+
+        /// <summary>
         /// Whether this client is connected, or on its way to being so: its networking
         /// loop is running and nobody has closed it. False once it has given up - an
         /// answer that means no, no reconnect policy to try again with, or the attempts
@@ -510,6 +524,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
         /// after an unexpected loss of the WebSocket connection (see <see cref="ReconnectPolicy"/>).
         /// </summary>
         public event OnWebSocketClientReconnectingDelegate?           OnReconnecting;
+
+        /// <summary>
+        /// An event sent whenever the server told this client that another
+        /// connection of its identity is there - its upgrade answered 409, its
+        /// connection closed with 4000 or 4001 - with how long the client waits
+        /// before it tries again (white paper "EVQI Transport", section 12.6).
+        /// </summary>
+        public event OnWebSocketClientDuplicateSignalDelegate?        OnDuplicateSignal;
 
         /// <summary>
         /// An event sent whenever the server has accepted the upgrade - before the
@@ -1752,8 +1774,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
                            webSocketClientConnection?.HTTPResponse ?? FailureResponse(null, HTTPStatusCode.ClientError)
                        );
 
-            ReconnectAttempts = 0;
-            connectionLost    = false;
+            ReconnectAttempts        = 0;
+            DuplicateRefusalsInARow  = 0;
+            connectionLost           = false;
 
             networkingTask = Task.Run(async () => {
 
@@ -1766,6 +1789,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
                     // How long a server that turned this attempt away for now asked
                     // to be left alone, where it said.
                     TimeSpan?     retryAfter    = null;
+
+                    // What the server said of another connection of this client's
+                    // identity, where it said anything: a 409, a 4000 or a 4001.
+                    WebSocketDuplicateSignal? duplicateSignal = null;
 
                     try
                     {
@@ -1881,8 +1908,21 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
                             // One that says when to come back is taken at its word: the next
                             // attempt is not made before then. Coming back sooner only asks
                             // again the thing that has just said it cannot answer yet.
+                            //
+                            // A 409 says that another connection of this client's identity is
+                            // alive (white paper "EVQI Transport", section 12.6). That is not
+                            // "no" either: the other one may be this client's own, from before
+                            // its path changed, and gone by the time the Retry-After is over.
+                            // It used to end the attempts for good, so that a station refused
+                            // once never came back.
+                            if (httpResponse.HTTPStatusCode == HTTPStatusCode.Conflict)
+                            {
+                                duplicateSignal = WebSocketDuplicateSignal.Refused;
+                                DuplicateRefusalsInARow++;
+                            }
+
                             if (ReconnectPolicy is not null &&
-                                IsTemporaryRefusal(httpResponse.HTTPStatusCode))
+                                (IsTemporaryRefusal(httpResponse.HTTPStatusCode) || duplicateSignal == WebSocketDuplicateSignal.Refused))
                             {
                                 connectionLost  = true;
                                 retryAfter      = WebSocketClientReconnectPolicy.RetryAfter(
@@ -1964,7 +2004,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
 
                             // The connection was (re)established successfully:
                             // reset the reconnect backoff to start from InitialDelay again.
-                            ReconnectAttempts = 0;
+                            ReconnectAttempts        = 0;
+                            DuplicateRefusalsInARow  = 0;
 
                             if (http3Client is { } overHTTP3)
                                 // Over HTTP/3 there is no TCP socket: the ends are those of QUIC's.
@@ -2559,6 +2600,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
                                                     // echoing the received close status code (RFC 6455 Section 5.5.1)!
                                                     var receivedCloseCode = frame.GetClosingStatusCode();
 
+                                                    // Another connection of this client's identity took its place:
+                                                    // a newer one (4000), or one that came while this one did not
+                                                    // answer the server's probe (4001).
+                                                    if (receivedCloseCode == WebSocketFrame.ClosingStatusCode.Superseded)
+                                                        duplicateSignal = WebSocketDuplicateSignal.Superseded;
+
+                                                    else if (receivedCloseCode == WebSocketFrame.ClosingStatusCode.Unresponsive)
+                                                        duplicateSignal = WebSocketDuplicateSignal.Unresponsive;
+
                                                     // Where it was this end that closed, this is the answer
                                                     // its close is waiting for: nothing is sent back.
                                                     webSocketClientConnection.ServerHasClosed();
@@ -2770,6 +2820,40 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
                     // its socket, or by no longer answering pings - is such a loss: it
                     // leaves a ClientCloseMessage too, and used to end the loop here, so
                     // that a client whose server restarted never came back.
+                    //
+                    // What the server said of another connection of this client's
+                    // identity is told once, with when the next attempt comes - or
+                    // that none does.
+                    async Task TellOfDuplicate(TimeSpan? NextAttemptIn)
+                    {
+
+                        if (duplicateSignal is not WebSocketDuplicateSignal signal)
+                            return;
+
+                        Logger.LogWarning(
+                            "HTTP WebSocket connection to '{RemoteURL}': {Signal} because of another connection of this identity ({RefusalsInARow} refusal(s) in a row); next attempt {NextAttempt}.",
+                            RemoteURL,
+                            signal,
+                            DuplicateRefusalsInARow,
+                            NextAttemptIn is TimeSpan nextAttemptIn
+                                ? $"in {nextAttemptIn.TotalSeconds:F1}s"
+                                : "none"
+                        );
+
+                        await LogEvent(
+                                  OnDuplicateSignal,
+                                  loggingDelegate => loggingDelegate.Invoke(
+                                      Timestamp.Now,
+                                      this,
+                                      signal,
+                                      DuplicateRefusalsInARow,
+                                      NextAttemptIn,
+                                      networkingCancellationToken
+                                  )
+                              );
+
+                    }
+
                     if (!networkingCancellationToken.IsCancellationRequested &&
                         (ClientCloseMessage is null || connectionLost))
                     {
@@ -2778,7 +2862,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
 
                         // No policy => do not reconnect, leave the loop.
                         if (reconnectPolicy is null)
+                        {
+                            await TellOfDuplicate(null);
                             break;
+                        }
 
                         ReconnectAttempts++;
 
@@ -2790,6 +2877,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
                                 RemoteURL,
                                 reconnectPolicy.MaxAttempts.Value
                             );
+                            await TellOfDuplicate(null);
                             break;
                         }
 
@@ -2799,7 +2887,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
                         ClientCloseMessage  = null;
                         connectionLost      = false;
 
-                        var reconnectDelay = reconnectPolicy.DelayForAttempt(ReconnectAttempts, retryAfter);
+                        // Superseded by a newer connection of its identity, a client
+                        // that came back at once would take that one's place in turn -
+                        // under a server that lets the newest win, for as long as both
+                        // run, with a backoff reset by every connection it gets. It
+                        // stays away for SupersededBackOff instead.
+                        var reconnectDelay = duplicateSignal == WebSocketDuplicateSignal.Superseded
+                                                 ? reconnectPolicy.DelayAfterSuperseded(ReconnectAttempts)
+                                                 : reconnectPolicy.DelayForAttempt     (ReconnectAttempts, retryAfter);
+
+                        await TellOfDuplicate(reconnectDelay);
 
                         if (retryAfter.HasValue)
                             Logger.LogInformation(
@@ -2839,6 +2936,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
                         }
 
                     }
+
+                    else
+                        await TellOfDuplicate(null);
 
                     #endregion
 
