@@ -29,15 +29,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
     /// <summary>
     /// SMTPServerConfig.DnsBlocklists (RFC 5782): a client a list names is refused at
-    /// RCPT - but for the postmaster - or its mail marked; a list that refuses the
-    /// question, or a resolver that answers every name, names nobody; a private
-    /// address is not asked about.
+    /// RCPT - but for the postmaster - or its mail marked; any A record names it; a
+    /// list that names the test entry 127.0.0.1 answers every name and names nobody;
+    /// a private address is not asked about.
     /// </summary>
     public partial class SMTPSessionWireTests
     {
 
         /// <summary>
         /// A records by owner name - what a blocklist answers; every question is counted.
+        /// With <see cref="Wildcard"/>, every name below a zone has an address, as "*.zone"
+        /// would give it.
         /// </summary>
         private sealed class BlocklistDNS(params (String Name, String Address)[] Records) : IDNSClient
         {
@@ -45,6 +47,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
             private static readonly DNSServerConfig origin = new (IPv4Address.Localhost, IPPort.Parse(53));
 
             public readonly ConcurrentQueue<String> Asked = new();
+
+            public (String Zone, String Address)? Wildcard { get; set; }
 
             private Task<DNSInfo> Answer(String Name, IEnumerable<DNSResourceRecordTypes> Types)
             {
@@ -54,10 +58,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
                 if (Types.Contains(DNSResourceRecordTypes.A))
                     Asked.Enqueue(name);
 
+                var found   = Records.Where(record => record.Name == name).Select(record => record.Address).ToArray();
+
+                if (found.Length == 0 && Wildcard is { } wildcard && name.EndsWith("." + wildcard.Zone))
+                    found = [ wildcard.Address ];
+
                 var answers = Types.Contains(DNSResourceRecordTypes.A)
-                                  ? Records.Where (record => record.Name == name).
-                                            Select(record => (IDNSResourceRecord) new A(DNSServiceName.Parse(name), DNSQueryClasses.IN, TimeSpan.FromMinutes(5), IPv4Address.Parse(record.Address))).
-                                            ToArray()
+                                  ? found.Select(address => (IDNSResourceRecord) new A(DNSServiceName.Parse(name), DNSQueryClasses.IN, TimeSpan.FromMinutes(5), IPv4Address.Parse(address))).
+                                          ToArray()
                                   : [];
 
                 return Task.FromResult(new DNSInfo(origin, 0, true, false, true, false, DNSResponseCodes.NoError,
@@ -83,27 +91,35 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
         }
 
-        // The wire tests come from 127.0.0.1 - asked about, here, as if it were any address.
-        private static Func<SMTPServerConfig, SMTPServerConfig> Blocklists(DnsBlocklistAction Action, Boolean CheckPrivate = true, params String[] Zones)
+        // The listed client of the wire tests is 127.0.0.9 - asked about, here, as if it were
+        // any address. Not 127.0.0.1: a list "MUST NOT contain an entry for 127.0.0.1" (RFC
+        // 5782 §5), and one that does names every address.
+        private static readonly System.Net.IPAddress ListedClient = System.Net.IPAddress.Parse("127.0.0.9");
+
+        private static Func<SMTPServerConfig, SMTPServerConfig> Blocklists(DnsBlocklistAction Action, Boolean CheckPrivate = true, TimeSpan? TestEntriesInterval = null, params String[] Zones)
 
             => config => config with {
                              DnsBlocklists = new DnsBlocklistConfig {
                                                  Zones                  = Zones.Length > 0 ? Zones : [ "dnsbl.test" ],
                                                  Action                 = Action,
-                                                 CheckPrivateAddresses  = CheckPrivate
+                                                 CheckPrivateAddresses  = CheckPrivate,
+                                                 TestEntriesInterval    = TestEntriesInterval ?? TimeSpan.FromMinutes(5)
                                              }
                          };
 
-        private static readonly (String, String) Listed = ("1.0.0.127.dnsbl.test", "127.0.0.2");
+        private static readonly (String, String) Listed    = ("9.0.0.127.dnsbl.test", "127.0.0.2");
+
+        // The test entry a list must have (RFC 5782 §5).
+        private static readonly (String, String) TestEntry = ("2.0.0.127.dnsbl.test", "127.0.0.2");
 
         /// <summary>
-        /// One message to the given recipients; each RCPT's reply, and the reply to its end
-        /// of data - null when no recipient was taken.
+        /// One message to the given recipients, from the listed client; each RCPT's reply, and
+        /// the reply to its end of data - null when no recipient was taken.
         /// </summary>
         private static async Task<(Int32[] Rcpt, Int32? Data)> SendTo(Server Server, params String[] Recipients)
         {
 
-            using var wire = await Server.ConnectAsync();
+            using var wire = await Server.ConnectAsync(From: ListedClient);
 
             Assert.That(await wire.CommandAsync("EHLO client.example"),              Is.EqualTo(250));
             Assert.That(await wire.CommandAsync("MAIL FROM:<sender@client.example>"), Is.EqualTo(250));
@@ -128,9 +144,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
         public async Task A_client_a_blocklist_names_is_refused_but_for_the_postmaster()
         {
 
-            await using var server = new Server(DNS: new BlocklistDNS(Listed), Configure: Blocklists(DnsBlocklistAction.Reject));
+            await using var server = new Server(DNS: new BlocklistDNS(Listed, TestEntry), Configure: Blocklists(DnsBlocklistAction.Reject));
 
-            using (var wire = await server.ConnectAsync())
+            using (var wire = await server.ConnectAsync(From: ListedClient))
             {
 
                 Assert.That(await wire.CommandAsync("EHLO client.example"),              Is.EqualTo(250));
@@ -138,7 +154,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
                 var (code, lines) = await wire.CommandLinesAsync("RCPT TO:<alice@hermod.test>");
 
                 Assert.That(code,              Is.EqualTo(554));
-                Assert.That(lines.Single(),    Does.StartWith("5.7.1 ").And.Contain("[127.0.0.1]").And.Contain("dnsbl.test"));
+                Assert.That(lines.Single(),    Does.StartWith("5.7.1 ").And.Contain("[127.0.0.9]").And.Contain("dnsbl.test"));
 
             }
 
@@ -158,7 +174,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
         public async Task A_client_a_blocklist_names_is_marked_where_the_lists_only_mark()
         {
 
-            var dns = new BlocklistDNS(Listed);
+            var dns = new BlocklistDNS(Listed, TestEntry, ("2.0.0.127.other.test", "127.0.0.2"));
             await using var server = new Server(DNS: dns, Configure: Blocklists(DnsBlocklistAction.Mark, Zones: [ "dnsbl.test", "other.test" ]));
 
             var sent = await SendTo(server, "alice@hermod.test", "bob@hermod.test");
@@ -168,20 +184,47 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
                 Assert.That(sent.Data,  Is.EqualTo(250));
                 Assert.That(server.Storage.Messages.Single(), Does.Contain("X-DNSBL: dnsbl.test=127.0.0.2\r\n"));
                 Assert.That(server.Storage.Verifications.Single()?.Blocklists, Is.EqualTo(new[] { "dnsbl.test" }), "other.test does not name it");
-                Assert.That(dns.Asked.Where(name => name.StartsWith("1.0.0.127.")).Order(), Is.EqualTo(new[] { "1.0.0.127.dnsbl.test", "1.0.0.127.other.test" }),
+                Assert.That(dns.Asked.Where(name => name.StartsWith("9.0.0.127.")).Order(), Is.EqualTo(new[] { "9.0.0.127.dnsbl.test", "9.0.0.127.other.test" }),
                             "each list asked once a connection");
             });
 
         }
 
 
-        [Test]
-        public async Task A_list_that_refuses_the_question_and_a_resolver_that_answers_everything_name_nobody()
+        /// <summary>
+        /// RFC 5782 §6: "A client MUST interpret any returned A record as meaning that an address
+        /// or domain is listed in a DNSxL" - one outside 127.0.0.0/8, one in 127.255.255.0/24, of a
+        /// list whose test entries are as they must be.
+        /// </summary>
+        [TestCase("192.0.2.1")]
+        [TestCase("127.255.255.254")]
+        [TestCase("127.0.0.6")]
+        public async Task Any_A_record_names_the_client(String Answer)
         {
 
-            // Spamhaus' answer to a question through a public resolver; a resolver's own address for every name.
-            await using var server = new Server(DNS:       new BlocklistDNS(("1.0.0.127.refusing.test", "127.255.255.254"), ("1.0.0.127.hijacked.test", "192.0.2.1")),
-                                                Configure: Blocklists(DnsBlocklistAction.Reject, Zones: [ "refusing.test", "hijacked.test" ]));
+            await using var server = new Server(DNS:       new BlocklistDNS(("9.0.0.127.dnsbl.test", Answer), TestEntry),
+                                                Configure: Blocklists(DnsBlocklistAction.Reject));
+
+            var sent = await SendTo(server, "alice@hermod.test");
+
+            Assert.That(sent.Rcpt, Is.EqualTo(new[] { 554 }));
+
+        }
+
+
+        /// <summary>
+        /// RFC 5782 §5: a list "MUST NOT contain an entry for 127.0.0.1"; one that does answers
+        /// every name - a list that lists the world, a parked domain, a resolver that makes up
+        /// answers, Spamhaus refusing a question through a public resolver - and names nobody.
+        /// </summary>
+        [TestCase("127.0.0.2")]
+        [TestCase("192.0.2.80")]
+        [TestCase("127.255.255.254")]
+        public async Task A_list_that_names_127_0_0_1_names_nobody(String Answer)
+        {
+
+            var dns = new BlocklistDNS() { Wildcard = ("dnsbl.test", Answer) };
+            await using var server = new Server(DNS: dns, Configure: Blocklists(DnsBlocklistAction.Reject));
 
             var sent = await SendTo(server, "alice@hermod.test");
 
@@ -190,6 +233,64 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
                 Assert.That(sent.Data,  Is.EqualTo(250));
                 Assert.That(server.Storage.Messages.Single(), Does.Not.Contain("X-DNSBL"));
                 Assert.That(server.Storage.Verifications.Single()?.Blocklists, Is.Null);
+                Assert.That(dns.Asked, Does.Contain("1.0.0.127.dnsbl.test"), "the test entry was asked");
+            });
+
+        }
+
+
+        /// <summary>
+        /// RFC 5782 §5: "DNSxL clients SHOULD periodically check appropriate test entries" -
+        /// what they said holds for the interval, and is asked again after it: a list that
+        /// stopped answering every name names again.
+        /// </summary>
+        [Test]
+        public async Task The_test_entries_are_asked_again_after_their_interval()
+        {
+
+            var listed   = System.Net.IPAddress.Parse("127.0.0.9");
+            var dns      = new BlocklistDNS(Listed, TestEntry) { Wildcard = ("dnsbl.test", "127.0.0.2") };
+            var verifier = new DNSVerifier(dns, new QuietLogger());
+            var kept     = new DnsBlocklistConfig { Zones = [ "dnsbl.test" ], CheckPrivateAddresses = true };
+            var everyone = kept with { TestEntriesInterval = TimeSpan.Zero };
+
+            var first    = await verifier.CheckBlocklistsAsync(listed, kept);
+            dns.Wildcard = null;                                                    // the list is mended
+            var cached   = await verifier.CheckBlocklistsAsync(listed, kept);
+            var asked    = await new DNSVerifier(dns, new QuietLogger()).CheckBlocklistsAsync(listed, everyone);
+
+            Assert.Multiple(() => {
+                Assert.That(first,   Is.Empty,                                                    "it named 127.0.0.1");
+                Assert.That(cached,  Is.Empty,                                                    "what its test entries said still holds");
+                Assert.That(asked,   Is.EqualTo(new[] { new DnsBlocklisting("dnsbl.test", "127.0.0.2") }), "asked again, it is a list again");
+                Assert.That(dns.Asked.Count(name => name == "1.0.0.127.dnsbl.test"), Is.EqualTo(2), "once for the kept answer, once for the other verifier");
+            });
+
+        }
+
+
+        /// <summary>
+        /// RFC 5782 §5: an IPv6 list "MUST NOT contain an entry for ::FFFF:7F00:1" - one that
+        /// does names nobody; one without it is asked as before.
+        /// </summary>
+        [Test]
+        public async Task An_IPv6_list_that_names_the_mapped_127_0_0_1_names_nobody()
+        {
+
+            const String v6 = "1.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.0.8.b.d.0.1.0.0.2.dnsbl.test";
+
+            var wildcard = new BlocklistDNS() { Wildcard = ("dnsbl.test", "127.0.0.2") };
+            var proper   = new BlocklistDNS((v6, "127.0.0.3"));
+            var config   = new DnsBlocklistConfig { Zones = [ "dnsbl.test" ] };
+            var client   = System.Net.IPAddress.Parse("2001:db8::1");
+
+            var named    = await new DNSVerifier(wildcard, new QuietLogger()).CheckBlocklistsAsync(client, config);
+            var listed   = await new DNSVerifier(proper,   new QuietLogger()).CheckBlocklistsAsync(client, config);
+
+            Assert.Multiple(() => {
+                Assert.That(named,           Is.Empty);
+                Assert.That(wildcard.Asked,  Does.Contain("1.0.0.0.0.0.f.7.f.f.f.f." + String.Concat(Enumerable.Repeat("0.", 20)) + "dnsbl.test"), "the IPv6 test entry was asked");
+                Assert.That(listed,          Is.EqualTo(new[] { new DnsBlocklisting("dnsbl.test", "127.0.0.3") }));
             });
 
         }
