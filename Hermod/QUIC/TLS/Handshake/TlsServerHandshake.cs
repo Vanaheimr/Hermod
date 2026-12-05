@@ -343,15 +343,34 @@ public sealed class TlsServerHandshake : ITlsHandshake
     /// <summary>
     /// Applies the policy once the client's authentication messages are in: under
     /// <see cref="ClientCertificateMode.Require"/> a missing or rejected certificate ends the
-    /// handshake (§4.4.2.4 "abort the handshake with a certificate_required alert").
+    /// handshake (§4.4.2.4 "abort the handshake with a certificate_required alert"), and under
+    /// <see cref="ClientCertificateMode.Request"/> it does where <see cref="ClientCertificateOptions.Admit"/>
+    /// does not let the client go on.
     /// </summary>
     private void RequireClientCertificateIfDemanded()
     {
-        if (_clientCertificate is not { Mode: ClientCertificateMode.Require })
+        if (_clientCertificate is not { } clientAuth)
             return;
         // In a resumed handshake no certificate is asked for, and the key is the one the ticket
         // was issued to (TryAcceptResumption).
         if (ClientKey is not null)
+            return;
+        if (clientAuth.Mode == ClientCertificateMode.Request && clientAuth.Admit is { } admit)
+        {
+            bool admitted;
+            try
+            {
+                admitted = admit(ClientAuthentication);
+            }
+            catch (Exception)
+            {
+                // As a validator of TLS over TCP that throws: the handshake fails.
+                admitted = false;
+            }
+            if (admitted)
+                return;
+        }
+        else if (clientAuth.Mode != ClientCertificateMode.Require)
             return;
         throw _clientCertFailure is null
             ? new TlsHandshakeException(TlsAlert.CertificateRequired,

@@ -215,6 +215,99 @@ public class ClientCertificateTests
     }
 
     [Test]
+    public void Request_WithAnUntrustedCertificate_EndsTheHandshake_WhereAdmitSaysNo()
+    {
+        using var serverCert = ServerCertificate.CreateSelfSigned("localhost");
+        using var trusted = ServerCertificate.CreateSelfSigned("test-client");
+        using var stranger = ServerCertificate.CreateSelfSigned("someone-else");
+
+        var asked = new List<ClientAuthenticationResult>();
+        var policy = Policy(ClientCertificateMode.Request, trusted) with
+        {
+            Admit = authentication => { asked.Add(authentication); return authentication.FailureReason is null; },
+        };
+
+        (QuicClientConnection client, QuicServerConnection server) =
+            Handshake(serverCert, policy, clientCert: stranger);
+        using QuicClientConnection c = client;
+        using QuicServerConnection s = server;
+
+        Assert.That(asked, Has.Count.EqualTo(1), "Admit is asked once, when the client's flight is in.");
+        Assert.That(asked[0].FailureReason, Is.Not.Null.And.Not.Empty, "…with why the certificate was not believed.");
+        Assert.That(server.HandshakeComplete, Is.False, "A client Admit does not let go on does not get in.");
+        Assert.That(server.LocalCloseErrorCode,
+                    Is.EqualTo((ulong)TransportError.CryptoErrorBase + (ulong)TlsAlert.BadCertificate),
+                    "…and is told why, as under Require: bad_certificate (42).");
+    }
+
+    [Test]
+    public void Request_WithoutAClientCertificate_IsLetInAsAdmitSays([Values] bool letIn)
+    {
+        using var serverCert = ServerCertificate.CreateSelfSigned("localhost");
+        using var clientCert = ServerCertificate.CreateSelfSigned("test-client");
+
+        var asked = new List<ClientAuthenticationResult>();
+        var policy = Policy(ClientCertificateMode.Request, clientCert) with
+        {
+            Admit = authentication => { asked.Add(authentication); return letIn; },
+        };
+
+        (QuicClientConnection client, QuicServerConnection server) =
+            Handshake(serverCert, policy, clientCert: null);
+        using QuicClientConnection c = client;
+        using QuicServerConnection s = server;
+
+        Assert.That(asked, Has.Count.EqualTo(1));
+        Assert.That(asked[0].FailureReason, Is.Null, "A client that showed none was not refused anything.");
+        Assert.That(server.HandshakeComplete, Is.EqualTo(letIn));
+        if (!letIn)
+            Assert.That(server.LocalCloseErrorCode,
+                        Is.EqualTo((ulong)TransportError.CryptoErrorBase + (ulong)TlsAlert.CertificateRequired),
+                        "certificate_required, as under Require (116).");
+    }
+
+    [Test]
+    public void Request_AnAdmitThatThrows_EndsTheHandshake()
+    {
+        using var serverCert = ServerCertificate.CreateSelfSigned("localhost");
+        using var clientCert = ServerCertificate.CreateSelfSigned("test-client");
+
+        var policy = Policy(ClientCertificateMode.Request, clientCert) with
+        {
+            Admit = authentication => throw new InvalidOperationException("No idea."),
+        };
+
+        (QuicClientConnection client, QuicServerConnection server) =
+            Handshake(serverCert, policy, clientCert: null);
+        using QuicClientConnection c = client;
+        using QuicServerConnection s = server;
+
+        Assert.That(server.HandshakeComplete, Is.False);
+    }
+
+    [Test]
+    public void Request_ATrustedCertificate_IsNotPutToAdmit()
+    {
+        using var serverCert = ServerCertificate.CreateSelfSigned("localhost");
+        using var clientCert = ServerCertificate.CreateSelfSigned("test-client");
+
+        var asked = 0;
+        var policy = Policy(ClientCertificateMode.Request, clientCert) with
+        {
+            Admit = authentication => { asked++; return false; },
+        };
+
+        (QuicClientConnection client, QuicServerConnection server) =
+            Handshake(serverCert, policy, clientCert: clientCert);
+        using QuicClientConnection c = client;
+        using QuicServerConnection s = server;
+
+        Assert.That(server.HandshakeComplete, Is.True);
+        Assert.That(server.ClientAuthentication.IsAuthenticated, Is.True);
+        Assert.That(asked, Is.Zero, "A client the handshake authenticated is not asked about.");
+    }
+
+    [Test]
     public void WithoutAPolicy_NothingChanges()
     {
         // Regression guard: the ordinary handshake must not grow a CertificateRequest.

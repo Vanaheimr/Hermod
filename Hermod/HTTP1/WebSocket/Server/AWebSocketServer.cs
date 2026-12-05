@@ -1117,9 +1117,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
             // a client that shows none to the validator: a server of OCPP lets
             // a station in with a password and no certificate on the port it
             // lets another in with its certificate alone. So the handshake of
-            // QUIC insists only where there is no validator to ask, and what
-            // a validator says of a client without a certificate is asked
-            // where its WebSocket is: HandleHTTP3Connect.
+            // QUIC insists by itself only where there is no validator to ask.
+            //
+            // Where there is one, it decides in the handshake, as it does over
+            // TCP, of a client that shows a certificate and of one that shows
+            // none (Admit): one it does not let in is refused there, not by a
+            // 403 to its CONNECT. A client takes a handshake that failed as
+            // one it may try again at once, and an answer of the server as
+            // final for a while: so a station whose certificate a server does
+            // not know yet was tried again at once over TCP, and only after
+            // minutes over HTTP/3.
             var clientCertificate  = new ClientCertificateOptions {
                                          Mode        = ClientCertificateRequired && clientCertificateValidator is null
                                                            ? ClientCertificateMode.Require
@@ -1130,7 +1137,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
                                                                                  clientCertificateValidator is { } validator
                                                                                      ? validator(this, clientCert, chain, this, policyErrors).IsValid
                                                                                      : policyErrors == SslPolicyErrors.None
-                                                       }
+                                                       },
+                                         Admit       = authentication =>
+                                                           clientCertificateValidator is not { } validator ||
+                                                           (authentication.FailureReason is null &&
+                                                            validator(this, null, null, this, SslPolicyErrors.RemoteCertificateNotAvailable).IsValid)
                                      };
 
             var cancellation       = new CancellationTokenSource();
