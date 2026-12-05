@@ -127,6 +127,34 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
         /// </summary>
         public TimeProvider    TimeProvider    { get; }
 
+        /// <summary>
+        /// The languages the server's error messages are asked in, as an
+        /// Accept-Language header (RFC 8555, section 6.1), or null for none.
+        /// </summary>
+        public String?         AcceptLanguage  { get; }
+
+        /// <summary>
+        /// How long to wait for the server's validation request to reach a
+        /// responder that can tell (<see cref="IACMEChallengeResponder.AwaitValidationAsync"/>)
+        /// before the authorization is polled all the same. Real time, not
+        /// <see cref="TimeProvider"/>'s: it waits for something from outside.
+        /// </summary>
+        public TimeSpan        ValidationRequestTimeout    { get; }
+
+        /// <summary>
+        /// Whether a profile the directory does not advertise may be asked for
+        /// all the same - where one was agreed with the certificate authority
+        /// out of band. No by default (draft-ietf-acme-profiles, section 4).
+        /// </summary>
+        public Boolean         AllowUnadvertisedProfiles   { get; }
+
+        /// <summary>
+        /// The User-Agent of every request: this software and the HTTP client
+        /// below it, each with its version (RFC 8555, section 6.1).
+        /// </summary>
+        public static String   UserAgent { get; }
+            = $"Hermod-ACME/{typeof(ACMEClient).Assembly.GetName().Version?.ToString(3) ?? "0.0.0"} .NET/{Environment.Version.ToString(3)}";
+
         #endregion
 
         #region Constructor(s)
@@ -141,28 +169,42 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
         /// <param name="PollInterval">How long to wait between two looks at something not done yet; two seconds by default.</param>
         /// <param name="PollTimeout">How long to wait for it at all; three minutes by default.</param>
         /// <param name="TimeProvider">The clock of the waiting.</param>
+        /// <param name="AcceptLanguage">The languages of the server's error messages, as an Accept-Language header; "en" by default, none when empty.</param>
+        /// <param name="ValidationRequestTimeout">How long to wait for the server's validation request before polling all the same; 10 seconds by default.</param>
+        /// <param name="AllowUnadvertisedProfiles">Whether a profile the directory does not advertise may be asked for, where one was agreed out of band.</param>
         public ACMEClient(Uri                  DirectoryURL,
                           ACMEAccountKey       AccountKey,
-                          HttpMessageHandler?  HTTPHandler    = null,
-                          Uri?                 AccountURL     = null,
-                          TimeSpan?            PollInterval   = null,
-                          TimeSpan?            PollTimeout    = null,
-                          TimeProvider?        TimeProvider   = null)
+                          HttpMessageHandler?  HTTPHandler                 = null,
+                          Uri?                 AccountURL                  = null,
+                          TimeSpan?            PollInterval                = null,
+                          TimeSpan?            PollTimeout                 = null,
+                          TimeProvider?        TimeProvider                = null,
+                          String?              AcceptLanguage              = "en",
+                          TimeSpan?            ValidationRequestTimeout    = null,
+                          Boolean              AllowUnadvertisedProfiles   = false)
         {
 
-            this.DirectoryURL  = DirectoryURL ?? throw new ArgumentNullException(nameof(DirectoryURL));
-            this.AccountKey    = AccountKey   ?? throw new ArgumentNullException(nameof(AccountKey));
-            this.accountURL    = AccountURL;
-            this.PollInterval  = PollInterval ?? TimeSpan.FromSeconds(2);
-            this.PollTimeout   = PollTimeout  ?? TimeSpan.FromMinutes(3);
-            this.TimeProvider  = TimeProvider ?? TimeProvider.System;
+            this.DirectoryURL               = DirectoryURL ?? throw new ArgumentNullException(nameof(DirectoryURL));
+            this.AccountKey                 = AccountKey   ?? throw new ArgumentNullException(nameof(AccountKey));
+            this.accountURL                 = AccountURL;
+            this.PollInterval               = PollInterval ?? TimeSpan.FromSeconds(2);
+            this.PollTimeout                = PollTimeout  ?? TimeSpan.FromMinutes(3);
+            this.TimeProvider               = TimeProvider ?? TimeProvider.System;
+            this.AcceptLanguage             = String.IsNullOrWhiteSpace(AcceptLanguage) ? null : AcceptLanguage.Trim();
+            this.ValidationRequestTimeout   = ValidationRequestTimeout ?? TimeSpan.FromSeconds(10);
+            this.AllowUnadvertisedProfiles  = AllowUnadvertisedProfiles;
 
-            this.httpClient    = new HttpClient(HTTPHandler ?? new SocketsHttpHandler(), disposeHandler: HTTPHandler is null) {
-                                     Timeout = TimeSpan.FromSeconds(60)
-                                 };
+            this.httpClient                 = new HttpClient(HTTPHandler ?? new SocketsHttpHandler(), disposeHandler: HTTPHandler is null) {
+                                                  Timeout = TimeSpan.FromSeconds(60)
+                                              };
 
-            // RFC 8555, section 6.1: a client says who it is.
-            httpClient.DefaultRequestHeaders.UserAgent.ParseAdd("Hermod-ACME/1.0");
+            // RFC 8555, section 6.1: a client says who it is - the ACME software
+            // and the HTTP client below it - and in which language it would like
+            // to read the server's error messages.
+            httpClient.DefaultRequestHeaders.UserAgent.ParseAdd(UserAgent);
+
+            if (this.AcceptLanguage is not null)
+                httpClient.DefaultRequestHeaders.AcceptLanguage.ParseAdd(this.AcceptLanguage);
 
         }
 
@@ -232,6 +274,24 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
             var contacts   = Contacts?.Where (contact => !String.IsNullOrWhiteSpace(contact)).
                                        Select(contact => contact.Contains(':') ? contact.Trim() : $"mailto:{contact.Trim()}").
                                        ToArray() ?? [];
+
+            // RFC 8555, section 7.3: no "mailto" URL with hfields, nor with more
+            // than one address - a server refuses it, so it is refused here.
+            foreach (var contact in contacts)
+            {
+                if (contact.StartsWith("mailto:", StringComparison.OrdinalIgnoreCase))
+                {
+
+                    if (contact.Contains('?'))
+                        throw new ArgumentException($"The contact '{contact}' has header fields (\"?...\"), which an ACME server refuses (RFC 8555, section 7.3).", nameof(Contacts));
+
+                    // A raw comma separates addresses (RFC 6068, section 2); one that is
+                    // part of an address is percent-encoded, and stays allowed.
+                    if (contact.Contains(','))
+                        throw new ArgumentException($"The contact '{contact}' names more than one address, which an ACME server refuses (RFC 8555, section 7.3): one contact per address.", nameof(Contacts));
+
+                }
+            }
 
             if (contacts.Length > 0)
                 payload["contact"] = new JArray(contacts);
@@ -307,6 +367,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
             var payload    = new JObject(
                                  new JProperty("identifiers", new JArray(Identifiers.Select(identifier => identifier.ToJSON())))
                              );
+
+            // draft-ietf-acme-profiles, section 4: a profile the server does not
+            // advertise is not asked for - unless it was agreed out of band.
+            if (Profile is not null && !AllowUnadvertisedProfiles && !directory.Profiles.ContainsKey(Profile))
+                throw new ACMEException(directory.Profiles.Count == 0
+                                            ? $"The ACME server at {DirectoryURL} offers no certificate profiles, and so not '{Profile}'."
+                                            : $"The ACME server at {DirectoryURL} offers no certificate profile '{Profile}', but {String.Join(", ", directory.Profiles.Keys.Select(name => $"'{name}'"))}.");
 
             if (Profile  is not null)
                 payload["profile"]  = Profile;
@@ -384,13 +451,62 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
         /// <summary>
         /// The issued certificate and its intermediates, in PEM.
         /// </summary>
+        /// <exception cref="ACMEException">When the download holds anything but certificates (RFC 8555, section 11.4).</exception>
         public async Task<String> DownloadCertificateAsync(Uri                CertificateURL,
                                                            CancellationToken  CancellationToken = default)
+        {
 
-            => (await PostAsync(CertificateURL,
-                                null,
-                                Accept:             "application/pem-certificate-chain",
-                                CancellationToken:  CancellationToken)).Text;
+            var chain = (await PostAsync(CertificateURL,
+                                         null,
+                                         Accept:             "application/pem-certificate-chain",
+                                         CancellationToken:  CancellationToken)).Text;
+
+            CheckCertificatesOnly(chain, CertificateURL);
+
+            return chain;
+
+        }
+
+        #endregion
+
+        #region (static) CheckCertificatesOnly(Chain, Source)
+
+        /// <summary>
+        /// RFC 8555, section 11.4: a certificate chain that holds anything but
+        /// certificates - a private key of the server's choosing, say, which
+        /// whatever reads a key out of the chain file would take - is rejected
+        /// as invalid: every "-----BEGIN" is followed by "CERTIFICATE", and
+        /// there is one at least.
+        /// </summary>
+        internal static void CheckCertificatesOnly(String  Chain,
+                                                   Uri     Source)
+        {
+
+            const String begin        = "-----BEGIN";
+            const String certificate  = "-----BEGIN CERTIFICATE-----";
+
+            var blocks = 0;
+
+            for (var index = Chain.IndexOf(begin, StringComparison.Ordinal);
+                     index >= 0;
+                     index = Chain.IndexOf(begin, index + begin.Length, StringComparison.Ordinal))
+            {
+
+                if (String.CompareOrdinal(Chain, index, certificate, 0, certificate.Length) != 0)
+                {
+                    var end   = Chain.IndexOfAny([ '\r', '\n' ], index);
+                    var label = Chain[index..(end >= 0 ? end : Chain.Length)];
+                    throw new ACMEException($"The certificate chain at {Source.OriginalString} holds something but certificates - \"{(label.Length > 64 ? label[..64] + "..." : label)}\" - and is rejected (RFC 8555, section 11.4).");
+                }
+
+                blocks++;
+
+            }
+
+            if (blocks == 0)
+                throw new ACMEException($"The certificate chain at {Source.OriginalString} holds no certificate.");
+
+        }
 
         #endregion
 
@@ -476,7 +592,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
             if (directory.RenewalInfo is null || identifier is null)
                 return null;
 
-            using var response = await httpClient.GetAsync($"{directory.RenewalInfo.ToString().TrimEnd('/')}/{identifier}", CancellationToken);
+            using var response = await httpClient.GetAsync($"{directory.RenewalInfo.OriginalString.TrimEnd('/')}/{identifier}", CancellationToken);
             var       text     = await response.Content.ReadAsStringAsync(CancellationToken);
 
             if (response.StatusCode == HttpStatusCode.NotFound)
@@ -490,14 +606,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
             var start   = ACMEJSON.Timestamp(window?["start"]);
             var end     = ACMEJSON.Timestamp(window?["end"]);
 
-            if (start is null || end is null || end < start)
+            if (start is null || end is null)
                 throw new ACMEException($"The renewal information of {Certificate.Subject} has no suggested window.");
+
+            // RFC 9773, section 4.2: a window that ends when or before it starts is
+            // invalid, and is taken as no answer at all.
+            if (end <= start)
+                throw new ACMEException($"The renewal information of {Certificate.Subject} suggests a window that ends ({end:u}) when or before it starts ({start:u}): no window.");
 
             return new ACMERenewalInfo(
                        start.Value,
                        end.Value,
                        json["explanationURL"]?.Value<String>() is String explanation && Uri.TryCreate(explanation, UriKind.Absolute, out var explanationURL) ? explanationURL : null,
-                       RetryAfter(response)
+                       RetryAfter(response, TimeProvider.GetUtcNow())
                    );
 
         }
@@ -644,13 +765,37 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
                 foreach (var responder in open.Select(challenge => challenge.Responder).Distinct())
                     await responder.AwaitPublicationAsync(CancellationToken);
 
-                foreach (var (_, _, challenge, _) in open)
-                    await RespondToChallengeAsync(challenge.URL, CancellationToken);
+                var decided = new HashSet<ACMEChallengeTask>();
+
+                foreach (var (_, task, challenge, _) in open)
+                {
+                    if ((await RespondToChallengeAsync(challenge.URL, CancellationToken)).Status is not "pending" and not "processing")
+                        decided.Add(task);
+                }
 
                 var failures = new List<(ACMEAuthorization Authorization, ACMEProblem? Problem)>();
 
-                foreach (var (_, task, _, authorization) in open)
+                // RFC 8555, section 7.5.1: where the client can tell when the server
+                // has validated - a responder that serves the validation request -
+                // it does not begin polling before. One timeout for all of them: a
+                // server that never asks is polled all the same, a little later.
+                using var validationTimeout = CancellationTokenSource.CreateLinkedTokenSource(CancellationToken);
+                validationTimeout.CancelAfter(ValidationRequestTimeout);
+
+                foreach (var (responder, task, _, authorization) in open)
                 {
+
+                    if (!decided.Contains(task))
+                    {
+                        try
+                        {
+                            await responder.AwaitValidationAsync(task, validationTimeout.Token);
+                        }
+                        catch (Exception) when (!CancellationToken.IsCancellationRequested)
+                        {
+                            // Not seen in time, or the responder cannot say: then poll.
+                        }
+                    }
 
                     var result = await PollAuthorizationAsync(authorization.URL, CancellationToken);
 
@@ -820,8 +965,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
 
             request.CertificateExtensions.Add(names.Build());
 
+            // With the final newline that ExportPkcs8PrivateKeyPem leaves out and
+            // certbot's privkey.pem has: "cat privkey.pem fullchain.pem" relies on it.
             return (request.CreateSigningRequest(),
-                    key.ExportPkcs8PrivateKeyPem());
+                    key.ExportPkcs8PrivateKeyPem() + "\n");
 
         }
 
@@ -846,19 +993,27 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
             if (!UseJWK && accountURL is null)
                 throw new ACMEException($"The account key has no account at {DirectoryURL} yet: CreateAccountAsync opens one.");
 
+            // The nonce of a badNonce answer, for the retry of it (RFC 8555, section 6.5).
+            String? retryNonce = null;
+
             for (var attempt = 0; ; attempt++)
             {
 
+                // RFC 8555, sections 6.4 and 6.2: the "url" and the "kid" are the exact
+                // strings the server handed out - Uri.ToString() would unescape and
+                // normalize them, OriginalString is what was received.
                 var header = new JObject(
                                  new JProperty("alg",    AccountKey.Algorithm),
-                                 new JProperty("nonce",  await NonceAsync(directory, CancellationToken)),
-                                 new JProperty("url",    URL.ToString())
+                                 new JProperty("nonce",  retryNonce ?? await NonceAsync(directory, CancellationToken)),
+                                 new JProperty("url",    URL.OriginalString)
                              );
+
+                retryNonce = null;
 
                 if (UseJWK)
                     header["jwk"] = AccountKey.JWK;
                 else
-                    header["kid"] = accountURL!.ToString();
+                    header["kid"] = accountURL!.OriginalString;
 
                 using var request = new HttpRequestMessage(HttpMethod.Post, URL) {
                                         Content = new StringContent(JWS(header, Payload).ToString(Formatting.None), Encoding.UTF8)
@@ -871,22 +1026,37 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
                     request.Headers.Accept.ParseAdd(Accept);
 
                 using var response = await httpClient.SendAsync(request, CancellationToken);
-                RememberNonce(response);
+                var nonce = ValidNonce(response);
 
-                var text = await response.Content.ReadAsStringAsync(CancellationToken);
+                var text  = await response.Content.ReadAsStringAsync(CancellationToken);
 
                 if (response.IsSuccessStatusCode)
+                {
+
+                    RememberNonce(nonce);
+
                     return new ACMEResponse(response.StatusCode,
                                             text,
-                                            response.Headers.Location is Uri location ? new Uri(URL, location) : null,
-                                            RetryAfter(response),
+                                            // An absolute Location as it was received, a relative one resolved.
+                                            response.Headers.Location is Uri location
+                                                ? location.IsAbsoluteUri ? location : new Uri(URL, location)
+                                                : null,
+                                            RetryAfter(response, TimeProvider.GetUtcNow()),
                                             URL);
 
-                var failure = Failure($"{URL} refused the request", response, text);
+                }
 
-                // RFC 8555, section 6.5: the answer to a bad nonce carries a good one.
+                var failure = Failure($"{URL.OriginalString} refused the request", response, text);
+
+                // RFC 8555, section 6.5: the answer to a bad nonce carries a good one,
+                // and the retry MUST use exactly that one - not an older one of the pool.
                 if (failure.Problem?.ShortType == "badNonce" && attempt < MaxBadNonceRetries)
+                {
+                    retryNonce = nonce;
                     continue;
+                }
+
+                RememberNonce(nonce);
 
                 throw failure;
 
@@ -935,7 +1105,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
             var protectedHeader  = Base64Url.EncodeToString(Encoding.UTF8.GetBytes(new JObject(
                                                                                        new JProperty("alg",  "HS256"),
                                                                                        new JProperty("kid",  KeyId),
-                                                                                       new JProperty("url",  NewAccountURL.ToString())
+                                                                                       new JProperty("url",  NewAccountURL.OriginalString)
                                                                                    ).ToString(Formatting.None)));
 
             var payload          = Base64Url.EncodeToString(Encoding.UTF8.GetBytes(AccountKey.JWK.ToString(Formatting.None)));
@@ -962,40 +1132,65 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
             if (nonces.TryDequeue(out var nonce))
                 return nonce;
 
-            using var request   = new HttpRequestMessage(HttpMethod.Head, Directory.NewNonce);
-            using var response  = await httpClient.SendAsync(request, CancellationToken);
-
-            if (response.Headers.TryGetValues("Replay-Nonce", out var values) &&
-                values.FirstOrDefault() is String fresh &&
-                fresh.Length > 0)
+            // An answer without a valid nonce is asked again, a few times: the
+            // invalid one is ignored (RFC 8555, section 6.5.1), not sent.
+            for (var attempt = 0; ; attempt++)
             {
-                return fresh;
-            }
 
-            throw new ACMEException($"The ACME server at {Directory.NewNonce} handed out no nonce (HTTP {(Int32) response.StatusCode}).");
+                using var request   = new HttpRequestMessage(HttpMethod.Head, Directory.NewNonce);
+                using var response  = await httpClient.SendAsync(request, CancellationToken);
+
+                if (ValidNonce(response) is String fresh)
+                    return fresh;
+
+                if (attempt >= MaxBadNonceRetries)
+                    throw new ACMEException($"The ACME server at {Directory.NewNonce.OriginalString} handed out no valid nonce (HTTP {(Int32) response.StatusCode}).");
+
+            }
 
         }
 
         #endregion
 
-        #region (private) RememberNonce(Response)
+        #region (private static) ValidNonce(Response)
 
-        private void RememberNonce(HttpResponseMessage Response)
+        /// <summary>
+        /// The Replay-Nonce of an answer, if it has a valid one: base64url, without
+        /// padding (RFC 8555, section 6.5.1). An invalid one is ignored.
+        /// </summary>
+        private static String? ValidNonce(HttpResponseMessage Response)
+
+            => Response.Headers.TryGetValues("Replay-Nonce", out var values) &&
+               values.FirstOrDefault() is String nonce &&
+               IsValidNonce(nonce)
+                   ? nonce
+                   : null;
+
+        /// <summary>
+        /// Whether the text is a nonce RFC 8555, section 6.5.1 allows: one
+        /// character of the base64url alphabet at least, and nothing else.
+        /// </summary>
+        internal static Boolean IsValidNonce(String? Nonce)
+
+            => !String.IsNullOrEmpty(Nonce) &&
+               Nonce.All(character => character is (>= 'A' and <= 'Z') or (>= 'a' and <= 'z') or (>= '0' and <= '9') or '-' or '_');
+
+        #endregion
+
+        #region (private) RememberNonce(Nonce)
+
+        private void RememberNonce(String? Nonce)
         {
 
-            if (Response.Headers.TryGetValues("Replay-Nonce", out var values) &&
-                values.FirstOrDefault() is String nonce &&
-                nonce.Length > 0)
-            {
+            if (Nonce is null)
+                return;
 
-                nonces.Enqueue(nonce);
+            nonces.Enqueue(Nonce);
 
-                // Nonces are used one by one, and a server forgets old ones; there
-                // is no point in keeping more than a handful.
-                while (nonces.Count > 16)
-                    nonces.TryDequeue(out _);
-
-            }
+            // Nonces are used one by one, and a server forgets old ones; there
+            // is no point in keeping more than a handful.
+            while (nonces.Count > 16)
+                nonces.TryDequeue(out _);
 
         }
 
@@ -1023,11 +1218,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
 
         #endregion
 
-        #region (private static) Failure(Message, Response, Text)
+        #region (private) Failure(Message, Response, Text)
 
-        private static ACMEException Failure(String               Message,
-                                             HttpResponseMessage  Response,
-                                             String               Text)
+        private ACMEException Failure(String               Message,
+                                      HttpResponseMessage  Response,
+                                      String               Text)
         {
 
             ACMEProblem? problem = null;
@@ -1041,20 +1236,26 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
             { }
 
             return problem is not null
-                       ? new ACMEException(Message, problem, RetryAfter(Response))
+                       ? new ACMEException(Message, problem, RetryAfter(Response, TimeProvider.GetUtcNow()))
                        : new ACMEException($"{Message}: HTTP {(Int32) Response.StatusCode} {Response.ReasonPhrase}");
 
         }
 
         #endregion
 
-        #region (private static) RetryAfter(Response)
+        #region (private static) RetryAfter(Response, Now)
 
-        private static TimeSpan? RetryAfter(HttpResponseMessage Response)
+        /// <summary>
+        /// How long the answer asks to wait: its seconds, or the time until its
+        /// date - by the clock the client waits by, <see cref="TimeProvider"/>,
+        /// which is the one <paramref name="Now"/> is read from.
+        /// </summary>
+        private static TimeSpan? RetryAfter(HttpResponseMessage  Response,
+                                            DateTimeOffset       Now)
 
             => Response.Headers.RetryAfter switch {
                    { Delta: TimeSpan delta }          => delta,
-                   { Date:  DateTimeOffset date }     => date - DateTimeOffset.UtcNow is var wait && wait > TimeSpan.Zero ? wait : TimeSpan.Zero,
+                   { Date:  DateTimeOffset date }     => date - Now is var wait && wait > TimeSpan.Zero ? wait : TimeSpan.Zero,
                    _                                  => null
                };
 

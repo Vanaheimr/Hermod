@@ -47,8 +47,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
     /// does: ACME Renewal Information (RFC 9773) suggests a window, and a time
     /// in it is chosen at random, so that not every server of the world asks at
     /// the same second. A window that moves - because the certificate is to be
-    /// revoked, say - is noticed at the next check, every
-    /// <see cref="CheckInterval"/>. Where the authority says nothing, when
+    /// revoked, say - is noticed at the next check: when the authority's
+    /// Retry-After says (between a minute and a day), every
+    /// <see cref="CheckInterval"/> where it says nothing, and right after every
+    /// renewal for the new certificate. The page that explains a window, where
+    /// the authority gives one, is logged and kept in <see cref="RenewalInfo"/>.
+    /// Where the authority says nothing, when
     /// <see cref="RenewWhenRemaining"/> of the certificate's lifetime is left:
     /// a third, by default, which is 30 days of Let's Encrypt's 90, and
     /// works the same for its six-day certificates.
@@ -77,8 +81,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
         private          Task?                     loop;
         private volatile ACMECertificate?          current;
         private volatile String?                   lastError;
-        private          ACMERenewalInfo?          renewalInfo;
+        private volatile ACMERenewalInfo?          renewalInfo;
         private          DateTimeOffset?           chosenRenewalTime;
+        private          TimeSpan?                 renewalInfoRetryAfter;
+
+        /// <summary>The least time between two looks at a window a Retry-After allows (RFC 9773, section 4.3.2: "reasonable limits").</summary>
+        private static readonly TimeSpan           MinRenewalInfoRetryAfter  = TimeSpan.FromMinutes(1);
+
+        /// <summary>The most.</summary>
+        private static readonly TimeSpan           MaxRenewalInfoRetryAfter  = TimeSpan.FromDays(1);
 
         #endregion
 
@@ -121,7 +132,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
         public Double                                 RenewWhenRemaining     { get; }
 
         /// <summary>
-        /// How often to look whether the certificate is due.
+        /// How often to look whether the certificate is due, where the certificate
+        /// authority's renewal information has no Retry-After to say when.
         /// </summary>
         public TimeSpan                               CheckInterval          { get; }
 
@@ -136,7 +148,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
         public TimeProvider                           TimeProvider           { get; }
 
         /// <summary>
-        /// Where a subscriber of an event that throws is reported, if anywhere.
+        /// Where the renewal windows of the certificate authority, and a subscriber
+        /// of an event that throws, are reported - if anywhere.
         /// </summary>
         public ILogger?                               Logger                 { get; }
 
@@ -157,6 +170,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
         /// </summary>
         public String?                                LastError
             => lastError;
+
+        /// <summary>
+        /// What the certificate authority said last of the certificate's renewal
+        /// (RFC 9773) - its window, and the page that explains it, where it gives
+        /// one: for the operator to read. Null where it said nothing yet.
+        /// </summary>
+        public ACMERenewalInfo?                       RenewalInfo
+            => renewalInfo;
 
         /// <summary>
         /// The path of the certificate file, if there is a directory.
@@ -201,10 +222,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
         /// <param name="KeyType">The kind of key of every new certificate.</param>
         /// <param name="Profile">The certificate profile, where the server offers several.</param>
         /// <param name="RenewWhenRemaining">The share of the lifetime left at renewal, where the certificate authority does not say; a third by default.</param>
-        /// <param name="CheckInterval">How often to look whether it is due; every six hours by default.</param>
+        /// <param name="CheckInterval">How often to look whether it is due, where the certificate authority does not say; every six hours by default.</param>
         /// <param name="RetryInterval">How long to wait after a failure; an hour by default.</param>
         /// <param name="TimeProvider">The clock.</param>
-        /// <param name="Logger">Where a subscriber of an event that throws is reported, if anywhere.</param>
+        /// <param name="Logger">Where the renewal windows, and a subscriber of an event that throws, are reported - if anywhere.</param>
         public ACMECertificateManager(ACMEClient                            Client,
                                       IEnumerable<String>                   Names,
                                       IEnumerable<IACMEChallengeResponder>  Responders,
@@ -258,7 +279,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
 
         /// <summary>
         /// Renew now if the certificate is due - or missing - and go on looking
-        /// every <see cref="CheckInterval"/> in the background.
+        /// in the background - when the certificate authority says, or every
+        /// <see cref="CheckInterval"/>.
         /// </summary>
         /// <returns>Whether there is a certificate to present.</returns>
         public async Task<Boolean> StartAsync(CancellationToken CancellationToken = default)
@@ -306,9 +328,27 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
                     // same one as long as the window stays where it is.
                     if (renewalInfo is null || renewalInfo.Start != info.Start || renewalInfo.End != info.End || chosenRenewalTime is null)
                     {
-                        renewalInfo        = info;
-                        chosenRenewalTime  = info.Start + (info.End - info.Start) * Random.Shared.NextDouble();
+
+                        chosenRenewalTime = info.Start + (info.End - info.Start) * Random.Shared.NextDouble();
+
+                        // RFC 9773, section 4.2: the explanationURL is for the operator.
+                        if (info.ExplanationURL is not null)
+                            Logger?.LogWarning("The certificate authority suggests renewing the certificate for {Names} between {Start:u} and {End:u}, explained at {ExplanationURL}; it is renewed at {Chosen:u}.",
+                                               String.Join(", ", Identifiers), info.Start, info.End, info.ExplanationURL.OriginalString, chosenRenewalTime.Value);
+                        else
+                            Logger?.LogInformation("The certificate authority suggests renewing the certificate for {Names} between {Start:u} and {End:u}; it is renewed at {Chosen:u}.",
+                                                   String.Join(", ", Identifiers), info.Start, info.End, chosenRenewalTime.Value);
+
                     }
+
+                    // The latest answer, with its Retry-After - which the next look
+                    // follows (RFC 9773, section 4.3.2), within reasonable limits.
+                    renewalInfo            = info;
+                    renewalInfoRetryAfter  = info.RetryAfter is TimeSpan retryAfter
+                                                 ? retryAfter < MinRenewalInfoRetryAfter ? MinRenewalInfoRetryAfter
+                                                 : retryAfter > MaxRenewalInfoRetryAfter ? MaxRenewalInfoRetryAfter
+                                                 : retryAfter
+                                                 : null;
 
                     return chosenRenewalTime.Value;
 
@@ -319,6 +359,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
             {
                 // No window to be had: then by the certificate's own lifetime.
             }
+
+            renewalInfoRetryAfter = null;
 
             var lifetime = certificate.NotAfter - certificate.NotBefore;
 
@@ -415,16 +457,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
 
                 // The key first: a reader that sees the new chain beside the old key
                 // keeps what it has, and finds both a moment later.
+                // Each file ends with a newline, as certbot's do: whatever puts them
+                // together by "cat" relies on it (RFC 7468 makes it optional).
                 if (Directory is not null)
                 {
-                    ACMEFiles.WritePrivate(PrivateKeyPath!, certificate.PrivateKeyPem);
-                    ACMEFiles.Write       (FullChainPath!,  certificate.FullChainPem);
+                    ACMEFiles.WritePrivate(PrivateKeyPath!, WithFinalNewline(certificate.PrivateKeyPem));
+                    ACMEFiles.Write       (FullChainPath!,  WithFinalNewline(certificate.FullChainPem));
                 }
 
-                current            = certificate;
-                lastError          = null;
-                renewalInfo        = null;
-                chosenRenewalTime  = null;
+                current                 = certificate;
+                lastError               = null;
+                renewalInfo             = null;
+                chosenRenewalTime       = null;
+                renewalInfoRetryAfter   = null;
 
             }
             catch (Exception e) when (!CancellationToken.IsCancellationRequested)
@@ -453,6 +498,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
         private async Task LoopAsync(CancellationToken CancellationToken)
         {
 
+            var renewedJustNow = false;
+
             while (!CancellationToken.IsCancellationRequested)
             {
 
@@ -465,12 +512,37 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
 
                     if (wait <= TimeSpan.Zero)
                     {
-                        wait = await RenewIfDueAsync(CancellationToken) is not null
-                                   ? CheckInterval
-                                   : RetryInterval;
+
+                        // Due again the moment it came - for other names, say: not
+                        // renewed in a loop, but after the pause of a failure.
+                        if (renewedJustNow)
+                            wait = RetryInterval;
+
+                        // RFC 9773, section 4.3: the window of a new certificate is
+                        // asked for right after its issuance - round the loop at once.
+                        else if (await RenewIfDueAsync(CancellationToken) is not null)
+                        {
+                            renewedJustNow = true;
+                            continue;
+                        }
+
+                        else
+                            wait = RetryInterval;
+
                     }
-                    else if (wait > CheckInterval)
-                        wait = CheckInterval;
+                    else
+                    {
+
+                        // RFC 9773, section 4.3.2: the window is asked for again when its
+                        // Retry-After says; every CheckInterval where there is none.
+                        var nextLook = renewalInfoRetryAfter ?? CheckInterval;
+
+                        if (wait > nextLook)
+                            wait = nextLook;
+
+                    }
+
+                    renewedJustNow = false;
 
                     await Task.Delay(wait, TimeProvider, CancellationToken);
 
@@ -495,6 +567,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
             }
 
         }
+
+        #endregion
+
+        #region (private static) WithFinalNewline(PEM)
+
+        private static String WithFinalNewline(String PEM)
+            => PEM.EndsWith('\n') ? PEM : PEM + "\n";
 
         #endregion
 

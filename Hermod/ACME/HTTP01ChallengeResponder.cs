@@ -58,7 +58,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
         /// </summary>
         public const String  PathPrefix  = "/.well-known/acme-challenge/";
 
-        private readonly ConcurrentDictionary<String, String> keyAuthorizations = new (StringComparer.Ordinal);
+        private readonly ConcurrentDictionary<String, String>                keyAuthorizations  = new (StringComparer.Ordinal);
+        private readonly ConcurrentDictionary<String, TaskCompletionSource>  fetched            = new (StringComparer.Ordinal);
 
         #endregion
 
@@ -93,9 +94,27 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
         public Task PrepareAsync(ACMEChallengeTask  Challenge,
                                  CancellationToken  CancellationToken)
         {
+            fetched[Challenge.Token]           = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             keyAuthorizations[Challenge.Token] = Challenge.KeyAuthorization;
             return Task.CompletedTask;
         }
+
+        #endregion
+
+        #region AwaitValidationAsync(Challenge, CancellationToken)
+
+        /// <summary>
+        /// Completes once the answer to the challenge was given - by
+        /// <see cref="Answer"/>, or to a web server of another kind by
+        /// <see cref="TryGetKeyAuthorization"/>: the certificate authority's
+        /// validation request came.
+        /// </summary>
+        public Task AwaitValidationAsync(ACMEChallengeTask  Challenge,
+                                         CancellationToken  CancellationToken)
+
+            => fetched.TryGetValue(Challenge.Token, out var answered)
+                   ? answered.Task.WaitAsync(CancellationToken)
+                   : Task.CompletedTask;
 
         #endregion
 
@@ -106,6 +125,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
                                  CancellationToken  CancellationToken)
         {
             keyAuthorizations.TryRemove(Challenge.Token, out _);
+            fetched.          TryRemove(Challenge.Token, out _);
             return Task.CompletedTask;
         }
 
@@ -120,8 +140,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
         /// </summary>
         public Boolean TryGetKeyAuthorization(String                               Token,
                                               [NotNullWhen(true)] out String?      KeyAuthorization)
+        {
 
-            => keyAuthorizations.TryGetValue(Token, out KeyAuthorization);
+            if (!keyAuthorizations.TryGetValue(Token, out KeyAuthorization))
+                return false;
+
+            if (fetched.TryGetValue(Token, out var answered))
+                answered.TrySetResult();
+
+            return true;
+
+        }
 
         #endregion
 

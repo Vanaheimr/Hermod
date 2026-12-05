@@ -102,6 +102,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
             => Task.CompletedTask;
 
         /// <summary>
+        /// Wait until the certificate authority has fetched the answer - for a
+        /// responder that can tell, as one that serves the validation request
+        /// itself. The client does not begin polling before (RFC 8555, section
+        /// 7.5.1), or before its own timeout. One that cannot tell completes at
+        /// once, which is the default.
+        /// </summary>
+        Task     AwaitValidationAsync(ACMEChallengeTask  Challenge,
+                                      CancellationToken  CancellationToken)
+            => Task.CompletedTask;
+
+        /// <summary>
         /// Take the answer away again - whether or not it was accepted.
         /// </summary>
         Task     CleanUpAsync(ACMEChallengeTask  Challenge,
