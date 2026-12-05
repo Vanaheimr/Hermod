@@ -17,7 +17,6 @@
 
 #region Usings
 
-using System.Threading;
 using org.GraphDefined.Vanaheimr.Hermod.Quic.Connection;
 using org.GraphDefined.Vanaheimr.Hermod.Quic.Tls;
 using org.GraphDefined.Vanaheimr.Hermod.Quic.Tls.Handshake;
@@ -33,11 +32,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.QUIC.Connection;
 [TestFixture]
 public class ConnectionMigrationTests
 {
-    private static (QuicClientConnection client, QuicServerConnection server) Handshaken(ServerCertificate cert)
+    private static (QuicClientConnection client, QuicServerConnection server) Handshaken(ServerCertificate cert,
+                                                                                         TimeProvider? clock = null)
     {
         var validation = new CertificateValidationOptions { CustomTrustRoots = [cert.Certificate] };
-        var client = new QuicClientConnection("localhost", certificateValidation: validation);
-        var server = new QuicServerConnection(cert);
+        var client = new QuicClientConnection("localhost", certificateValidation: validation, timeProvider: clock);
+        var server = new QuicServerConnection(cert, timeProvider: clock);
         client.Start();
         for (int round = 0; round < 20 && !client.HandshakeConfirmed; round++)
             Pump(client, server);
@@ -94,17 +94,29 @@ public class ConnectionMigrationTests
     [Test]
     public void PathValidation_WithoutResponse_Expires_AndDoesNotValidate()
     {
+        // The deadline is 3·PTO, and the PTO follows the round trips the connection measured.
+        // On the system clock the first of them is the handshake itself - its signatures, and the
+        // code compiled for it in a fresh process: 3·PTO came to more than half a second, where
+        // the test waited 300 ms. On a clock of its own the handshake takes no time, the PTO is
+        // what RFC 9002 makes of round trips of none (kGranularity + max_ack_delay), and the
+        // deadline is passed when the clock is put past it.
+        var clock = new FakeTimeProvider();
+
         using var cert = ServerCertificate.CreateSelfSigned("localhost");
-        (QuicClientConnection client, QuicServerConnection server) = Handshaken(cert);
+        (QuicClientConnection client, QuicServerConnection server) = Handshaken(cert, clock);
         using var _ = client;
         using var __ = server;
 
         client.InitiatePathValidation();
         Assert.That(client.PathValidationPending, Is.True);
 
-        // Without an exchange the validation deadline passes (3·PTO, tiny in-process).
-        Thread.Sleep(300);
+        clock.Advance(TimeSpan.FromMilliseconds(1));
         client.CheckIdleTimeout(); // drives the expiry
+
+        Assert.That(client.PathValidationPending, Is.True, "A validation does not lapse before its deadline.");
+
+        clock.Advance(TimeSpan.FromSeconds(1));
+        client.CheckIdleTimeout();
 
         Assert.That(client.PathValidationPending, Is.False, "Without a PATH_RESPONSE the validation must expire.");
         Assert.That(client.PathValidated, Is.False);
