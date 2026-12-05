@@ -70,7 +70,21 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                                 : Task.FromResult<String[]>([]);
             var arcTask   = VerifyArcAsync(message, ct);
 
-            await Task.WhenAll(spfTask, dkimTask, mxTask, arcTask);
+            // RFC 7208 §2.3: "It is RECOMMENDED that SPF verifiers not only check the "MAIL FROM"
+            // identity but also separately check the "HELO" identity by applying the check_host()
+            // function (Section 4) to the "HELO" identity as the <sender>" - beside a reverse-path;
+            // without one the check above is the HELO identity's already (§2.4). "This SPF check
+            // can only be performed when the "HELO" string is a valid, multi-label domain name":
+            // not for an address literal, not for a bare word. Reported, not enforced - DMARC
+            // aligns on the reverse-path's result alone (RFC 7489 §4.1).
+            var heloDomain = checkSpf && DomainOf(mailFrom).Length > 0 && IsMultiLabelDomainName(heloHostname)
+                                 ? heloHostname.TrimEnd('.')
+                                 : null;
+            var heloTask   = heloDomain is not null
+                                 ? VerifySpfAsync(heloDomain, clientIp, "", heloHostname, ct)
+                                 : Task.FromResult<(SPFResult Result, String? Record)>((SPFResult.None, null));
+
+            await Task.WhenAll(spfTask, dkimTask, mxTask, arcTask, heloTask);
 
             // DMARC is anchored on the RFC5322.From domain (RFC 7489 §6.6.1) and needs the
             // SPF/DKIM results to compute identifier alignment, so it runs after the others.
@@ -111,10 +125,24 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                 checkDkim ? named                      : null,
                 dmarc.Detail,
                 arcTask.Result,
-                aligned
+                aligned,
+                HeloSpf:        heloTask.Result.Result,
+                HeloSpfDomain:  heloDomain
             );
 
         }
+
+        /// <summary>
+        /// Whether a HELO/EHLO argument is a domain name of more than one label (RFC 7208 §2.3,
+        /// §4.3) - not an address literal, not an address without its brackets, not a bare word.
+        /// </summary>
+        private static Boolean IsMultiLabelDomainName(String? Hostname)
+
+            => !String.IsNullOrEmpty(Hostname)                                  &&
+               !Hostname.StartsWith('[')                                         &&
+               !System.Net.IPAddress.TryParse(Hostname, out _)                   &&
+               Hostname.TrimEnd('.').Contains('.')                               &&
+               DNSServiceName.TryParse(Hostname.TrimEnd('.')) is not null;
 
         // Extract the (lower-cased) domain of an addr-spec such as "alice@example.com".
         private static String DomainOf(String? address)
@@ -720,11 +748,21 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         /// records those whose version section is exactly "v=spf1" - "terminated by either an SP
         /// character or the end of the record", so "v=spf10" is none - and "If the resultant
         /// record set includes more than one record, check_host() produces the "permerror"
-        /// result." A malformed domain or NXDOMAIN is "none" (§4.3).
+        /// result." A malformed domain, one of a single label or NXDOMAIN is "none" (§4.3) - and
+        /// for the target of an include: or a redirect= a "permerror" (§5.2, §6.1).
         /// </summary>
         /// <exception cref="SpfAbort">"temperror" for a DNS error, "permerror" for two records.</exception>
         private async Task<String?> LookupSpfRecordAsync(String domain, CancellationToken ct)
         {
+
+            // RFC 7208 §4.3: "If the <domain> is malformed (e.g., label longer than 63 characters,
+            // zero-length label not at the end, etc.) or is not a multi-label domain name, or if
+            // the DNS lookup returns "Name Error" (RCODE 3, also known as "NXDOMAIN" [RFC2308]),
+            // check_host() immediately returns the result "none"." Not looked up: "localhost",
+            // "workstation" - whose record a resolver may find through its search list, the
+            // record of a name in the receiver's own domain.
+            if (!domain.TrimEnd('.').Contains('.'))
+                return null;
 
             var response = await SpfQueryAsync(domain, DNSResourceRecordTypes.TXT, ct);
             if (response is null)

@@ -30,7 +30,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         DmarcEvaluation?  DmarcDetail = null,  // full DMARC outcome for policy + reporting (RFC 7489 §7)
         ArcResult         Arc = ArcResult.None,// Authenticated Received Chain status (RFC 8617)
         Boolean           DkimAligned = false, // a DKIM signature of the From: domain holds - aligned as its DMARC record asks, relaxed without one
-        IReadOnlyList<String>? Blocklists = null // the DNS blocklists (RFC 5782) that name the client's address, where they only mark (SMTPServerConfig.DnsBlocklists)
+        IReadOnlyList<String>? Blocklists = null, // the DNS blocklists (RFC 5782) that name the client's address, where they only mark (SMTPServerConfig.DnsBlocklists)
+        SPFResult         HeloSpf = SPFResult.None, // the HELO identity's own SPF result, checked beside a reverse-path's (RFC 7208 §2.3)
+        String?           HeloSpfDomain = null      // the HELO identity so checked - null where it was not: a null reverse-path, whose Spf is the HELO's already, or a HELO that is no multi-label domain name
     );
 
 }
