@@ -159,10 +159,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                     }
 
                     // Command line-length limit (RFC 5321 §4.5.3.1.4), enforced while reading.
+                    // §4.2.2: "500 Syntax error, command unrecognized (This may include errors
+                    // such as command line too long)" - X.5.2, "Syntax error" (RFC 3463 §3.6).
+                    // Not X.5.6: that is RFC 4954's "Authentication Exchange line is too long",
+                    // the reply above, and it would tell a client that never sent AUTH that
+                    // its authentication failed.
                     if (tooLong)
                     {
                         _counters.InvalidCommands++;
-                        await SendResponseAsync(500, "5.5.6 Line too long");
+                        await SendResponseAsync(500, "5.5.2 Line too long");
                         if (_counters.InvalidCommands >= rateLimitConfig.MaxInvalidCommands)
                         {
                             await SendResponseAsync(421, "4.7.0 Too many errors, closing connection");
@@ -400,7 +405,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
             _heloHostname = hostname;
             _extendedSmtp = false;
             _state = SMTPSessionState.Greeted;
-            await SendResponseAsync(250, $"Hello {hostname}, pleased to meet you");
+
+            // RFC 5321 §4.1.1.1, of EHLO and HELO alike: "The SMTP server identifies itself to
+            // the SMTP client in the connection greeting reply and in the response to this
+            // command" - the server's name first, as the first line of the reply to EHLO has
+            // it. One line: §3.2, "Servers MUST NOT return the extended EHLO-style response to
+            // a HELO command".
+            await SendResponseAsync(250, $"{ServerName} Hello {hostname}");
         }
 
         private async Task HandleEhloAsync(String hostname)
