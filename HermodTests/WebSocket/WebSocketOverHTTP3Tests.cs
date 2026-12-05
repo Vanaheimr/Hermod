@@ -328,7 +328,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.WebSockets
         /// asks it about a client that shows none, as it does over TCP: one
         /// that lets such a client in - a station that comes with a password
         /// instead - lets it in over HTTP/3 too, and one that does not,
-        /// does not.
+        /// does not, in the handshake as over TCP: there is no answer to a
+        /// CONNECT.
         /// </summary>
         [TestCase(true)]
         [TestCase(false)]
@@ -393,7 +394,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.WebSockets
                             "The server took no WebSocket: " + response.EntirePDU);
 
             Assert.Multiple(() => {
-                Assert.That(response.HTTPStatusCode,  Is.EqualTo(ItLetsThemIn ? HTTPStatusCode.SwitchingProtocols : HTTPStatusCode.Forbidden));
+                if (ItLetsThemIn)
+                    Assert.That(response.HTTPStatusCode,  Is.EqualTo(HTTPStatusCode.SwitchingProtocols));
+                else
+                {
+                    Assert.That(response.HTTPStatusCode,  Is.Not.EqualTo(HTTPStatusCode.SwitchingProtocols).And.Not.EqualTo(HTTPStatusCode.Forbidden),
+                                "refused in the handshake, as over TCP, not answered");
+                    Assert.That(client.HTTPVersionInUse,  Is.Null, "no connection over which anything was asked");
+                }
                 Assert.That(asked,                    Has.Some.EqualTo(System.Net.Security.SslPolicyErrors.RemoteCertificateNotAvailable),
                             "The validator was not asked about a client without a certificate.");
                 Assert.That(accepted.IsEmpty,         Is.EqualTo(!ItLetsThemIn));
@@ -763,6 +771,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.WebSockets
 
         #region AClientWithoutACertificateIsOneWithoutOverHTTP3()
 
+        /// <summary>
+        /// A client the validator lets in without a certificate is one
+        /// without. (One the validator does not let in is not let in, over
+        /// HTTP/3 as over TCP.)
+        /// </summary>
         [Test]
         public async Task AClientWithoutACertificateIsOneWithoutOverHTTP3()
         {
@@ -770,7 +783,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.WebSockets
             await TheServerTakesHTTP3();
 
             webSocketServer!.ClientCertificateValidator = (sender, certificate, certificateChain, tlsServer, policyErrors) =>
-                TLSValidationResult.Failed("Nobody is known here.");
+                certificate is null
+                    ? TLSValidationResult.Success()
+                    : TLSValidationResult.Failed("Nobody with a certificate is known here.");
 
             var client         = ClientOver(WebSocketHTTPVersion.HTTP3);
             var (_, response)  = await client.Connect();
@@ -779,6 +794,55 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.WebSockets
                         "The server took no WebSocket: " + response?.EntirePDU);
 
             Assert.That(accepted.First().ClientCertificate, Is.Null);
+
+        }
+
+        #endregion
+
+        #region ACertificateTheValidatorRefusesEndsTheHandshakeOverHTTP3AsOverTCP(Version)
+
+        /// <summary>
+        /// A certificate the validator of the server does not let in ends the
+        /// handshake over HTTP/3 as it does over TCP: nothing is asked, and
+        /// nothing is answered - a refused handshake is one a client may try
+        /// again at once, where an answer is final for a while. Over Auto the
+        /// server said it is reached over HTTP/3 as well, and the client that
+        /// is refused there asks over TCP, where it is refused as well.
+        /// </summary>
+        [Test]
+        public async Task ACertificateTheValidatorRefusesEndsTheHandshakeOverHTTP3AsOverTCP([Values(WebSocketHTTPVersion.HTTP1_1,
+                                                                                                    WebSocketHTTPVersion.HTTP3,
+                                                                                                    WebSocketHTTPVersion.Auto)] WebSocketHTTPVersion Version)
+        {
+
+            await TheServerTakesHTTP3();
+
+            if (Version == WebSocketHTTPVersion.Auto)
+            {
+                Assert.That(AlternativeServices.TryParse($$"""h3=":{{HTTPPort}}"; ma=3600""", out var said), Is.True);
+                WebSocketAlternativeServices.Learn(URL.Parse($"wss://127.0.0.1:{HTTPPort}/"), said!);
+            }
+
+            var shown     = new ConcurrentQueue<String?>();
+            var requests  = 0;
+
+            webSocketServer!.ClientCertificateValidator = (sender, certificate, certificateChain, tlsServer, policyErrors) => {
+                shown.Enqueue(certificate?.Thumbprint);
+                return TLSValidationResult.Failed("This certificate is not known here.");
+            };
+
+            webSocketServer.OnHTTPRequest += (timestamp, server, httpRequest, cancellationToken) => { Interlocked.Increment(ref requests); return Task.CompletedTask; };
+
+            var client         = ClientOver(Version, [ clientCertificate! ]);
+            var (_, response)  = await client.Connect();
+
+            Assert.Multiple(() => {
+                Assert.That(shown,                    Does.Contain(clientCertificate!.Thumbprint),  "what the validator of the server was asked about");
+                Assert.That(response.HTTPStatusCode,  Is.Not.EqualTo(HTTPStatusCode.SwitchingProtocols).And.Not.EqualTo(HTTPStatusCode.Forbidden),
+                            "refused in the handshake, not answered");
+                Assert.That(requests,                 Is.Zero,  "a request was read");
+                Assert.That(accepted,                 Is.Empty);
+            });
 
         }
 

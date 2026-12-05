@@ -60,6 +60,17 @@ public sealed record ClientCertificateOptions
     public CertificateValidationOptions Validation { get; init; } = CertificateValidationOptions.Default;
 
     /// <summary>
+    /// Under <see cref="ClientCertificateMode.Request"/>: whether a client the handshake did not
+    /// authenticate goes on - one that showed no certificate, or one whose certificate was not
+    /// believed (<see cref="ClientAuthenticationResult.FailureReason"/> says why). Asked once the
+    /// client's flight is in. <c>false</c> - or an exception - ends the handshake as
+    /// <see cref="ClientCertificateMode.Require"/> does: with certificate_required where none was
+    /// shown, with the alert of the failure where one was not believed. Without it every such
+    /// client goes on, and what it is worth is the application's to say afterwards.
+    /// </summary>
+    public Func<ClientAuthenticationResult, bool>? Admit { get; init; }
+
+    /// <summary>
     /// Signature schemes offered in the CertificateRequest (RFC 8446 §4.3.2: signature_algorithms
     /// MUST be present). The default mirrors what this stack can verify.
     /// </summary>
