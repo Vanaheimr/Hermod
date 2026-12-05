@@ -90,8 +90,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Logging
         private readonly Channel<RequestData>     cliRequestChannel;
         private readonly Channel<ResponseData>    cliResponseChannel;
 
-        private readonly Channel<RequestData>     discRequestChannel;
-        private readonly Channel<ResponseData>    discResponseChannel;
+        private readonly Channel<DiscEntry>       discChannel;
+
+        /// <summary>A line for a logfile, as it is to be appended.</summary>
+        private sealed record DiscEntry(String Logfile, String Text);
 
         private readonly CancellationTokenSource  cancellationTokenSource;
 
@@ -209,8 +211,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Logging
             cliRequestChannel        = Channel.CreateUnbounded<RequestData>();
             cliResponseChannel       = Channel.CreateUnbounded<ResponseData>();
 
-            discRequestChannel       = Channel.CreateUnbounded<RequestData>();
-            discResponseChannel      = Channel.CreateUnbounded<ResponseData>();
+            discChannel              = Channel.CreateUnbounded<DiscEntry>();
 
             cancellationTokenSource  = new CancellationTokenSource();
 
@@ -295,13 +296,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Logging
             }, cancellationTokenSource.Token);
 
 
-            // disc
+            // disc: one writer for requests and responses alike. Both go into
+            // the same logfile, and two writers appending to one file side by
+            // side overwrite each other where an append is a seek and a write
+            // (Linux): one of two lines written at the same moment is lost.
             _ = Task.Factory.StartNew(async () => {
 
                 do
                 {
 
-                    var loggingData = await discRequestChannel.Reader.ReadAsync(cancellationTokenSource.Token);
+                    var entry = await discChannel.Reader.ReadAsync(cancellationTokenSource.Token);
 
                     var retry = 0;
 
@@ -312,12 +316,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Logging
                         {
 
                             await File.AppendAllTextAsync(
-                                this.LogfileCreator(this.LoggingPath, this.Context, loggingData.LogEventName),
-                                String.Concat($"[{Timestamp.Now.ToLocalTime():dd.MM.yyyy HH:mm:ss zzz} T:{Environment.CurrentManagedThreadId}] ",
-                                              this.Context, "/",
-                                              loggingData.LogEventName,
-                                              loggingData.Request,
-                                              Environment.NewLine),
+                                entry.Logfile,
+                                entry.Text,
                                 Encoding.UTF8,
                                 cancellationTokenSource.Token
                             ).ConfigureAwait(false);
@@ -330,20 +330,20 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Logging
 
                             if (e.HResult == -2147024864)
                             {
-                                DebugX.LogT("File access error while logging to '" + this.LogfileCreator(this.LoggingPath, this.Context, loggingData.LogEventName) + "' (retry: " + retry + "): " + e.Message);
+                                DebugX.LogT("File access error while logging to '" + entry.Logfile + "' (retry: " + retry + "): " + e.Message);
                                 await Task.Delay(100, cancellationTokenSource.Token).ConfigureAwait(false);
                             }
 
                             else
                             {
-                                DebugX.LogT("Could not log to '" + this.LogfileCreator(this.LoggingPath, this.Context, loggingData.LogEventName) + "': " + e.Message);
+                                DebugX.LogT("Could not log to '" + entry.Logfile + "': " + e.Message);
                                 break;
                             }
 
                         }
                         catch (Exception e)
                         {
-                            DebugX.LogT("Could not log to '" + this.LogfileCreator(this.LoggingPath, this.Context, loggingData.LogEventName) + "': " + e.Message);
+                            DebugX.LogT("Could not log to '" + entry.Logfile + "': " + e.Message);
                             break;
                         }
 
@@ -351,84 +351,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Logging
                     while (retry++ < MaxRetries);
 
                     if (retry >= MaxRetries)
-                        DebugX.LogT("Could not write to logfile '" + this.LogfileCreator(this.LoggingPath, this.Context, loggingData.LogEventName) + "' for " + retry + " retries!");
+                        DebugX.LogT("Could not write to logfile '" + entry.Logfile + "' for " + retry + " retries!");
 
                     else if (retry > 0)
-                        DebugX.LogT("Successfully written to logfile '" + this.LogfileCreator(this.LoggingPath, this.Context, loggingData.LogEventName) + "' after " + retry + " retries!");
+                        DebugX.LogT("Successfully written to logfile '" + entry.Logfile + "' after " + retry + " retries!");
 
                 }
                 while (!cancellationTokenSource.IsCancellationRequested);
 
             }, cancellationTokenSource.Token);
-
-            _ = Task.Factory.StartNew(async () => {
-
-                do
-                {
-
-                    var loggingData = await discResponseChannel.Reader.ReadAsync(cancellationTokenSource.Token);
-
-                    var retry = 0;
-
-                    do
-                    {
-
-                        try
-                        {
-
-                            await File.AppendAllTextAsync(
-                                this.LogfileCreator(this.LoggingPath, this.Context, loggingData.LogEventName),
-                                String.Concat($"[{Timestamp.Now.ToLocalTime():dd.MM.yyyy HH:mm:ss zzz} T:{Environment.CurrentManagedThreadId}] ",
-                                              Context, "/",
-                                              loggingData.LogEventName,
-                                              loggingData.Request,
-                                              " => ",
-                                              loggingData.Response,
-                                              " in ", Math.Round(loggingData.Runtime.TotalMilliseconds), "ms",
-                                              Environment.NewLine),
-                                Encoding.UTF8,
-                                cancellationTokenSource.Token
-                            ).ConfigureAwait(false);
-
-                            break;
-
-                        }
-                        catch (IOException e)
-                        {
-
-                            if (e.HResult == -2147024864)
-                            {
-                                DebugX.LogT("File access error while logging to '" + this.LogfileCreator(this.LoggingPath, this.Context, loggingData.LogEventName) + "' (retry: " + retry + "): " + e.Message);
-                                await Task.Delay(100, cancellationTokenSource.Token).ConfigureAwait(false);
-                            }
-
-                            else
-                            {
-                                DebugX.LogT("Could not log to '" + this.LogfileCreator(this.LoggingPath, this.Context, loggingData.LogEventName) + "': " + e.Message);
-                                break;
-                            }
-
-                        }
-                        catch (Exception e)
-                        {
-                            DebugX.LogT("Could not log to '" + this.LogfileCreator(this.LoggingPath, this.Context, loggingData.LogEventName) + "': " + e.Message);
-                            break;
-                        }
-
-                    }
-                    while (retry++ < MaxRetries);
-
-                    if (retry >= MaxRetries)
-                        DebugX.LogT("Could not write to logfile '" + this.LogfileCreator(this.LoggingPath, this.Context, loggingData.LogEventName) + "' for " + retry + " retries!");
-
-                    else if (retry > 0)
-                        DebugX.LogT("Successfully written to logfile '" + this.LogfileCreator(this.LoggingPath, this.Context, loggingData.LogEventName) + "' after " + retry + " retries!");
-
-                }
-                while (!cancellationTokenSource.IsCancellationRequested);
-
-            }, cancellationTokenSource.Token);
-
 
         }
 
@@ -513,10 +444,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Logging
             if (Request is null)
                 return;
 
-            await discRequestChannel.Writer.WriteAsync(new RequestData(LoggingPath,
-                                                                       Context,
-                                                                       LogEventName,
-                                                                       Request));
+            await discChannel.Writer.WriteAsync(new DiscEntry(
+                      this.LogfileCreator(this.LoggingPath, this.Context, LogEventName),
+                      String.Concat($"[{Timestamp.Now.ToLocalTime():dd.MM.yyyy HH:mm:ss zzz} T:{Environment.CurrentManagedThreadId}] ",
+                                    this.Context, "/",
+                                    LogEventName,
+                                    Request,
+                                    Environment.NewLine)
+                  ));
 
 
             ////ToDo: Can we have a lock per logfile?
@@ -614,12 +549,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Logging
             if (Response is null)
                 return;
 
-            await discResponseChannel.Writer.WriteAsync(new ResponseData(LoggingPath,
-                                                                         Context,
-                                                                         LogEventName,
-                                                                         Request,
-                                                                         Response,
-                                                                         Runtime));
+            await discChannel.Writer.WriteAsync(new DiscEntry(
+                      this.LogfileCreator(this.LoggingPath, this.Context, LogEventName),
+                      String.Concat($"[{Timestamp.Now.ToLocalTime():dd.MM.yyyy HH:mm:ss zzz} T:{Environment.CurrentManagedThreadId}] ",
+                                    this.Context, "/",
+                                    LogEventName,
+                                    Request,
+                                    " => ",
+                                    Response,
+                                    " in ", Math.Round(Runtime.TotalMilliseconds), "ms",
+                                    Environment.NewLine)
+                  ));
 
 
             ////ToDo: Can we have a lock per logfile?

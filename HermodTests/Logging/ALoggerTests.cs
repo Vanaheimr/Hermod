@@ -123,6 +123,80 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.Logging
 
         #endregion
 
+        #region Default_LogRequestAndResponse_toDisc_LosesNoEntryOfTheSameLogfile()
+
+        /// <summary>
+        /// Requests and responses of one event go into one logfile. Two writers
+        /// appending to it side by side overwrite each other on Linux, where an
+        /// append is a seek to the end and a write, not one step: one of two
+        /// lines written at the same moment is lost, or cut into the other.
+        /// </summary>
+        [Test]
+        public async Task Default_LogRequestAndResponse_toDisc_LosesNoEntryOfTheSameLogfile()
+        {
+
+            const Int32 pairs   = 200;
+
+            var tempDir         = Path.Combine(Path.GetTempPath(), $"hermod-logger-test-{Guid.NewGuid():N}");
+
+            try
+            {
+
+                var logger       = new TestLogger(
+                                       LoggingPath:    tempDir,
+                                       Context:        "UnitTestCtx",
+                                       LogfileCreator: (path, ctx, name) => Path.Combine(path, $"{ctx}_{name}.log")
+                                   );
+
+                var logfile      = Path.Combine(tempDir, "UnitTestCtx_PingEvent.log");
+
+                for (var i = 0; i < pairs; i++)
+                {
+                    await logger.Default_LogRequest_toDisc (tempDir, "UnitTestCtx", "PingEvent", $" REQ-{i}");
+                    await logger.Default_LogResponse_toDisc(tempDir, "UnitTestCtx", "PingEvent", $" REQ-{i}", $"RES-{i}", TimeSpan.FromMilliseconds(i));
+                }
+
+                static String[] Lines(String path)
+                {
+                    if (!File.Exists(path))
+                        return [];
+                    using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                    using var reader = new StreamReader(stream);
+                    return reader.ReadToEnd().Split(Environment.NewLine, StringSplitOptions.RemoveEmptyEntries);
+                }
+
+                // Every entry has been written once there are as many lines as
+                // entries; a lost one keeps the count below that until the end.
+                var lines        = Lines(logfile);
+                var deadline     = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+                while (lines.Length < 2 * pairs && DateTime.UtcNow < deadline)
+                {
+                    await Task.Delay(100);
+                    lines = Lines(logfile);
+                }
+
+                var requests     = lines.Count(line => line.Contains(" REQ-") && !line.Contains(" => "));
+                var responses    = lines.Count(line => line.Contains(" => RES-"));
+                var whole        = lines.Count(line => line.StartsWith('[') && line.Contains("UnitTestCtx/PingEvent REQ-"));
+
+                Assert.Multiple(() => {
+                    Assert.That(requests,  Is.EqualTo(pairs),       "request entries");
+                    Assert.That(responses, Is.EqualTo(pairs),       "response entries");
+                    Assert.That(whole,     Is.EqualTo(2 * pairs),   "entries that begin with their timestamp and name");
+                    Assert.That(lines,     Has.Length.EqualTo(2 * pairs));
+                });
+
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir))
+                    Directory.Delete(tempDir, recursive: true);
+            }
+
+        }
+
+        #endregion
+
         #region RequestAndResponseData_StoreProperties()
 
         [Test]
