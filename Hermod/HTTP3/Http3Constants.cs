@@ -100,6 +100,17 @@ public static class Http3Error
     public const ulong VersionFallback = 0x0110;
 
     /// <summary>
+    /// QPACK_DECOMPRESSION_FAILED (RFC 9204 §6, 0x0200): a field section could not be decoded.
+    /// </summary>
+    public const ulong QpackDecompressionFailed = 0x0200;
+
+    /// <summary>
+    /// QPACK_ENCODER_STREAM_ERROR (RFC 9204 §6, 0x0201): an encoder instruction could not be
+    /// processed, such as a capacity above the one announced or an insert that does not fit.
+    /// </summary>
+    public const ulong QpackEncoderStreamError = 0x0201;
+
+    /// <summary>
     /// H3_DATAGRAM_ERROR (RFC 9297, value 0x33): violations of the HTTP datagram format
     /// (connection error) or datagrams for requests without datagram semantics (stream error).
     /// </summary>

@@ -35,6 +35,23 @@ public sealed class QpackDynamicDecoder
     private readonly QpackDynamicTable _table = new();
 
     /// <summary>
+    /// A QPACK decoder that announced <paramref name="maxTableCapacity"/> as its
+    /// SETTINGS_QPACK_MAX_TABLE_CAPACITY (RFC 9204 §3.2.3).
+    /// </summary>
+    public QpackDynamicDecoder(ulong maxTableCapacity)
+    {
+        MaxTableCapacity = maxTableCapacity;
+    }
+
+    /// <summary>
+    /// The capacity this decoder announced (RFC 9204 §3.2.3). The encoder may set no more, and the
+    /// Required Insert Count of a field section is reconstructed with it (§4.5.1.1), not with the
+    /// capacity the encoder has set so far: a request can arrive before the encoder stream that
+    /// sets it.
+    /// </summary>
+    public ulong MaxTableCapacity { get; }
+
+    /// <summary>
     /// The decoder's dynamic table (diagnostics/test).
     /// </summary>
     public QpackDynamicTable Table => _table;
@@ -116,6 +133,8 @@ public sealed class QpackDynamicDecoder
         {
             if (!QpackPrimitives.TryDecodeInteger(ref reader, first, 5, out ulong capacity))
                 return false;
+            if (capacity > MaxTableCapacity) // §4.3.1: QPACK_ENCODER_STREAM_ERROR
+            { incomplete = false; return false; }
             _table.SetCapacity(capacity);
         }
         else // Duplicate: 0 0 0 Index(5+)
@@ -310,7 +329,7 @@ public sealed class QpackDynamicDecoder
         if (encoded == 0)
             return true;
 
-        ulong maxEntries = _table.MaxEntries;
+        ulong maxEntries = MaxTableCapacity / 32; // §4.5.1.1: of the capacity announced, not the one set so far
         ulong fullRange = 2 * maxEntries;
         if (fullRange == 0 || encoded > fullRange)
             return false;

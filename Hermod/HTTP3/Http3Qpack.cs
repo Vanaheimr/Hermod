@@ -38,7 +38,7 @@ internal sealed class Http3Qpack
     private const ulong DesiredEncoderCapacity = 4096;
 
     private readonly QpackDynamicEncoder _encoder = new();
-    private readonly QpackDynamicDecoder _decoder = new();
+    private readonly QpackDynamicDecoder _decoder;
     private readonly ulong _localMaxCapacity; // what we announce as decoder
     private readonly bool _weAreClient;
     private readonly Action<ulong, string> _fatal; // HTTP/3 connection error (RFC 9114 §8)
@@ -60,6 +60,7 @@ internal sealed class Http3Qpack
     public Http3Qpack(ulong localMaxCapacity, bool weAreClient, Action<ulong, string> onConnectionError)
     {
         _localMaxCapacity = localMaxCapacity;
+        _decoder = new QpackDynamicDecoder(localMaxCapacity);
         _weAreClient = weAreClient;
         _fatal = onConnectionError;
     }
@@ -162,7 +163,10 @@ internal sealed class Http3Qpack
 
     /// <summary>
     /// Decodes a field section of the stream <paramref name="streamId"/>. Returns <c>null</c> when
-    /// the stream is blocked (the referenced dynamic entries have not yet arrived) – try again later.
+    /// the stream is blocked (the referenced dynamic entries have not yet arrived) – try again later –
+    /// and when the section cannot be decoded: that is the connection error
+    /// QPACK_DECOMPRESSION_FAILED (RFC 9204 §2.2), reported here. It used to come back as an empty
+    /// list, which a server answered with 400 as a request without :method.
     /// For a dynamic section, a section acknowledgment is sent (RFC 9204 §4.4.1).
     /// </summary>
     public List<HeaderField>? TryDecodeHeaders(ulong streamId, ReadOnlySpan<byte> section)
@@ -170,9 +174,14 @@ internal sealed class Http3Qpack
         QpackResult result = _decoder.Decode(section, out List<HeaderField> headers, out ulong requiredInsertCount);
         if (result == QpackResult.Blocked)
             return null;
-        if (result == QpackResult.Ok && requiredInsertCount > 0 && _decoderStream is not null)
+        if (result != QpackResult.Ok)
+        {
+            _fatal(Http3Error.QpackDecompressionFailed, "a field section could not be decoded");
+            return null;
+        }
+        if (requiredInsertCount > 0 && _decoderStream is not null)
             _decoderStream.Write(QpackDynamicDecoder.EncodeSectionAcknowledgment(streamId));
-        return headers; // Ok or error (empty list)
+        return headers;
     }
 
     /// <summary>
@@ -283,8 +292,12 @@ internal sealed class Http3Qpack
         switch (peer.Type)
         {
             case Http3StreamType.QpackEncoder:
-                if (_decoder.ProcessEncoderInstructions(peer.Buffer.Span, out int consumed))
-                    peer.Buffer.Consume(consumed);
+                if (!_decoder.ProcessEncoderInstructions(peer.Buffer.Span, out int consumed))
+                {
+                    _fatal(Http3Error.QpackEncoderStreamError, "an encoder instruction could not be processed"); // RFC 9204 §4.3
+                    return;
+                }
+                peer.Buffer.Consume(consumed);
                 break;
 
             case Http3StreamType.QpackDecoder: // the peer's section acks / insert count increment.

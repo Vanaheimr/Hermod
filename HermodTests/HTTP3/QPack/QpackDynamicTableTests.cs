@@ -34,7 +34,7 @@ public class QpackDynamicTableTests
     [Test]
     public void Rfc9204_AppendixB2_DecodesDynamicFieldSection()
     {
-        var decoder = new QpackDynamicDecoder();
+        var decoder = new QpackDynamicDecoder(220);
 
         // Encoder stream: Set Capacity 220, Insert :authority www.example.com, Insert :path /sample/path.
         byte[] encoderStream = Convert.FromHexString(
@@ -59,7 +59,7 @@ public class QpackDynamicTableTests
     [Test]
     public void EncoderStream_Duplicate_AddsCopyOfOlderEntry()
     {
-        var decoder = new QpackDynamicDecoder();
+        var decoder = new QpackDynamicDecoder(220);
         decoder.ProcessEncoderInstructions(Convert.FromHexString(
             "3fbd01c00f7777772e6578616d706c652e636f6dc10c2f73616d706c652f70617468"));
 
@@ -75,7 +75,7 @@ public class QpackDynamicTableTests
     public void EncoderDecoder_RoundTrip_UsesDynamicTable()
     {
         var encoder = new QpackDynamicEncoder();
-        var decoder = new QpackDynamicDecoder();
+        var decoder = new QpackDynamicDecoder(4096);
         decoder.ProcessEncoderInstructions(encoder.SetCapacity(4096));
 
         var headers = new List<HeaderField>
@@ -105,7 +105,7 @@ public class QpackDynamicTableTests
     public void RepeatedHeader_ReferencesDynamicEntry_WithoutReinserting()
     {
         var encoder = new QpackDynamicEncoder();
-        var decoder = new QpackDynamicDecoder();
+        var decoder = new QpackDynamicDecoder(4096);
         decoder.ProcessEncoderInstructions(encoder.SetCapacity(4096));
 
         var headers = new List<HeaderField> { new(":authority", "example.org") };
@@ -185,5 +185,57 @@ public class QpackDynamicTableTests
 
         encoder.ProcessDecoderInstructions(QpackDynamicDecoder.EncodeInsertCountIncrement(2));
         Assert.That(encoder.KnownReceivedCount, Is.EqualTo(2ul));
+    }
+
+    /// <summary>
+    /// RFC 9204 Appendix B.2's field section, before the encoder stream that sets the capacity and
+    /// inserts what it refers to: the request stream overtook it, as it may on the network. The
+    /// Required Insert Count is reconstructed with the capacity the decoder announced, so the
+    /// section waits for the inserts. It was reconstructed with the capacity set so far, which was
+    /// 0, and the section failed: curl over WSL got a 400 for a GET in 4 of 96 requests.
+    /// </summary>
+    [Test]
+    public void AFieldSection_BeforeTheEncoderStream_WaitsForIt()
+    {
+        var decoder = new QpackDynamicDecoder(220);
+        byte[] fieldSection = Convert.FromHexString("03811011");
+
+        Assert.That(decoder.Decode(fieldSection, out _), Is.EqualTo(QpackResult.Blocked));
+
+        Assert.That(decoder.ProcessEncoderInstructions(Convert.FromHexString(
+            "3fbd01c00f7777772e6578616d706c652e636f6dc10c2f73616d706c652f70617468")), Is.EqualTo(QpackResult.Ok));
+        Assert.That(decoder.Decode(fieldSection, out List<HeaderField> headers), Is.EqualTo(QpackResult.Ok));
+        Assert.That(headers.Select(h => (h.Name, h.Value)),
+                    Is.EqualTo(new[] { (":authority", "www.example.com"), (":path", "/sample/path") }));
+    }
+
+    /// <summary>
+    /// The encoder may set no more capacity than the decoder announced (RFC 9204 §3.2.3): 221
+    /// against 220 is an encoder stream error (§4.3.1), and the capacity stays as it was.
+    /// </summary>
+    [Test]
+    public void ACapacityAboveTheOneAnnounced_IsAnEncoderStreamError()
+    {
+        var decoder = new QpackDynamicDecoder(220);
+
+        Assert.That(decoder.ProcessEncoderInstructions(Convert.FromHexString("3fbe01")), Is.EqualTo(QpackResult.DecompressionFailed));
+        Assert.That(decoder.Table.Capacity, Is.Zero);
+        Assert.That(decoder.ProcessEncoderInstructions(Convert.FromHexString("3fbd01")), Is.EqualTo(QpackResult.Ok));
+        Assert.That(decoder.Table.Capacity, Is.EqualTo(220ul));
+    }
+
+    /// <summary>
+    /// A field section that cannot be decoded is the connection error QPACK_DECOMPRESSION_FAILED
+    /// (RFC 9204 §2.2), not an empty list of fields: a server answered that with 400, as a request
+    /// without :method. Here a Base below zero: Required Insert Count 1, sign set, Delta Base 1.
+    /// </summary>
+    [Test]
+    public void AFieldSectionThatCannotBeDecoded_IsQpackDecompressionFailed()
+    {
+        var errors = new List<ulong>();
+        var qpack  = new Http3Qpack(4096, weAreClient: false, (code, _) => errors.Add(code));
+
+        Assert.That(qpack.TryDecodeHeaders(0, Convert.FromHexString("0281d1")), Is.Null);
+        Assert.That(errors, Is.EqualTo(new[] { Http3Error.QpackDecompressionFailed }));
     }
 }
