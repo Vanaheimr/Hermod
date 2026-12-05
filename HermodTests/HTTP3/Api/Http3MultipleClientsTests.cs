@@ -31,6 +31,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP3.Api;
 /// client" was never actually asserted.
 /// </summary>
 [TestFixture]
+[NonParallelizable] // A closed connection goes after 3·PTO, and an in-process RTT sample is handshake CPU time: beside other fixtures, 11-13 s against a 5 s bound.
 public class Http3MultipleClientsTests
 {
 

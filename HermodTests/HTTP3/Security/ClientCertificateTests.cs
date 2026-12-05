@@ -36,6 +36,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP3.Security;
 /// a crypto bug, so most of what is asserted here is really "the two sides agree on the transcript".
 /// </summary>
 [TestFixture]
+[NonParallelizable] // The refused handshake has 3 s to end: beside other fixtures, the client times out before the server's close arrives.
 public class ClientCertificateTests
 {
     /// <summary>

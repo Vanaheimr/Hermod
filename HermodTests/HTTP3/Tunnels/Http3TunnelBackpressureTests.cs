@@ -37,6 +37,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP3.Tunnels;
 /// while a watermark of bytes waits to go out.
 /// </summary>
 [TestFixture]
+[NonParallelizable] // A write not done after 50 pump rounds counts as held back: beside other fixtures, one that is only late counts too, before the tunnel is full.
 public class Http3TunnelBackpressureTests
 {
 
