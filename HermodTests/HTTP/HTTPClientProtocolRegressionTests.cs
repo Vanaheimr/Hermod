@@ -54,8 +54,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
             using var listener = new TcpListener(System.Net.IPAddress.Loopback, 0);
             listener.Start();
 
+            var stage      = new ServerStage();
             var serverTask = SendHeaderlessInformationalResponse(
                                  listener,
+                                 stage,
                                  $"HTTP/1.1 {informationalStatus}\r\n\r\n",
                                  "HTTP/1.1 200 OK\r\n" +
                                  "Content-Length: 2\r\n" +
@@ -77,7 +79,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
             Assert.That(response.HTTPStatusCode,       Is.EqualTo(HTTPStatusCode.OK), response.EntirePDU);
             Assert.That(response.HTTPBodyAsUTF8String, Is.EqualTo("OK"));
 
-            await serverTask.WaitAsync(TimeSpan.FromSeconds(3));
+            await Finished(serverTask, stage);
 
         }
 
@@ -88,8 +90,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
             using var listener = new TcpListener(System.Net.IPAddress.Loopback, 0);
             listener.Start();
 
+            var stage      = new ServerStage();
             var serverTask = SendHeaderlessInformationalResponse(
                                  listener,
+                                 stage,
                                  "HTTP/1.1 100 Continue\r\nMalformedHeader\r\n\r\n",
                                  "HTTP/1.1 200 OK\r\n" +
                                  "Content-Length: 2\r\n" +
@@ -107,7 +111,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
 
             Assert.That(response.HTTPStatusCode, Is.EqualTo(HTTPStatusCode.ClientError));
 
-            await serverTask.WaitAsync(TimeSpan.FromSeconds(3));
+            await Finished(serverTask, stage);
 
         }
 
@@ -1114,7 +1118,59 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
 
         #endregion
 
+        #region (private) ServerStage / Finished(ServerTask, Stage)
+
+        /// <summary>
+        /// How long a test server is given to finish after the client is done with it: a bound that only
+        /// stops a server that never finishes, not one the machine is slow to get to.
+        /// </summary>
+        private static readonly TimeSpan ServerUpTo = TimeSpan.FromSeconds(30);
+
+        /// <summary>
+        /// Where a test server is, and since when - so a server that did not finish says where it hung.
+        /// </summary>
+        /// <remarks>
+        /// GET_Rejects_Invalid_Informational_Response_Header and the "100 Continue" case of
+        /// GET_Skips_Headerless_InformationalResponses_And_Returns_Final_Response failed now and then on
+        /// Windows CI, both with the informational and the final response in one write: the client had its
+        /// answer, and the server had not finished 3 s later. Locally, beside other suites, it never did.
+        /// </remarks>
+        private sealed class ServerStage
+        {
+
+            private volatile String  what   = "accepting the connection";
+            private          Int64   since  = Environment.TickCount64;
+
+            public void Now(String What)
+            {
+                what = What;
+                Interlocked.Exchange(ref since, Environment.TickCount64);
+            }
+
+            public override String ToString()
+                => $"{what}, for {Environment.TickCount64 - Interlocked.Read(ref since)} ms";
+
+        }
+
+        /// <summary>
+        /// Wait for a test server to finish, and say where it was where it did not.
+        /// </summary>
+        private static async Task Finished(Task ServerTask, ServerStage Stage)
+        {
+            try
+            {
+                await ServerTask.WaitAsync(ServerUpTo);
+            }
+            catch (TimeoutException)
+            {
+                Assert.Fail($"The test server did not finish within {ServerUpTo.TotalSeconds} s: it was {Stage}.");
+            }
+        }
+
+        #endregion
+
         private static async Task SendHeaderlessInformationalResponse(TcpListener  listener,
+                                                                        ServerStage  stage,
                                                                         String       informationalResponse,
                                                                         String       finalResponse,
                                                                         Boolean      sendResponsesSeparately)
@@ -1126,6 +1182,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
             var buffer = new Byte[4096];
             var length = 0;
 
+            stage.Now("reading the request");
+
             while (length < buffer.Length)
             {
 
@@ -1135,6 +1193,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
 
                 length += bytesRead;
 
+                stage.Now($"reading the request, {length} bytes so far");
+
                 if (Encoding.UTF8.GetString(buffer, 0, length).Contains("\r\n\r\n", StringComparison.Ordinal))
                     break;
 
@@ -1143,19 +1203,29 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
             if (sendResponsesSeparately)
             {
 
+                stage.Now("writing the informational response");
                 await stream.WriteAsync(Encoding.UTF8.GetBytes(informationalResponse));
                 await stream.FlushAsync();
+                stage.Now("waiting 50 ms between the responses");
                 await Task.Delay(50);
+                stage.Now("writing the final response");
                 await stream.WriteAsync(Encoding.UTF8.GetBytes(finalResponse));
 
             }
 
             else
+            {
+                stage.Now("writing both responses");
                 await stream.WriteAsync(Encoding.UTF8.GetBytes(informationalResponse + finalResponse));
+            }
 
+            stage.Now("flushing");
             await stream.FlushAsync();
 
+            stage.Now("waiting 500 ms before it closes");
             await Task.Delay(500);
+
+            stage.Now("closing the connection");
 
         }
 
