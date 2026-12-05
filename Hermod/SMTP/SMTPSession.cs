@@ -1886,7 +1886,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                              : senderDomain.Length > 0       ? $" smtp.helo={senderDomain}"
                              : "";
             var dmarcComment = v.DmarcPolicy is not null ? $" (p={v.DmarcPolicy})" : "";
-            var fromDom      = String.IsNullOrEmpty(fromDomain) ? senderDomain : fromDomain;
+            // header.from is the domain of the author (RFC 7489 §6.6.1, RFC 8601 §2.7.2) - none
+            // where From: names none DMARC could evaluate, not the envelope's in its place.
+            var headerFrom   = String.IsNullOrEmpty(fromDomain) ? "" : $" header.from={fromDomain}";
 
             // header.d is only meaningful when a signature was actually evaluated.
             var dkimClause   = v.DkimDomain is not null
@@ -1909,7 +1911,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                 clauses.Add(dkimClause);
 
             if (config.VerifyDmarc)
-                clauses.Add($"dmarc={Dmarc(v.Dmarc)} header.from={fromDom}{dmarcComment}");
+                clauses.Add($"dmarc={Dmarc(v.Dmarc)}{headerFrom}{dmarcComment}");
 
             // arc= reflects the received-chain validation status (RFC 8617 §4.1.1); omitted
             // when the message carries no ARC headers.

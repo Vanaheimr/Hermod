@@ -67,11 +67,15 @@ public static class MailAddressParser
     private static String? TryExtractAddrSpec(String mailbox)
     {
 
-        // name-addr: use the content of the (last) angle-addr "<addr-spec>".
-        var lt = mailbox.LastIndexOf('<');
+        // name-addr: use the content of the (last) angle-addr "<addr-spec>" - its "<" and its
+        // ">" outside the quoted-strings of the display-name and the local-part, and outside a
+        // domain-literal. RFC 5322 §3.2.4: qtext = %d33 / %d35-91 / %d93-126 - "<" and ">"
+        // among it, as in dtext (§3.4.1): "a<b"@example.org is an addr-spec, not the start
+        // of an angle-addr.
+        var lt = IndexOfUnquoted(mailbox, '<', Last: true);
         if (lt >= 0)
         {
-            var gt    = mailbox.IndexOf('>', lt + 1);
+            var gt    = IndexOfUnquoted(mailbox, '>', lt + 1);
             var inner = gt > lt ? mailbox[(lt + 1)..gt] : mailbox[(lt + 1)..];
             return CleanAddrSpec(inner);
         }
@@ -344,6 +348,45 @@ public static class MailAddressParser
         }
 
         return sb.ToString();
+
+    }
+
+    /// <summary>
+    /// The index of the first - or the last - given character outside quoted-strings and
+    /// domain-literals, from the start on; -1 without one.
+    /// </summary>
+    private static Int32 IndexOfUnquoted(String s, Char c, Int32 Start = 0, Boolean Last = false)
+    {
+
+        var found     = -1;
+        var inQuote   = false;
+        var inLiteral = false;
+
+        for (var i = Start; i < s.Length; i++)
+        {
+
+            var ch = s[i];
+
+            if (inQuote || inLiteral)
+            {
+                if      (ch == '\\')                   i++;
+                else if (inQuote   && ch == '"')       inQuote   = false;
+                else if (inLiteral && ch == ']')       inLiteral = false;
+                continue;
+            }
+
+            if      (ch == '"')  inQuote   = true;
+            else if (ch == '[')  inLiteral = true;
+            else if (ch == c)
+            {
+                if (!Last)
+                    return i;
+                found = i;
+            }
+
+        }
+
+        return found;
 
     }
 
