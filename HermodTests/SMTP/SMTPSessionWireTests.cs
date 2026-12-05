@@ -182,14 +182,20 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
             }
 
-            public async Task<Wire> ConnectAsync(IPPort? Port = null)
+            /// <param name="From">The local address to connect from - another of the loopback
+            /// network than 127.0.0.1, say; null: the platform's choice.</param>
+            public async Task<Wire> ConnectAsync(IPPort? Port = null, System.Net.IPAddress? From = null)
             {
 
                 for (var attempt = 0; ; attempt++)
                 {
                     try
                     {
-                        var wire = new Wire(new TcpClient("127.0.0.1", (Port ?? this.Port).ToInt32()));
+
+                        var tcp  = From is null ? new TcpClient() : new TcpClient(new System.Net.IPEndPoint(From, 0));
+                        tcp.Connect("127.0.0.1", (Port ?? this.Port).ToInt32());
+
+                        var wire = new Wire(tcp);
                         Assert.That((await wire.ReplyAsync()).Code, Is.EqualTo(220));
                         return wire;
                     }

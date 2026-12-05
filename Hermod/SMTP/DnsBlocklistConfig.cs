@@ -45,11 +45,21 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
     /// is not signed in and brings mail for the local domains - once a connection.
     /// </summary>
     /// <remarks>
-    /// A list answers with an address in 127.0.0.0/8 for an address it names. An
-    /// answer in 127.255.255.0/24 is a list refusing the question - Spamhaus does so
-    /// for a question that came through a public resolver - and an answer outside
-    /// 127.0.0.0/8 a resolver that answers every name: neither names anybody, and
-    /// both are logged. A list that does not answer in time names nobody either.
+    /// <para>
+    /// Any A record a list answers names the address (RFC 5782 §6: "A client MUST
+    /// interpret any returned A record as meaning that an address or domain is listed
+    /// in a DNSxL") - whatever its value. A list that does not answer in time names
+    /// nobody.
+    /// </para>
+    /// <para>
+    /// Before a list is believed, its test entries are asked (§5): an IPv4 list "MUST
+    /// NOT contain an entry for 127.0.0.1", an IPv6 list none for ::FFFF:7F00:1. A list
+    /// that names one answers every name - a list given up and "listing the world", a
+    /// wildcard put in by mistake, a parked domain, a resolver that makes up answers,
+    /// Spamhaus refusing a question that came through a public resolver - and is not
+    /// used until it no longer does; that is logged. A list without its test address
+    /// 127.0.0.2 (::FFFF:7F00:2) may hold no data any more: that is logged too.
+    /// </para>
     /// </remarks>
     public sealed record DnsBlocklistConfig
     {
@@ -68,6 +78,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         /// How long a list is waited for.
         /// </summary>
         public TimeSpan                         Timeout                 { get; init; } = TimeSpan.FromSeconds(5);
+
+        /// <summary>
+        /// How long what the test entries of a list said holds (RFC 5782 §5: "DNSxL clients
+        /// SHOULD periodically check appropriate test entries to ensure that the DNSxLs they
+        /// are using are still operating"). Zero: they are asked with every client.
+        /// </summary>
+        public TimeSpan                         TestEntriesInterval     { get; init; } = TimeSpan.FromMinutes(5);
 
         /// <summary>
         /// Whether loopback, private, link-local and shared addresses are asked about
