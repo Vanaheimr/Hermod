@@ -37,7 +37,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
     /// <summary>
     /// What the relay records for TLS-RPT (RFC 8460) about a session: through the smart host
     /// "localhost", whose MTA-STS policy (RFC 8461 §3.4) the test serves, to the recipient
-    /// domain next.example. The findings T-2 to T-4, T-8 and T-9 of SMTPConformanceTests.
+    /// domain next.example. The findings T-2 to T-4 and T-8 to T-10 of SMTPConformanceTests.
     /// </summary>
     public partial class SMTPOutboundClientTests
     {
@@ -299,6 +299,65 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
                 Assert.That(result.Status,                                                                     Is.EqualTo(SendStatus.Success),                                  Explain(result, events));
                 Assert.That(events.Select(e => (e.PolicyType, e.Success, e.FailureType, e.FailureReasonCode)), Is.EqualTo(new[] { (TlsRptPolicyType.Sts, false, (String?) ResultType, (String?) Reason) }), Explain(result, events));
                 Assert.That(events.Single().PolicyString,                                                      Is.Empty,                                                        "no policy was applied");
+            });
+
+        }
+
+        #endregion
+
+        #region T-10: a policy fetch that fails while a cached policy applies
+
+        [TestCase("enforce", true,  TestName = "T-10: a policy fetch that fails while a cached enforce policy applies is reported")]
+        [TestCase("testing", true,  TestName = "T-10: a policy fetch that fails while a cached testing policy applies is reported")]
+        [TestCase("none",    false, TestName = "T-10: a policy fetch that fails while a cached policy of mode none applies is not reported")]
+        [Description("RFC 8461 §6: \"senders that also implement TLSRPT SHOULD treat the following events as reportable failures: ... Policy fetch failures of any kind when a valid policy exists in the policy cache, except if that policy's mode is \"none\"\" - a new id whose policy host answers 500; the cached policy applies")]
+        public async Task A_policy_fetch_that_fails_while_a_cached_policy_applies_is_reported(String Mode, Boolean Reported)
+        {
+
+            // A next hop for each message: one that has spoken TLS offers no STARTTLS again.
+            var nextHop       = new NextHop(Certificate: SelfSignedLocalhost());
+            var port          = nextHop.Port;
+            using var cts     = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            var events        = new ConcurrentQueue<TlsRptEvent>();
+            var dns           = new PolicyDns { Domain = "localhost", Txt = [ "v=STSv1; id=20261119;" ] };
+            var host          = new PolicyHost { Domain = "localhost", Policy = StsPolicyText(Mode) };
+
+            var client = new SMTPOutboundClient(new SmtpOutboundConfig {
+                                                    LocalHostname               = "relay.hermod.test",
+                                                    SmartHost                   = "localhost",
+                                                    SmartHostPort               = port,
+                                                    ConnectTimeoutMs            = 3_000,
+                                                    ReadTimeoutMs               = 5_000,
+                                                    WriteTimeoutMs              = 3_000,
+                                                    MtaStsHttpHandler           = host,
+                                                    RemoteCertificateValidator  = (_, _, _, _) => true
+                                                },
+                                                null, dns, new QuietLogger(), events.Enqueue);
+
+            var first  = await client.SendAsync(PolicyDomain, "sender@client.example", [ "you@next.example" ], "Subject: tlsrpt\r\n\r\nhello\r\n", ct: cts.Token);
+
+            dns.Txt     = [ "v=STSv1; id=20261120;" ];
+            host.Status = HttpStatusCode.InternalServerError;
+            await Task.Delay(100);
+            nextHop.Dispose();
+            events.Clear();
+
+            using var secondHop = new NextHop(Certificate: SelfSignedLocalhost(), Port: port);
+
+            var second =await client.SendAsync(PolicyDomain, "sender@client.example", [ "you@next.example" ], "Subject: tlsrpt\r\n\r\nhello\r\n", ct: cts.Token);
+            await Task.Delay(100);
+            var report = events.ToArray();
+
+            Assert.Multiple(() => {
+                Assert.That(first.Status,   Is.EqualTo(SendStatus.Success), Explain(first,  report));
+                Assert.That(second.Status,  Is.EqualTo(SendStatus.Success), Explain(second, report));
+                Assert.That(report.Select(e => (e.PolicyType, e.Success, e.FailureType, e.FailureReasonCode)),
+                            Is.EqualTo(Reported
+                                           ? new[] { (TlsRptPolicyType.Sts,           false, (String?) "sts-policy-fetch-error", (String?) "HTTP 500") }
+                                           : new[] { (TlsRptPolicyType.NoPolicyFound, true,  (String?) null,                     (String?) null) }),
+                            Explain(second, report));
+                if (Reported)
+                    Assert.That(report.Single().PolicyString, Is.EqualTo(StsPolicyText(Mode).TrimEnd().Split("\r\n")), "the cached policy, which applied");
             });
 
         }

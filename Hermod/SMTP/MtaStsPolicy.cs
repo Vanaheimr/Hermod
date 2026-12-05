@@ -45,7 +45,8 @@ public sealed partial record MtaStsPolicy
     /// Why the policy a TXT record announced could not be had, as a result type of RFC 8460
     /// §4.3.2.2 - "sts-policy-fetch-error", "sts-policy-invalid", "sts-webpki-invalid" - or null
     /// for a policy that was had, and for none announced. A policy that could not be had applies
-    /// as none (RFC 8461 §3.3).
+    /// as none (RFC 8461 §3.3) - or the cached one applies, which then says why its successor, or
+    /// its refresh, could not be had (§6).
     /// </summary>
     public String?         FailureType    { get; init; }
 
