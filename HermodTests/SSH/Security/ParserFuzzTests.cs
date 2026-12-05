@@ -329,7 +329,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
         /// A declared length far beyond the packet must be refused outright — never used as an
         /// allocation size. This is the specific bug class the length cap exists to prevent.
         /// </summary>
-        [Test]
+        [Test, NonParallelizable] // Measures process-wide GC.GetTotalAllocatedBytes: what fixtures beside it allocate counts as well.
         public void Fuzz_HugeDeclaredLength_IsRefusedWithoutAllocating()
         {
 
@@ -646,7 +646,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
         /// A hostile server returning an <c>SSH_FXP_NAME</c> packet with <c>count = 0x7FFFFFFF</c>
         /// followed by no entries must fail cleanly without attempting a multi-gigabyte List pre-allocation.
         /// </summary>
-        [Test]
+        [Test, NonParallelizable] // Measures process-wide GC.GetTotalAllocatedBytes: what fixtures beside it allocate counts as well.
         [CancelAfter(15000)]
         public async Task Fuzz_SftpClient_HostileReadDirCount_DoesNotOom(CancellationToken CancellationToken)
         {

@@ -43,6 +43,25 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
 
     /// <summary>
+    /// A server that judges a second connection of the client's identity (white paper "EVQI Transport",
+    /// section 12.6) told the client what it decided: refused with "connection-exists", or closed with
+    /// 4000 (Superseded) or 4001 (Unresponsive).
+    /// </summary>
+    /// <param name="Timestamp">When the client heard of it.</param>
+    /// <param name="Sender">The client.</param>
+    /// <param name="Signal">What the server said.</param>
+    /// <param name="RefusalsInARow">How many HELLOs in a row were refused with "connection-exists" since the last connection.</param>
+    /// <param name="NextAttemptIn">When the client tries again; null where it does not.</param>
+    /// <param name="CancellationToken">A cancellation token.</param>
+    public delegate Task OnSshMessageDuplicateSignalDelegate(DateTimeOffset            Timestamp,
+                                                             SshMessageClient          Sender,
+                                                             WebSocketDuplicateSignal  Signal,
+                                                             UInt32                    RefusalsInARow,
+                                                             TimeSpan?                 NextAttemptIn,
+                                                             CancellationToken         CancellationToken);
+
+
+    /// <summary>
     /// Where and how an <see cref="SshMessageClient"/> connects.
     /// </summary>
     public sealed record SshMessageClientOptions
@@ -142,6 +161,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         private volatile Boolean                  sshClientIsOwn;
         private          Task                     supervising = Task.CompletedTask;
         private          Int32                    stopped;
+        private          Int32                    duplicateRefusals;
 
         #endregion
 
@@ -179,6 +199,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
                    ? ssh
                    : null;
 
+        /// <summary>
+        /// How many HELLOs in a row the server refused with "connection-exists" since the last connection:
+        /// another connection of the client's identity is alive.
+        /// </summary>
+        public UInt32                   DuplicateRefusalsInARow
+            => (UInt32) Volatile.Read(ref duplicateRefusals);
+
         #endregion
 
         #region Events
@@ -186,7 +213,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         /// <summary>
         /// Connecting failed.
         /// </summary>
-        public event OnSshMessageConnectFailedDelegate?  OnConnectFailed;
+        public event OnSshMessageConnectFailedDelegate?    OnConnectFailed;
+
+        /// <summary>
+        /// The server told of another connection of the client's identity: a HELLO refused with
+        /// "connection-exists", or a connection closed with 4000 or 4001. What to make of it - a security
+        /// event once connected again, a warning on the station's page - is the application's to say.
+        /// </summary>
+        public event OnSshMessageDuplicateSignalDelegate?  OnDuplicateSignal;
 
         #endregion
 
@@ -328,6 +362,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
                     if (frame.Type == SshMessageFrameType.Refused)
                     {
                         var (code, description, retryAfter) = SshMessageRefusal.Decode(frame.Payload);
+
+                        // Counted here, where every attempt passes - also those of a caller that tries again by itself.
+                        if (code == SshMessageRefusal.ConnectionExists)
+                            Interlocked.Increment(ref duplicateRefusals);
+
                         throw new SshMessageRefusedException(code, description, retryAfter);
                     }
 
@@ -363,6 +402,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
                     sshClient       = ssh;
                     sshClientIsOwn  = own;
                     connection      = made;
+
+                    Volatile.Write(ref duplicateRefusals, 0);
 
                     if (previousOwn && previous is not null && !ReferenceEquals(previous, ssh))
                         await previous.DisposeAsync().ConfigureAwait(false);
@@ -441,18 +482,38 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
             if (Own)
                 await Ssh.DisposeAsync().ConfigureAwait(false);
 
+            // A server that judged another connection of the identity said so in its CLOSE: 4000, a newer
+            // connection took this one's place; 4001, this one did not answer its probe.
+            var close      = Connection.CloseInfo;
+            var duplicate  = close is { ByPeer: true, Code: MessageCloseCode.Superseded   } ? WebSocketDuplicateSignal.Superseded
+                           : close is { ByPeer: true, Code: MessageCloseCode.Unresponsive } ? WebSocketDuplicateSignal.Unresponsive
+                           : (WebSocketDuplicateSignal?) null;
+
             if (Volatile.Read(ref stopped) != 0 || Options.Reconnect is not WebSocketClientReconnectPolicy policy)
+            {
+
+                if (duplicate is WebSocketDuplicateSignal said)
+                    await RaiseDuplicateSignal(said, null).ConfigureAwait(false);
+
                 return;
 
-            // A server that refused with a "retryAfter" is not asked again before then.
-            TimeSpan? retryAfter = null;
+            }
+
+            // Superseded, the client stays away for the policy's SupersededBackOff: coming back at once, two
+            // clients of one identity under "Replace" took each other's place every second for as long as both ran.
+            var delay = duplicate == WebSocketDuplicateSignal.Superseded
+                            ? policy.DelayAfterSuperseded(1)
+                            : policy.DelayForAttempt     (1);
+
+            if (duplicate is WebSocketDuplicateSignal signal)
+                await RaiseDuplicateSignal(signal, delay).ConfigureAwait(false);
 
             for (var attempt = 1u; Volatile.Read(ref stopped) == 0; attempt++)
             {
 
                 try
                 {
-                    await Task.Delay(Later(policy.DelayForAttempt(attempt), retryAfter), stopping.Token).ConfigureAwait(false);
+                    await Task.Delay(delay, stopping.Token).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
                 {
@@ -472,11 +533,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
                 catch (Exception exception)
                 {
 
-                    retryAfter = (exception as SshMessageRefusedException)?.RetryAfter;
-
                     var last = policy.MaxAttempts is UInt32 max && attempt >= max;
 
-                    await RaiseConnectFailed(exception, attempt, last ? null : Later(policy.DelayForAttempt(attempt + 1), retryAfter)).ConfigureAwait(false);
+                    // A server that refused with a "retryAfter" is not asked again before then.
+                    delay    = policy.DelayForAttempt(attempt + 1, (exception as SshMessageRefusedException)?.RetryAfter);
+
+                    await RaiseConnectFailed(exception, attempt, last ? null : delay).ConfigureAwait(false);
+
+                    if (IsDuplicateRefusal(exception))
+                        await RaiseDuplicateSignal(WebSocketDuplicateSignal.Refused, last ? null : delay).ConfigureAwait(false);
 
                     if (last)
                         return;
@@ -489,14 +554,61 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
         #endregion
 
-        #region (private static) Later(Delay, RetryAfter)
+        #region (static) IsDuplicateRefusal(Error)
 
-        private static TimeSpan Later(TimeSpan   Delay,
-                                      TimeSpan?  RetryAfter)
+        /// <summary>
+        /// Whether the given error is a HELLO refused with "connection-exists": another connection of the
+        /// client's identity is alive.
+        /// </summary>
+        /// <param name="Error">An error of connecting.</param>
+        public static Boolean IsDuplicateRefusal(Exception Error)
 
-            => RetryAfter is TimeSpan after && after > Delay
-                   ? after
-                   : Delay;
+            => (Error as SshMessageRefusedException ?? Error.GetBaseException() as SshMessageRefusedException)?.Code == SshMessageRefusal.ConnectionExists;
+
+        #endregion
+
+        #region (private) RaiseDuplicateSignal(Signal, NextAttemptIn)
+
+        /// <summary>
+        /// Log what the server told of another connection of the client's identity, and tell every handler
+        /// of <see cref="OnDuplicateSignal"/>, one after the other.
+        /// </summary>
+        /// <param name="Signal">What the server said.</param>
+        /// <param name="NextAttemptIn">When the next attempt is made; null where none is.</param>
+        private async Task RaiseDuplicateSignal(WebSocketDuplicateSignal  Signal,
+                                                TimeSpan?                 NextAttemptIn)
+        {
+
+            var refusals = DuplicateRefusalsInARow;
+
+            Logger?.LogWarning("{Subsystem} at {Host}: {What}; {Next}.",
+                               Options.Subsystem,
+                               Options.Host,
+                               Signal switch {
+                                   WebSocketDuplicateSignal.Refused     => $"refused with \"connection-exists\" ({refusals} in a row): another connection of this identity is alive",
+                                   WebSocketDuplicateSignal.Superseded  => "closed with 4000: a newer connection of this identity took its place",
+                                   _                                    => "closed with 4001: it did not answer the server's probe"
+                               },
+                               NextAttemptIn is TimeSpan next
+                                   ? $"next attempt in {next.TotalSeconds:0.#} s"
+                                   : "no further attempt");
+
+            if (OnDuplicateSignal is null)
+                return;
+
+            foreach (var handler in OnDuplicateSignal.GetInvocationList().Cast<OnSshMessageDuplicateSignalDelegate>())
+            {
+                try
+                {
+                    await handler(Timestamp.Now, this, Signal, refusals, NextAttemptIn, CancellationToken.None).ConfigureAwait(false);
+                }
+                catch (Exception exception)
+                {
+                    Logger?.LogWarning(exception, "A handler of {Event} failed.", nameof(OnDuplicateSignal));
+                }
+            }
+
+        }
 
         #endregion
 

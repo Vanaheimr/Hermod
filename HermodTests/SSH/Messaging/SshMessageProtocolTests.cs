@@ -1013,7 +1013,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
 
             Assert.Multiple(() => {
                 Assert.That(error,                Is.TypeOf<SshMessageRefusedException>());
-                Assert.That(next,                 Is.EqualTo(TimeSpan.FromSeconds(1)), "the next attempt is announced for when the server said");
+                // With the policy's jitter (20 %) on top, as a WebSocket client's after a Retry-After: clients
+                // a restarting server turns away all at once do not come back all at once.
+                Assert.That(next,                 Is.InRange(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1.2)), "the next attempt is announced for when the server said");
                 Assert.That(times,                Has.Length.EqualTo(3));
                 Assert.That(times[2] - times[1],  Is.GreaterThanOrEqualTo(TimeSpan.FromMilliseconds(950)), "the client came back before the server's retryAfter");
             });
