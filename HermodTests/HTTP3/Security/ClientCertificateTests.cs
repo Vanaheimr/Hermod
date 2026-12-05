@@ -354,7 +354,10 @@ public class ClientCertificateTests
 
         await using var anonymous = new Http3Client("localhost", server.Port, validation);
         // Not waited out: the server closes the connection, and the client says why it was closed.
-        var refusal = await Assert.ThrowsAsync<IOException>(async () => await anonymous.ConnectAsync(TimeSpan.FromSeconds(3)),
+        // The bound only stops a client that is never told. It was 3 s, and a whole handshake with
+        // its certificate work did not fit into it on a machine kept busy by other test suites:
+        // the client gave up with a TimeoutException before the server's close arrived.
+        var refusal = await Assert.ThrowsAsync<IOException>(async () => await anonymous.ConnectAsync(TimeSpan.FromSeconds(30)),
                                                             "A client without a certificate must not complete the handshake.");
         Assert.That(refusal!.Message, Does.Contain("Client presented no certificate although one is required"));
 

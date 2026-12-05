@@ -196,7 +196,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Multicast
 
             var ipv4         = link.First(address => address.AddressFamily == AddressFamily.InterNetwork).GetAddressBytes();
             var port         = TestPort();
-            var serviceType  = DNSServiceName.Parse("_owntest._tcp.local.");
+            // A service type of this run's own: test runs in other processes on this machine may
+            // have drawn the same port, and their queries come from the same IPv4 address. Counted,
+            // they made 7 queries of 4; observed by the browser, they would stand in for its own.
+            var serviceType  = DNSServiceName.Parse($"_own{Random.Shared.Next(0x10000):x4}._tcp.local.");
 
             // Default options: IPv6 on, link-local addresses left out of LocalAddresses.
             await using var listener   = new UDPMulticastDNSTransport(new UDPMulticastDNSTransportOptions { Port = port });
@@ -225,10 +228,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Multicast
             await client.StartAsync();
             await client.BrowseAsync(serviceType);
 
-            // Queries at 0, 200, 600 and 1400 ms, the next at 3000 ms.
-            await Task.Delay(TimeSpan.FromMilliseconds(2300));
-
-            Assert.That(queries, Has.Count.EqualTo(4));
+            // Queries at 0, 200, 600 and 1400 ms. A browser that took the copy of each of its
+            // queries for another host's would skip every second one: 0, 600, 3000 and 12600 ms.
+            // Counted after a fixed 2300 ms, as here once, a machine kept busy by other test suites
+            // delayed the fourth query past the count. Now it is waited for, up to 10 s: time for a
+            // late fourth query, and none for the fourth of a browser that skips.
+            await AsyncTestSync.WaitUntilAsync(() => queries.Count >= 4,
+                                               TimeSpan.FromSeconds(10),
+                                               "The browser did not send 4 queries: it took its own for another host's.");
 
         }
 
