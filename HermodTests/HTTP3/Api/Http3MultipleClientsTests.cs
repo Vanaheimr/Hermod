@@ -31,12 +31,20 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP3.Api;
 /// client" was never actually asserted.
 /// </summary>
 [TestFixture]
-[NonParallelizable] // A closed connection goes after 3·PTO, and an in-process RTT sample is handshake CPU time: beside other fixtures, 11-13 s against a 5 s bound.
+[NonParallelizable] // A closed connection goes after 3·PTO, and an in-process RTT sample is handshake CPU time: beside other fixtures, 11-13 s.
 public class Http3MultipleClientsTests
 {
 
     private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(30);
+
+    // How long a closed connection may stay on the server. What is tested is that the close takes it,
+    // after the draining period of 3·PTO, and not the idle timeout of 30 s, which a connection the
+    // client left without a CONNECTION_CLOSE would wait for. In-process, PTO is the handshake's own
+    // CPU time, so the draining period grows with the load of the whole machine, which
+    // [NonParallelizable] does not keep away: on 2026-12-05, beside the test runs of other sessions,
+    // a bound of 5 s failed in 2 of 3 runs, once for each of the two tests below.
+    private static readonly TimeSpan GoneWithin = TimeSpan.FromSeconds(20);
 
     private static Http3Server StartServer(ServerCertificate cert)
     {
@@ -110,7 +118,7 @@ public class Http3MultipleClientsTests
 
         await client.DisposeAsync();
 
-        var deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(5);
+        var deadline = DateTimeOffset.UtcNow + GoneWithin;
         while (server.ConnectionCount > 0 && DateTimeOffset.UtcNow < deadline)
             await Task.Delay(20);
 
@@ -128,7 +136,7 @@ public class Http3MultipleClientsTests
         for (int i = 0; i < 10; i++)
             Assert.That(await RequestAsync(server.Port, validation), Is.EqualTo(200), $"Client {i + 1}.");
 
-        var deadline = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(5);
+        var deadline = DateTimeOffset.UtcNow + GoneWithin;
         while (server.ConnectionCount > 0 && DateTimeOffset.UtcNow < deadline)
             await Task.Delay(20);
 
