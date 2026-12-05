@@ -139,6 +139,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
             }
         }
 
+        /// <summary>
+        /// The one connection of the given identity the server serves, once it is on its books. The server
+        /// sends its WELCOME first and puts the connection on the books of its identity after, so a client
+        /// that was welcomed - whose ConnectAsync has returned - may ask a moment before the server lists it.
+        /// </summary>
+        private static async Task<SshMessageConnection> ServedOf(Running Running, String Identity = "cs001")
+        {
+            await Eventually(() => Running.Messages.ConnectionsOf(Identity).Count == 1, $"The server serving one connection of '{Identity}'");
+            return Running.Messages.ConnectionsOf(Identity).Single();
+        }
+
         #endregion
 
 
@@ -164,7 +175,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
 
             var first = await station.ConnectAsync(CancellationToken);
 
-            await running.Messages.ConnectionsOf("cs001").Single().Close(MessageCloseCode.GoingAway);
+            await (await ServedOf(running)).Close(MessageCloseCode.GoingAway);
             await Eventually(() => first.Ended.IsCancellationRequested, "The end of the station's connection");
 
             await other.ConnectAsync(CancellationToken);
@@ -259,7 +270,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
             var first = await station.ConnectAsync(CancellationToken);
             var clock = Stopwatch.StartNew();
 
-            await running.Messages.ConnectionsOf("cs001").Single().Close(MessageCloseCode.Unresponsive);
+            await (await ServedOf(running)).Close(MessageCloseCode.Unresponsive);
 
             await Eventually(() => station.IsConnected && !ReferenceEquals(station.Connection, first), "The station's next connection");
 
@@ -292,7 +303,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
 
             await station.ConnectAsync(CancellationToken);
 
-            await running.Messages.ConnectionsOf("cs001").Single().Close(MessageCloseCode.Superseded);
+            await (await ServedOf(running)).Close(MessageCloseCode.Superseded);
 
             await Eventually(() => !told.IsEmpty, "The station hearing that it was superseded");
 
