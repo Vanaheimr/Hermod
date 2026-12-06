@@ -21,6 +21,7 @@ using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Diagnostics;
+using System.Reflection;
 using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
@@ -46,17 +47,21 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.TCP
     /// Under load that comes to connections per second times the timeout: a
     /// server taking a hundred TLS connections a second kept 3,000 of them.
     ///
-    /// Timer.ActiveCount counts the timers of the whole process. The fixture
-    /// therefore runs by itself, not beside other fixtures that start and stop
-    /// timers by the dozen. What the fixtures before it left behind still goes
-    /// on ticking beside the handshakes or connects being counted, though, so
-    /// twenty of them are made, and every check parts at half of them: what
-    /// each one leaves behind stands out from the few timers that anything
-    /// else starts or stops meanwhile. The timeouts are long, so that a timer
-    /// left behind is still running when it is counted.
+    /// What is counted is not Timer.ActiveCount, which counts every timer of
+    /// the process, but the timers set to <see cref="LongTimeout"/> - a time
+    /// nothing else in the process uses -, read from the timer queues of the
+    /// runtime. Timer.ActiveCount was at the mercy of everything else that ran:
+    /// even run by itself, the fixture saw timers that earlier fixtures had
+    /// left behind go while it counted. On the Debian runner it counted 17 to
+    /// 44 fewer timers after twenty handshakes had started their timeouts than
+    /// before; in a Debian under load all twenty were there at once, and five
+    /// seconds later some 27 timers of the fixtures before had run out and
+    /// taken the count below where it began (2026-12-06). Counted by their due
+    /// time, the timers of the handshakes and connects are all that is
+    /// counted, so every check is exact, and the fixture need not run by
+    /// itself.
     /// </remarks>
     [TestFixture]
-    [NonParallelizable] // Measures process-wide Timer.ActiveCount.
     public class TimeoutTimersTests
     {
 
@@ -68,14 +73,64 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.TCP
         private const           Int32     Operations   = 20;
 
         /// <summary>
-        /// The timeout of the handshakes and connects counted.
+        /// The timeout of the handshakes and connects counted: long, so that a
+        /// timer left behind is still running when it is counted, and odd, so
+        /// that the timers set to it are theirs and nobody else's.
         /// </summary>
-        private static readonly TimeSpan  LongTimeout  = TimeSpan.FromMinutes(5);
+        private static readonly TimeSpan  LongTimeout  = TimeSpan.FromSeconds(437);
 
         /// <summary>
         /// How long a test waits for the server to be done with a connection.
         /// </summary>
         private static readonly TimeSpan  Patience     = TimeSpan.FromSeconds(10);
+
+        #endregion
+
+        #region (private static) TimersOfTheLongTimeout()
+
+        private const BindingFlags Internal = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+
+        private static readonly Type          TimerQueue       = typeof(Timer).Assembly.GetType("System.Threading.TimerQueue")      ?? throw RuntimeChanged("System.Threading.TimerQueue");
+        private static readonly Type          TimerQueueTimer  = typeof(Timer).Assembly.GetType("System.Threading.TimerQueueTimer") ?? throw RuntimeChanged("System.Threading.TimerQueueTimer");
+
+        private static readonly PropertyInfo  TimerQueues      =   TimerQueue.     GetProperty("Instances",    Internal) ?? throw RuntimeChanged("TimerQueue.Instances");
+        private static readonly FieldInfo[]   TimerLists       = [ TimerQueue.     GetField   ("_shortTimers", Internal) ?? throw RuntimeChanged("TimerQueue._shortTimers"),
+                                                                   TimerQueue.     GetField   ("_longTimers",  Internal) ?? throw RuntimeChanged("TimerQueue._longTimers") ];
+        private static readonly FieldInfo     NextTimer        =   TimerQueueTimer.GetField   ("_next",        Internal) ?? throw RuntimeChanged("TimerQueueTimer._next");
+        private static readonly FieldInfo     DueTime          =   TimerQueueTimer.GetField   ("_dueTime",     Internal) ?? throw RuntimeChanged("TimerQueueTimer._dueTime");
+
+        private static InvalidOperationException RuntimeChanged(String What)
+            => new ($"{What} is not where it was: the timer queues of this runtime ({Environment.Version}) cannot be read, so the timers of this fixture cannot be counted.");
+
+        /// <summary>
+        /// How many timers of the process are set to <see cref="LongTimeout"/>:
+        /// the timeouts of the handshakes and connects counted, and nothing else.
+        /// </summary>
+        /// <remarks>
+        /// Read from the timer queues of the runtime, under the lock each queue
+        /// takes on itself to change its timers. A Task.Delay is a timer there,
+        /// with the delay as its due time, until it is due or cancelled.
+        /// </remarks>
+        private static Int32 TimersOfTheLongTimeout()
+        {
+
+            var dueTime = (UInt32) LongTimeout.TotalMilliseconds;
+            var count   = 0;
+
+            foreach (var queue in (Array) TimerQueues.GetValue(null)!)
+            {
+                lock (queue!)
+                {
+                    foreach (var list in TimerLists)
+                        for (var timer = list.GetValue(queue); timer is not null; timer = NextTimer.GetValue(timer))
+                            if ((UInt32) DueTime.GetValue(timer)! == dueTime)
+                                count++;
+                }
+            }
+
+            return count;
+
+        }
 
         #endregion
 
@@ -230,6 +285,40 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.TCP
         #endregion
 
 
+        #region (SetUp) TheTimersCanBeCounted()
+
+        /// <summary>
+        /// The timer queues are read where this runtime keeps them, so a runtime
+        /// that keeps them differently could leave nothing to be counted - and
+        /// "no timer left" would then pass for any handshake. So before every
+        /// test one delay of <see cref="LongTimeout"/> must be counted while it
+        /// runs, and no more once it is cancelled.
+        /// </summary>
+        [SetUp]
+        public async Task TheTimersCanBeCounted()
+        {
+
+            var before  = TimersOfTheLongTimeout();
+
+            using var cancellation = new CancellationTokenSource();
+            var delay   = Task.Delay(LongTimeout, cancellation.Token);
+            var running = TimersOfTheLongTimeout() - before;
+
+            await cancellation.CancelAsync();
+            await delay.ContinueWith(_ => { }, TaskScheduler.Default);
+
+            var left    = TimersOfTheLongTimeout() - before;
+
+            Assert.Multiple(() => {
+                Assert.That(running, Is.EqualTo(1), $"timers counted while one delay of {LongTimeout} ran (.NET {Environment.Version})");
+                Assert.That(left,    Is.Zero,       $"timers counted after that delay was cancelled (.NET {Environment.Version})");
+            });
+
+        }
+
+        #endregion
+
+
         #region ATLSHandshakeLeavesNoTimerRunning()
 
         /// <summary>
@@ -243,24 +332,20 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.TCP
 
             await server.Server.Start();
 
-            // One beforehand: what the first handshake of a process starts once
-            // for the whole process is not what this counts.
-            await HandshakeAsync(server);
-
-            var before = Timer.ActiveCount;
+            var before = TimersOfTheLongTimeout();
 
             for (var i = 0; i < Operations; i++)
                 await HandshakeAsync(server);
 
-            var left = Timer.ActiveCount - before;
+            var left = TimersOfTheLongTimeout() - before;
 
             Assert.Multiple(() => {
 
                 // Or the handshakes failed early, before anything was raced.
-                Assert.That(server.Failures, Is.Empty,                      "connections the server could not handle");
-                Assert.That(server.Accepted, Is.EqualTo(Operations + 1),    "TLS handshakes the server completed");
+                Assert.That(server.Failures, Is.Empty,                  "connections the server could not handle");
+                Assert.That(server.Accepted, Is.EqualTo(Operations),    "TLS handshakes the server completed");
 
-                Assert.That(left,            Is.LessThan(Operations / 2),   $"timers still running after {Operations} TLS handshakes");
+                Assert.That(left,            Is.Zero,                   $"timers still running after {Operations} TLS handshakes");
 
             });
 
@@ -294,13 +379,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.TCP
                 return client;
             }
 
-            // One beforehand, as above.
-            using (await SayNothing())
-            { }
-
-            await server.HasClosed(1);
-
-            var before   = Timer.ActiveCount;
+            var before   = TimersOfTheLongTimeout();
             var clients  = new List<TcpClient>();
 
             for (var i = 0; i < Operations; i++)
@@ -310,22 +389,22 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.TCP
             // a handshake's timer as it takes its connection.
             var waited = Stopwatch.StartNew();
 
-            while (Timer.ActiveCount - before < Operations && waited.Elapsed < Patience)
+            while (TimersOfTheLongTimeout() - before < Operations && waited.Elapsed < Patience)
                 await Task.Delay(10);
 
-            var alive = Timer.ActiveCount - before;
+            var alive = TimersOfTheLongTimeout() - before;
 
             foreach (var client in clients)
                 client.Dispose();
 
             await server.HasClosed(Operations);
 
-            var left = Timer.ActiveCount - before;
+            var left = TimersOfTheLongTimeout() - before;
 
             Assert.Multiple(() => {
 
-                Assert.That(alive, Is.GreaterThanOrEqualTo(Operations / 2), $"timers running while {Operations} TLS handshakes waited for a client hello");
-                Assert.That(left,  Is.LessThan(Operations / 2),             $"timers still running after {Operations} TLS handshakes failed");
+                Assert.That(alive, Is.EqualTo(Operations), $"timers running while {Operations} TLS handshakes waited for a client hello");
+                Assert.That(left,  Is.Zero,                $"timers still running after {Operations} TLS handshakes failed");
 
             });
 
@@ -354,7 +433,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.TCP
                 var url = URL.Parse($"tcp://127.0.0.1:{((IPEndPoint) listener.LocalEndpoint).Port}");
 
                 // Lent to every client: one that makes its own also makes a timer
-                // for its cache, and that is not what this counts.
+                // for its cache, which would be no harm to the count, but is
+                // nothing the connects need either.
                 await using var dnsClient = new DNSClient(ManualDNSServers: []);
 
                 async Task ConnectAsync()
@@ -372,15 +452,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.TCP
 
                 }
 
-                // One beforehand, as above.
-                await ConnectAsync();
-
-                var before = Timer.ActiveCount;
+                var before = TimersOfTheLongTimeout();
 
                 for (var i = 0; i < Operations; i++)
                     await ConnectAsync();
 
-                Assert.That(Timer.ActiveCount - before, Is.LessThan(Operations / 2), $"timers still running after {Operations} connects");
+                Assert.That(TimersOfTheLongTimeout() - before, Is.Zero, $"timers still running after {Operations} connects");
 
             }
             finally
