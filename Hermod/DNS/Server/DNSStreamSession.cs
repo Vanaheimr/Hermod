@@ -35,7 +35,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
     /// through <see cref="WriteAsync"/> and its lock: a response from the read
     /// loop, and a Retry Delay that <see cref="DNSServer.Stop"/> sends from
     /// another task, never interleave. After the Retry Delay nothing more is
-    /// sent (§6.6.1: "MUST NOT send any further messages").
+    /// sent (§6.6.1: "MUST NOT send any further messages"). When the session
+    /// ends, <see cref="DisposeAsync"/> cancels a write still running and waits
+    /// for it, and no write begins after, since every write waits for the lock
+    /// with <see cref="Token"/>: the stream, which the server closes right after
+    /// the session, never goes under a write.
     /// </para>
     /// <para>
     /// <b>Timers.</b> Before the session is established the connection is
@@ -54,7 +58,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
     /// <see cref="ThrowIfAborted"/> that it was an abort and not a stop.
     /// </para>
     /// </remarks>
-    internal sealed class DNSStreamSession : IDisposable
+    internal sealed class DNSStreamSession : IAsyncDisposable
     {
 
         #region Data
@@ -403,14 +407,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         #endregion
 
 
-        #region WriteAsync(Message)
+        #region WriteAsync(Message, Sending = null)
 
         /// <summary>
         /// Send one message, framed by its length, in one write (RFC 7766 §8) -
         /// unless a Retry Delay has gone out before it.
         /// </summary>
         /// <param name="Message">The DNS message.</param>
-        public async Task WriteAsync(Byte[] Message)
+        /// <param name="Sending">What becomes true once the message is sent, made so under the lock just before it is: no other write comes between.</param>
+        public async Task WriteAsync(Byte[]   Message,
+                                     Action?  Sending   = null)
         {
 
             await writeLock.WaitAsync(Token).ConfigureAwait(false);
@@ -420,6 +426,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
                 if (RetryDelaySent)
                     return;
+
+                Sending?.Invoke();
 
                 await stream.WriteAsync(DNSServer.FramedDNSMessage(Message), Token).ConfigureAwait(false);
                 await stream.FlushAsync(Token).ConfigureAwait(false);
@@ -491,14 +499,20 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                     var granted = new DSOKeepaliveTLV(options.DSOInactivityTimeout,
                                                       options.DSOKeepaliveInterval);
 
-                    await WriteAsync(Padded(DSOMessage.Response(message.MessageId, DNSResponseCodes.NoError, granted), padded)).ConfigureAwait(false);
-
-                    lock (stateLock)
-                    {
-                        established        = true;
-                        inactivityTimeout  = granted.InactivityTimeoutMilliseconds;
-                        keepaliveInterval  = granted.KeepaliveIntervalMilliseconds;
-                    }
+                    // Established as the response goes out, under the write lock:
+                    // a client that has its response may stop the server at once,
+                    // and Stop must find the session established then, or it sends
+                    // no Retry Delay; and a Retry Delay it sends comes after the
+                    // response, never before it.
+                    await WriteAsync(Padded(DSOMessage.Response(message.MessageId, DNSResponseCodes.NoError, granted), padded),
+                                     () => {
+                                         lock (stateLock)
+                                         {
+                                             established        = true;
+                                             inactivityTimeout  = granted.InactivityTimeoutMilliseconds;
+                                             keepaliveInterval  = granted.KeepaliveIntervalMilliseconds;
+                                         }
+                                     }).ConfigureAwait(false);
 
                     return true;
 
@@ -615,10 +629,34 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         #endregion
 
 
-        #region Dispose()
+        #region DisposeAsync()
 
-        public void Dispose()
+        /// <summary>
+        /// The connection ends: a write still running on it is cancelled and
+        /// waited for, and none begins after, since every write waits for the
+        /// lock with <see cref="Token"/> - so that the stream, which the server
+        /// closes right after, never goes under a write.
+        /// </summary>
+        /// <remarks>
+        /// A Retry Delay that Stop sends from another task is such a write. An
+        /// SslStream disposed under it throws what it happens upon - an
+        /// InvalidOperationException, "only allowed using a successfully
+        /// authenticated context" -, and that came out of Stop.
+        /// </remarks>
+        public async ValueTask DisposeAsync()
         {
+
+            // Cancelled rather than waited out: the client may not read, and a
+            // message it would get now ends with the connection anyway.
+            try
+            {
+                await abort.CancelAsync().ConfigureAwait(false);
+            }
+            catch (ObjectDisposedException)
+            { }
+
+            await writeLock.WaitAsync().ConfigureAwait(false);
+            writeLock.Release();
 
             watchdog.Dispose();
             abort.Dispose();

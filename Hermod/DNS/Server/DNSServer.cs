@@ -1265,8 +1265,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             var sharedBuffer = ArrayPool<Byte>.Shared.Rent(UInt16.MaxValue);
 
             // Every write of this connection goes through it, and so do the timers
-            // of a DSO session once the client establishes one (RFC 8490).
-            using var session = new DNSStreamSession(Stream, RemoteSocket, Options, logger, CancellationToken);
+            // of a DSO session once the client establishes one (RFC 8490). It ends
+            // before the caller closes the stream, and waits for the write that
+            // still runs on it, so that the stream never goes under a write.
+            var session = new DNSStreamSession(Stream, RemoteSocket, Options, logger, CancellationToken);
+            await using var sessionScope = session.ConfigureAwait(false);
 
             streamSessions.TryAdd(session, 0);
 
@@ -1922,11 +1925,22 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             if (dsoSessions.Length == 0)
                 return;
 
+            // What goes wrong with one connection is that connection's, and does
+            // not keep Stop from stopping the listeners after it.
             await Task.WhenAll(
-                      dsoSessions.Select(session => session.SendRetryDelayAsync(
-                                                        Options.DSORetryDelayOnStop,
-                                                        DNSResponseCodes.NoError
-                                                    ))
+                      dsoSessions.Select(async session => {
+                          try
+                          {
+                              await session.SendRetryDelayAsync(
+                                        Options.DSORetryDelayOnStop,
+                                        DNSResponseCodes.NoError
+                                    ).ConfigureAwait(false);
+                          }
+                          catch (Exception e)
+                          {
+                              logger.LogWarning(e, "Could not send a Retry Delay while stopping");
+                          }
+                      })
                   ).ConfigureAwait(false);
 
             await Task.WhenAny(
