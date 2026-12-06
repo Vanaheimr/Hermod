@@ -596,12 +596,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
         public async Task Queries_KeepASessionAlive_KeepalivesAloneDoNot()
         {
 
-            // Twice two seconds until the abort, against a query every 250 ms: a
-            // query that comes late, because a loaded machine kept the client or
-            // the server waiting, must not pass for idleness. With 400 ms the
-            // abort came after 800 ms, and in a Debian under the load of two full
-            // test suites a query came later than that in two runs of four, once
-            // after a stall of seconds (2026-12-06).
+            // Twice two seconds until the abort, against a query every 250 ms.
             var abortAfter = TimeSpan.FromSeconds(4);
 
             var server = await StartServer(new DNSServerOptions {
@@ -614,30 +609,30 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
 
                 // Queries are activity: well past twice the inactivity timeout,
                 // the session is still there.
-                var (client, stream) = await Connect(server);
-                using var _ = client;
+                //
+                // That holds as long as the queries come, and on a loaded machine
+                // they sometimes do not: the Debian runner once let 9.6 seconds
+                // pass between two of them, a Debian under the load of two full
+                // test suites up to 6.4 (2026-12-06). The server's activity of a
+                // query is never earlier than the client sent it, so a reset less
+                // than the abort delay after the previous query was sent is the
+                // server's fault, and fails at once; a later one means the
+                // exchange stalled, and the queries begin anew on a new
+                // connection, three times at most.
+                //
+                // Measured from the send, not from the answer: a client that
+                // stalls after the answer has arrived starts its clock late, and
+                // a reset after four seconds of real idleness then looked like
+                // one after 247 ms.
+                var stalls = new List<String>();
 
-                await Establish(stream);
-
-                var sinceTheLastAnswer = Stopwatch.StartNew();
-
-                for (var i = 0; i < 20; i++)
+                while (await QueriesKeepTheSession(server, abortAfter) is String stall)
                 {
 
-                    await Task.Delay(250);
+                    stalls.Add(stall);
 
-                    try
-                    {
-                        await ExpectAnswer(stream, (UInt16) (0x0200 + i));
-                    }
-                    catch (IOException e) when (IsReset(e))
-                    {
-                        // Long after the last answer, this is the load and not
-                        // the server; the message says which it was.
-                        Assert.Fail($"query {i + 1} was answered with a reset, {sinceTheLastAnswer.ElapsedMilliseconds} ms after the last answer; the server aborts after {abortAfter.TotalMilliseconds} ms without activity");
-                    }
-
-                    sinceTheLastAnswer.Restart();
+                    if (stalls.Count == 3)
+                        Assert.Fail($"the exchange stalled in each of {stalls.Count} attempts, longer than the {abortAfter.TotalMilliseconds} ms after which the server aborts an idle session: {String.Join("; ", stalls)}");
 
                 }
 
@@ -667,6 +662,58 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
             {
                 await server.Stop();
             }
+
+        }
+
+        /// <summary>
+        /// Twenty queries, one every 250 ms, on a new session: null when all of
+        /// them were answered, what stalled when the exchange did. A reset that
+        /// can only be the server's fails the test.
+        /// </summary>
+        private static async Task<String?> QueriesKeepTheSession(DNSServer  Server,
+                                                                 TimeSpan   AbortAfter)
+        {
+
+            // Started before the connect: until the first query the server's
+            // activity is the connection's beginning.
+            var clock         = Stopwatch.StartNew();
+            var previousSent  = 0L;
+
+            var (client, stream) = await Connect(Server);
+            using var _ = client;
+
+            await Establish(stream);
+
+            for (var i = 0; i < 20; i++)
+            {
+
+                await Task.Delay(250);
+
+                var sent = clock.ElapsedMilliseconds;
+
+                try
+                {
+                    await ExpectAnswer(stream, (UInt16) (0x0200 + i));
+                }
+                catch (IOException e) when (IsReset(e))
+                {
+
+                    var sincePrevious = clock.ElapsedMilliseconds - previousSent;
+
+                    // Less a little for the coarse tick count the server keeps
+                    // its time with.
+                    if (sincePrevious < AbortAfter.TotalMilliseconds - 50)
+                        Assert.Fail($"query {i + 1} was answered with a reset {sincePrevious} ms after the query before it was sent; the server aborts only after {AbortAfter.TotalMilliseconds} ms without activity, and a query is activity");
+
+                    return $"query {i + 1} reset {sincePrevious} ms after the one before it was sent";
+
+                }
+
+                previousSent = sent;
+
+            }
+
+            return null;
 
         }
 
