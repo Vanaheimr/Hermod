@@ -93,7 +93,89 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
         }
 
 
-        [TestCase("alice@hermod.test",              "hermod.test",         "alice")]
+        [TestCase("FROM:<a..b@client.example>")]
+        [TestCase("FROM:<.alice@client.example>")]
+        [TestCase("FROM:<alice.@client.example>")]
+        [TestCase("FROM:<.@client.example>")]
+        [TestCase("FROM:<john doe@client.example>")]
+        [TestCase("FROM:<a,b@client.example>")]
+        [TestCase("FROM:<a(b)@client.example>")]
+        [TestCase("FROM:<a\\b@client.example>")]
+        [TestCase("FROM:<\"a\"b@client.example>")]
+        [TestCase("FROM:<\"a\\\"@client.example>")]
+        [TestCase("FROM:<\"a\tb\"@client.example>")]
+        [TestCase("FROM:<@relay.example:a..b@client.example>")]
+        [Description("RFC 5321 §4.1.2: Local-part = Dot-string / Quoted-string, Dot-string = Atom *(\".\"  Atom), Atom = 1*atext, qtextSMTP = %d32-33 / %d35-91 / %d93-126 - a local part that is neither makes no path (S-68)")]
+        public void S68_A_local_part_that_is_no_dot_string_is_no_path(String Argument)
+
+            => Assert.That(SmtpPath.TryParse(Argument, "FROM:", out _, out _), Is.False);
+
+
+        [TestCase("FROM:<first.last@client.example>",                 "first.last@client.example")]
+        [TestCase("FROM:<!#$%&'*+-/=?^_`{|}~@client.example>",        "!#$%&'*+-/=?^_`{|}~@client.example")]
+        [TestCase("FROM:<\"a..b\"@client.example>",                   "\"a..b\"@client.example")]
+        [TestCase("FROM:<\"john doe\"@client.example>",               "\"john doe\"@client.example")]
+        [TestCase("FROM:<\"\"@client.example>",                       "\"\"@client.example")]
+        [TestCase("FROM:<jöran.ü@client.example>",                     "jöran.ü@client.example")]
+        [TestCase("FROM:<\"jöran doe\"@client.example>",               "\"jöran doe\"@client.example")]
+        [Description("RFC 5321 §4.1.2: atoms of atext (RFC 5322 §3.2.3) with dots between them, a Quoted-string of qtextSMTP and quoted-pairSMTP; RFC 6531 §3.3: atext =/ UTF8-non-ascii, qtextSMTP =/ UTF8-non-ascii (a guard for S-68)")]
+        public void S68_A_local_part_that_is_a_dot_string_or_a_quoted_string(String Argument, String Mailbox)
+        {
+
+            Assert.That(SmtpPath.TryParse(Argument, "FROM:", out var mailbox, out _), Is.True);
+            Assert.That(mailbox, Is.EqualTo(Mailbox));
+
+        }
+
+
+        [TestCase("FROM:<bob@client..example>")]
+        [TestCase("FROM:<bob@.client.example>")]
+        [TestCase("FROM:<bob@client.example.>")]
+        [TestCase("FROM:<bob@-client.example>")]
+        [TestCase("FROM:<bob@client-.example>")]
+        [TestCase("FROM:<bob@cli_ent.example>")]
+        [TestCase("FROM:<bob@client example>")]
+        [TestCase("FROM:<bob@>")]
+        [TestCase("FROM:<bob@a@client.example>")]
+        [TestCase("FROM:<bob>")]
+        [TestCase("FROM:<Postmaster>")]
+        [TestCase("FROM:<bob@bü_cher.example>")]
+        [Description("RFC 5321 §4.1.2: Domain = sub-domain *(\".\" sub-domain), sub-domain = Let-dig [Ldh-str], Ldh-str = *( ALPHA / DIGIT / \"-\" ) Let-dig - a domain that is none makes no path, nor does a mailbox without one in MAIL (S-69)")]
+        public void S69_A_domain_that_is_no_domain_is_no_path(String Argument)
+
+            => Assert.That(SmtpPath.TryParse(Argument, "FROM:", out _, out _), Is.False);
+
+
+        [TestCase("TO:<bob>")]
+        [TestCase("TO:<bob@>")]
+        [TestCase("TO:<bob@client..example>")]
+        [TestCase("TO:<Postmaster.x>")]
+        [Description("RFC 5321 §4.1.1.3: \"RCPT TO:\" ( \"<Postmaster@\" Domain \">\" / \"<Postmaster>\" / Forward-path ) - in RCPT too, only the postmaster goes without a domain (S-69)")]
+        public void S69_A_recipient_with_no_domain_is_no_path(String Argument)
+
+            => Assert.That(SmtpPath.TryParse(Argument, "TO:", out _, out _), Is.False);
+
+
+        [TestCase("FROM:<bob@x-1.client.example>",     "FROM:", "bob@x-1.client.example")]
+        [TestCase("FROM:<bob@1client.example>",        "FROM:", "bob@1client.example")]
+        [TestCase("FROM:<bob@intranet>",               "FROM:", "bob@intranet")]
+        [TestCase("FROM:<bob@xn--bcher-kva.example>",  "FROM:", "bob@xn--bcher-kva.example")]
+        [TestCase("FROM:<bob@bücher.example>",          "FROM:", "bob@bücher.example")]
+        [TestCase("TO:<Postmaster>",                   "TO:",   "Postmaster")]
+        [TestCase("TO:<postmaster>",                   "TO:",   "postmaster")]
+        [TestCase("TO:<Postmaster@hermod.test>",       "TO:",   "Postmaster@hermod.test")]
+        [TestCase("TO:<>",                             "TO:",   "")]
+        [Description("RFC 5321 §4.1.2: letters, digits and hyphens inside a label, a digit first, one label; RFC 6531 §3.3: sub-domain =/ U-label; §4.1.1.3: \"<Postmaster>\" in RCPT - and \"<>\" is given as \"\", for RCPT to refuse (a guard for S-69)")]
+        public void S69_A_path_with_a_domain(String Argument, String Keyword, String Mailbox)
+        {
+
+            Assert.That(SmtpPath.TryParse(Argument, Keyword, out var mailbox, out _), Is.True);
+            Assert.That(mailbox, Is.EqualTo(Mailbox));
+
+        }
+
+
+        [TestCase("alice@hermod.test",             "hermod.test",         "alice")]
         [TestCase("\"alice@home\"@hermod.test",     "hermod.test",         "\"alice@home\"")]
         [TestCase("\"a\\\"@b\"@hermod.test",        "hermod.test",         "\"a\\\"@b\"")]
         [TestCase("alice@[IPv6:2001:db8::1]",       "[IPv6:2001:db8::1]",  "alice")]

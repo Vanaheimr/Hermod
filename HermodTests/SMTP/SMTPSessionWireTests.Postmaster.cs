@@ -49,11 +49,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
         /// <summary>
         /// Only the domainless form is the special case: another domain's postmaster is a relay
-        /// recipient, and another domainless name is nobody.
+        /// recipient, and another domainless name is no Forward-path at all - §4.1.1.3: "RCPT TO:"
+        /// ( "&lt;Postmaster@" Domain "&gt;" / "&lt;Postmaster&gt;" / Forward-path ), 501.
         /// </summary>
-        [TestCase("postmaster@elsewhere.example")]
-        [TestCase("hostmaster")]
-        public async Task Other_recipients_stay_refused_without_authentication(String Recipient)
+        [TestCase("postmaster@elsewhere.example", 550)]
+        [TestCase("hostmaster",                   501)]
+        public async Task Other_recipients_stay_refused_without_authentication(String Recipient, Int32 Code)
         {
 
             await using var server = new Server();
@@ -61,7 +62,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
             Assert.That(await wire.CommandAsync("EHLO client.example"),               Is.EqualTo(250));
             Assert.That(await wire.CommandAsync("MAIL FROM:<sender@client.example>"), Is.EqualTo(250));
-            Assert.That(await wire.CommandAsync($"RCPT TO:<{Recipient}>"),            Is.EqualTo(550));
+            Assert.That(await wire.CommandAsync($"RCPT TO:<{Recipient}>"),            Is.EqualTo(Code));
 
         }
 

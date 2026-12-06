@@ -36,8 +36,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP;
 /// </code>
 /// A Quoted-string may hold any ASCII graphic or space (qtextSMTP) - an "@", a "&gt;" - and a
 /// backslash quotes the character after it (quoted-pairSMTP). The source route "MUST BE
-/// accepted, SHOULD NOT be generated, and SHOULD be ignored". A domain in brackets is an
-/// address-literal (§4.1.3, <see cref="AddressLiteral"/>), or the path is none.
+/// accepted, SHOULD NOT be generated, and SHOULD be ignored". A local part is a Dot-string or a
+/// Quoted-string, a domain is a Domain, and a domain in brackets is an address-literal (§4.1.3,
+/// <see cref="AddressLiteral"/>) - or the path is none (<see cref="IsMailbox"/>).
 /// </summary>
 public static class SmtpPath
 {
@@ -71,7 +72,7 @@ public static class SmtpPath
     /// <param name="Keyword">"FROM:" or "TO:", without regard to case.</param>
     /// <param name="Mailbox">The mailbox, without its source route; "" for "&lt;&gt;".</param>
     /// <param name="Parameters">What follows the path, trimmed.</param>
-    /// <returns>False when the argument is no path: no "&lt;", no "&gt;" after the mailbox, an unclosed quoted string, a malformed route, a domain in brackets that is no address literal.</returns>
+    /// <returns>False when the argument is no path: no "&lt;", no "&gt;" after the mailbox, an unclosed quoted string, a malformed route, a mailbox that is none (<see cref="IsMailbox"/>) - a local part that is no Dot-string or Quoted-string, a domain that is no Domain, a domain in brackets that is no address literal -, except "&lt;Postmaster&gt;" in RCPT.</returns>
     public static Boolean TryParse(String      Argument,
                                    String      Keyword,
                                    out String  Mailbox,
@@ -133,20 +134,106 @@ public static class SmtpPath
 
         }
 
-        // Mailbox = Local-part "@" ( Domain / address-literal ): a domain with a bracket is an
-        // address literal of §4.1.3, or nothing - not [300.1.1.1], whose "Snum" is no "decimal
-        // integer value in the range 0 through 255", not [1.2.3], [], [IPv6:zz::1],
-        // [IPv6:1.2.3.4], nor a bracket never closed. A relay queues such a message for a host
-        // that does not exist, and bounces it afterwards.
-        var domain = DomainOf(path);
+        // Reverse-path = Path / "<>"; and §4.1.1.3: "RCPT TO:" ( "<Postmaster@" Domain ">" /
+        // "<Postmaster>" / Forward-path ) - the postmaster alone goes without a domain, and only
+        // in RCPT. Every other path is a Mailbox of §4.1.2, or none: a relay queues a message
+        // for a mailbox that is none - for a host no name of the grammar names, for a local
+        // part no mailbox has -, and bounces it afterwards.
+        // "<>" is no Mailbox, and is given as "" - RCPT says what it makes of one.
+        var isPostmaster = Keyword.Equals("TO:", StringComparison.OrdinalIgnoreCase) &&
+                           path.   Equals("Postmaster", StringComparison.OrdinalIgnoreCase);
 
-        if ((domain.Contains('[') || domain.Contains(']')) && !AddressLiteral.IsValid(domain))
+        if (path.Length > 0 && !isPostmaster && !IsMailbox(path))
             return false;
 
         Mailbox = path;
         return true;
 
     }
+
+
+    /// <summary>
+    /// Whether a mailbox is one of RFC 5321 §4.1.2:
+    /// <code>
+    /// Mailbox        = Local-part "@" ( Domain / address-literal )
+    /// Local-part     = Dot-string / Quoted-string
+    /// Dot-string     = Atom *("."  Atom)
+    /// Atom           = 1*atext
+    /// Quoted-string  = DQUOTE *QcontentSMTP DQUOTE
+    /// Domain         = sub-domain *("." sub-domain)
+    /// sub-domain     = Let-dig [Ldh-str]
+    /// </code>
+    /// atext is that of RFC 5322 §3.2.3; RFC 6531 §3.3 adds UTF8-non-ascii to atext and to
+    /// qtextSMTP, and U-labels to sub-domain - whether the session allows them is for SMTPUTF8
+    /// to say, not the grammar. A domain with a bracket is an address literal of §4.1.3 (<see
+    /// cref="AddressLiteral"/>), or nothing.
+    /// </summary>
+    /// <param name="Mailbox">A mailbox, without "&lt;", "&gt;" and a source route.</param>
+    public static Boolean IsMailbox(String Mailbox)
+    {
+
+        var at = EndOfLocalPart(Mailbox);
+
+        if (at < 0)
+            return false;
+
+        var localPart  = Mailbox[..at];
+        var domain     = Mailbox[(at + 1)..];
+
+        return (localPart.StartsWith('"') ? IsQuotedString(localPart) : IsDotString(localPart)) &&
+               (domain.   StartsWith('[') ? AddressLiteral.IsValid(domain) : IsDomain(domain));
+
+    }
+
+    // Dot-string = Atom *("."  Atom): no empty atom - no dot first, last or after another.
+    private static Boolean IsDotString(String LocalPart)
+        => LocalPart.Split('.').All(atom => atom.Length > 0 && atom.All(IsAtext));
+
+    // RFC 5322 §3.2.3: atext = ALPHA / DIGIT / "!" / "#" / "$" / "%" / "&" / "'" / "*" / "+" /
+    // "-" / "/" / "=" / "?" / "^" / "_" / "`" / "{" / "|" / "}" / "~"; RFC 6531 §3.3: atext =/
+    // UTF8-non-ascii.
+    private static Boolean IsAtext(Char Character)
+        => Char.IsAsciiLetterOrDigit(Character) || "!#$%&'*+-/=?^_`{|}~".Contains(Character) || Character > '\x7F';
+
+    // Quoted-string = DQUOTE *QcontentSMTP DQUOTE, QcontentSMTP = qtextSMTP / quoted-pairSMTP,
+    // qtextSMTP = %d32-33 / %d35-91 / %d93-126 (=/ UTF8-non-ascii, RFC 6531 §3.3),
+    // quoted-pairSMTP = %d92 %d32-126.
+    private static Boolean IsQuotedString(String LocalPart)
+    {
+
+        if (LocalPart.Length < 2 || LocalPart[0] != '"' || LocalPart[^1] != '"')
+            return false;
+
+        for (var position = 1; position < LocalPart.Length - 1; position++)
+        {
+
+            var character = LocalPart[position];
+
+            if (character == '\\')
+            {
+                position++;
+                if (position >= LocalPart.Length - 1 || LocalPart[position] is < ' ' or > '~')
+                    return false;
+            }
+
+            else if (character == '"' || character < ' ' || character == '\x7F')
+                return false;
+
+        }
+
+        return true;
+
+    }
+
+    // Domain = sub-domain *("." sub-domain), sub-domain = Let-dig [Ldh-str], Let-dig = ALPHA /
+    // DIGIT, Ldh-str = *( ALPHA / DIGIT / "-" ) Let-dig - read in A-labels, so that a U-label
+    // (RFC 6531 §3.3: sub-domain =/ U-label) is one when it has an A-label.
+    private static Boolean IsDomain(String Domain)
+        => Domain.Length > 0 &&
+           Idna.ToAscii(Domain).Split('.').All(label => label.Length > 0 &&
+                                                         label[0]  != '-' &&
+                                                         label[^1] != '-' &&
+                                                         label.All(character => Char.IsAsciiLetterOrDigit(character) || character == '-'));
 
 
     /// <summary>

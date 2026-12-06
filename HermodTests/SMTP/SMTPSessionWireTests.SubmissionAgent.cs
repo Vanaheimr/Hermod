@@ -120,7 +120,6 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
         [TestCase("MAIL FROM:<alice@intranet>",  "",                                 TestName = "A submission from a single-label domain is 554")]
         [TestCase("MAIL FROM:<alice@hermod.test>", "RCPT TO:<bob@intranet>",          TestName = "A submission to a single-label domain is 554")]
-        [TestCase("MAIL FROM:<alice@hermod.test>", "RCPT TO:<bob@intranet.>",         TestName = "A submission to a single-label domain with a final dot is 554")]
         public async Task A_single_label_domain_in_the_envelope_of_a_submission_is_554(String Mail, String Rcpt)
         {
 
@@ -142,6 +141,29 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
                     Assert.That(await wire.CommandAsync(Rcpt), Is.EqualTo(554));
                 }
 
+            }
+
+        }
+
+
+        /// <summary>
+        /// RFC 5321 §4.1.2: Domain = sub-domain *("." sub-domain) - a domain with a final dot is
+        /// no Domain, and the path no path: 501 before RFC 6409 §4.2 asks whether it is fully
+        /// qualified.
+        /// </summary>
+        [Test]
+        public async Task A_submission_to_a_single_label_domain_with_a_final_dot_is_501()
+        {
+
+            await using var server = SubmissionAgent();
+
+            var (wire, _) = await SecureAsync(server, server.SubmissionPort);
+
+            using (wire)
+            {
+                Assert.That(await wire.CommandAsync("AUTH PLAIN " + Plain("", "alice", "secret")), Is.EqualTo(235));
+                Assert.That(await wire.CommandAsync("MAIL FROM:<alice@hermod.test>"),               Is.EqualTo(250));
+                Assert.That(await wire.CommandAsync("RCPT TO:<bob@intranet.>"),                     Is.EqualTo(501));
             }
 
         }
