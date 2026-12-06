@@ -37,7 +37,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
     {
 
         /// <param name="authFailure">The Auth-Failure type (RFC 7489 §7.3.1, RFC 6591 §3.3) - what fo= asked for
-        /// (RFC 7489 §6.3): "dmarc" for a DMARC failure report, "signature" for a DKIM one, "spf" for an SPF one.</param>
+        /// (RFC 7489 §6.3): "dmarc" for a DMARC failure report, "signature" for a DKIM one, "spf" for an SPF one. A DKIM
+        /// failure report says how its signature failed, where the signature knows: "bodyhash", "revoked" or "signature".</param>
         public static String Build(DmarcEvaluation      eval,
                                    System.Net.IPAddress sourceIp,
                                    String          reportedHeaders,
@@ -98,7 +99,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             // IPv6-address-literal ) [CFWS] CRLF - RFC 5321 §4.1.3: "IPv6:" before an IPv6 one.
             sb.Append("Source-IP: ").Append(AddressLiteral(sourceIp)).Append("\r\n");
             sb.Append(HeaderField.Of("Reported-Domain", eval.HeaderFromDomain));
-            sb.Append("Auth-Failure: ").Append(authFailure).Append("\r\n");
+            // RFC 6591 §3.3 tells the ways a DKIM signature fails apart: "bodyhash", "revoked",
+            // and "signature" for one that "did not successfully verify against the header hash
+            // and public key" - the way the signature this report is about failed.
+            sb.Append("Auth-Failure: ").
+               Append(authFailure == "signature" ? FailedSignature(eval)?.AuthFailure ?? authFailure : authFailure).
+               Append("\r\n");
 
             switch (authFailure)
             {
@@ -206,10 +212,24 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         // [CFWS] ":" [CFWS] quoted-string [CFWS] CRLF. The record is the sender's to publish, and
         // may have line breaks in it: a quoted-string has no CR and no LF but in folding (RFC
         // 5322 §3.2.4), and a line break made a field of the report of its own.
+        // RFC 6591 §3.2.6: "SPF-DNS: This field MUST appear once for every SPF record [SPF] used
+        // to obtain the SPF result. It MUST include the DNS RRTYPE used, the DNS domain from which
+        // the record was retrieved, and the content of that record." - the domain's own record, ""
+        // where it has none, then those its include: and redirect= led to.
         private static void AppendSpfDns(StringBuilder sb, DmarcEvaluation eval)
         {
-            var record = (eval.SpfRecord ?? "").Replace("\\", "\\\\").Replace("\"", "\\\"");
-            sb.Append(HeaderField.Of("SPF-DNS", $"txt : {eval.SpfDomain} : \"{record}\""));
+
+            AppendSpfDns(sb, eval.SpfDomain!, eval.SpfRecord);
+
+            foreach (var ledTo in eval.SpfRecordsLedTo ?? [])
+                AppendSpfDns(sb, ledTo.Domain, ledTo.Record);
+
+        }
+
+        private static void AppendSpfDns(StringBuilder sb, String Domain, String? Record)
+        {
+            var record = (Record ?? "").Replace("\\", "\\\\").Replace("\"", "\\\"");
+            sb.Append(HeaderField.Of("SPF-DNS", $"txt : {Domain} : \"{record}\""));
         }
 
         /// <summary>

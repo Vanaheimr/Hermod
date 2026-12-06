@@ -27,10 +27,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
     /// <param name="Identity">The i= tag, if the signature has one; RFC 6376 §3.5: the default is "@" d=.</param>
     /// <param name="Selector">The s= tag.</param>
     /// <param name="Result">Whether the signature holds.</param>
+    /// <param name="AuthFailure">How it failed, as RFC 6591 §3.3 names the ways a signature fails:
+    /// "bodyhash" - "The body hash in the signature and the body hash computed by the verifier did
+    /// not match", "revoked" - "The DKIM key referenced by the signature on the message has been
+    /// revoked", or "signature" for any other failure; null for a signature that holds, or where
+    /// it is not known.</param>
     public sealed record DkimSignatureOutcome(String      Domain,
                                               String?     Identity,
                                               String?     Selector,
-                                              DkimResult  Result)
+                                              DkimResult  Result,
+                                              String?     AuthFailure  = null)
     {
 
         /// <summary>
