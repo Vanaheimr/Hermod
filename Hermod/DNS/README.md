@@ -332,7 +332,50 @@ DNS-over-SSH channels (`DNSServerOptions.EnableDSO`, on by default):
   NOERROR) and waits up to `DSOStopGracePeriod` for its client to close. Then
   it aborts what is left. A server without DSO sessions stops as fast as before.
 
-The **client** does not send DSO messages yet.
+The **TCP and TLS clients** (`DNSTCPClient`, `DNSTLSClient`) establish a
+session with `EstablishDSOAsync(InactivityTimeout, KeepaliveInterval)`. It
+connects if needed, sends a Keepalive, and returns a `DSOEstablishment`:
+
+- `Established` comes with the values the server granted. Ordinary queries
+  keep going over the same connection. The session's connection is now read
+  all the time, because the server may write whenever it likes.
+- `NotSupported` (NOTIMP, DSOTYPENI or any other RCODE), `NoResponse` (30 s,
+  then the connection is aborted) and `ConnectionDropped` mark the server as not
+  supporting DSO for an hour. During that hour the result is
+  `KnownNotToSupport`, and nothing is sent. Plain DNS is unaffected.
+- `RetryDelay` means an earlier session ended with a Retry Delay that has not
+  passed yet.
+
+While a session is established, the client keeps it:
+
+- It sends a Keepalive when the keepalive interval passes without a message.
+- It closes the connection gracefully (TLS close_notify, TCP FIN) when the
+  inactivity timeout passes with no query outstanding.
+- It takes new timeouts from a server Keepalive. If the session has already
+  been idle longer than the new inactivity timeout, it closes at once.
+- It answers an unknown server request with DSOTYPENI.
+
+A Retry Delay fails every outstanding query and closes the connection
+gracefully. Until the delay has passed, the client connects to nothing:
+queries fail at once (`DSORetryNotBefore`). Anything a compliant server never
+sends is answered with a TCP RST, and the server is marked: a response to
+nothing, a Keepalive request, an unknown unidirectional message, a keepalive
+interval below 10 s, an unreadable message, or edns-tcp-keepalive on a session.
+Once the Keepalive has gone out, queries on that connection carry no
+edns-tcp-keepalive option. A session lasts as long as its connection, and the
+client does not re-establish it by itself. `DSOSessionState`,
+`DSOInactivityTimeout`, `DSOKeepaliveInterval` and `DSONotSupportedUntil` show
+where it stands.
+
+```csharp
+await using var client = new DNSTLSClient(IPv4Address.Parse("192.0.2.53"));
+
+var session = await client.EstablishDSOAsync(InactivityTimeout: TimeSpan.FromMinutes(5),
+                                             KeepaliveInterval: TimeSpan.FromMinutes(1));
+
+if (session.IsEstablished)
+    Console.WriteLine($"granted: {session.InactivityTimeout} / {session.KeepaliveInterval}");
+```
 
 | TLV                   | DSO-TYPE | Class                     |
 |-----------------------|----------|---------------------------|

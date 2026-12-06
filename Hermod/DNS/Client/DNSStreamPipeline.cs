@@ -45,6 +45,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
     /// the transport protocol in use" - which on a reused connection includes the
     /// answer to a query that has already given up.
     /// </para>
+    /// <para>
+    /// A connection with a DNS Stateful Operations session (RFC 8490) is the one
+    /// exception to "no reader that nobody waits on": the server may write to it
+    /// at any time - a Retry Delay, new session timeouts, later a push - and the
+    /// session waits for that. <see cref="ReadWhileAsync"/> reads it for as long
+    /// as the session wants, taking the same turns as the queries do, and every
+    /// message read, by whichever reader, is offered to the session first.
+    /// </para>
     /// </remarks>
     internal sealed class DNSStreamPipeline
     {
@@ -127,11 +135,31 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         private          TaskCompletionSource drained = Done();
 
+        /// <summary>
+        /// Sees every complete message first, with the connection it was read on,
+        /// and says whether it took it: a DSO message is the DSO session's, not
+        /// an answer to any query.
+        /// </summary>
+        private readonly Func<Int32, Byte[], Task<Boolean>>? intercept;
+
         private static TaskCompletionSource Done()
         {
             var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             done.SetResult();
             return done;
+        }
+
+        #endregion
+
+        #region Constructor(s)
+
+        /// <summary>
+        /// Create a pipeline for the connections of one client.
+        /// </summary>
+        /// <param name="Intercept">Sees every complete message before it is matched to a query, with the connection it was read on, and returns true for a message it took.</param>
+        public DNSStreamPipeline(Func<Int32, Byte[], Task<Boolean>>? Intercept = null)
+        {
+            this.intercept = Intercept;
         }
 
         #endregion
@@ -331,16 +359,81 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         #endregion
 
+        #region ReadWhileAsync(Connection, StreamOf, CloseConnection, OnAnswer, KeepReading, CancellationToken)
+
+        /// <summary>
+        /// Read a connection whether or not a query waits, for as long as asked:
+        /// for a DSO session, whose server writes when it likes.
+        /// </summary>
+        /// <param name="Connection">The connection to read.</param>
+        /// <param name="StreamOf">The stream of the given connection, or null when that connection is no longer the client's.</param>
+        /// <param name="CloseConnection">Close the given connection, if it is still the client's.</param>
+        /// <param name="OnAnswer">What the client does with every answer it reads.</param>
+        /// <param name="KeepReading">Asked before every message: whether the session still wants the connection read.</param>
+        /// <param name="CancellationToken">The client's lifetime.</param>
+        /// <returns>Whether the connection ended: false when the reading stopped because it was no longer wanted.</returns>
+        /// <remarks>
+        /// It reads in turns, as a waiting query does, so that the two never
+        /// read the same stream at once; a message it reads may well be a
+        /// query's answer, and goes to that query. A message read by a query in
+        /// between is offered to the session all the same.
+        /// </remarks>
+        public async Task<Boolean> ReadWhileAsync(Int32                       Connection,
+                                                  Func<Int32, Stream?>        StreamOf,
+                                                  Func<Int32, Task>           CloseConnection,
+                                                  Func<Int32, DNSInfo, Task>  OnAnswer,
+                                                  Func<Boolean>               KeepReading,
+                                                  CancellationToken           CancellationToken)
+        {
+
+            while (KeepReading())
+            {
+
+                await readTurn.WaitAsync(CancellationToken).ConfigureAwait(false);
+
+                try
+                {
+
+                    if (!KeepReading())
+                        return false;
+
+                    var stream = StreamOf(Connection);
+
+                    if (stream is null)
+                    {
+                        End(Connection, Ending.Broken);
+                        return true;
+                    }
+
+                    if (!await ReadOneAsync(stream, Connection, CloseConnection, OnAnswer, CancellationToken).
+                                   ConfigureAwait(false))
+                        return true;
+
+                }
+                finally
+                {
+                    readTurn.Release();
+                }
+
+            }
+
+            return false;
+
+        }
+
+        #endregion
+
         #region (private) ReadOneAsync(Stream, Connection, CloseConnection, OnAnswer, CancellationToken)
 
         /// <summary>
         /// Read one message and hand it to the query it answers.
         /// </summary>
-        private async Task ReadOneAsync(Stream                      Stream,
-                                        Int32                       Connection,
-                                        Func<Int32, Task>           CloseConnection,
-                                        Func<Int32, DNSInfo, Task>  OnAnswer,
-                                        CancellationToken           CancellationToken)
+        /// <returns>False when the connection ended instead.</returns>
+        private async Task<Boolean> ReadOneAsync(Stream                      Stream,
+                                                 Int32                       Connection,
+                                                 Func<Int32, Task>           CloseConnection,
+                                                 Func<Int32, DNSInfo, Task>  OnAnswer,
+                                                 CancellationToken           CancellationToken)
         {
 
             UInt16 length;
@@ -354,7 +447,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             {
                 await CloseConnection(Connection).ConfigureAwait(false);
                 End(Connection, Ending.Broken);
-                return;
+                return false;
             }
 
             // From the first octet of the body onwards the frame boundary is only
@@ -385,7 +478,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                     {
                         await CloseConnection(Connection).ConfigureAwait(false);
                         End(Connection, Ending.Broken);
-                        return;
+                        return false;
                     }
 
                     totalRead += bytesRead;
@@ -397,7 +490,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             {
                 await CloseConnection(Connection).ConfigureAwait(false);
                 End(Connection, Ending.Broken);
-                return;
+                return false;
             }
             catch
             {
@@ -410,7 +503,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             // octets are part of the framing and have now been read, so the stream
             // is still aligned and the next message can follow.
             if (length < 12)
-                return;
+                return true;
+
+            // Offered to the DSO session first: a DSO message is never a query's
+            // answer, and the session's timers count every message.
+            if (intercept is not null && await intercept(Connection, buffer).ConfigureAwait(false))
+                return true;
 
             var transactionId = (UInt16) ((buffer[0] << 8) | buffer[1]);
 
@@ -434,7 +532,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 {
                     Withdraw(candidate);
                     candidate.Outcome.TrySetResult((Ending.Failed, null));
-                    return;
+                    return true;
                 }
 
                 if (answer is null)
@@ -448,12 +546,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
                 candidate.Outcome.TrySetResult((Ending.Answered, answer));
 
-                return;
+                return true;
 
             }
 
             // Nobody's: the answer to a query that already gave up, or not an
             // answer at all. Skipped, and the stream is still aligned.
+            return true;
 
         }
 
