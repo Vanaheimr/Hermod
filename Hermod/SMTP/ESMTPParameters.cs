@@ -17,6 +17,7 @@
 
 #region Usings
 
+using System.Text;
 using System.Text.RegularExpressions;
 
 #endregion
@@ -68,6 +69,63 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
         // xtext (RFC 3461 §4): xchar = "!".."~" except "+" and "="; hexchar = "+" 2(%x30-39 / %x41-46)
         [GeneratedRegex(@"^(?:[!-*,-<>-~]|\+[0-9A-F]{2})+$")]
         private static partial Regex XText();
+
+        /// <summary>
+        /// The octets an xtext stands for (RFC 3461 §4): every hexchar decoded, every other
+        /// character as it is. The xtext is one <see cref="XText"/> matched.
+        /// </summary>
+        private static Byte[] XTextDecoded(String XTextValue)
+        {
+
+            var octets = new List<Byte>(XTextValue.Length);
+
+            for (var i = 0; i < XTextValue.Length; i++)
+            {
+                if (XTextValue[i] == '+')
+                {
+                    octets.Add(Convert.ToByte(XTextValue.Substring(i + 1, 2), 16));
+                    i += 2;
+                }
+                else
+                    octets.Add((Byte) XTextValue[i]);
+            }
+
+            return [.. octets];
+
+        }
+
+        /// <summary>
+        /// Whether an xtext stands for printable US-ASCII only - graphic characters, the space
+        /// and the tab (RFC 3461 §4.2, §4.4): a hexchar of a control character, of DEL or of an
+        /// octet beyond US-ASCII does not.
+        /// </summary>
+        private static Boolean StandsForPrintableAscii(String XTextValue)
+
+            => XTextDecoded(XTextValue).All(octet => octet is (>= 0x20 and <= 0x7E) or 0x09);
+
+        private static readonly UTF8Encoding StrictUtf8 = new (encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+
+        /// <summary>
+        /// Whether an xtext stands for printable characters - of US-ASCII, or well-formed UTF-8 -
+        /// and no control character but the tab: neither a C0 control nor DEL nor a C1 control.
+        /// </summary>
+        private static Boolean StandsForPrintableUtf8(String XTextValue)
+        {
+
+            String text;
+
+            try
+            {
+                text = StrictUtf8.GetString(XTextDecoded(XTextValue));
+            }
+            catch (DecoderFallbackException)
+            {
+                return false;
+            }
+
+            return text.All(c => c == '\t' || !Char.IsControl(c));
+
+        }
 
         // ORCPT (RFC 3461 §4.2): addr-type ";" xtext, with addr-type an atom.
         [GeneratedRegex(@"^[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+;(.+)$")]
@@ -172,7 +230,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                     "RET"         => value?.ToUpperInvariant() is "FULL" or "HDRS"
                                          ? null
                                          : "5.5.4 Invalid RET value",
-                    "ENVID"       => value is not null && value.Length <= 100 && XText().IsMatch(value)
+                    // RFC 3461 §4.4: "the value of the ENVID parameter prior to encoding as "xtext"
+                    // MUST consist entirely of printable (graphic and white space) characters from
+                    // the US-ASCII [4] repertoire"; §5.1 (a): one that "contains illegal characters"
+                    // gets 501.
+                    "ENVID"       => value is not null && value.Length <= 100 && XText().IsMatch(value) && StandsForPrintableAscii(value)
                                          ? null
                                          : "5.5.4 Invalid ENVID value",
 
@@ -246,7 +308,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                                    value[..value.IndexOf(';')].Equals("utf-8", StringComparison.OrdinalIgnoreCase) &&
                                    Utf8AddressUnitext().IsMatch(match.Groups[1].Value);
 
-                        if (!utf8 && (match is null || !match.Success || !XText().IsMatch(match.Groups[1].Value)))
+                        // RFC 3461 §4.2: the original recipient address "prior to encoding as
+                        // "xtext" MUST consist entirely of printable (graphic and white space)
+                        // characters from the US-ASCII [4] repertoire"; §5.1 (b): SHOULD 501.
+                        // A control character - CR LF, NUL - is refused, and so is what is not
+                        // UTF-8 at all. UTF-8 is not: Postfix writes the "rfc822" type and the
+                        // xtext of the UTF-8 octets for a UTF-8 original recipient
+                        // ("rfc822;j+C3+B6ran@example"), and RFC 6533 §3 asks a server that
+                        // offers SMTPUTF8 and DSN to take a UTF-8 address in an ORCPT.
+                        if (!utf8 && (match is null || !match.Success || !XText().IsMatch(match.Groups[1].Value) || !StandsForPrintableUtf8(match.Groups[1].Value)))
                             return new (501, "5.5.4 Invalid ORCPT value");
                         break;
 

@@ -115,10 +115,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         public          Int32     MaxReceivedFields         { get; init; } = 100;
 
         /// <summary>
-        /// Maximum length of a command line incl. CRLF (RFC 5321 §4.5.3.1.4 requires ≥ 512;
-        /// larger here to accommodate AUTH exchanges and ESMTP parameters).
+        /// Maximum length of a command line incl. CRLF. RFC 5321 §4.5.3.1.4 requires 512 at least;
+        /// RFC 3461 §5.4, of a server that offers DSN: "A conforming MTA MUST be able to accept
+        /// SMTP command-lines which are at least 1036 characters long", and "a command-line large
+        /// enough for each SMTP command and any combination of ESMTP parameters which may be used
+        /// with that command" - SIZE, BODY, AUTH, ENVID, RET, SMTPUTF8, MT-PRIORITY and REQUIRETLS
+        /// on MAIL, NOTIFY and ORCPT on RCPT, each at the most its RFC allows. 2048 by default;
+        /// not less than 1036 while DSN is offered.
         /// </summary>
-        public          Int32     MaxCommandLineLength      { get; init; } = 1024;
+        public          Int32     MaxCommandLineLength      { get; init; } = 2048;
 
         /// <summary>
         /// Maximum length of an AUTH command and of each line of its exchange, CR LF included.

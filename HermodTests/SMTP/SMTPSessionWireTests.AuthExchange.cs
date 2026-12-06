@@ -114,8 +114,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
             await using var server = new Server(Configure: WithServerCertificate);
             using var wire         = await ReadyForAuth(server);
 
-            // Longer than the 1024 octets of a command line, shorter than an AUTH line may be.
-            await wire.SendAsync("NOOP " + new String('x', 2000) + "\r\n");
+            // Longer than the 2048 octets of a command line, shorter than an AUTH line may be.
+            await wire.SendAsync("NOOP " + new String('x', 4000) + "\r\n");
             var reply = await wire.ReplyAsync();
 
             // A syntax error (RFC 3463 §3.6: X.5.2), not a failed authentication exchange
