@@ -68,11 +68,6 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         /// </summary>
         public const String TicketProperty   = "evqiTicket";
 
-        /// <summary>
-        /// How long a channel name, a session token or a ticket may be.
-        /// </summary>
-        public const Int32  MaxLength        = 1024;
-
         #endregion
 
 
@@ -110,7 +105,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
             json[ChannelProperty] = new JObject {
                                         ["name"]   = Name,
-                                        ["class"]  = NameOf(Class),
+                                        ["class"]  = ChannelWire.NameOf(Class),
                                         ["repr"]   = Representation
                                     };
 
@@ -152,21 +147,21 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
             var name           = StringOf(channel, "name",  ChannelProperty + ".name")
                                      ?? throw Invalid($"The HELLO's '{ChannelProperty}' has no 'name'.");
 
-            if (!IsValidName(name))
+            if (!ChannelWire.IsValidName(name))
                 throw Invalid($"The channel name '{name}' is not 1 to 64 letters, digits, '.', '_' or '-'.");
 
             var className      = StringOf(channel, "class", ChannelProperty + ".class")
                                      ?? throw Invalid($"The HELLO's '{ChannelProperty}' has no 'class'.");
 
-            if (!TryParseClass(className, out var @class))
+            if (!ChannelWire.TryParseClass(className, out var @class))
                 throw Invalid($"The channel class '{className}' is none of 'realtime', 'bulk' and 'privileged'.");
 
             if (@class == ChannelClass.Control)
                 throw Invalid($"A control channel's HELLO has no '{ChannelProperty}'.");
 
-            var representation = StringOf(channel, "repr",  ChannelProperty + ".repr") ?? "json";
+            var representation = StringOf(channel, "repr",  ChannelProperty + ".repr") ?? ChannelWire.JSON;
 
-            if (representation is not "json" and not "cbor")
+            if (!ChannelWire.IsRepresentation(representation))
                 throw Invalid($"The representation '{representation}' is neither 'json' nor 'cbor'.");
 
             var session        = StringOf(json, SessionProperty, SessionProperty);
@@ -176,58 +171,6 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
                 throw Invalid($"Only a privileged channel's HELLO has an '{TicketProperty}'.");
 
             return new SshChannelHello(name, @class, representation, session, ticket);
-
-        }
-
-        #endregion
-
-
-        #region (static) IsValidName(Name)
-
-        /// <summary>
-        /// Whether the given text is a channel name the HELLO may carry: 1 to 64 ASCII letters, digits,
-        /// '.', '_' or '-'.
-        /// </summary>
-        /// <param name="Name">A channel name.</param>
-        public static Boolean IsValidName(String? Name)
-
-            => Name is { Length: > 0 and <= 64 } &&
-               Name.All(c => c is (>= 'a' and <= 'z') or (>= 'A' and <= 'Z') or (>= '0' and <= '9') or '.' or '_' or '-');
-
-        #endregion
-
-        #region (static) NameOf(Class) / TryParseClass(Text, out Class)
-
-        /// <summary>
-        /// The name of a channel class on the wire: "control", "realtime", "bulk", "privileged".
-        /// </summary>
-        /// <param name="Class">A channel class.</param>
-        public static String NameOf(ChannelClass Class)
-
-            => Class switch {
-                   ChannelClass.Control     => "control",
-                   ChannelClass.Realtime    => "realtime",
-                   ChannelClass.Bulk        => "bulk",
-                   ChannelClass.Privileged  => "privileged",
-                   _                        => throw new ArgumentOutOfRangeException(nameof(Class), Class, "Not a channel class.")
-               };
-
-        /// <summary>
-        /// The channel class of the given name on the wire.
-        /// </summary>
-        /// <param name="Text">"control", "realtime", "bulk" or "privileged".</param>
-        /// <param name="Class">The channel class.</param>
-        public static Boolean TryParseClass(String Text, out ChannelClass Class)
-        {
-
-            switch (Text)
-            {
-                case "control":     Class = ChannelClass.Control;     return true;
-                case "realtime":    Class = ChannelClass.Realtime;    return true;
-                case "bulk":        Class = ChannelClass.Bulk;        return true;
-                case "privileged":  Class = ChannelClass.Privileged;  return true;
-                default:            Class = default;                  return false;
-            }
 
         }
 
@@ -244,8 +187,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
             if (!JSON.TryGetValue(Property, out var token) || token.Type == JTokenType.Null)
                 return null;
 
-            if (token.Type != JTokenType.String || token.Value<String>() is not String text || text.Length == 0 || text.Length > MaxLength)
-                throw Invalid($"The HELLO's '{Path}' is not a string of 1 to {MaxLength} characters.");
+            if (token.Type != JTokenType.String || token.Value<String>() is not String text || text.Length == 0 || text.Length > ChannelWire.MaxTokenLength)
+                throw Invalid($"The HELLO's '{Path}' is not a string of 1 to {ChannelWire.MaxTokenLength} characters.");
 
             return text;
 

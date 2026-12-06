@@ -25,6 +25,7 @@ using Microsoft.Extensions.Logging;
 
 using org.GraphDefined.Vanaheimr.Illias;
 using org.GraphDefined.Vanaheimr.Hermod.HTTP;
+using org.GraphDefined.Vanaheimr.Hermod.Channels;
 
 #endregion
 
@@ -131,12 +132,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
     /// <param name="Existing">The identity's connections the newcomer found.</param>
     /// <param name="Newcomer">The newcomer's connection: who it authenticated as, and from where.</param>
     /// <param name="RetryAfter">What a refused newcomer was told about trying again.</param>
+    /// <param name="Channel">The further channel of a channel session the connections are of (white paper "EVQI Transport", section 4.6), or null for the identity's control channel.</param>
     public sealed record WebSocketDuplicateConnection(String                                    Identity,
                                                       WebSocketDuplicatePolicy                  Policy,
                                                       WebSocketDuplicateDecision                Decision,
                                                       IReadOnlyList<WebSocketServerConnection>  Existing,
                                                       WebSocketServerConnection                 Newcomer,
-                                                      TimeSpan?                                 RetryAfter);
+                                                      TimeSpan?                                 RetryAfter,
+                                                      String?                                   Channel   = null);
 
 
     /// <summary>
@@ -157,6 +160,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
         private readonly ConcurrentDictionary<String, ImmutableList<WebSocketServerConnection>>  byIdentity  = new (StringComparer.Ordinal);
         private readonly ConcurrentDictionary<String, SemaphoreSlim>                             deciding    = new (StringComparer.Ordinal);
         private readonly ConcurrentDictionary<String, Byte>                                      probing     = new (StringComparer.Ordinal);
+        private readonly ConcurrentDictionary<WebSocketServerConnection, ChannelOnBooks>         channelOf   = new (ReferenceEqualityComparer.Instance);
+
+        /// <summary>
+        /// A further channel of a channel session, on the books: whose it is, what its upgrade request said,
+        /// and the control channel it came under, if this server serves that.
+        /// </summary>
+        private sealed record ChannelOnBooks(String                      Identity,
+                                             WebSocketChannelHello       Hello,
+                                             WebSocketServerConnection?  Control);
 
         #endregion
 
@@ -205,7 +217,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
 
         /// <summary>
         /// The connections of the given identity served now: one, as a rule; more under
-        /// <see cref="WebSocketDuplicatePolicy.Parallel"/>.
+        /// <see cref="WebSocketDuplicatePolicy.Parallel"/>. Its control channel's, where it has a channel
+        /// session: a further channel is on books of its own (<see cref="ConnectionsOf(String, String)"/>).
         /// </summary>
         /// <param name="Identity">The identity, as <see cref="DuplicateIdentityOf"/> named it.</param>
         public IReadOnlyList<WebSocketServerConnection> ConnectionsOf(String Identity)
@@ -213,6 +226,54 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
             => byIdentity.TryGetValue(Identity, out var current)
                    ? current
                    : [];
+
+        #endregion
+
+        #region ConnectionsOf(Identity, Channel)
+
+        /// <summary>
+        /// The connections of the given further channel of the given identity served now (white paper "EVQI
+        /// Transport", section 4.6): one, as a rule.
+        /// </summary>
+        /// <param name="Identity">The identity, as <see cref="DuplicateIdentityOf"/> named it.</param>
+        /// <param name="Channel">The channel's name, as its EVQI-Channel header says it; null for the control channel.</param>
+        public IReadOnlyList<WebSocketServerConnection> ConnectionsOf(String   Identity,
+                                                                      String?  Channel)
+
+            => ConnectionsOf(ChannelWire.BooksOf(Identity, Channel));
+
+        #endregion
+
+        #region ChannelOf(Connection)
+
+        /// <summary>
+        /// What the given connection's upgrade request said of the further channel it is - its name, class
+        /// and representation, its session token and its ticket - while it is served; null for a control
+        /// channel, and for a connection not judged by an identity.
+        /// </summary>
+        /// <remarks>
+        /// The session token and the ticket are the application's to check: the server only reads them.
+        /// </remarks>
+        /// <param name="Connection">A connection of this server.</param>
+        public WebSocketChannelHello? ChannelOf(WebSocketServerConnection Connection)
+
+            => channelOf.TryGetValue(Connection, out var channel)
+                   ? channel.Hello
+                   : null;
+
+        #endregion
+
+        #region ChannelsOf(Control)
+
+        /// <summary>
+        /// The further channels served now that came under the given control channel: those that end when it
+        /// ends.
+        /// </summary>
+        /// <param name="Control">A control channel's connection of this server.</param>
+        public IReadOnlyList<WebSocketServerConnection> ChannelsOf(WebSocketServerConnection Control)
+
+            => [.. channelOf.Where (channel => ReferenceEquals(channel.Value.Control, Control)).
+                             Select(channel => channel.Key)];
 
         #endregion
 
@@ -225,9 +286,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
         /// <param name="Connection">A connection of this server.</param>
         public String? IdentityOf(WebSocketServerConnection Connection)
 
-            => identities.TryGetValue(Connection, out var identity)
-                   ? identity
-                   : null;
+            => channelOf.TryGetValue(Connection, out var channel)
+                   ? channel.Identity
+                   : identities.TryGetValue(Connection, out var identity)
+                         ? identity
+                         : null;
 
         #endregion
 
@@ -347,11 +410,44 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
             var identity = who.Identity;
             var policy   = who.Policy ?? DuplicatePolicy;
 
-            if (probing.ContainsKey(identity))
-                return await RefuseDuplicateAsync(Connection, Request, identity, policy, WebSocketDuplicateDecision.RefusedWhileProbing, ConnectionsOf(identity),
-                                                  $"Another connection of '{identity}' is being checked.").ConfigureAwait(false);
+            // A further channel of a channel session (white paper "EVQI Transport", section 4.6) is judged on
+            // books of its own: it is no second connection of its control channel, nor the control channel a
+            // second connection of it - while a second of the same channel is one, as a second control channel
+            // is.
+            WebSocketChannelHello? channel;
 
-            var gate = deciding.GetOrAdd(identity, _ => new SemaphoreSlim(1, 1));
+            try
+            {
+                channel = WebSocketChannelHello.Read(Request);
+            }
+            catch (FormatException invalid)
+            {
+
+                Logger.LogWarning("The WebSocket upgrade of {Identity} from {RemoteSocket} names its channel wrongly: {Why}", identity, Connection.RemoteSocket, invalid.Message);
+
+                return new HTTPResponse.Builder(Request) {
+                           HTTPStatusCode  = HTTPStatusCode.BadRequest,
+                           Server          = HTTPServiceName,
+                           Connection      = ConnectionType.Close,
+                           ContentType     = HTTPContentType.Text.PLAIN,
+                           Content         = invalid.Message.ToUTF8Bytes()
+                       }.AsImmutable;
+
+            }
+
+            var books    = ChannelWire.BooksOf(identity, channel?.Name);
+            var whose    = channel is null
+                               ? $"'{identity}'"
+                               : $"the channel '{channel.Name}' of '{identity}'";
+            var Whose    = channel is null
+                               ? whose
+                               : $"The channel '{channel.Name}' of '{identity}'";
+
+            if (probing.ContainsKey(books))
+                return await RefuseDuplicateAsync(Connection, Request, identity, channel?.Name, policy, WebSocketDuplicateDecision.RefusedWhileProbing, ConnectionsOf(books),
+                                                  $"Another connection of {whose} is being checked.").ConfigureAwait(false);
+
+            var gate = deciding.GetOrAdd(books, _ => new SemaphoreSlim(1, 1));
 
             try
             {
@@ -368,12 +464,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
             try
             {
 
-                var existing = ConnectionsOf(identity).Where(old => old.IsAlive && !old.IsClosed).ToArray();
+                var existing = ConnectionsOf(books).Where(old => old.IsAlive && !old.IsClosed).ToArray();
 
                 if (existing.Length > 0)
                 {
 
-                    var (decision, replaced, code) = await DecideAsync(identity, policy, existing, CancellationToken).ConfigureAwait(false);
+                    var (decision, replaced, code) = await DecideAsync(books, policy, existing, CancellationToken).ConfigureAwait(false);
 
                     if (decision is WebSocketDuplicateDecision.Refused or WebSocketDuplicateDecision.RefusedOverLimit)
                     {
@@ -382,11 +478,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
 
                         refusal   = DuplicateRefusal(Request,
                                                      decision == WebSocketDuplicateDecision.RefusedOverLimit
-                                                         ? $"'{identity}' has as many connections as it may."
-                                                         : $"'{identity}' has a connection that is alive.",
+                                                         ? $"{Whose} has as many connections as it may."
+                                                         : $"{Whose} has a connection that is alive.",
                                                      retryAfter);
 
-                        duplicate = new WebSocketDuplicateConnection(identity, policy, decision, existing, Connection, retryAfter);
+                        duplicate = new WebSocketDuplicateConnection(identity, policy, decision, existing, Connection, retryAfter, channel?.Name);
 
                     }
 
@@ -400,9 +496,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
                             old.IsAlive = false;
                             ForgetIdentityOf(old);
                             _ = EndReplacedAsync(old, code!.Value);
+                            // A control channel replaced takes its session with it: its further channels.
+                            EndChannelsOf(old, Replaced: true);
                         }
 
-                        duplicate = new WebSocketDuplicateConnection(identity, policy, decision, existing, Connection, null);
+                        duplicate = new WebSocketDuplicateConnection(identity, policy, decision, existing, Connection, null, channel?.Name);
 
                     }
 
@@ -410,8 +508,18 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
 
                 if (refusal is null)
                 {
-                    identities[Connection] = identity;
-                    Register(identity, Connection);
+
+                    // Under the control channel served now, which it ends with: a channel opens only after
+                    // its control channel negotiated it. One that came to this server without (its control
+                    // channel served elsewhere) is under none.
+                    if (channel is not null)
+                        channelOf[Connection] = new ChannelOnBooks(identity,
+                                                                   channel,
+                                                                   ConnectionsOf(identity).FirstOrDefault(control => control.IsAlive && !control.IsClosed));
+
+                    identities[Connection] = books;
+                    Register(books, Connection);
+
                 }
 
             }
@@ -487,7 +595,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
 
         #endregion
 
-        #region (private) RefuseDuplicateAsync(Connection, Request, Identity, Policy, Decision, Existing, Description)
+        #region (private) RefuseDuplicateAsync(Connection, Request, Identity, Channel, Policy, Decision, Existing, Description)
 
         /// <summary>
         /// The refusal of a newcomer decided about without waiting for the gate of its identity - and say so.
@@ -495,6 +603,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
         private async Task<HTTPResponse> RefuseDuplicateAsync(WebSocketServerConnection                 Connection,
                                                               HTTPRequest                               Request,
                                                               String                                    Identity,
+                                                              String?                                   Channel,
                                                               WebSocketDuplicatePolicy                  Policy,
                                                               WebSocketDuplicateDecision                Decision,
                                                               IReadOnlyList<WebSocketServerConnection>  Existing,
@@ -503,7 +612,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
 
             var retryAfter = RetryAfterOfADuplicate();
 
-            await RaiseDuplicateConnection(new WebSocketDuplicateConnection(Identity, Policy, Decision, Existing, Connection, retryAfter)).ConfigureAwait(false);
+            await RaiseDuplicateConnection(new WebSocketDuplicateConnection(Identity, Policy, Decision, Existing, Connection, retryAfter, Channel)).ConfigureAwait(false);
 
             return DuplicateRefusal(Request, Description, retryAfter);
 
@@ -607,8 +716,68 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
         /// </summary>
         private void ForgetIdentityOf(WebSocketServerConnection Connection)
         {
+
+            channelOf.TryRemove(Connection, out _);
+
             if (identities.TryRemove(Connection, out var identity))
                 Forget(identity, Connection);
+
+        }
+
+        #endregion
+
+        #region (private) EndChannelsOf(Control, Replaced)
+
+        /// <summary>
+        /// End the further channels that came under the given control channel, which ended or was replaced:
+        /// over HTTP/1.x the session lives as long as its control channel does (white paper "EVQI Transport",
+        /// section 4.5), and its channels would otherwise stay behind, orphaned.
+        /// </summary>
+        /// <remarks>
+        /// Closed with <see cref="WebSocketFrame.ClosingStatusCode.Superseded"/> where a newer session of the
+        /// identity replaced theirs, and with <see cref="WebSocketFrame.ClosingStatusCode.GoingAway"/> where
+        /// their control channel went.
+        /// </remarks>
+        /// <param name="Control">A connection that ended or was replaced.</param>
+        /// <param name="Replaced">Whether it was replaced.</param>
+        private void EndChannelsOf(WebSocketServerConnection  Control,
+                                   Boolean                    Replaced)
+        {
+
+            foreach (var (connection, channel) in channelOf)
+            {
+
+                if (!ReferenceEquals(channel.Control, Control) ||
+                    !channelOf.TryRemove(KeyValuePair.Create(connection, channel)))
+                {
+                    continue;
+                }
+
+                connection.IsAlive = false;
+                ForgetIdentityOf(connection);
+
+                _ = EndChannelAsync(connection,
+                                    Replaced
+                                        ? WebSocketFrame.ClosingStatusCode.Superseded
+                                        : WebSocketFrame.ClosingStatusCode.GoingAway,
+                                    Replaced
+                                        ? $"The session of '{channel.Identity}' was replaced by a newer one."
+                                        : $"The control channel of '{channel.Identity}' is gone.");
+
+            }
+
+        }
+
+        private static async Task EndChannelAsync(WebSocketServerConnection         Connection,
+                                                  WebSocketFrame.ClosingStatusCode  Code,
+                                                  String                            Reason)
+        {
+            try
+            {
+                await Connection.Close(Code, Reason).ConfigureAwait(false);
+            }
+            catch
+            { }
         }
 
         #endregion
@@ -628,8 +797,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
                             : LogLevel.Warning;
 
             Logger.Log(level,
-                       "A second WebSocket connection of {Identity} from {RemoteSocket}, authenticated as {Login}, while {Existing} connection(s) from {ExistingRemoteSockets}: {Decision} under {Policy}{RetryAfter}.",
+                       "A second WebSocket connection of {Identity}{Channel} from {RemoteSocket}, authenticated as {Login}, while {Existing} connection(s) from {ExistingRemoteSockets}: {Decision} under {Policy}{RetryAfter}.",
                        Duplicate.Identity,
+                       Duplicate.Channel is String channelName
+                           ? $", channel '{channelName}',"
+                           : "",
                        Duplicate.Newcomer.RemoteSocket,
                        Duplicate.Newcomer.Login ?? "nobody",
                        Duplicate.Existing.Count,

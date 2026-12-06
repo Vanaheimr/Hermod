@@ -111,19 +111,6 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
 
         }
 
-        [Test]
-        public void ChannelNames_AreLettersDigitsDotsUnderscoresAndDashes_UpTo64()
-        {
-            Assert.Multiple(() => {
-                Assert.That(SshChannelHello.IsValidName("live-2.a_b"),         Is.True);
-                Assert.That(SshChannelHello.IsValidName(new String('a', 64)),  Is.True);
-                Assert.That(SshChannelHello.IsValidName(new String('a', 65)),  Is.False);
-                Assert.That(SshChannelHello.IsValidName(""),                   Is.False);
-                Assert.That(SshChannelHello.IsValidName("l\u00f6gs"),          Is.False);
-                Assert.That(SshChannelHello.IsValidName("a\u001fb"),           Is.False);
-            });
-        }
-
     }
 
 }
