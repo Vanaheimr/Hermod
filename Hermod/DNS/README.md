@@ -287,9 +287,29 @@ DSO messages (OPCODE 6) travel only on a connection. Their header has all four
 counts zero and is followed by TLVs instead of questions and records. They are
 the base of DNS Push Notifications (RFC 8765).
 
-So far Hermod has the **message codec** only. The server does not yet establish
-DSO sessions and still answers OPCODE 6 with NOTIMP. The client does not send
-DSO messages yet.
+The **server** establishes DSO sessions on its TCP and TLS listeners and on
+DNS-over-SSH channels (`DNSServerOptions.EnableDSO`, on by default):
+
+- A Keepalive request establishes the session. The server answers with the
+  values it grants (`DSOInactivityTimeout`, default 15 s;
+  `DSOKeepaliveInterval`, default 1 h, at least 10 s). Ordinary queries go on
+  over the same connection.
+- Any other request is answered DSOTYPENI, which does not establish a session.
+  A request with non-zero counts gets FORMERR. A padded request gets a padded
+  response.
+- Anything a compliant client never sends is answered with a TCP RST (on SSH:
+  exit status 1). That covers a unidirectional Keepalive, a Retry Delay from the
+  client, a response to nothing, an unreadable message, and edns-tcp-keepalive
+  on a session.
+- Once a session is established, its timers replace `TCPReadTimeout`. A client
+  that is idle for twice the inactivity timeout (and five seconds at least),
+  or silent for twice the keepalive interval, is aborted. A request being
+  processed counts as busy, not idle; a Keepalive does not count as activity.
+- `Stop()` sends every session a Retry Delay (`DSORetryDelayOnStop`, RCODE
+  NOERROR) and waits up to `DSOStopGracePeriod` for its client to close. Then
+  it aborts what is left. A server without DSO sessions stops as fast as before.
+
+The **client** does not send DSO messages yet.
 
 | TLV                   | DSO-TYPE | Class                     |
 |-----------------------|----------|---------------------------|
