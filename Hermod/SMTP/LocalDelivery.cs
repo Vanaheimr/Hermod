@@ -40,7 +40,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
         /// <summary>
         /// Store the given message for its recipients, with the Return-Path a final delivery
-        /// puts in front (RFC 5321 §4.4) - "&lt;&gt;" for a bounce or a report.
+        /// puts in front (RFC 5321 §4.4) - "&lt;&gt;" for a bounce or a report - in place of any
+        /// the message brought along: "exactly one return path SHOULD be present when the
+        /// message is delivered", as for a message that arrives over SMTP.
         /// </summary>
         /// <param name="Mail">A queued message for a local domain.</param>
         /// <param name="CancellationToken">A cancellation token.</param>
@@ -51,7 +53,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             var clock       = Stopwatch.StartNew();
 
             var returnPath  = Encoding.UTF8.GetBytes($"Return-Path: <{Mail.EnvelopeFrom}>\r\n");
-            var content     = Mail.MessageOctets ?? Encoding.UTF8.GetBytes(Mail.MessageContent);
+            var content     = SMTPSession.WithoutReturnPath(Mail.MessageOctets ?? Encoding.UTF8.GetBytes(Mail.MessageContent));
 
             var stored      = await Storage.StoreAsync(EMailMessage.Parse([ .. returnPath, .. content ]),
                                                        Mail.EnvelopeFrom.Length > 0 ? Mail.EnvelopeFrom : "<>",
