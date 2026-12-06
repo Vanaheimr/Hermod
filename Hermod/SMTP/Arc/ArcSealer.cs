@@ -107,7 +107,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                 var timestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
 
                 // --- ARC-Authentication-Results (AAR) ---
-                var aarValue = $"i={instance}; {authServId}" + (string.IsNullOrWhiteSpace(authResults) ? "" : $"; {authResults}");
+                // "arc-info = instance [CFWS] ";" authres-payload" (RFC 8617 §4.1.1), and the
+                // authres-payload ends in "( no-result / 1*resinfo )" (RFC 8601 §2.2): a hop
+                // that authenticated nothing says "none", "used to indicate that no message
+                // authentication was performed".
+                var aarValue = $"i={instance}; {authServId}; " + (string.IsNullOrWhiteSpace(authResults) ? "none" : authResults);
                 var aarField = Field("ARC-Authentication-Results", aarValue);
 
                 // --- ARC-Message-Signature (AMS) --- a DKIM-style signature over the message.

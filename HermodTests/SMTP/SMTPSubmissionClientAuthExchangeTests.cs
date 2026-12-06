@@ -278,6 +278,115 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
         #endregion
 
+
+        #region The server-first-message of SCRAM-SHA-256 (RFC 5802 §5.1, §7)
+
+        /// <summary>
+        /// A SCRAM-SHA-256 server for the password "secret": its server-first-message is
+        /// <paramref name="Prefix"/>, the client's nonce and its own, the salt, 4096 iterations
+        /// and <paramref name="Suffix"/>; the client-final-message is answered with the
+        /// server-final-message of RFC 5802 §5 - the proof is not checked -, the empty response
+        /// to it with 235, a "*" with 501.
+        /// </summary>
+        private static Func<String, String> ScramServer(String Prefix = "", String Suffix = "", String? Nonce = null)
+        {
+
+            var salt        = RandomNumberGenerator.GetBytes(16);
+            var bare        = "";
+            var serverFirst = "";
+            var authMessage = "";
+
+            return line => {
+
+                if (line == "*")
+                    return "501 5.7.0 Authentication cancelled";
+
+                if (line.StartsWith("AUTH", StringComparison.OrdinalIgnoreCase))
+                {
+                    var clientFirst = Encoding.UTF8.GetString(Convert.FromBase64String(line.Split(' ')[2]));
+                    bare            = clientFirst[(clientFirst.IndexOf(',', clientFirst.IndexOf(',') + 1) + 1)..];
+                    var clientNonce = bare.Split(',').First(attribute => attribute.StartsWith("r=", StringComparison.Ordinal))[2..];
+                    serverFirst     = $"{Prefix}r={Nonce ?? clientNonce + "c2VydmVy"},s={Convert.ToBase64String(salt)},i=4096{Suffix}";
+                    return "334 " + Base64(serverFirst);
+                }
+
+                if (line.Length == 0)
+                    return "235 2.7.0 Authentication successful";
+
+                var clientFinal = Encoding.UTF8.GetString(Convert.FromBase64String(line));
+                authMessage     = $"{bare},{serverFirst},{clientFinal[..clientFinal.LastIndexOf(",p=", StringComparison.Ordinal)]}";
+
+                return "334 " + Base64("v=" + Convert.ToBase64String(ScramSha256Client.ServerSignature(ScramSha256Client.SaltedPassword("secret", salt, 4096), authMessage)));
+
+            };
+
+        }
+
+
+        [TestCase("m=ext,",          TestName = "SCRAM-SHA-256: a server-first-message with m= is cancelled: m=ext")]
+        [TestCase("m=mandatory-x,",  TestName = "SCRAM-SHA-256: a server-first-message with m= is cancelled: m=mandatory-x")]
+        [Description("RFC 5802 §5.1: \"m: This attribute is reserved for future extensibility. In this version of SCRAM, its presence in a client or a server message MUST cause authentication failure when the attribute is parsed by the other end\" - the exchange is cancelled with \"*\" (RFC 4954 §4), and no message goes")]
+        public async Task A_server_first_message_with_m_is_cancelled(String Prefix)
+        {
+
+            using var server = new TlsAuthServer([ "SCRAM-SHA-256" ], ScramServer(Prefix: Prefix));
+            using var client = ClientFor(server, "secret");
+
+            var result = await client.Send(Message(), NumberOfRetries: 0);
+            var lines  = server.Lines.ToList();
+            var auth   = lines.FindIndex(line => line.StartsWith("AUTH", StringComparison.OrdinalIgnoreCase));
+
+            Assert.Multiple(() => {
+                Assert.That(auth,                                Is.Not.Negative);
+                Assert.That(lines.ElementAtOrDefault(auth + 1),  Is.EqualTo("*"), "the answer to the server-first-message");
+                Assert.That(lines,                               Has.None.StartsWith("MAIL FROM"));
+                Assert.That(result,                              Is.EqualTo(MailSentStatus.InvalidLogin));
+                Assert.That(server.MessageStored,                Is.False);
+            });
+
+        }
+
+
+        [Test(Description = "RFC 5802 §5.1: \"The client MUST verify that the initial part of the nonce used in subsequent messages is the same as the nonce it initially specified\" - a server-first-message whose nonce is not the client's is answered with \"*\" (RFC 4954 §4), not left without a response")]
+        public async Task A_server_first_message_with_a_nonce_not_of_the_client_is_cancelled()
+        {
+
+            using var server = new TlsAuthServer([ "SCRAM-SHA-256" ], ScramServer(Nonce: "bm90LXRoZS1jbGllbnRz"));
+            using var client = ClientFor(server, "secret");
+
+            var result = await client.Send(Message(), NumberOfRetries: 0);
+            var lines  = server.Lines.ToList();
+            var auth   = lines.FindIndex(line => line.StartsWith("AUTH", StringComparison.OrdinalIgnoreCase));
+
+            Assert.Multiple(() => {
+                Assert.That(lines.ElementAtOrDefault(auth + 1),  Is.EqualTo("*"), "the answer to the server-first-message");
+                Assert.That(lines,                               Has.None.StartsWith("MAIL FROM"));
+                Assert.That(result,                              Is.EqualTo(MailSentStatus.InvalidLogin));
+            });
+
+        }
+
+
+        [TestCase("",             TestName = "SCRAM-SHA-256: a server-first-message signs in: as it is")]
+        [TestCase(",x=ignored",   TestName = "SCRAM-SHA-256: a server-first-message signs in: with an optional extension")]
+        [Description("RFC 5802 §5.1: \"Unknown optional extensions MUST be ignored upon receipt\", and §7: server-first-message = [reserved-mext \",\"] nonce \",\" salt \",\" iteration-count [\",\" extensions]")]
+        public async Task A_server_first_message_signs_in(String Suffix)
+        {
+
+            using var server = new TlsAuthServer([ "SCRAM-SHA-256" ], ScramServer(Suffix: Suffix));
+            using var client = ClientFor(server, "secret");
+
+            var result = await client.Send(Message(), NumberOfRetries: 0);
+
+            Assert.Multiple(() => {
+                Assert.That(result,               Is.EqualTo(MailSentStatus.ok), String.Join(" | ", server.Lines));
+                Assert.That(server.MessageStored, Is.True);
+            });
+
+        }
+
+        #endregion
+
     }
 
 }
