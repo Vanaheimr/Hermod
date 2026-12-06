@@ -169,6 +169,40 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         #endregion
 
+        #region StandAsideFor(Connection)
+
+        /// <summary>
+        /// A DSO session is being established on the given connection: from
+        /// now on its timeouts are the ones RFC 8490 governs, and nothing RFC
+        /// 7828 said about the connection holds.
+        /// </summary>
+        /// <remarks>
+        /// RFC 8490 §7.1.2: "A client that has sent a DSO message to establish a
+        /// session MUST NOT send an edns-tcp-keepalive EDNS(0) Option from this
+        /// point on" - and once the session is established, the option arriving
+        /// at all is a fatal error. A deadline armed by an answer before the
+        /// Keepalive went out would otherwise close the session under the DSO
+        /// timers' feet.
+        /// </remarks>
+        public void StandAsideFor(Int32 Connection)
+        {
+            lock (sync)
+            {
+
+                if (Connection != connection)
+                    return;
+
+                closeWhenDrained  = null;
+                ServerTimeout     = null;
+
+                if (!disposed)
+                    idleTimer.Change(Never, Never);
+
+            }
+        }
+
+        #endregion
+
         #region ClosesWhenDrained(Connection)
 
         /// <summary>

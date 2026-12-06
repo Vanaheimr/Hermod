@@ -69,7 +69,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// The queries outstanding on this client's session, and whose turn it is
         /// to read it (RFC 7858 §3.3, RFC 7766 §6.2.1.1).
         /// </summary>
-        private readonly DNSStreamPipeline pipeline = new();
+        private readonly DNSStreamPipeline pipeline;
+
+        /// <summary>
+        /// DNS Stateful Operations (RFC 8490) on this client's session - see
+        /// <see cref="EstablishDSOAsync"/>.
+        /// </summary>
+        private readonly DNSStreamDSO dso;
 
         /// <summary>
         /// Counts this client's sessions, so that a query knows which one it was
@@ -176,6 +182,46 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// </remarks>
         public TimeSpan?         ServerKeepaliveTimeout
             => keepalive.ServerTimeout;
+
+        /// <summary>
+        /// Where the DSO session of the current connection stands (RFC 8490).
+        /// </summary>
+        public DSOSessionStates  DSOSessionState
+            => dso.State;
+
+        /// <summary>
+        /// The inactivity timeout the server granted the established DSO session;
+        /// <see cref="Timeout.InfiniteTimeSpan"/> for infinity.
+        /// </summary>
+        public TimeSpan?         DSOInactivityTimeout
+            => dso.InactivityTimeout;
+
+        /// <summary>
+        /// The keepalive interval the server granted the established DSO session;
+        /// <see cref="Timeout.InfiniteTimeSpan"/> for infinity.
+        /// </summary>
+        public TimeSpan?         DSOKeepaliveInterval
+            => dso.KeepaliveInterval;
+
+        /// <summary>
+        /// Until when a DSO Retry Delay from the server keeps this client from
+        /// connecting to it, queries included (RFC 8490 §6.6.3); null when none does.
+        /// </summary>
+        public DateTimeOffset?   DSORetryNotBefore
+            => dso.RetryNotBefore;
+
+        /// <summary>
+        /// Until when the server counts as not supporting DSO, and is not asked
+        /// again (RFC 8490 §5.1.1, §6.6.3.3); null when it does not.
+        /// </summary>
+        public DateTimeOffset?   DSONotSupportedUntil
+            => dso.NotSupportedUntil;
+
+        /// <summary>
+        /// The DSO half of this client, for the tests to shorten its timers.
+        /// </summary>
+        internal DNSStreamDSO    DSO
+            => dso;
 
 
         /// <summary>
@@ -327,6 +373,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             this.RecursionDesired  = RecursionDesired ?? true;
             this.QueryTimeout      = QueryTimeout     ?? TimeSpan.FromSeconds(23.5);
             this.logger            = Logger           ?? (LoggerFactory ?? NullLoggerFactory.Instance).CreateLogger<DNSTLSClient>();
+            this.dso               = NewDSO();
+            this.pipeline          = dso.Pipeline;
             this.keepalive         = new DNSKeepalivePolicy(tlsStreamLock, CloseConnectionOf, () => pipeline.Outstanding == 0);
 
         }
@@ -416,6 +464,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             this.RecursionDesired  = RecursionDesired ?? true;
             this.QueryTimeout      = QueryTimeout     ?? TimeSpan.FromSeconds(23.5);
             this.logger            = Logger           ?? (LoggerFactory ?? NullLoggerFactory.Instance).CreateLogger<DNSTLSClient>();
+            this.dso               = NewDSO();
+            this.pipeline          = dso.Pipeline;
             this.keepalive         = new DNSKeepalivePolicy(tlsStreamLock, CloseConnectionOf, () => pipeline.Outstanding == 0);
 
             RemotePort ??= URL.Port ?? IPPort.DNS_TLS;
@@ -426,6 +476,45 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         #endregion
 
+
+        #region EstablishDSOAsync(InactivityTimeout = null, KeepaliveInterval = null, CancellationToken = default)
+
+        /// <summary>
+        /// Establish a DNS Stateful Operations session (RFC 8490) on this
+        /// client's TLS session - connecting, if there is none - by sending a
+        /// Keepalive that asks for the given session timeouts.
+        /// </summary>
+        /// <param name="InactivityTimeout">The inactivity timeout to ask for; 15 seconds by default (§6.2), <see cref="Timeout.InfiniteTimeSpan"/> for infinity. The server decides.</param>
+        /// <param name="KeepaliveInterval">The keepalive interval to ask for; 15 seconds by default, <see cref="Timeout.InfiniteTimeSpan"/> for infinity. The server decides.</param>
+        /// <param name="CancellationToken">Stops the wait, not the attempt: the server's answer still decides the session.</param>
+        /// <remarks>
+        /// <para>
+        /// Once established, the session keeps itself: the client sends a
+        /// Keepalive whenever the keepalive interval passes without a message,
+        /// closes the connection gracefully once the inactivity timeout passes
+        /// without a query, and follows a Retry Delay - failing what is still
+        /// outstanding and connecting again only after the delay, queries
+        /// included.
+        /// </para>
+        /// <para>
+        /// A session lasts as long as its connection. The client does not
+        /// establish a new one by itself on the next connection: ask again.
+        /// </para>
+        /// </remarks>
+        public Task<DSOEstablishment> EstablishDSOAsync(TimeSpan?          InactivityTimeout   = null,
+                                                        TimeSpan?          KeepaliveInterval   = null,
+                                                        CancellationToken  CancellationToken   = default)
+        {
+
+            ObjectDisposedException.ThrowIf(disposed, this);
+
+            return dso.EstablishAsync(InactivityTimeout ?? TimeSpan.FromSeconds(15),
+                                      KeepaliveInterval ?? TimeSpan.FromSeconds(15),
+                                      CancellationToken);
+
+        }
+
+        #endregion
 
         #region Query (DomainName,     ResourceRecordTypes, Timeout = null, RecursionDesired = null, ForceUpdate = false, ...)
 
@@ -489,21 +578,46 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             #endregion
 
 
-            var dnsQuery = DNSPacket.Query(
-                               DNSServiceName,
-                               UDPPayloadSize,
-                               RecursionDesired ?? this.RecursionDesired ?? true,
-                               this.DnssecOK,
-                               EDNSOptions.Count > 0 ? EDNSOptions : null,
-                               [.. resourceRecordTypes]
-                           );
+            // RFC 8490 §7.1.2: once a DSO message has gone out on a connection,
+            // no edns-tcp-keepalive option follows it there. Whether the query
+            // goes with the caller's options or without that one is known for
+            // sure only under the stream lock, so it is made again there if the
+            // guess made here turns out wrong.
+            var ednsOptions           = EDNSOptions.ToArray();
+            var carriesEDNSKeepalive  = ednsOptions.OfType<EDNSKeepaliveOption>().Any();
+            var withoutEDNSKeepalive  = carriesEDNSKeepalive && dso.SuppressesEDNSKeepalive(Volatile.Read(ref connection));
 
-            var signedQuery = SerializeQuery(dnsQuery, out var requestMAC);
+            DNSPacket  dnsQuery     = null!;
+            Byte[]     signedQuery  = null!;
+            Byte[]?    requestMAC   = null;
+            Byte[]     data         = null!;
 
-            var data        = new Byte[signedQuery.Length + 2];
-            data[0] = (Byte) (signedQuery.Length >> 8);
-            data[1] = (Byte) (signedQuery.Length & 0xFF);
-            Buffer.BlockCopy(signedQuery, 0, data, 2, signedQuery.Length);
+            void Prepare()
+            {
+
+                var options = withoutEDNSKeepalive
+                                  ? ednsOptions.Where(option => option is not EDNSKeepaliveOption).ToArray()
+                                  : ednsOptions;
+
+                dnsQuery     = DNSPacket.Query(
+                                   DNSServiceName,
+                                   UDPPayloadSize,
+                                   RecursionDesired ?? this.RecursionDesired ?? true,
+                                   this.DnssecOK,
+                                   options.Length > 0 ? options : null,
+                                   [.. resourceRecordTypes]
+                               );
+
+                signedQuery  = SerializeQuery(dnsQuery, out requestMAC);
+
+                data         = new Byte[signedQuery.Length + 2];
+                data[0]      = (Byte) (signedQuery.Length >> 8);
+                data[1]      = (Byte) (signedQuery.Length & 0xFF);
+                Buffer.BlockCopy(signedQuery, 0, data, 2, signedQuery.Length);
+
+            }
+
+            Prepare();
 
             #region TLS (pipelined on one session, auto-reconnect on broken connection)
 
@@ -549,6 +663,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
                         // RFC 7828 §3.2.2's TIMEOUT 0, with other queries still
                         // outstanding when it arrived - see DNSTCPClient.
+                        // RFC 8490 §6.6.3: after a Retry Delay, the client "MUST
+                        // respect the indicated delay ... before attempting to
+                        // reconnect" - and the connection it was sent on is being
+                        // closed, so there is nowhere else to ask.
+                        if (dso.Bars(out var notBefore))
+                            return RetryDelayed(dnsQuery, effectiveTimeout, Stopwatch.GetElapsedTime(asked), notBefore);
+
                         if (keepalive.ClosesWhenDrained(Volatile.Read(ref connection)))
                         {
                             await pipeline.Drained.WaitAsync(deadline.Token).ConfigureAwait(false);
@@ -582,6 +703,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
                         }
 
+                        if (carriesEDNSKeepalive &&
+                            dso.SuppressesEDNSKeepalive(Volatile.Read(ref connection)) != withoutEDNSKeepalive)
+                        {
+                            withoutEDNSKeepalive = !withoutEDNSKeepalive;
+                            Prepare();
+                        }
+
                         var stream  = tlsStream!;
                         var sent    = Stopwatch.GetTimestamp();
 
@@ -595,6 +723,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                         {
                             await stream.WriteAsync(data, deadline.Token).ConfigureAwait(false);
                             await stream.FlushAsync(deadline.Token).      ConfigureAwait(false);
+                            dso.Sent(exchange.Connection);
                         }
                         // Not when the client is being disposed - see DNSTCPClient.
                         catch (IOException) when (!disposed && attempt == 1)
@@ -619,7 +748,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                                                      exchange,
                                                      StreamOf,
                                                      CloseConnectionOf,
-                                                     keepalive.ApplyAsync,
+                                                     dso.OnAnswerAsync,
                                                      deadline.Token
                                                  ).ConfigureAwait(false);
 
@@ -933,6 +1062,244 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             try { current.Client.Dispose(); } catch { }
 
             return Task.CompletedTask;
+
+        }
+
+        #endregion
+
+
+        #region (private) NewDSO()
+
+        /// <summary>
+        /// The DSO half of this client, lent what only the client has.
+        /// </summary>
+        private DNSStreamDSO NewDSO()
+
+            => new (WriteDSOAsync,
+                    StreamOf,
+                    CloseConnectionOf,
+                    CloseGracefullyOf,
+                    AbortConnectionOf,
+                    (connection, answer) => keepalive.ApplyAsync(connection, answer),
+                    connection           => keepalive.StandAsideFor(connection),
+                    ()                   => PaddingBlockSize,
+                    logger,
+                    ()                   => DNSServerLabel);
+
+        #endregion
+
+        #region (private) WriteDSOAsync(Message, Connect, CancellationToken)
+
+        /// <summary>
+        /// Write a DSO message under the stream lock, on the session held then,
+        /// connecting first if asked to and there is none.
+        /// </summary>
+        /// <param name="Message">The message for the given session, without its length; null to write nothing.</param>
+        /// <param name="Connect">Whether to connect when there is no session: only to establish one.</param>
+        /// <param name="CancellationToken">Stops the wait for the lock, the connect and the write.</param>
+        /// <returns>The session written to, and whether anything was; null when there was none to write to, or the write failed.</returns>
+        private async Task<(Int32 Connection, Boolean Written)?> WriteDSOAsync(Func<Int32, Byte[]?>  Message,
+                                                                              Boolean               Connect,
+                                                                              CancellationToken     CancellationToken)
+        {
+
+            await tlsStreamLock.WaitAsync(CancellationToken).ConfigureAwait(false);
+
+            try
+            {
+
+                if (disposed)
+                    return null;
+
+                if (Connect)
+                {
+
+                    if (keepalive.ClosesWhenDrained(Volatile.Read(ref connection)))
+                    {
+                        await pipeline.Drained.WaitAsync(CancellationToken).ConfigureAwait(false);
+                        await CloseConnection().ConfigureAwait(false);
+                    }
+
+                    if (!IsConnected || tcpClient is null)
+                    {
+
+                        var number = Interlocked.Increment(ref connection);
+
+                        keepalive.Connected(number);
+
+                        var connectionResult = await ReconnectAsync(CancellationToken).ConfigureAwait(false);
+
+                        if (connectionResult.IsFailure)
+                        {
+
+                            logger.LogWarning(
+                                "DNS TLS connection to {DNSServer} for a DSO session failed: {Reason}",
+                                DNSServerLabel,
+                                connectionResult.Errors.AggregateWith(", ")
+                            );
+
+                            return null;
+
+                        }
+
+                        Volatile.Write(ref opened, tcpClient is TcpClient made && tlsStream is SslStream session
+                                                       ? new Opened(number, made, session)
+                                                       : null);
+
+                    }
+
+                }
+
+                var current = Volatile.Read(ref opened);
+
+                if (current is null || current.Number != Volatile.Read(ref connection) || !IsConnected)
+                    return null;
+
+                var message = Message(current.Number);
+
+                if (message is null)
+                    return (current.Number, false);
+
+                var framed = new Byte[message.Length + 2];
+                framed[0] = (Byte) (message.Length >> 8);
+                framed[1] = (Byte) (message.Length & 0xFF);
+                Buffer.BlockCopy(message, 0, framed, 2, message.Length);
+
+                await current.Stream.WriteAsync(framed, CancellationToken).ConfigureAwait(false);
+                await current.Stream.FlushAsync(CancellationToken).      ConfigureAwait(false);
+
+                return (current.Number, true);
+
+            }
+            catch (Exception e) when (e is IOException or ObjectDisposedException)
+            {
+                return null;
+            }
+            finally
+            {
+                tlsStreamLock.Release();
+            }
+
+        }
+
+        #endregion
+
+        #region (private) CloseGracefullyOf(Connection, StillWanted, LockWait)
+
+        /// <summary>
+        /// Close the given session gracefully (RFC 8490 §5.3): a TLS close_notify,
+        /// then a TCP FIN - under the stream lock, so that neither lands in the
+        /// middle of a query being written.
+        /// </summary>
+        /// <param name="Connection">The session to close.</param>
+        /// <param name="StillWanted">Asked under the lock: whether to close after all.</param>
+        /// <param name="LockWait">How long to wait for the lock.</param>
+        /// <returns>False when the lock was not to be had in time, or the close no longer wanted.</returns>
+        private async Task<Boolean> CloseGracefullyOf(Int32          Connection,
+                                                      Func<Boolean>  StillWanted,
+                                                      TimeSpan       LockWait)
+        {
+
+            if (!await tlsStreamLock.WaitAsync(LockWait).ConfigureAwait(false))
+                return false;
+
+            try
+            {
+
+                var current = Volatile.Read(ref opened);
+
+                // Gone already.
+                if (current is null || current.Number != Connection)
+                    return true;
+
+                if (!StillWanted())
+                    return false;
+
+                Interlocked.CompareExchange(ref tcpClient, null, current.Client);
+
+                try
+                {
+                    await current.Stream.ShutdownAsync().
+                                         WaitAsync(TimeSpan.FromSeconds(1)).
+                                         ConfigureAwait(false);
+                }
+                catch
+                { }
+
+                try { current.Client.Client.Shutdown(SocketShutdown.Send); } catch { }
+                try { current.Client.Close();   } catch { }
+                try { current.Client.Dispose(); } catch { }
+
+                return true;
+
+            }
+            finally
+            {
+                tlsStreamLock.Release();
+            }
+
+        }
+
+        #endregion
+
+        #region (private) AbortConnectionOf(Connection)
+
+        /// <summary>
+        /// Forcibly abort the given session: a TCP RST, by closing with a linger
+        /// time of zero (RFC 8490 §5.3).
+        /// </summary>
+        private void AbortConnectionOf(Int32 Connection)
+        {
+
+            var current = Volatile.Read(ref opened);
+
+            if (current is null || current.Number != Connection)
+                return;
+
+            Interlocked.CompareExchange(ref tcpClient, null, current.Client);
+
+            // The socket itself, not the TcpClient: closing that closes its
+            // NetworkStream first, which shuts the socket down - a FIN - before
+            // the linger time of zero can turn the close into a RST.
+            try
+            {
+                var socket = current.Client.Client;
+                socket.LingerState = new LingerOption(true, 0);
+                socket.Dispose();
+            }
+            catch
+            { }
+
+            try { current.Client.Dispose(); } catch { }
+
+        }
+
+        #endregion
+
+        #region (private) RetryDelayed(Query, Timeout, Runtime, NotBefore)
+
+        /// <summary>
+        /// The answer to a query asked while a DSO Retry Delay keeps the client
+        /// away from the server.
+        /// </summary>
+        private DNSInfo RetryDelayed(DNSPacket       Query,
+                                     TimeSpan        Timeout,
+                                     TimeSpan        Runtime,
+                                     DateTimeOffset  NotBefore)
+        {
+
+            logger.LogWarning(
+                "DNS TLS query to {DNSServer} not sent: the server asked for a DSO Retry Delay until {NotBefore}",
+                DNSServerLabel,
+                NotBefore
+            );
+
+            return DNSInfo.Failed(
+                       OriginOf(),
+                       Query.TransactionId,
+                       Timeout,
+                       Runtime
+                   );
 
         }
 
@@ -1457,6 +1824,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             disposed = true;
 
             keepalive.Dispose();
+            dso.Dispose();
 
             // The lock is not disposed - see DNSTCPClient for why a query in
             // flight needs it to stay.
