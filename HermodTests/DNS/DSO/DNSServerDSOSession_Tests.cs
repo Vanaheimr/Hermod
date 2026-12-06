@@ -596,8 +596,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
         public async Task Queries_KeepASessionAlive_KeepalivesAloneDoNot()
         {
 
+            // Twice two seconds until the abort, against a query every 250 ms: a
+            // query that comes late, because a loaded machine kept the client or
+            // the server waiting, must not pass for idleness. With 400 ms the
+            // abort came after 800 ms, and in a Debian under the load of two full
+            // test suites a query came later than that in two runs of four, once
+            // after a stall of seconds (2026-12-06).
+            var abortAfter = TimeSpan.FromSeconds(4);
+
             var server = await StartServer(new DNSServerOptions {
-                                               DSOInactivityTimeout  = TimeSpan.FromMilliseconds(400),
+                                               DSOInactivityTimeout  = abortAfter / 2,
                                                DSOMinimumAbortDelay  = TimeSpan.FromMilliseconds(500)
                                            });
 
@@ -611,10 +619,26 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
 
                 await Establish(stream);
 
-                for (var i = 0; i < 8; i++)
+                var sinceTheLastAnswer = Stopwatch.StartNew();
+
+                for (var i = 0; i < 20; i++)
                 {
-                    await Task.Delay(200);
-                    await ExpectAnswer(stream, (UInt16) (0x0200 + i));
+
+                    await Task.Delay(250);
+
+                    try
+                    {
+                        await ExpectAnswer(stream, (UInt16) (0x0200 + i));
+                    }
+                    catch (IOException e) when (IsReset(e))
+                    {
+                        // Long after the last answer, this is the load and not
+                        // the server; the message says which it was.
+                        Assert.Fail($"query {i + 1} was answered with a reset, {sinceTheLastAnswer.ElapsedMilliseconds} ms after the last answer; the server aborts after {abortAfter.TotalMilliseconds} ms without activity");
+                    }
+
+                    sinceTheLastAnswer.Restart();
+
                 }
 
                 // A Keepalive "resets only the keepalive timer" (RFC 8490 §6.3,
@@ -627,16 +651,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
                 var idle = Stopwatch.StartNew();
 
                 Assert.That(async () => {
-                                for (var i = 0; i < 20; i++)
+                                for (var i = 0; i < 60; i++)
                                 {
-                                    await Task.Delay(200);
+                                    await Task.Delay(250);
                                     await Establish(keepaliveStream, (UInt16) (0x0300 + i));
                                 }
                             },
                             Throws.InstanceOf<Exception>().With.Matches<Exception>(IsReset),
                             "keepalives alone do not keep the session");
 
-                Assert.That(idle.Elapsed, Is.LessThan(TimeSpan.FromSeconds(3)));
+                Assert.That(idle.Elapsed, Is.LessThan(TimeSpan.FromSeconds(12)));
 
             }
             finally
