@@ -632,7 +632,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
                     stalls.Add(stall);
 
                     if (stalls.Count == 3)
-                        Assert.Fail($"the exchange stalled in each of {stalls.Count} attempts, longer than the {abortAfter.TotalMilliseconds} ms after which the server aborts an idle session: {String.Join("; ", stalls)}");
+                        Assert.Fail($"the exchange stalled in each of {stalls.Count} attempts (the server aborts a session idle for {abortAfter.TotalMilliseconds} ms): {String.Join("; ", stalls)}");
 
                 }
 
@@ -667,8 +667,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
 
         /// <summary>
         /// Twenty queries, one every 250 ms, on a new session: null when all of
-        /// them were answered, what stalled when the exchange did. A reset that
-        /// can only be the server's fails the test.
+        /// them were answered, what stalled when the exchange did - a late reset,
+        /// or no answer within the read timeout. A reset that can only be the
+        /// server's fails the test.
         /// </summary>
         private static async Task<String?> QueriesKeepTheSession(DNSServer  Server,
                                                                  TimeSpan   AbortAfter)
@@ -682,7 +683,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
             var (client, stream) = await Connect(Server);
             using var _ = client;
 
-            await Establish(stream);
+            try
+            {
+                await Establish(stream);
+            }
+            catch (OperationCanceledException)
+            {
+                return $"the session was not established within {Wait.TotalSeconds} s";
+            }
 
             for (var i = 0; i < 20; i++)
             {
@@ -706,6 +714,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
                         Assert.Fail($"query {i + 1} was answered with a reset {sincePrevious} ms after the query before it was sent; the server aborts only after {AbortAfter.TotalMilliseconds} ms without activity, and a query is activity");
 
                     return $"query {i + 1} reset {sincePrevious} ms after the one before it was sent";
+
+                }
+                catch (OperationCanceledException)
+                {
+
+                    // Neither an answer nor a reset within the read timeout: the
+                    // machine stood still (the Debian under two full test suites
+                    // let a DoH test take 15 s in the same 20 s, 2026-12-06). A
+                    // server that never answers fails all three attempts.
+                    return $"query {i + 1} got neither an answer nor a reset within {Wait.TotalSeconds} s";
 
                 }
 
