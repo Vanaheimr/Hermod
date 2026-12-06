@@ -427,6 +427,37 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
         #endregion
 
+        #region The AAR (RFC 8617 §4.1.1)
+
+        private static String AarOf(String Sealed)
+            => System.Text.RegularExpressions.Regex.Replace(Fields(Sealed, AAR).Single().RawValue, @"\s+", " ").Trim();
+
+
+        [TestCase("",   TestName = "An AAR of a hop that authenticated nothing says none: no results")]
+        [TestCase(" ",  TestName = "An AAR of a hop that authenticated nothing says none: white space")]
+        [Description("RFC 8617 §4.1.1: arc-info = instance [CFWS] \";\" authres-payload, and RFC 8601 §2.2: the authres-payload ends in ( no-result / 1*resinfo ), no-result = [CFWS] \";\" [CFWS] \"none\" - \"used to indicate that no message authentication was performed\"")]
+        public async Task An_AAR_of_a_hop_that_authenticated_nothing_says_none(String Results)
+        {
+
+            var sealed_ = Sealer().Seal(Message(), "forwarder.example", Results, ArcResult.None);
+            var result  = await Validate(sealed_);
+
+            Assert.Multiple(() => {
+                Assert.That(AarOf(sealed_),  Is.EqualTo("i=1; forwarder.example; none"));
+                Assert.That(result,          Is.EqualTo(ArcResult.Pass), "the chain passes");
+            });
+
+        }
+
+
+        [Test(Description = "RFC 8617 §4.1.1: the AAR is the instance, the authserv-id and the results it was given")]
+        public void An_AAR_carries_the_results_after_the_authserv_id()
+
+            => Assert.That(AarOf(Sealer().Seal(Message(), "forwarder.example", "spf=pass smtp.mailfrom=origin.example", ArcResult.None)),
+                           Is.EqualTo("i=1; forwarder.example; spf=pass smtp.mailfrom=origin.example"));
+
+        #endregion
+
     }
 
 }

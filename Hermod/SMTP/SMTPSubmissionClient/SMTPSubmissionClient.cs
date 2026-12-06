@@ -683,10 +683,21 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                                    Where (p => p.Length > 1 && p[1] == '=').
                                    ToDictionary(p => p[0], p => p[2..]);
 
-            if (!attrs.TryGetValue('r', out var serverNonce) || !serverNonce.StartsWith(clientNonce) ||
+            // RFC 5802 §5.1: "m: This attribute is reserved for future extensibility. In this
+            // version of SCRAM, its presence in a client or a server message MUST cause
+            // authentication failure when the attribute is parsed by the other end" - the
+            // mandatory extension of §7's reserved-mext, which this client does not know. Unknown
+            // optional extensions after i= "MUST be ignored upon receipt", and are. A
+            // server-first-message the client does not answer with a proof is answered with "*"
+            // (RFC 4954 §4), so that the server is not left waiting for its response.
+            if ( attrs.ContainsKey('m')                                                          ||
+                !attrs.TryGetValue('r', out var serverNonce) || !serverNonce.StartsWith(clientNonce, StringComparison.Ordinal) ||
                 !attrs.TryGetValue('s', out var saltB64)     ||
                 !attrs.TryGetValue('i', out var iterStr)     || !Int32.TryParse(iterStr, out var iterations))
+            {
+                await SendCommandAndWaitForResponseAsync("*", CancellationToken).ConfigureAwait(false);
                 return false;
+            }
 
             var salt                    = Convert.FromBase64String(saltB64);
             var saltedPassword          = ScramSha256Client.SaltedPassword(Password, salt, iterations);
