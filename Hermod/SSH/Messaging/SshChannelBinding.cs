@@ -95,8 +95,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         public IReadOnlyList<String>                            Subprotocols       { get; init; } = [];
 
         /// <summary>
-        /// Which connection a channel goes on. Default: a privileged channel on one of its own, every
-        /// other on the connection of its login.
+        /// Which connection a channel goes on. Default: a realtime or privileged channel on one of its
+        /// own, every other on the connection of its login - see <see cref="DefaultShapeOf"/>.
         /// </summary>
         public Func<ChannelOptions, SshChannelShape>            ShapeOf            { get; init; } = DefaultShapeOf;
 
@@ -122,12 +122,21 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
 
         /// <summary>
-        /// A privileged channel on a connection of its own, every other on the connection of its login.
+        /// A realtime or privileged channel on a connection of its own, every other on the connection of
+        /// its login.
         /// </summary>
+        /// <remarks>
+        /// A privileged channel needs a login of its own anyway. A realtime channel on the shared
+        /// connection waits behind whatever a bulk channel has in the connection's buffers, and behind
+        /// every lost segment of it: at 1 % loss, 569 ms against 34 ms on a connection of its own
+        /// (white paper "EVQI Transport", section 4.9; SshChannelShapeLatencyTests). The control and
+        /// the bulk channels share the connection of their login: one key exchange and one
+        /// authentication for both.
+        /// </remarks>
         /// <param name="Options">The channel.</param>
         public static SshChannelShape DefaultShapeOf(ChannelOptions Options)
 
-            => Options.Class == ChannelClass.Privileged
+            => Options.Class is ChannelClass.Realtime or ChannelClass.Privileged
                    ? SshChannelShape.OwnConnection
                    : SshChannelShape.Shared;
 

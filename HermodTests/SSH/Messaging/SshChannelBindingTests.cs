@@ -40,7 +40,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
     /// <summary>
     /// A channel session over SSH (white paper "EVQI Transport", section 4.9), against our own server:
     /// the control channel's HELLO says nothing of sessions, a further one's says what it is; the
-    /// everyday channels share the connection of their login, a privileged one has one of its own; the
+    /// control and bulk channels share the connection of their login, a realtime or privileged one has
+    /// one of its own; the
     /// server judges every further channel on books of its own - so it is no second connection of the
     /// control channel, but a second of itself is; and a lost connection takes every channel of it.
     /// </summary>
@@ -256,6 +257,45 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
             await Eventually(() => running.Messages.ConnectionsOf(Station, "ops").Count == 0, "The server forgetting 'ops'");
 
             Assert.That(session.Control!.Completion.IsCompleted, Is.False);
+
+        }
+
+        #endregion
+
+        #region ARealtimeChannel_GoesOnAConnectionOfItsOwn_ABulkChannelOnTheSharedOne
+
+        [Test]
+        [CancelAfter(60000)]
+        public async Task ARealtimeChannel_GoesOnAConnectionOfItsOwn_ABulkChannelOnTheSharedOne(CancellationToken CancellationToken)
+        {
+
+            await using var running  = await StartAsync(CancellationToken);
+            await using var binding  = Binding(running);
+            await using var session  = Session(binding);
+
+            await session.StartAsync(CancellationToken);
+
+            await session.OpenChannelAsync(Bulk(),                                           CancellationToken);
+            await session.OpenChannelAsync(new ChannelOptions("meter", ChannelClass.Realtime), CancellationToken);
+
+            var hellos = running.Hellos.ToArray();
+
+            Assert.Multiple(() => {
+
+                Assert.That(hellos,                                  Has.Length.EqualTo(3));
+                Assert.That(hellos[1].Channel?.Name,                 Is.EqualTo("logs"));
+                Assert.That(hellos[1].ConnectionId,                  Is.EqualTo(hellos[0].ConnectionId),     "The bulk channel shares the connection of the control channel.");
+                Assert.That(hellos[2].Channel?.Name,                 Is.EqualTo("meter"));
+                Assert.That(hellos[2].ConnectionId,                  Is.Not.EqualTo(hellos[0].ConnectionId), "The realtime channel has a connection of its own.");
+                Assert.That(hellos[2].Login,                         Is.EqualTo(Station),                    "With the login of the session's own role.");
+                Assert.That(binding.SharedConnectionOf(null).Made,   Is.EqualTo(1));
+
+                Assert.That(SshChannelBindingOptions.DefaultShapeOf(new ChannelOptions("c",   ChannelClass.Control)),     Is.EqualTo(SshChannelShape.Shared));
+                Assert.That(SshChannelBindingOptions.DefaultShapeOf(new ChannelOptions("rt",  ChannelClass.Realtime)),    Is.EqualTo(SshChannelShape.OwnConnection));
+                Assert.That(SshChannelBindingOptions.DefaultShapeOf(new ChannelOptions("b",   ChannelClass.Bulk)),        Is.EqualTo(SshChannelShape.Shared));
+                Assert.That(SshChannelBindingOptions.DefaultShapeOf(new ChannelOptions("p",   ChannelClass.Privileged)),  Is.EqualTo(SshChannelShape.OwnConnection));
+
+            });
 
         }
 
