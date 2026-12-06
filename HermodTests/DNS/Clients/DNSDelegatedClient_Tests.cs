@@ -304,10 +304,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Clients
             Task<IReadOnlyList<Byte[]>> none(IReadOnlyList<Byte[]> queries, TimeSpan timeout, Object? context, CancellationToken token)
                 => Task.FromResult<IReadOnlyList<Byte[]>>([]);
 
-            Assert.That(DNSServerConfig.Delegated("lc1", none),            Is.EqualTo(DNSServerConfig.Delegated("lc1", none)));
-            Assert.That(DNSServerConfig.Delegated("lc1", none),            Is.Not.EqualTo(DNSServerConfig.Delegated("lc2", none)));
-            Assert.That(DNSServerConfig.Delegated("lc1", none).ToString(), Is.EqualTo("delegated://lc1"));
-            Assert.That(DNSServerConfig.Delegated("lc1", none).IPAddress,  Is.Null);
+            // Two configurations made apart, so that the equality of their own is what is asserted.
+            var lc1      = DNSServerConfig.Delegated("lc1", none);
+            var lc1Again = DNSServerConfig.Delegated("lc1", none);
+            var lc2      = DNSServerConfig.Delegated("lc2", none);
+
+            Assert.That(lc1,            Is.EqualTo(lc1Again));
+            Assert.That(lc1,            Is.Not.EqualTo(lc2));
+            Assert.That(lc1.ToString(), Is.EqualTo("delegated://lc1"));
+            Assert.That(lc1.IPAddress,  Is.Null);
 
         }
 
