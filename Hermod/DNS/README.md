@@ -13,7 +13,29 @@ automatic CNAME resolution.
 | `DNSTCPClient`     | DNS over TCP               | RFC 7766    |
 | `DNSTLSClient`     | DNS over TLS (DoT)         | RFC 7858    |
 | `DNSHTTPSClient`   | DNS over HTTPS (DoH)       | RFC 8484    |
+| `DNSDelegatedClient` | Batches handed to a delegate (DNS over OCPP) | RFC 8467 padding |
 | `DNSClient`        | Orchestrator / Multi-Server| —           |
+
+### DNSDelegatedClient — queries as messages of another protocol
+
+`DNSTransport.Delegated` asks a name server through a `DNSBatchSender`: a
+delegate that carries a batch of wire-format queries - as DNS over OCPP's
+`ResolveDNS` does - and hands back one answer per query, in order. The server
+is made with `DNSServerConfig.Delegated(name, send)` and has neither an address
+nor a port. One batch is outstanding at a time; the queries asked meanwhile go
+together in the next (at most 16 by default), and only queries asked under the
+same `DNSDelegatedClient.BatchContext` share a batch. Queries carry DNS ID 0 and
+are padded to 128 octets. The server side is `DNSBatchResponder` (below).
+
+### Serving stale data
+
+`DNSClient.ServeStale` (RFC 8767, off by default) keeps the last good answer
+for a name and a type that long beyond its time to live, and hands it out -
+with a time to live of 30 seconds and `DNSInfo.IsStale` set - when no name
+server answers. `SetDNSServers` drops the stale answers of a server that is
+gone. `ForwardingDNSRequestHandler` passes a stale answer on with the extended
+error Stale Answer (3), and a failure as SERVFAIL with No Reachable Authority
+(22) or Network Error (23).
 
 ### DNSHTTPSClient — Modes
 
@@ -36,6 +58,7 @@ The `DNSTransport` enum exposes these as `UDP`, `TCP`, `TLS`, `HTTPS`,
 | `DNSServer`          | UDP unicast + multicast, TCP, DoT | RFC 1035, 7766, 7858 |
 | `DNSOverHTTPSServer` | DNS over HTTPS (DoH), HTTP/1.1    | RFC 8484             |
 | `DNSOverHTTP2Server` | DNS over HTTPS (DoH), HTTP/2      | RFC 8484 §5.2        |
+| `DNSBatchResponder`  | Batches of queries as messages (DNS over OCPP) | RFC 8914, 8467 |
 
 Every transport shares one `DNSMessagePipeline`: the same zone, the same TSIG
 (RFC 8945) and SIG(0) (RFC 2931) verification, the same RFC 7830 / RFC 8467

@@ -39,8 +39,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
     /// </para>
     /// <para>
     /// A resolver further up that does not answer, or not in time, makes the answer
-    /// SERVFAIL, RFC 8914's "No Reachable Authority" aside: there is nothing else a
-    /// client could do with it but try again.
+    /// SERVFAIL: there is nothing else a client could do with it but try again. A
+    /// request with an OPT record is told why, in an extended error of RFC 8914: "No
+    /// Reachable Authority" (22) where nothing answered in time, "Network Error" (23)
+    /// where asking failed. A stale answer (RFC 8767, see <see cref="DNSClient.ServeStale"/>)
+    /// carries "Stale Answer" (3).
     /// </para>
     /// </remarks>
     public sealed class ForwardingDNSRequestHandler : IDNSRequestHandler
@@ -199,18 +202,24 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             }
             catch (Exception)
             {
-                return Answer(Request, DNSResponseCodes.ServerFailure);
+                return Answer(Request, DNSResponseCodes.ServerFailure, Error: ExtendedDNSErrorCode.NetworkError);
             }
 
-            if (!info.IsValid || info.IsTimeout)
-                return Answer(Request, DNSResponseCodes.ServerFailure);
+            if (info.IsTimeout)
+                return Answer(Request, DNSResponseCodes.ServerFailure, Error: ExtendedDNSErrorCode.NoReachableAuthority);
+
+            if (!info.IsValid)
+                return Answer(Request, DNSResponseCodes.ServerFailure, Error: ExtendedDNSErrorCode.NetworkError);
 
             return Answer(
                        Request,
                        info.ResponseCode,
                        info.Answers,
                        info.Authorities,
-                       info.AdditionalRecords.Where(record => record is not OPT)
+                       info.AdditionalRecords.Where(record => record is not OPT),
+                       info.IsStale
+                           ? ExtendedDNSErrorCode.StaleAnswer
+                           : null
                    );
 
         }
@@ -223,7 +232,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                                    DNSResponseCodes                  ResponseCode,
                                    IEnumerable<IDNSResourceRecord>?  Answers       = null,
                                    IEnumerable<IDNSResourceRecord>?  Authorities   = null,
-                                   IEnumerable<IDNSResourceRecord>?  Additionals   = null)
+                                   IEnumerable<IDNSResourceRecord>?  Additionals   = null,
+                                   ExtendedDNSErrorCode?             Error         = null)
         {
 
             var additionals = new List<IDNSResourceRecord>(Additionals ?? []);
@@ -235,7 +245,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                                     UDPPayloadSize:  UDPPayloadSize,
                                     ExtendedRCODE:   (Byte) ((Int32) ResponseCode >> 4),
                                     Version:         0,
-                                    Flags:           0
+                                    Flags:           0,
+                                    Options:         Error.HasValue
+                                                         ? [ new EDNSExtendedDNSError(Error.Value) ]
+                                                         : null
                                 ));
 
             return Request.CreateResponse(

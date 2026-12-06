@@ -85,7 +85,21 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// port do not make a client for it: it needs a login, credentials and a rule for the
         /// server's host key - or an SSH connection that exists already. See <see cref="DNSSSHClient"/>.
         /// </remarks>
-        SSH
+        SSH,
+
+
+        /// <summary>
+        /// The queries are handed to a delegate, in batches, and their answers taken back from it:
+        /// for a protocol that carries DNS messages as messages of its own - DNS over OCPP, whose
+        /// message ResolveDNS takes up to 16 queries (the white paper "DNS over OCPP").
+        /// </summary>
+        /// <remarks>
+        /// After SSH, so that the numbers of the others stay what they were. The server has neither
+        /// an address nor a port: it is named by <see cref="DNSServerDelegate.Name"/>, and is as
+        /// authentic and as encrypted as whatever carries the messages. See
+        /// <see cref="DNSDelegatedClient"/> and <see cref="DNSServerConfig.Delegated(DNSServerDelegate, TimeSpan?)"/>.
+        /// </remarks>
+        Delegated
 
     }
 
