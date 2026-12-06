@@ -209,6 +209,119 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests
         #endregion
 
 
+        #region TakenBackItWaitsForAServerThatIsLeaving()
+
+        /// <summary>
+        /// A server still on the port when it is taken back, and gone a moment
+        /// later, is waited for: the port is held closed again once it has gone.
+        /// </summary>
+        [Test]
+        public async Task TakenBackItWaitsForAServerThatIsLeaving()
+        {
+
+            using var port    = new ClosedPort();
+
+            port.HandOver();
+
+            var server        = Listen(port);
+
+            // A thread of its own, which no load on the pool holds up.
+            var leaving       = new Thread(() => {
+                                    Thread.Sleep(300);
+                                    server.Dispose();
+                                }) { IsBackground = true };
+
+            leaving.Start();
+
+            port.TakeBack();
+
+            leaving.Join();
+
+            Assert.That(await Connect(System.Net.IPAddress.Loopback, port), Is.EqualTo(SocketError.ConnectionRefused));
+
+        }
+
+        #endregion
+
+        #region TakenBackFromAServerThatStaysItSaysWhatIsOnIt()
+
+        /// <summary>
+        /// A server that stays on the port is not waited for forever, and the
+        /// exception says it was there.
+        /// </summary>
+        [Test]
+        public void TakenBackFromAServerThatStaysItSaysWhatIsOnIt()
+        {
+
+            using var port    = new ClosedPort();
+
+            port.HandOver();
+
+            using var server  = Listen(port);
+
+            Assert.That(() => port.TakeBack(),
+                        Throws.InvalidOperationException.With.Message.Contains($"listening on 127.0.0.1:{port.Number}"));
+
+        }
+
+        #endregion
+
+        #region TakenBackFromASocketThatIsOnlyBoundItSaysWhoseItIs()
+
+        /// <summary>
+        /// A socket that is bound to the port and neither listens nor is
+        /// connected is named too, with the process it belongs to - on Windows,
+        /// where netstat shows such sockets, and where one keeps the port from
+        /// being taken back.
+        /// </summary>
+        [Test]
+        public void TakenBackFromASocketThatIsOnlyBoundItSaysWhoseItIs()
+        {
+
+            if (!OperatingSystem.IsWindows())
+                Assert.Ignore("Only netstat on Windows shows sockets that are only bound.");
+
+            using var port    = new ClosedPort();
+
+            port.HandOver();
+
+            using var bound   = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+            bound.Bind(new IPEndPoint(System.Net.IPAddress.Loopback, port.Number.ToInt32()));
+
+            Assert.That(() => port.TakeBack(),
+                        Throws.InvalidOperationException.With.Message.Contains($"127.0.0.1:{port.Number} BOUND by this process ({Environment.ProcessId})"));
+
+        }
+
+        #endregion
+
+
+        #region (private static) Listen(Port)
+
+        /// <summary>
+        /// A server on 127.0.0.1, listening on the port handed over.
+        /// </summary>
+        private static Socket Listen(ClosedPort Port)
+        {
+
+            var server = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+
+            try
+            {
+                server.Bind(new IPEndPoint(System.Net.IPAddress.Loopback, Port.Number.ToInt32()));
+                server.Listen();
+                return server;
+            }
+            catch
+            {
+                server.Dispose();
+                throw;
+            }
+
+        }
+
+        #endregion
+
         #region (private static) Connect(Address, Port)
 
         /// <summary>
