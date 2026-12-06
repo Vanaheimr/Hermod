@@ -156,10 +156,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
         public void Init()
         {
 
-            root          = Issue("Client-Cert Test Root",          null,          IsCA: true);
-            intermediate  = Issue("Client-Cert Test Intermediate",  root,          IsCA: true);
-            client        = Issue("Client-Cert Test Client",        intermediate,  IsCA: false);
-            stranger      = Issue("Client-Cert Test Stranger",      null,          IsCA: false);
+            // One time for all of them: read anew for each, a certificate issued after the second
+            // turned would outlive its issuer, and CertificateRequest.Create refuses that.
+            var now       = TimeProvider.System.GetUtcNow();
+
+            root          = Issue("Client-Cert Test Root",          null,          IsCA: true,   now);
+            intermediate  = Issue("Client-Cert Test Intermediate",  root,          IsCA: true,   now);
+            client        = Issue("Client-Cert Test Client",        intermediate,  IsCA: false,  now);
+            stranger      = Issue("Client-Cert Test Stranger",      null,          IsCA: false,  now);
 
             httpServer    = new HTTPServer(
                                 TCPPort:    IPPort.Zero,
@@ -203,11 +207,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
 
         #endregion
 
-        #region (private static) Issue(Name, Issuer, IsCA)
+        #region (private static) Issue(Name, Issuer, IsCA, Now)
 
+        /// <summary>
+        /// A certificate valid from a day before the given time until 30 days after it.
+        /// </summary>
         private static X509Certificate2 Issue(String             Name,
                                               X509Certificate2?  Issuer,
-                                              Boolean            IsCA)
+                                              Boolean            IsCA,
+                                              DateTimeOffset     Now)
         {
 
             var key      = ECDsa.Create(ECCurve.NamedCurves.nistP256);
@@ -216,8 +224,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
             if (IsCA)
                 request.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
 
-            var notBefore = DateTimeOffset.UtcNow.AddDays(-1);
-            var notAfter  = DateTimeOffset.UtcNow.AddDays(30);
+            var notBefore = Now.AddDays(-1);
+            var notAfter  = Now.AddDays(30);
 
             if (Issuer is null)
                 return request.CreateSelfSigned(notBefore, notAfter);
