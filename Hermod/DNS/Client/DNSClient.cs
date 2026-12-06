@@ -349,26 +349,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             // own `true` above, so what arrives here unstated is unstated by
             // a caller who named manual servers.
             if (SearchForIPv4DNSServers ?? false)
-                NetworkInterface.GetAllNetworkInterfaces().
-                    Where     (networkInterface => networkInterface.OperationalStatus == OperationalStatus.Up).
-                    SelectMany(networkInterface => networkInterface.GetIPProperties().DnsAddresses).
-                    Where     (ipAddress        => ipAddress.AddressFamily == AddressFamily.InterNetwork).
-                    Select    (ipAddress        => new DNSServerConfig(
-                                                       IPv4Address.From(ipAddress),
-                                                       IPPort.DNS
-                                                   )).
-                    ForEach   (dnsServerConfig  => dnsServers.Add(dnsServerConfig));
+                dnsServers.UnionWith(DNSServersOfTheMachine(AddressFamily.InterNetwork,   NetworkInterface.GetAllNetworkInterfaces, logger));
 
             if (SearchForIPv6DNSServers ?? false)
-                NetworkInterface.GetAllNetworkInterfaces().
-                    Where     (networkInterface => networkInterface.OperationalStatus == OperationalStatus.Up).
-                    SelectMany(networkInterface => networkInterface.GetIPProperties().DnsAddresses).
-                    Where     (ipAddress        => ipAddress.AddressFamily == AddressFamily.InterNetworkV6).
-                    Select    (ipAddress        => new DNSServerConfig(
-                                                       IPv6Address.From(ipAddress),
-                                                       IPPort.DNS
-                                                   )).
-                    ForEach   (dnsServerConfig  => dnsServers.Add(dnsServerConfig));
+                dnsServers.UnionWith(DNSServersOfTheMachine(AddressFamily.InterNetworkV6, NetworkInterface.GetAllNetworkInterfaces, logger));
 
             #endregion
 
@@ -377,6 +361,63 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         }
 
         #endregion
+
+        #endregion
+
+
+        #region (internal static) DNSServersOfTheMachine(AddressFamily, NetworkInterfaces, Logger)
+
+        /// <summary>
+        /// The DNS servers the machine's network configuration names for the given address family
+        /// - none, where it cannot be read.
+        /// </summary>
+        /// <remarks>
+        /// On Linux, .NET reads the network interfaces over a netlink socket, and a process that may
+        /// not open one - under a systemd unit whose RestrictAddressFamilies= leaves out AF_NETLINK,
+        /// say - gets a NetworkInformationException ("Address family not supported by protocol").
+        /// Thrown out of the constructor, it took every program down that made a DNS client at its
+        /// start, before that program could say anything about it. The client is made without them
+        /// now, says why, and asks the servers it was given, or none: a query then fails, and says
+        /// so - and <see cref="SetDNSServers"/> can still name some.
+        /// </remarks>
+        /// <param name="AddressFamily">IPv4 or IPv6.</param>
+        /// <param name="NetworkInterfaces">The machine's network interfaces.</param>
+        /// <param name="Logger">Where a configuration that cannot be read is told about.</param>
+        internal static IReadOnlyList<DNSServerConfig> DNSServersOfTheMachine(AddressFamily               AddressFamily,
+                                                                              Func<NetworkInterface[]>    NetworkInterfaces,
+                                                                              Microsoft.Extensions.Logging.ILogger  Logger)
+        {
+
+            try
+            {
+
+                return [ .. NetworkInterfaces().
+                                Where     (networkInterface => networkInterface.OperationalStatus == OperationalStatus.Up).
+                                SelectMany(networkInterface => networkInterface.GetIPProperties().DnsAddresses).
+                                Where     (ipAddress        => ipAddress.AddressFamily == AddressFamily).
+                                Select    (ipAddress        => new DNSServerConfig(
+                                                                   AddressFamily == AddressFamily.InterNetworkV6
+                                                                       ? IPv6Address.From(ipAddress)
+                                                                       : IPv4Address.From(ipAddress),
+                                                                   IPPort.DNS
+                                                               )) ];
+
+            }
+            catch (Exception e) when (e is NetworkInformationException or PlatformNotSupportedException or UnauthorizedAccessException or IOException)
+            {
+
+                Logger.LogWarning(
+                    "The DNS servers of this machine's network configuration could not be read ({ExceptionType}: {Message}); " +
+                    "this DNS client asks only those it was given.",
+                    e.GetType().Name,
+                    e.Message
+                );
+
+                return [];
+
+            }
+
+        }
 
         #endregion
 
