@@ -43,6 +43,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.Channels
         public Func<ChannelOpening, Exception?>?        Refuse      { get; set; }
 
         /// <summary>
+        /// How long closing a channel opened from now on takes.
+        /// </summary>
+        public TimeSpan                                 CloseDelay  { get; set; }
+
+        /// <summary>
         /// Every opening asked for, the refused ones included.
         /// </summary>
         public ConcurrentQueue<ChannelOpening>          Openings    { get; } = new ();
@@ -75,7 +80,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.Channels
             if (Refuse?.Invoke(Opening) is Exception refused)
                 return Task.FromException<IChannelTransport>(refused);
 
-            var transport = new FakeChannelTransport(Opening, Binding);
+            var transport = new FakeChannelTransport(Opening, Binding) { CloseDelay = CloseDelay };
             opened.Enqueue(transport);
 
             return Task.FromResult<IChannelTransport>(transport);
@@ -107,6 +112,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.Channels
         public (UInt16 Code, String Reason)?    ClosedWith        { get; private set; }
         public Boolean                          IsDisposed        => Volatile.Read(ref disposed) != 0;
         public Boolean                          IsClosed          => completion.Task.IsCompleted;
+        public TimeSpan                         CloseDelay        { get; init; }
 
 
         /// <summary>
@@ -161,16 +167,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.Channels
 
         }
 
-        public Task CloseAsync(UInt16 Code, String Reason, CancellationToken CancellationToken = default)
+        public async Task CloseAsync(UInt16 Code, String Reason, CancellationToken CancellationToken = default)
         {
+
+            if (CloseDelay > TimeSpan.Zero)
+                await Task.Delay(CloseDelay, CancellationToken);
 
             if (!IsClosed)
                 ClosedWith = (Code, Reason);
 
             inbox.Writer.TryComplete();
             completion.TrySetResult(new ChannelCloseInfo(Code, Reason, ChannelCloseScope.Channel, ClosedByPeer: false));
-
-            return Task.CompletedTask;
 
         }
 

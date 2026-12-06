@@ -321,6 +321,20 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Channels
         /// </summary>
         public String?          Ticket            { get; init; }
 
+        /// <summary>
+        /// How long the channel may go without a message sent or received before the session closes it,
+        /// with 1000: a bulk channel whose transfer is done (white paper "EVQI Transport", section 4.2).
+        /// Null: for as long as it is open. Never for a control channel.
+        /// </summary>
+        public TimeSpan?        IdleTimeout       { get; init; }
+
+        /// <summary>
+        /// How long the channel may be open at all before the session closes it, with 1000: a privileged
+        /// channel, which is time-limited (section 4.2). Null: for as long as it is open. Never for a
+        /// control channel.
+        /// </summary>
+        public TimeSpan?        MaxLifetime       { get; init; }
+
         #endregion
 
 
