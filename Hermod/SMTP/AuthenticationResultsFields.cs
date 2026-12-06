@@ -36,6 +36,31 @@ internal static partial class AuthenticationResultsFields
     [GeneratedRegex(@"^(?<id>""(?:[^""\\]|\\.)*""|[^\s;""]+)(?:\s+(?<version>\d+))?\s*(?:;|$)")]
     private static partial Regex AuthServIdAndVersion();
 
+    // Domain = sub-domain *("." sub-domain), sub-domain = Let-dig [Ldh-str] (RFC 5321 §4.1.2):
+    // a domain-name of RFC 6376 §3.5, sub-domain 1*("." sub-domain), or a single label, which is
+    // a token of RFC 2045 §5.1 - in U-labels too, RFC 8601 §2.7.1: "in an EAI-formatted message,
+    // the values of the "d" and "i" properties can be expressed in UTF-8".
+    [GeneratedRegex(@"^[\p{L}\p{N}](?:[\p{L}\p{M}\p{N}-]*[\p{L}\p{M}\p{N}])?(?:\.[\p{L}\p{N}](?:[\p{L}\p{M}\p{N}-]*[\p{L}\p{M}\p{N}])?)*$")]
+    private static partial Regex DomainName();
+
+
+    /// <summary>
+    /// A domain as the pvalue of a propspec (RFC 8601 §2.2: pvalue = [CFWS] ( value / [ [
+    /// local-part ] "@" ] domain-name ) [CFWS], "The "domain-name" is as defined in Section 3.5
+    /// of [DKIM]", there "excluding address-literal"; a single label, as SPF may name it, is a
+    /// token, a "value"), or null where it is neither: an address literal, the d= of a signature
+    /// with white space, "(" or DQUOTE in it. §2.2: "If the value portion of a "pvalue" construction identifies something
+    /// intended to be an email identity, then it MUST use the right-hand portion of that ABNF
+    /// definition" - a quoted-string will not do; the propspec is left out, and the result
+    /// stands without it.
+    /// </summary>
+    /// <param name="Domain">The domain that was checked: of the reverse-path, of the HELO identity, of From:, the d= of a signature.</param>
+    public static String? DomainPvalue(String? Domain)
+
+        => Domain is not null && DomainName().IsMatch(Domain)
+               ? Domain
+               : null;
+
 
     /// <summary>
     /// The message without the Authentication-Results fields of its header that RFC 8601 §5 has

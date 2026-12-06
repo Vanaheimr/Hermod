@@ -1882,17 +1882,25 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
             // provisions for authenticating the local-part ... the "pvalue" reported along with
             // results for this mechanism SHOULD NOT include the local-part or the following "@"
             // character" - SPF authenticates the domain of the reverse-path, not its local-part.
-            var spfIdentity  = spfOnMailFrom                 ? $" smtp.mailfrom={senderDomain}"
-                             : senderDomain.Length > 0       ? $" smtp.helo={senderDomain}"
-                             : "";
+            //
+            // An identity that is no domain-name - the address literal of a reverse-path - is
+            // no pvalue (RFC 8601 §2.2), and its propspec is left out.
+            var spfDomain    = AuthenticationResultsFields.DomainPvalue(senderDomain);
+            var spfIdentity  = spfDomain is null             ? ""
+                             : spfOnMailFrom                 ? $" smtp.mailfrom={spfDomain}"
+                             : $" smtp.helo={spfDomain}";
             var dmarcComment = v.DmarcPolicy is not null ? $" (p={v.DmarcPolicy})" : "";
             // header.from is the domain of the author (RFC 7489 §6.6.1, RFC 8601 §2.7.2) - none
             // where From: names none DMARC could evaluate, not the envelope's in its place.
-            var headerFrom   = String.IsNullOrEmpty(fromDomain) ? "" : $" header.from={fromDomain}";
+            // An address literal of From: is no pvalue either.
+            var headerFrom   = AuthenticationResultsFields.DomainPvalue(fromDomain) is { } authorDomain ? $" header.from={authorDomain}" : "";
 
-            // header.d is only meaningful when a signature was actually evaluated.
-            var dkimClause   = v.DkimDomain is not null
-                                   ? $"dkim={Dkim(v.Dkim)} header.d={v.DkimDomain}"
+            // header.d is only meaningful when a signature was actually evaluated - and only a
+            // d= that is a domain-name (RFC 6376 §3.5) is one: a tag value may hold white space,
+            // "(" and DQUOTE (§3.2), which would end the propspec, or begin a comment or a
+            // quoted-string, and write what follows into the field as the signer chose it.
+            var dkimClause   = AuthenticationResultsFields.DomainPvalue(v.DkimDomain) is { } signingDomain
+                                   ? $"dkim={Dkim(v.Dkim)} header.d={signingDomain}"
                                    : $"dkim={Dkim(v.Dkim)}";
 
             // A method switched off in the configuration was not run, so it has no result to
@@ -1905,7 +1913,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
             // The HELO identity, checked beside the reverse-path (RFC 7208 §2.3) - a result of
             // its own, "helo" its ptype (RFC 8601 §2.7.2).
             if (config.VerifySpf && v.HeloSpfDomain is not null)
-                clauses.Add($"spf={Spf(v.HeloSpf)} smtp.helo={v.HeloSpfDomain}");
+                clauses.Add($"spf={Spf(v.HeloSpf)}" + (AuthenticationResultsFields.DomainPvalue(v.HeloSpfDomain) is { } heloDomain ? $" smtp.helo={heloDomain}" : ""));
 
             if (config.VerifyDkim)
                 clauses.Add(dkimClause);
