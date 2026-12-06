@@ -1347,8 +1347,20 @@ public class SunSpecModbusTLSTests
     /// bound is only there so that a frontend which never says fails the test.
     /// Every frontend's own deadline starts before this and is longer by it,
     /// and by TimeoutsUpTo.
+    ///
+    /// 60 seconds ran out as well, at 68 and 74 s, in two of 18 processes that
+    /// ran this fixture beside five others and the suites of other sessions.
+    /// What takes the time is SslStreamCertificateContext.Create on Windows,
+    /// not the thread pool: the Task.Run that calls it started within 100 ms
+    /// throughout. With intermediates, it opens the current user's CA store,
+    /// which every process of the user shares and every test PKI writes to.
+    /// Measured on 2026-12-06, with 199 certificates in that store: opening it
+    /// costs about 0.4 s of CPU (parsing them all, 17 ms), and a context with
+    /// new intermediates 0.3 to 0.9 s. Six processes of this fixture at once
+    /// took it to 3 s at the median and 10 s at most, and a frontend to 16 s
+    /// before it said where it listens.
     /// </summary>
-    private static readonly TimeSpan StartUpTo = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan StartUpTo = TimeSpan.FromSeconds(120);
 
     /// <summary>
     /// The frontend's handshake, idle and write timeouts, and the client's
