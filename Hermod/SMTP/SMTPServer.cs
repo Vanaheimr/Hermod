@@ -146,7 +146,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
 
                 var aggregator = new DmarcAggregator(
                                      Path.Combine(ServerConfig.MailStoragePath, "dmarc-reports", "aggregate-state.json"),
-                                     _logger);
+                                     _logger,
+                                     ServerConfig.DmarcReportInterval);
 
                 var options = new DmarcReportingOptions(
                     OrgName:           ServerConfig.DmarcReportOrgName ?? ServerConfig.Hostname,
