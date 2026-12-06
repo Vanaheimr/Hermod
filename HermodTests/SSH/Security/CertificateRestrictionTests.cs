@@ -445,12 +445,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
                 Boolean remote;
                 try
                 {
-                    var probe = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
-                    probe.Start();
-                    var bindPort = IPPort.Parse(((System.Net.IPEndPoint) probe.LocalEndpoint).Port);
-                    probe.Stop();
-
-                    var forward = await SshRemoteForwarding.RequestRemoteForward(client.Multiplexer, "127.0.0.1", bindPort,
+                    // Port 0: the server binds whatever port it gets. A port found free here and asked
+                    // for after could be taken in between, and the control below would fail for that.
+                    var forward = await SshRemoteForwarding.RequestRemoteForward(client.Multiplexer, "127.0.0.1", IPPort.Zero,
                                                                                        "127.0.0.1", TargetPort, CancellationToken);
                     await forward.DisposeAsync();
                     remote = true;

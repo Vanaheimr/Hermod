@@ -355,6 +355,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
             // Another "logs" of the same identity, past the session: the live one answers the probe.
             var refused = await Assert.ThrowsAsync<ChannelRefusedException>(() => binding.OpenAsync(new ChannelOpening(Station, "tok-1", Bulk(), IsControl: false), CancellationToken));
 
+            // The server sends its refusal first and says so after.
+            await Eventually(() => !running.Duplicates.IsEmpty, "The server saying it refused a second 'logs'");
+
             Assert.Multiple(() => {
                 Assert.That(refused!.Code,                              Is.EqualTo(SshMessageRefusal.ConnectionExists));
                 Assert.That(refused.RetryAfter,                         Is.Not.Null);
