@@ -18,6 +18,7 @@
 #region Usings
 
 using System.Buffers;
+using System.Collections.Concurrent;
 using System.Buffers.Binary;
 using System.Net.Security;
 using System.Net.Sockets;
@@ -118,6 +119,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         private                  DNSOverHTTP2Server?       http2UnicastListener;
 
         private                  CancellationTokenSource?  cancellationTokenSource;
+
+        /// <summary>
+        /// Every connection that carries DNS as a byte stream right now: TCP, TLS,
+        /// a DNS-over-SSH channel. <see cref="Stop"/> sends a Retry Delay to those
+        /// with a DSO session (RFC 8490 §6.6.1).
+        /// </summary>
+        private readonly         ConcurrentDictionary<DNSStreamSession, Byte>  streamSessions = new();
 
         #endregion
 
@@ -923,6 +931,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                               ).ConfigureAwait(false);
 
                     }
+                    catch (DSOSessionAbortedException e)
+                    {
+
+                        // RFC 8490 §5.3: to forcibly abort is "sending a TCP RST".
+                        Reset(TCPClient);
+
+                        logger.LogDebug("Aborted the TCP connection of {RemoteEndPoint}: {Message}", TCPClient.RemoteEndPoint, e.Message);
+
+                    }
                     catch (OperationCanceledException)
                     { }
                     catch (Exception ex)
@@ -942,6 +959,26 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 logger.LogError(e, "Error handling TCP client");
             }
 
+        }
+
+        #endregion
+
+        #region (private static) Reset(Socket)
+
+        /// <summary>
+        /// Close a connection with a TCP RST rather than a FIN. Closing the socket
+        /// itself, with a linger time of zero: the stream around it would shut it
+        /// down first, and a shutdown sends the FIN.
+        /// </summary>
+        private static void Reset(Socket Socket)
+        {
+            try
+            {
+                Socket.LingerState = new LingerOption(true, 0);
+                Socket.Dispose();
+            }
+            catch (Exception e) when (e is SocketException or ObjectDisposedException)
+            { }
         }
 
         #endregion
@@ -1062,13 +1099,28 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                                         CancellationToken
                                     ).ConfigureAwait(false);
 
-                    await HandleFramedDNSStreamAsync(
-                              sslStream,
-                              LocalSocket,
-                              remoteSocket,
-                              "TLS Unicast",
-                              CancellationToken
-                          ).ConfigureAwait(false);
+                    try
+                    {
+
+                        await HandleFramedDNSStreamAsync(
+                                  sslStream,
+                                  LocalSocket,
+                                  remoteSocket,
+                                  "TLS Unicast",
+                                  CancellationToken
+                              ).ConfigureAwait(false);
+
+                    }
+                    catch (DSOSessionAbortedException e)
+                    {
+
+                        // RFC 8490 §5.3: to forcibly abort is "sending a TCP RST" -
+                        // and no close_notify before it.
+                        Reset(TCPClient.Client);
+
+                        logger.LogDebug("Aborted the TLS connection of {RemoteSocket}: {Message}", remoteSocket, e.Message);
+
+                    }
 
                 }
 
@@ -1096,8 +1148,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// For a transport this server has no listener for: a channel of an SSH connection, say, see
         /// <see cref="ServeSSHSubsystemAsync"/>. It returns when the other side ends the stream, when
         /// nothing was read for <see cref="DNSServerOptions.TCPReadTimeout"/> (an
-        /// <see cref="OperationCanceledException"/>), or when the token fires. The stream stays the
-        /// caller's to close.
+        /// <see cref="OperationCanceledException"/>), or when the token fires. Once the client has
+        /// established a DNS Stateful Operations session on it (RFC 8490), the timers of that session
+        /// take the place of the read timeout, and a session that has to be forcibly aborted ends with a
+        /// <see cref="DSOSessionAbortedException"/>. The stream stays the caller's to close.
         /// </remarks>
         /// <param name="Stream">The stream.</param>
         /// <param name="LocalSocket">Where the client connected to.</param>
@@ -1173,7 +1227,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             {
                 // Idle for too long, or the server stops, or the channel went.
             }
-            catch (Exception e) when (e is InvalidDataException or EndOfStreamException)
+            catch (Exception e) when (e is InvalidDataException or EndOfStreamException or DSOSessionAbortedException)
             {
                 exitStatus = 1;
                 logger.LogDebug("DNS-over-SSH for '{Login}' ended after a protocol error: {Message}", Context.Session.Username, e.Message);
@@ -1210,14 +1264,20 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
             var sharedBuffer = ArrayPool<Byte>.Shared.Rent(UInt16.MaxValue);
 
+            // Every write of this connection goes through it, and so do the timers
+            // of a DSO session once the client establishes one (RFC 8490).
+            using var session = new DNSStreamSession(Stream, RemoteSocket, Options, logger, CancellationToken);
+
+            streamSessions.TryAdd(session, 0);
+
             try
             {
 
-                while (!CancellationToken.IsCancellationRequested)
+                while (!session.Token.IsCancellationRequested)
                 {
 
                     var lengthBuffer  = new Byte[2];
-                    var lengthBytes   = await ReadTCPBytesAsync(Stream, lengthBuffer, CancellationToken).
+                    var lengthBytes   = await ReadTCPBytesAsync(Stream, lengthBuffer, session.ReadTimeout, session).
                                             ConfigureAwait(false);
 
                     if (lengthBytes == 0)
@@ -1249,113 +1309,145 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                     if (length > sharedBuffer.Length)
                         throw new InvalidDataException($"DNS request length {length} exceeds the maximum message size.");
 
-                    var bytesRead     = await ReadTCPBytesAsync(Stream, sharedBuffer.AsMemory(0, length), CancellationToken).
+                    var bytesRead     = await ReadTCPBytesAsync(Stream,
+                                                                sharedBuffer.AsMemory(0, length),
+                                                                Options.TCPReadTimeout > TimeSpan.Zero ? Options.TCPReadTimeout : null,
+                                                                session).
                                             ConfigureAwait(false);
 
                     if (bytesRead != length)
                         throw new EndOfStreamException("Incomplete DNS stream request payload.");
 
-                    if (!pipeline.AcceptSignedRequest(sharedBuffer[..bytesRead], out var streamBody, out var tsigContext, out var tsigError))
-                    {
+                    var keepalive     = false;
 
-                        if (tsigError is not null)
-                        {
-                            await Stream.WriteAsync(FramedDNSMessage(tsigError), CancellationToken).ConfigureAwait(false);
-                            await Stream.FlushAsync(CancellationToken).ConfigureAwait(false);
-                        }
-
-                        continue;
-
-                    }
-
-                    DNSPacket dnsRequest;
+                    session.MessageBegins();
 
                     try
                     {
-                        dnsRequest = DNSPacket.Parse(
-                                         LocalSocket,
-                                         RemoteSocket,
-                                         new MemoryStream(streamBody)
-                                     );
-                    }
-                    catch (Exception parseException)
-                    {
 
-                        // As the datagram path answers it. The length said where the
-                        // message ends, so the stream is still aligned and the next
-                        // query can follow: an unreadable message is no reason to end a
-                        // connection - or a channel - that may hold queries of others
-                        // (the white paper "DNS-over-SSH", §3.5: "A message whose header
-                        // can be read but whose rest cannot is answered with FORMERR").
-                        logger.LogDebug(
-                            parseException,
-                            "Could not parse a {ServerType} DNS request from {RemoteSocket}; answering FORMERR",
-                            ServerType,
-                            RemoteSocket
-                        );
+                        // RFC 8490 §6.6.1.1: after a Retry Delay "the server MUST silently
+                        // ignore such incoming requests and MUST NOT generate any response
+                        // messages for them" - read only, until the client closes.
+                        if (session.RetryDelaySent)
+                            continue;
 
-                        var formatError = DNSMessagePipeline.BuildFormatErrorResponse(streamBody);
-
-                        if (formatError is not null)
+                        if (Options.EnableDSO && DSOMessage.IsDSO(sharedBuffer.AsSpan(0, bytesRead)))
                         {
-                            await Stream.WriteAsync(FramedDNSMessage(formatError), CancellationToken).ConfigureAwait(false);
-                            await Stream.FlushAsync(CancellationToken).ConfigureAwait(false);
+                            keepalive = await session.ProcessDSOAsync(sharedBuffer.AsMemory(0, bytesRead)).ConfigureAwait(false);
+                            continue;
                         }
 
-                        continue;
+                        if (!pipeline.AcceptSignedRequest(sharedBuffer[..bytesRead], out var streamBody, out var tsigContext, out var tsigError))
+                        {
 
-                    }
+                            if (tsigError is not null)
+                                await session.WriteAsync(tsigError).ConfigureAwait(false);
 
-                    dnsRequest.ClientIdentity  = ClientIdentity;
-                    dnsRequest.OverStream      = true;
-                    dnsRequest.TSIGKeyName     = tsigContext?.TSIGKey?.Name;
+                            continue;
 
-                    await LogEvent(
-                        OnDNSRequestReceived,
-                        async loggingDelegate => await loggingDelegate.Invoke(
-                            Timestamp.Now,
-                            this,
-                            ServerType,
-                            dnsRequest,
-                            CancellationToken
-                        ).ConfigureAwait(false),
-                        nameof(OnDNSRequestReceived)
-                    ).ConfigureAwait(false);
+                        }
 
-                    var dnsResponse = await ProcessDNSRequest(dnsRequest, CancellationToken).
-                                            ConfigureAwait(false);
+                        DNSPacket dnsRequest;
 
-                    if (dnsResponse is not null)
-                    {
+                        try
+                        {
+                            dnsRequest = DNSPacket.Parse(
+                                             LocalSocket,
+                                             RemoteSocket,
+                                             new MemoryStream(streamBody)
+                                         );
+                        }
+                        catch (Exception parseException)
+                        {
 
-                        var responseBytes  = pipeline.SerializeMessageResponse(dnsResponse, dnsRequest, tsigContext);
+                            // As the datagram path answers it. The length said where the
+                            // message ends, so the stream is still aligned and the next
+                            // query can follow: an unreadable message is no reason to end a
+                            // connection - or a channel - that may hold queries of others
+                            // (the white paper "DNS-over-SSH", §3.5: "A message whose header
+                            // can be read but whose rest cannot is answered with FORMERR").
+                            logger.LogDebug(
+                                parseException,
+                                "Could not parse a {ServerType} DNS request from {RemoteSocket}; answering FORMERR",
+                                ServerType,
+                                RemoteSocket
+                            );
 
-                        // Length and message in one write. RFC 7766 §8 asks for it over TCP,
-                        // where two writes may leave as two segments; and on a channel of an
-                        // SSH connection one write is what keeps a message whole between
-                        // those of another writer (the white paper "DNS-over-SSH", §3.2).
-                        await Stream.WriteAsync(FramedDNSMessage(responseBytes), CancellationToken).ConfigureAwait(false);
-                        await Stream.FlushAsync(CancellationToken).ConfigureAwait(false);
+                            var formatError = DNSMessagePipeline.BuildFormatErrorResponse(streamBody);
+
+                            if (formatError is not null)
+                                await session.WriteAsync(formatError).ConfigureAwait(false);
+
+                            continue;
+
+                        }
+
+                        session.CheckOrdinaryRequest(dnsRequest);
+
+                        dnsRequest.ClientIdentity  = ClientIdentity;
+                        dnsRequest.OverStream      = true;
+                        dnsRequest.TSIGKeyName     = tsigContext?.TSIGKey?.Name;
 
                         await LogEvent(
-                            OnDNSResponseSent,
+                            OnDNSRequestReceived,
                             async loggingDelegate => await loggingDelegate.Invoke(
                                 Timestamp.Now,
                                 this,
                                 ServerType,
-                                dnsResponse,
-                                CancellationToken
+                                dnsRequest,
+                                session.Token
                             ).ConfigureAwait(false),
-                            nameof(OnDNSResponseSent)
+                            nameof(OnDNSRequestReceived)
                         ).ConfigureAwait(false);
 
+                        var dnsResponse = await ProcessDNSRequest(dnsRequest, session.Token).
+                                                ConfigureAwait(false);
+
+                        if (dnsResponse is not null)
+                        {
+
+                            // Length and message in one write. RFC 7766 §8 asks for it over TCP,
+                            // where two writes may leave as two segments; and on a channel of an
+                            // SSH connection one write is what keeps a message whole between
+                            // those of another writer (the white paper "DNS-over-SSH", §3.2).
+                            await session.WriteAsync(pipeline.SerializeMessageResponse(dnsResponse, dnsRequest, tsigContext)).ConfigureAwait(false);
+
+                            await LogEvent(
+                                OnDNSResponseSent,
+                                async loggingDelegate => await loggingDelegate.Invoke(
+                                    Timestamp.Now,
+                                    this,
+                                    ServerType,
+                                    dnsResponse,
+                                    session.Token
+                                ).ConfigureAwait(false),
+                                nameof(OnDNSResponseSent)
+                            ).ConfigureAwait(false);
+
+                        }
+
+                    }
+                    finally
+                    {
+                        session.MessageEnds(keepalive);
                     }
 
                 }
 
             }
+            catch (OperationCanceledException)
+            {
+
+                // Cancelled because the watchdog aborted the session, or because
+                // the server stops or the transport went: only the first is an
+                // abort.
+                session.ThrowIfAborted();
+                throw;
+
+            }
             finally
             {
+                streamSessions.TryRemove(session, out _);
                 ArrayPool<Byte>.Shared.Return(sharedBuffer);
             }
 
@@ -1369,7 +1461,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// A DNS message as a stream carries it: its two-octet length and the message, as one array
         /// for one write (RFC 1035 §4.2.2, RFC 7766 §8).
         /// </summary>
-        private static Byte[] FramedDNSMessage(Byte[] Message)
+        internal static Byte[] FramedDNSMessage(Byte[] Message)
         {
 
             var framed = new Byte[Message.Length + 2];
@@ -1385,17 +1477,22 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         #endregion
 
-        #region (private) ReadTCPBytesAsync(Stream, Buffer, CancellationToken)
+        #region (private) ReadTCPBytesAsync(Stream, Buffer, Timeout, Session)
 
-        private async Task<Int32> ReadTCPBytesAsync(Stream             Stream,
-                                                    Memory<Byte>       Buffer,
-                                                    CancellationToken  CancellationToken)
+        /// <summary>
+        /// Read until the buffer is full or the stream ends, within the given time
+        /// (none for null), and as long as the session is neither stopped nor aborted.
+        /// </summary>
+        private static async Task<Int32> ReadTCPBytesAsync(Stream             Stream,
+                                                           Memory<Byte>       Buffer,
+                                                           TimeSpan?          Timeout,
+                                                           DNSStreamSession   Session)
         {
 
-            using var timeoutCancellationTokenSource = CancellationTokenSource.CreateLinkedTokenSource(CancellationToken);
+            using var timeoutCancellationTokenSource = CancellationTokenSource.CreateLinkedTokenSource(Session.Token);
 
-            if (Options.TCPReadTimeout > TimeSpan.Zero)
-                timeoutCancellationTokenSource.CancelAfter(Options.TCPReadTimeout);
+            if (Timeout.HasValue)
+                timeoutCancellationTokenSource.CancelAfter(Timeout.Value);
 
             var bytesRead = 0;
 
@@ -1641,6 +1738,26 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                       );
             }
 
+            // RFC 8490 §6.5.2: "The keepalive interval MUST NOT be less than ten
+            // seconds". The inactivity timeout may be anything, zero included.
+            if (Options.DSOKeepaliveInterval != Timeout.InfiniteTimeSpan &&
+                Options.DSOKeepaliveInterval <  DSOKeepaliveTLV.MinimumKeepaliveInterval)
+            {
+                throw new InvalidOperationException($"The DSO keepalive interval must be {DSOKeepaliveTLV.MinimumKeepaliveInterval.TotalSeconds} seconds at least (RFC 8490 §6.5.2), not {Options.DSOKeepaliveInterval}.");
+            }
+
+            if (Options.DSOInactivityTimeout != Timeout.InfiniteTimeSpan &&
+                Options.DSOInactivityTimeout <  TimeSpan.Zero)
+            {
+                throw new InvalidOperationException($"The DSO inactivity timeout cannot be negative, but is {Options.DSOInactivityTimeout}.");
+            }
+
+            if (Options.DSORetryDelayOnStop < TimeSpan.Zero ||
+                Options.DSOStopGracePeriod  < TimeSpan.Zero)
+            {
+                throw new InvalidOperationException("Neither the DSO retry delay nor the grace period of a stop can be negative.");
+            }
+
             cancellationTokenSource = new CancellationTokenSource();
             listenerTasks.Clear();
 
@@ -1698,6 +1815,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                       ).ConfigureAwait(false),
                       nameof(OnDNSServerStopped)
                   ).ConfigureAwait(false);
+
+            await EndDSOSessionsAsync().ConfigureAwait(false);
 
             cancellationTokenSource?.Cancel();
 
@@ -1781,6 +1900,51 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         #endregion
 
+
+
+        #region (private) EndDSOSessionsAsync()
+
+        /// <summary>
+        /// Before the connections go: send every established DSO session a Retry
+        /// Delay - RCODE NOERROR, "a routine shutdown or restart" (RFC 8490
+        /// §7.2.1) - and give their clients <see cref="DNSServerOptions.DSOStopGracePeriod"/>
+        /// to close them gracefully (§6.6.1). One that does not is aborted.
+        /// </summary>
+        /// <remarks>
+        /// Waits only when there are DSO sessions: a server whose clients never
+        /// established one stops as fast as before.
+        /// </remarks>
+        private async Task EndDSOSessionsAsync()
+        {
+
+            var dsoSessions = streamSessions.Keys.Where(session => session.IsEstablished).ToArray();
+
+            if (dsoSessions.Length == 0)
+                return;
+
+            await Task.WhenAll(
+                      dsoSessions.Select(session => session.SendRetryDelayAsync(
+                                                        Options.DSORetryDelayOnStop,
+                                                        DNSResponseCodes.NoError
+                                                    ))
+                  ).ConfigureAwait(false);
+
+            await Task.WhenAny(
+                      Task.WhenAll(dsoSessions.Select(session => session.Ended)),
+                      Task.Delay(Options.DSOStopGracePeriod)
+                  ).ConfigureAwait(false);
+
+            // The watchdog of each would abort it at about this time as well. Said
+            // here, before the server's token ends the rest, so that a client that
+            // stayed sees an abort and not a graceful close (§6.6.1: "SHOULD
+            // forcibly abort").
+            foreach (var session in dsoSessions)
+                if (!session.Ended.IsCompleted)
+                    session.Abort("the client did not close the connection after a Retry Delay (RFC 8490 §6.6.1)");
+
+        }
+
+        #endregion
 
 
         #region (protected) LogEvent     (Module, Logger, LogHandler, ...)

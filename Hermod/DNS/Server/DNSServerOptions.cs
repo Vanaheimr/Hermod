@@ -126,6 +126,51 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         public TimeSpan  TCPReadTimeout         { get; init; } = TimeSpan.FromSeconds(30);
 
+        /// <summary>
+        /// Whether a client may establish a DNS Stateful Operations session (RFC
+        /// 8490) on a TCP or TLS connection or a DNS-over-SSH channel. Without it
+        /// a DSO message (OPCODE 6) is answered NOTIMP, as any unknown opcode.
+        /// </summary>
+        public Boolean   EnableDSO              { get; init; } = true;
+
+        /// <summary>
+        /// The inactivity timeout this server grants a DSO session (RFC 8490
+        /// §6.4): how long a client keeps an idle session open. The server aborts
+        /// one that stays idle for twice as long, and for five seconds at least.
+        /// <see cref="Timeout.InfiniteTimeSpan"/> for none. Fifteen seconds is
+        /// the default a session has before any Keepalive (§6.2).
+        /// </summary>
+        public TimeSpan  DSOInactivityTimeout   { get; init; } = TimeSpan.FromSeconds(15);
+
+        /// <summary>
+        /// The keepalive interval this server grants a DSO session (RFC 8490
+        /// §6.5): the longest a client stays silent. Ten seconds at least
+        /// (§6.5.2); the hour is what §6.5.2 recommends for a server to grant.
+        /// <see cref="Timeout.InfiniteTimeSpan"/> for none.
+        /// </summary>
+        public TimeSpan  DSOKeepaliveInterval   { get; init; } = TimeSpan.FromHours(1);
+
+        /// <summary>
+        /// The Retry Delay <see cref="DNSServer.Stop"/> sends to every established
+        /// DSO session (RFC 8490 §6.6.1, RCODE NOERROR: "a routine shutdown or
+        /// restart"): how long its client waits before it reconnects.
+        /// </summary>
+        public TimeSpan  DSORetryDelayOnStop    { get; init; } = TimeSpan.FromSeconds(5);
+
+        /// <summary>
+        /// How long a client has to close its connection after a Retry Delay
+        /// before the server aborts it - and how long <see cref="DNSServer.Stop"/>
+        /// waits for that at most. RFC 8490 §6.6.1: "five seconds".
+        /// </summary>
+        public TimeSpan  DSOStopGracePeriod     { get; init; } = TimeSpan.FromSeconds(5);
+
+        /// <summary>
+        /// The floor of the inactivity rule: the server aborts after "five
+        /// seconds or twice the current inactivity timeout value, whichever is
+        /// greater" (RFC 8490 §6.4.1). Settable for tests only.
+        /// </summary>
+        internal TimeSpan DSOMinimumAbortDelay  { get; init; } = TimeSpan.FromSeconds(5);
+
         public X509Certificate2?  TLSServerCertificate  { get; init; }
 
         public SslProtocols      TLSProtocols           { get; init; } = SslProtocols.Tls13 | SslProtocols.Tls12;
