@@ -46,14 +46,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.TCP
     /// Under load that comes to connections per second times the timeout: a
     /// server taking a hundred TLS connections a second kept 3,000 of them.
     ///
-    /// Timer.ActiveCount counts the timers of the whole process, and the rest
-    /// of a test run goes on ticking beside the handshakes or connects being
-    /// counted. So twenty of them are made, and every check parts at half of
-    /// them: what each one leaves behind stands out from the few timers that
-    /// anything else starts or stops meanwhile. The timeouts are long, so that
-    /// a timer left behind is still running when it is counted.
+    /// Timer.ActiveCount counts the timers of the whole process. The fixture
+    /// therefore runs by itself, not beside other fixtures that start and stop
+    /// timers by the dozen. What the fixtures before it left behind still goes
+    /// on ticking beside the handshakes or connects being counted, though, so
+    /// twenty of them are made, and every check parts at half of them: what
+    /// each one leaves behind stands out from the few timers that anything
+    /// else starts or stops meanwhile. The timeouts are long, so that a timer
+    /// left behind is still running when it is counted.
     /// </remarks>
     [TestFixture]
+    [NonParallelizable] // Measures process-wide Timer.ActiveCount.
     public class TimeoutTimersTests
     {
 
