@@ -17,6 +17,7 @@
 
 #region Usings
 
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -28,9 +29,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
     /// <summary>
     /// Accumulates per-message DMARC evaluation results into aggregate counts, grouped by the
     /// policy (From/organizational) domain and, within a domain, by source IP + authentication
-    /// results (RFC 7489 §7.2). The running window is persisted to a JSON file so counts
-    /// survive a restart. <see cref="Drain"/> atomically snapshots the reportable domains and
-    /// starts fresh windows for them.
+    /// results (RFC 7489 §7.2). A window is one reporting period of one domain, on hour
+    /// boundaries - RFC 7489 §7.2: "Report generators SHOULD, wherever possible, adhere to hour
+    /// boundaries for the reporting period they are using." The windows are persisted to a JSON
+    /// file so counts survive a restart. <see cref="Drain()"/> atomically snapshots the reportable
+    /// windows: a period that is over is reported whole, the period that is not over up to now,
+    /// and goes on from there.
     /// </summary>
     public sealed class DmarcAggregator
     {
@@ -78,7 +82,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
         #endregion
 
-        private readonly Dictionary<String, DomainWindow> _domains = new (StringComparer.OrdinalIgnoreCase);
+        // key = policy domain + the start of the window's period
+        private readonly Dictionary<String, DomainWindow> _windows = new (StringComparer.OrdinalIgnoreCase);
         private readonly Object   _lock = new ();
         private readonly String   _statePath;
         private readonly ILogger  _logger;
@@ -90,32 +95,53 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             Converters    = { new JsonStringEnumConverter() }
         };
 
-        public DmarcAggregator(String statePath, ILogger logger)
+        /// <summary>
+        /// The reporting period: whole hours, an hour at least, its periods counted from
+        /// 1970-01-01T00:00:00Z - a day by default, from 00:00 UTC.
+        /// </summary>
+        public TimeSpan Period { get; }
+
+        /// <param name="statePath">The file the windows are kept in.</param>
+        /// <param name="logger">A logger.</param>
+        /// <param name="reportingPeriod">The reporting period, rounded to whole hours; a day by default.
+        /// RFC 7489 §7.2: "For example, starting a per-day report at 00:00; starting per-hour reports
+        /// at 00:00, 01:00, 02:00; etc."</param>
+        public DmarcAggregator(String statePath, ILogger logger, TimeSpan? reportingPeriod = null)
         {
             _statePath = statePath;
             _logger    = logger;
+            Period     = TimeSpan.FromHours(Math.Max(1, Math.Round((reportingPeriod ?? TimeSpan.FromDays(1)).TotalHours)));
             Load();
         }
 
         #region Record(evaluation, sourceIp)
 
         /// <summary>
-        /// Add one evaluated message to the current window for its policy domain.
+        /// Add one evaluated message to the window of the current period for its policy domain.
         /// </summary>
         public void Record(DmarcEvaluation eval, System.Net.IPAddress sourceIp)
+            => Record(eval, sourceIp, DateTimeOffset.UtcNow);
+
+        /// <summary>
+        /// Add one evaluated message, of the given time, to the window of its period.
+        /// </summary>
+        internal void Record(DmarcEvaluation eval, System.Net.IPAddress sourceIp, DateTimeOffset now)
         {
 
             lock (_lock)
             {
 
-                if (!_domains.TryGetValue(eval.PolicyDomain, out var window))
+                var period = PeriodStart(now);
+                var windowKey = WindowKey(eval.PolicyDomain, period);
+
+                if (!_windows.TryGetValue(windowKey, out var window))
                 {
                     window = new DomainWindow
                     {
                         PolicyDomain = eval.PolicyDomain,
-                        WindowBegin  = DateTimeOffset.UtcNow
+                        WindowBegin  = period
                     };
-                    _domains[eval.PolicyDomain] = window;
+                    _windows[windowKey] = window;
                 }
 
                 // Keep the published-policy fields fresh from the latest observation.
@@ -187,53 +213,78 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         #region Drain()
 
         /// <summary>
-        /// Snapshot every domain that has an <c>rua</c> destination and at least one row, then
-        /// reset those windows to empty (new window begins now). Domains without an rua are
-        /// left accumulating. The returned reports carry the window's begin/end times.
+        /// Snapshot every window that has an <c>rua</c> destination and at least one row: a
+        /// period that is over whole, and dropped; the period that is not over up to now, and
+        /// reset to go on from now. The rows of a domain without an rua are left accumulating
+        /// to the end of their period, then dropped. The returned reports carry the window's
+        /// begin/end times.
         /// </summary>
         public IReadOnlyList<DmarcDomainReport> Drain()
+            => Drain(DateTimeOffset.UtcNow, completedOnly: false);
+
+        /// <summary>
+        /// Snapshot the windows of the periods that are over by the given time - or every
+        /// window - as <see cref="Drain()"/> does.
+        /// </summary>
+        /// <param name="now">The time of the snapshot.</param>
+        /// <param name="completedOnly">Only the periods that are over; the period that is not goes on.</param>
+        internal IReadOnlyList<DmarcDomainReport> Drain(DateTimeOffset now, Boolean completedOnly)
         {
 
-            var now     = DateTimeOffset.UtcNow;
             var reports = new List<DmarcDomainReport>();
 
             lock (_lock)
             {
 
-                foreach (var (domain, window) in _domains)
+                foreach (var (key, window) in _windows.OrderBy(window => window.Value.WindowBegin).ToList())
                 {
 
-                    if (string.IsNullOrEmpty(window.Rua) || window.Rows.Count == 0)
+                    // RFC 7489 §7.2: "Report generators SHOULD, wherever possible, adhere to hour
+                    // boundaries for the reporting period they are using."
+                    var end        = PeriodStart(window.WindowBegin) + Period;
+                    var completed  = end <= now;
+
+                    if (!completed && completedOnly)
                         continue;
 
-                    reports.Add(new DmarcDomainReport(
-                        PolicyDomain:    window.PolicyDomain,
-                        Rua:             window.Rua!,
-                        RequestedPolicy: window.P,
-                        SubdomainPolicy: window.Sp,
-                        Percent:         window.Pct,
-                        Adkim:           window.Adkim,
-                        Aspf:            window.Aspf,
-                        WindowBegin:     window.WindowBegin,
-                        WindowEnd:       now,
-                        Rows:            window.Rows.Values.Select(r => new DmarcReportRow(
-                                             r.SourceIp, r.Count, r.Disposition, r.DkimAligned, r.SpfAligned,
-                                             r.HeaderFrom, r.DkimAuthDomain, r.DkimAuthResult,
-                                             r.SpfAuthDomain, r.SpfAuthResult,
-                                             r.EnvelopeFrom, r.SpfAuthScope,
-                                             r.Dkim?.Select(dkim => new DmarcDkimAuthResult(dkim.Domain, dkim.Selector, dkim.Result)).ToList(),
-                                             r.Reason)).ToList(),
-                        FailureOptions:  window.Fo
-                    ));
+                    var reportable = !string.IsNullOrEmpty(window.Rua) && window.Rows.Count > 0;
 
-                    // Reset this domain's window.
-                    window.Rows.Clear();
-                    window.WindowBegin = now;
+                    if (reportable)
+                        reports.Add(new DmarcDomainReport(
+                            PolicyDomain:    window.PolicyDomain,
+                            Rua:             window.Rua!,
+                            RequestedPolicy: window.P,
+                            SubdomainPolicy: window.Sp,
+                            Percent:         window.Pct,
+                            Adkim:           window.Adkim,
+                            Aspf:            window.Aspf,
+                            WindowBegin:     window.WindowBegin,
+                            WindowEnd:       completed ? end : now,
+                            Rows:            window.Rows.Values.Select(r => new DmarcReportRow(
+                                                 r.SourceIp, r.Count, r.Disposition, r.DkimAligned, r.SpfAligned,
+                                                 r.HeaderFrom, r.DkimAuthDomain, r.DkimAuthResult,
+                                                 r.SpfAuthDomain, r.SpfAuthResult,
+                                                 r.EnvelopeFrom, r.SpfAuthScope,
+                                                 r.Dkim?.Select(dkim => new DmarcDkimAuthResult(dkim.Domain, dkim.Selector, dkim.Result)).ToList(),
+                                                 r.Reason)).ToList(),
+                            FailureOptions:  window.Fo
+                        ));
+
+                    if (completed)
+                    {
+                        _windows.Remove(key);
+                        _dirty = true;
+                    }
+
+                    // The period goes on: what comes after this report, in a window of its own.
+                    else if (reportable)
+                    {
+                        window.Rows.Clear();
+                        window.WindowBegin = now;
+                        _dirty = true;
+                    }
 
                 }
-
-                if (reports.Count > 0)
-                    _dirty = true;
 
                 Save_NoLock();
 
@@ -261,7 +312,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(_statePath)!);
                 var tmp = _statePath + ".tmp";
-                File.WriteAllText(tmp, JsonSerializer.Serialize(_domains, JsonOptions));
+                File.WriteAllText(tmp, JsonSerializer.Serialize(_windows, JsonOptions));
                 File.Move(tmp, _statePath, overwrite: true);   // atomic-ish replace
                 _dirty = false;
             }
@@ -281,15 +332,33 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                                  File.ReadAllText(_statePath), JsonOptions);
                 if (loaded is null)
                     return;
-                foreach (var (k, v) in loaded)
-                    _domains[k] = v;
-                _logger.Log(LogLevel.Info, $"DMARC aggregator: restored {_domains.Count} domain window(s)");
+                // A state kept before the windows were periods has one window per domain, keyed
+                // by the domain alone: it goes to the period it began in.
+                foreach (var window in loaded.Values)
+                    _windows[WindowKey(window.PolicyDomain, PeriodStart(window.WindowBegin))] = window;
+                _logger.Log(LogLevel.Info, $"DMARC aggregator: restored {_windows.Count} domain window(s)");
             }
             catch (Exception ex)
             {
                 _logger.Log(LogLevel.Warning, $"DMARC aggregator: failed to load state: {ex.Message}");
             }
         }
+
+        #endregion
+
+        #region (private) periods
+
+        /// <summary>
+        /// The start of the period of the given time, the periods counted from 1970-01-01T00:00:00Z.
+        /// </summary>
+        private DateTimeOffset PeriodStart(DateTimeOffset time)
+        {
+            var sinceEpoch = time.UtcTicks - DateTimeOffset.UnixEpoch.UtcTicks;
+            return DateTimeOffset.UnixEpoch.AddTicks(sinceEpoch - (sinceEpoch % Period.Ticks + Period.Ticks) % Period.Ticks);
+        }
+
+        private static String WindowKey(String policyDomain, DateTimeOffset periodStart)
+            => $"{policyDomain} {periodStart.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture)}";
 
         #endregion
 

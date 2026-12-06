@@ -44,7 +44,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
     /// The findings T-1, T-2, T-5 to T-7 and T-9 of SMTPConformanceTests.
     /// </summary>
     [TestFixture]
-    public class TlsRptTests
+    public partial class TlsRptTests
     {
 
         #region Setup
@@ -310,13 +310,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
             var aggregator = new TlsRptAggregator(StatePath, new QuietLogger());
             aggregator.Record(Session(true));
 
-            var report = aggregator.Drain().Single();
-            var policy = report.Policies.Single();
-            var json   = JsonDocument.Parse(TlsRptReportJson.Build(report, "Hermod tests", "mailto:postmaster@relay.hermod.test", "4711")).RootElement;
+            // T-12: the sessions of the state file are those of 2026-11-18, the one since of today -
+            // the reports of two days.
+            var reports = aggregator.Drain();
+            var report  = reports.First();
+            var policy  = report.Policies.Single();
+            var json    = JsonDocument.Parse(TlsRptReportJson.Build(report, "Hermod tests", "mailto:postmaster@relay.hermod.test", "4711")).RootElement;
 
             Assert.Multiple(() => {
                 Assert.That(report.PolicyDomain,                                   Is.EqualTo("policy.test"));
-                Assert.That(policy.SuccessCount,                                   Is.EqualTo(3), "the two of the state file, and one since");
+                Assert.That(reports.Select(r => r.Policies.Single().SuccessCount), Is.EqualTo(new[] { 2L, 1L }), "the two of the state file, and one since");
                 Assert.That(policy.Failures.Single().ResultType,                   Is.EqualTo("certificate-expired"));
                 Assert.That(policy.Failures.Single().FailedSessionCount,           Is.EqualTo(1));
                 Assert.That(json.GetProperty("policies")[0].GetProperty("policy").GetProperty("policy-string").GetArrayLength(), Is.Zero);

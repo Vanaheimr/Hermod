@@ -676,7 +676,20 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                         failureType    = stsPolicy.FailureType;
                         failureReason  = stsPolicy.FailureReason;
                     }
-                    var policyType = daneActive
+                    // RFC 8460 §4.3.2.1: "tlsa-invalid: This indicates a validation error in the TLSA
+                    // record associated with a DANE policy. None of the records in the RRset were found
+                    // to be valid." A secure TLSA RRset none of whose records SMTP can use (RFC 7672
+                    // §3.1.3: not PKIX-TA(0), not PKIX-EE(1)): the session went over TLS, not
+                    // authenticated, and the domain's DANE policy did not hold - unless an MTA-STS
+                    // policy applied instead. What failed in the session itself comes first.
+                    var tlsaInvalid = daneTls && !daneActive && !stsUnavailable && stsMode is not (MtaStsMode.Enforce or MtaStsMode.Testing);
+                    if (tlsaInvalid && success)
+                    {
+                        success        = false;
+                        failureType    = "tlsa-invalid";
+                        failureReason  = $"none of the {daneRRset.Count} TLSA record(s) is usable for SMTP";
+                    }
+                    var policyType = daneActive || tlsaInvalid
                                          ? TlsRptPolicyType.Tlsa
                                          : stsMode is MtaStsMode.Enforce or MtaStsMode.Testing || stsUnavailable
                                              ? TlsRptPolicyType.Sts

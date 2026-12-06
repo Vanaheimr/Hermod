@@ -33,8 +33,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP;
 /// Accumulates outbound TLS session outcomes into aggregate counts, grouped by recipient
 /// (policy) domain and, within a domain, by the policy applied - its type and policy-string -
 /// and failure signature (RFC 8460 §4).
-/// The running window is persisted to a JSON file so counts survive a restart.
-/// <see cref="Drain"/> snapshots every domain with recorded sessions and starts fresh windows.
+/// A window is one UTC day of one domain - RFC 8460 §4.1: "The report SHOULD cover a full day,
+/// from 00:00-24:00 UTC." The windows are persisted to a JSON file so counts survive a restart.
+/// <see cref="Drain()"/> snapshots every window with recorded sessions; a day that is over is
+/// reported whole, the day that is not over up to now, and goes on from there.
 /// </summary>
 public sealed class TlsRptAggregator
 {
@@ -69,7 +71,13 @@ public sealed class TlsRptAggregator
 
     #endregion
 
-    private readonly Dictionary<String, DomainWindow> domains = new (StringComparer.OrdinalIgnoreCase);
+    /// <summary>
+    /// The period a report covers: a UTC day (RFC 8460 §4.1).
+    /// </summary>
+    public static readonly TimeSpan Period = TimeSpan.FromDays(1);
+
+    // key = policy domain + the start of the window's day
+    private readonly Dictionary<String, DomainWindow> windows = new (StringComparer.OrdinalIgnoreCase);
     private readonly Object   stateLock = new ();
     private readonly String   statePath;
     private readonly ILogger  logger;
@@ -87,9 +95,15 @@ public sealed class TlsRptAggregator
     #region Record(ev)
 
     /// <summary>
-    /// Add one outbound TLS session outcome to the current window for its policy domain.
+    /// Add one outbound TLS session outcome to the window of today for its policy domain.
     /// </summary>
     public void Record(TlsRptEvent ev)
+        => Record(ev, DateTimeOffset.UtcNow);
+
+    /// <summary>
+    /// Add one outbound TLS session outcome, of the given time, to the window of its day.
+    /// </summary>
+    internal void Record(TlsRptEvent ev, DateTimeOffset Now)
     {
 
         if (String.IsNullOrEmpty(ev.PolicyDomain))
@@ -108,10 +122,13 @@ public sealed class TlsRptAggregator
         lock (stateLock)
         {
 
-            if (!domains.TryGetValue(ev.PolicyDomain, out var window))
+            var day = PeriodStart(Now);
+            var windowKey = WindowKey(ev.PolicyDomain, day);
+
+            if (!windows.TryGetValue(windowKey, out var window))
             {
-                window = new DomainWindow { PolicyDomain = ev.PolicyDomain, WindowBegin = DateTimeOffset.UtcNow };
-                domains[ev.PolicyDomain] = window;
+                window = new DomainWindow { PolicyDomain = ev.PolicyDomain, WindowBegin = day };
+                windows[windowKey] = window;
             }
 
             if (!window.Policies.TryGetValue(policyKey, out var bucket))
@@ -157,22 +174,35 @@ public sealed class TlsRptAggregator
     #region Drain()
 
     /// <summary>
-    /// Snapshot every domain that has recorded sessions, then reset those windows. The caller
+    /// Snapshot every window that has recorded sessions: a day that is over 00:00 to 24:00 UTC,
+    /// and dropped; the day that is not over up to now, and reset to go on from now. The caller
     /// decides (via the domain's TLS-RPT policy) whether an actual report is sent.
     /// </summary>
     public IReadOnlyList<TlsRptDomainReport> Drain()
+        => Drain(DateTimeOffset.UtcNow, CompletedOnly: false);
+
+    /// <summary>
+    /// Snapshot the windows of the days that are over by the given time - or every window - as
+    /// <see cref="Drain()"/> does.
+    /// </summary>
+    /// <param name="Now">The time of the snapshot.</param>
+    /// <param name="CompletedOnly">Only the days that are over; the day that is not over goes on.</param>
+    internal IReadOnlyList<TlsRptDomainReport> Drain(DateTimeOffset Now, Boolean CompletedOnly)
     {
 
-        var now     = DateTimeOffset.UtcNow;
         var reports = new List<TlsRptDomainReport>();
 
         lock (stateLock)
         {
 
-            foreach (var (_, window) in domains)
+            foreach (var (key, window) in windows.OrderBy(window => window.Value.WindowBegin).ToList())
             {
 
-                if (window.Policies.Count == 0)
+                // RFC 8460 §4.1: "The report SHOULD cover a full day, from 00:00-24:00 UTC."
+                var end       = PeriodStart(window.WindowBegin) + Period;
+                var completed = end <= Now;
+
+                if (!completed && CompletedOnly)
                     continue;
 
                 var policies = window.Policies.Values
@@ -186,18 +216,24 @@ public sealed class TlsRptAggregator
                         PolicyString: p.PolicyString ?? []))
                     .ToList();
 
-                if (policies.Count == 0)
-                    continue;
+                if (policies.Count > 0)
+                    reports.Add(new TlsRptDomainReport(window.PolicyDomain, window.WindowBegin, completed ? end : Now, policies));
 
-                reports.Add(new TlsRptDomainReport(window.PolicyDomain, window.WindowBegin, now, policies));
+                if (completed)
+                {
+                    windows.Remove(key);
+                    dirty = true;
+                }
 
-                window.Policies.Clear();
-                window.WindowBegin = now;
+                // The day goes on: what comes after this report, in a window of its own.
+                else if (policies.Count > 0)
+                {
+                    window.Policies.Clear();
+                    window.WindowBegin = Now;
+                    dirty = true;
+                }
 
             }
-
-            if (reports.Count > 0)
-                dirty = true;
 
             Save_NoLock();
 
@@ -225,7 +261,7 @@ public sealed class TlsRptAggregator
         {
             Directory.CreateDirectory(Path.GetDirectoryName(statePath)!);
             var tmp = statePath + ".tmp";
-            File.WriteAllText(tmp, JsonSerializer.Serialize(domains, JsonOptions));
+            File.WriteAllText(tmp, JsonSerializer.Serialize(windows, JsonOptions));
             File.Move(tmp, statePath, overwrite: true);
             dirty = false;
         }
@@ -244,9 +280,11 @@ public sealed class TlsRptAggregator
             var loaded = JsonSerializer.Deserialize<Dictionary<String, DomainWindow>>(File.ReadAllText(statePath), JsonOptions);
             if (loaded is null)
                 return;
-            foreach (var (k, v) in loaded)
-                domains[k] = v;
-            logger.Log(LogLevel.Info, $"TLS-RPT aggregator: restored {domains.Count} domain window(s)");
+            // A state kept before the windows were days has one window per domain, keyed by
+            // the domain alone: it goes to the day it began on.
+            foreach (var window in loaded.Values)
+                windows[WindowKey(window.PolicyDomain, PeriodStart(window.WindowBegin))] = window;
+            logger.Log(LogLevel.Info, $"TLS-RPT aggregator: restored {windows.Count} domain window(s)");
         }
         catch (Exception ex)
         {
@@ -255,6 +293,15 @@ public sealed class TlsRptAggregator
     }
 
     #endregion
+
+    /// <summary>
+    /// The start of the UTC day of the given time.
+    /// </summary>
+    private static DateTimeOffset PeriodStart(DateTimeOffset Time)
+        => new (Time.UtcTicks - Time.UtcTicks % Period.Ticks, TimeSpan.Zero);
+
+    private static String WindowKey(String PolicyDomain, DateTimeOffset PeriodStart)
+        => $"{PolicyDomain} {PeriodStart.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture)}";
 
     private static String PolicyTypeString(TlsRptPolicyType t) => t switch {
         TlsRptPolicyType.Sts   => "sts",

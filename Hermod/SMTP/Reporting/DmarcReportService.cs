@@ -29,7 +29,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
     /// <summary>
     /// Generates and sends DMARC aggregate (RUA) and forensic (RUF) reports (RFC 7489 §7).
     /// Inbound evaluations are fed in via <see cref="RecordInbound"/>; a background loop
-    /// (<see cref="RunAsync"/>) drains the aggregator once per interval, builds the RFC 7489
+    /// (<see cref="RunAsync"/>) drains the reporting periods that are over, builds the RFC 7489
     /// Appendix-C XML, gzips it into a MIME message, verifies external-destination consent
     /// (§7.1), and enqueues it through the normal outbound mail queue (which DKIM-signs it).
     /// </summary>
@@ -63,12 +63,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         public async Task RunAsync(CancellationToken ct)
         {
 
-            logger.Log(LogLevel.Info, $"DMARC aggregate reporting active (interval {options.Interval.TotalHours:0.#} h)");
+            logger.Log(LogLevel.Info, $"DMARC aggregate reporting active (reporting period {aggregator.Period.TotalHours:0} h, from the hour)");
 
-            // Tick more often than the report interval so counts get persisted regularly and
-            // the report boundary is honoured without a 24 h sleep.
+            // Tick more often than the reporting period so counts get persisted regularly and
+            // the period's end is honoured without a 24 h sleep.
             var tick     = TimeSpan.FromMinutes(Math.Clamp(options.Interval.TotalMinutes / 12, 1, 15));
-            var lastRun  = DateTimeOffset.UtcNow;
 
             while (!ct.IsCancellationRequested)
             {
@@ -77,11 +76,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                     await Task.Delay(tick, ct);
                     aggregator.Flush();
 
-                    if (DateTimeOffset.UtcNow - lastRun >= options.Interval)
-                    {
-                        lastRun = DateTimeOffset.UtcNow;
-                        await GenerateAndSendAggregatesAsync(ct);
-                    }
+                    // RFC 7489 §7.2: the reporting periods that are over, on hour boundaries, a tick
+                    // after they are; the period that is not goes on.
+                    await SendAggregatesAsync(aggregator.Drain(DateTimeOffset.UtcNow, completedOnly: true), ct);
                 }
                 catch (OperationCanceledException) { break; }
                 catch (Exception ex) { logger.Log(LogLevel.Warning, $"DMARC report loop error: {ex.Message}"); }
@@ -92,11 +89,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         }
 
         /// <summary>
-        /// Drain the aggregator and send one report per reportable domain.
+        /// Drain the aggregator and send one report per reportable domain - of each period that
+        /// is over, and of the period that is not, up to now.
         /// </summary>
-        public async Task GenerateAndSendAggregatesAsync(CancellationToken ct)
+        public Task GenerateAndSendAggregatesAsync(CancellationToken ct)
+            => SendAggregatesAsync(aggregator.Drain(), ct);
+
+        private async Task SendAggregatesAsync(IReadOnlyList<DmarcDomainReport> reports, CancellationToken ct)
         {
-            var reports = aggregator.Drain();
             foreach (var report in reports)
             {
                 try { await SendAggregateAsync(report, ct); }

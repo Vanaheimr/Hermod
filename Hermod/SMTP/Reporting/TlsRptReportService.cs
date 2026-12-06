@@ -32,7 +32,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP;
 /// <summary>
 /// Generates and sends SMTP TLS Reporting (TLS-RPT, RFC 8460) aggregate reports. Outbound TLS
 /// session outcomes are fed in via <see cref="Record"/>; a background loop (<see cref="RunAsync"/>)
-/// drains the aggregator once per interval, and for each domain that publishes a <c>_smtp._tls</c>
+/// sends the reports of the UTC days that are over, and for each domain that publishes a <c>_smtp._tls</c>
 /// policy with an <c>rua</c> mailto destination, builds the RFC 8460 §4 JSON, gzips it into an
 /// <c>application/tlsrpt+gzip</c> MIME message, and enqueues it through the outbound mail queue
 /// (which DKIM-signs it). Unlike DMARC, TLS-RPT has no external-destination consent handshake.
@@ -62,10 +62,9 @@ public sealed class TlsRptReportService(TlsRptAggregator        aggregator,
     public async Task RunAsync(CancellationToken ct)
     {
 
-        logger.Log(LogLevel.Info, $"TLS-RPT reporting active (interval {options.Interval.TotalHours:0.#} h)");
+        logger.Log(LogLevel.Info, $"TLS-RPT reporting active (full UTC days, checked every {Math.Clamp(options.Interval.TotalMinutes / 12, 1, 15):0} min)");
 
         var tick    = TimeSpan.FromMinutes(Math.Clamp(options.Interval.TotalMinutes / 12, 1, 15));
-        var lastRun = DateTimeOffset.UtcNow;
 
         while (!ct.IsCancellationRequested)
         {
@@ -74,11 +73,9 @@ public sealed class TlsRptReportService(TlsRptAggregator        aggregator,
                 await Task.Delay(tick, ct);
                 aggregator.Flush();
 
-                if (DateTimeOffset.UtcNow - lastRun >= options.Interval)
-                {
-                    lastRun = DateTimeOffset.UtcNow;
-                    await GenerateAndSendAsync(ct);
-                }
+                // RFC 8460 §4.1: "The report SHOULD cover a full day, from 00:00-24:00 UTC." - the
+                // days that are over, a tick after they are; the day that is not goes on.
+                await SendAsync(aggregator.Drain(DateTimeOffset.UtcNow, CompletedOnly: true), ct);
             }
             catch (OperationCanceledException) { break; }
             catch (Exception ex) { logger.Log(LogLevel.Warning, $"TLS-RPT report loop error: {ex.Message}"); }
@@ -89,11 +86,15 @@ public sealed class TlsRptReportService(TlsRptAggregator        aggregator,
     }
 
     /// <summary>
-    /// Drain the aggregator and send one report per domain that publishes a TLS-RPT policy.
+    /// Drain the aggregator and send one report per domain that publishes a TLS-RPT policy - of
+    /// each day that is over, and of the day that is not, up to now.
     /// </summary>
-    public async Task GenerateAndSendAsync(CancellationToken ct)
+    public Task GenerateAndSendAsync(CancellationToken ct)
+        => SendAsync(aggregator.Drain(), ct);
+
+    private async Task SendAsync(IReadOnlyList<TlsRptDomainReport> reports, CancellationToken ct)
     {
-        foreach (var report in aggregator.Drain())
+        foreach (var report in reports)
         {
             try { await SendReportAsync(report, ct); }
             catch (Exception ex) { logger.Log(LogLevel.Warning, $"TLS-RPT: send failed for {report.PolicyDomain}: {ex.Message}"); }
