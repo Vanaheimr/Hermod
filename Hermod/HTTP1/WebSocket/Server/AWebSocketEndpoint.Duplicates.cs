@@ -495,9 +495,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
                         {
                             old.IsAlive = false;
                             ForgetIdentityOf(old);
-                            _ = EndReplacedAsync(old, code!.Value);
                             // A control channel replaced takes its session with it: its further channels.
+                            // They are ended first, as superseded: the close of the old control channel
+                            // can end its loop at once, and that would end them as gone instead.
                             EndChannelsOf(old, Replaced: true);
+                            _ = EndReplacedAsync(old, code!.Value);
                         }
 
                         duplicate = new WebSocketDuplicateConnection(identity, policy, decision, existing, Connection, null, channel?.Name);
