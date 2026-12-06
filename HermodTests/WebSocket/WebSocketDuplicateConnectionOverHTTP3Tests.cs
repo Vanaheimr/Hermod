@@ -311,10 +311,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.WebSockets
 
             Assert.That(await Eventually(() => !told.IsEmpty), Is.True, "The superseded client was not told.");
 
-            Assert.Multiple(() => {
-                Assert.That(told.Single(),                     Is.EqualTo(WebSocketDuplicateSignal.Superseded));
-                Assert.That(served.IsClosed,                   Is.True);
-            });
+            // The client hears the close frame before the server's close is
+            // done: that waits for the client to close in turn, and only then
+            // says the connection is closed. Read at once, it is often not yet.
+            Assert.That(await Eventually(() => served.IsClosed), Is.True, "The server did not close the superseded connection.");
+
+            Assert.That(told.Single(), Is.EqualTo(WebSocketDuplicateSignal.Superseded));
 
         }
 
