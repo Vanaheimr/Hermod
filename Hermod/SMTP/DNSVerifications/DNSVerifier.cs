@@ -1881,9 +1881,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             var valid  = IsPolicy(requested) && (subPolicy is null || IsPolicy(subPolicy));
             var policy = IsPolicy(requested) ? requested!.ToLowerInvariant() : "none";
 
-            var percent = 100;
-            if (tags.TryGetValue("pct", out var pctStr) && int.TryParse(pctStr, out var pctVal))
-                percent = Math.Clamp(pctVal, 0, 100);
+            // RFC 7489 §6.3: "pct:  (plain-text integer between 0 and 100, inclusive; OPTIONAL;
+            // default is 100)"; §6.4: dmarc-percent = "pct" *WSP "=" *WSP 1*3DIGIT - no sign. "Syntax
+            // errors in the remainder of the record SHOULD be discarded in favor of default values
+            // (if any) or ignored outright": a pct= that is not 0 to 100 in digits is 100.
+            var percent = tags.TryGetValue("pct", out var pctStr) &&
+                          DmarcPercent.IsMatch(pctStr) &&
+                          Int32.Parse(pctStr, System.Globalization.CultureInfo.InvariantCulture) is var pctVal && pctVal <= 100
+                              ? pctVal
+                              : 100;
 
             bool Strict(string tag) => tags.TryGetValue(tag, out var v) &&
                                        v.Trim().Equals("s", StringComparison.OrdinalIgnoreCase);
@@ -1897,9 +1903,22 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                 percent,
                 tags.GetValueOrDefault("rua"),
                 tags.GetValueOrDefault("ruf"),
-                tags.GetValueOrDefault("fo")
+                // §6.3: "fo:  Failure reporting options (plain-text; OPTIONAL; default is "0")" - a fo=
+                // outside dmarc-fo is discarded for the default.
+                tags.TryGetValue("fo", out var fo) && IsFailureOptions(fo) ? fo : null
             );
         }
+
+        private static readonly Regex DmarcPercent = new (@"^[0-9]{1,3}$", RegexOptions.CultureInvariant);
+
+        /// <summary>
+        /// Whether a fo= value is in the syntax of RFC 7489 §6.4: dmarc-fo = "fo" *WSP "=" *WSP
+        /// ( "0" / "1" / "d" / "s" ) *(*WSP ":" *WSP ( "0" / "1" / "d" / "s" )).
+        /// </summary>
+        internal static Boolean IsFailureOptions(String Value)
+            => DmarcFailureOptions.IsMatch(Value);
+
+        private static readonly Regex DmarcFailureOptions = new (@"^[01dsDS]([ \t]*:[ \t]*[01dsDS])*$", RegexOptions.CultureInvariant);
 
         /// <summary>
         /// Whether a rua value has at least one syntactically valid reporting URI (RFC 7489

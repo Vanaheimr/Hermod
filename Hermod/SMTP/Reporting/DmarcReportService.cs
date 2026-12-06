@@ -341,11 +341,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         public static IReadOnlyList<String> RequestedFailureReports(DmarcEvaluation eval)
         {
 
-            var fo = (eval.FailureOptions ?? "").Split(':', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).
-                                                 Select(option => option.ToLowerInvariant()).
-                                                 ToHashSet();
-            if (fo.Count == 0)
-                fo.Add("0");
+            // RFC 7489 §6.3: fo= is "0" by default, and "Syntax errors in the remainder of the record
+            // SHOULD be discarded in favor of default values (if any)" - a fo= outside dmarc-fo
+            // (§6.4), "ds" or "2", asks for what "0" asks for.
+            var fo = !String.IsNullOrWhiteSpace(eval.FailureOptions) && DNSVerifier.IsFailureOptions(eval.FailureOptions.Trim())
+                         ? eval.FailureOptions.Split(':', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).
+                                               Select(option => option.ToLowerInvariant()).
+                                               ToHashSet()
+                         : [ "0" ];
 
             var reports = new List<String>();
 
