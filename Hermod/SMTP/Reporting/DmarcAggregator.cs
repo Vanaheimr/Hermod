@@ -64,7 +64,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             public String   SpfAuthResult  { get; set; } = "none";
             public String   EnvelopeFrom   { get; set; } = "";
             public String   SpfAuthScope   { get; set; } = "mfrom";
+            public List<DkimAuthState>?  Dkim  { get; set; }   // every signature evaluated; null in a state kept before they were
+            public String?  Reason         { get; set; }       // policy_evaluated/reason/type, if any
             public Int64    Count          { get; set; }
+        }
+
+        private sealed class DkimAuthState
+        {
+            public String   Domain         { get; set; } = "";
+            public String?  Selector       { get; set; }
+            public String   Result         { get; set; } = "none";
         }
 
         #endregion
@@ -133,15 +142,34 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                     // <scope> of the SPF result - "mfrom", or "helo" for a null reverse-path.
                     EnvelopeFrom   = eval.EnvelopeFromDomain ?? (eval.SpfOnHelo ? "" : eval.SpfDomain ?? ""),
                     SpfAuthScope   = eval.SpfOnHelo ? "helo" : "mfrom",
+                    // RFC 7489 §7.2: the report SHOULD include "The identifier evaluated by DKIM and
+                    // the DKIM result, if any" - Appendix C: "There may be no DKIM signatures, or
+                    // multiple DKIM signatures". Every signature evaluated, with its d=, its s= and
+                    // its result, the failing ones as well; the passing one alone, if no more is known.
+                    Dkim           = eval.DkimSignatures is { } signatures
+                                         ? [ .. signatures.Select(signature => new DkimAuthState {
+                                                                                   Domain   = signature.Domain,
+                                                                                   Selector = signature.Selector,
+                                                                                   Result   = DkimStr(signature.Result)
+                                                                               }) ]
+                                         : String.IsNullOrEmpty(eval.DkimDomain)
+                                               ? []
+                                               : [ new DkimAuthState { Domain = eval.DkimDomain, Result = DkimStr(eval.DkimResult) } ],
+                    // RFC 7489 §7.2: "The policy requested by the Domain Owner and the policy actually
+                    // applied (if different)" - Appendix C: "sampled_out: The message was exempted from
+                    // application of policy by the "pct" setting in the DMARC policy record".
+                    Reason         = eval.SampledOut ? "sampled_out" : null,
                     Count          = 1
                 };
 
-                // Messages alike in all a record reports are one record; another envelope sender
-                // or another SPF scope is another one.
+                // Messages alike in all a record reports are one record; another envelope sender,
+                // another SPF scope, other DKIM signatures or another reason is another one.
                 var key = string.Join('|', row.SourceIp, row.Disposition, row.DkimAligned, row.SpfAligned,
                                             row.HeaderFrom, row.DkimAuthDomain, row.DkimAuthResult,
                                             row.SpfAuthDomain, row.SpfAuthResult,
-                                            row.EnvelopeFrom, row.SpfAuthScope);
+                                            row.EnvelopeFrom, row.SpfAuthScope,
+                                            string.Join(',', (row.Dkim ?? []).Select(dkim => $"{dkim.Domain}/{dkim.Selector}/{dkim.Result}")),
+                                            row.Reason);
 
                 if (window.Rows.TryGetValue(key, out var existing))
                     existing.Count++;
@@ -192,7 +220,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                                              r.SourceIp, r.Count, r.Disposition, r.DkimAligned, r.SpfAligned,
                                              r.HeaderFrom, r.DkimAuthDomain, r.DkimAuthResult,
                                              r.SpfAuthDomain, r.SpfAuthResult,
-                                             r.EnvelopeFrom, r.SpfAuthScope)).ToList(),
+                                             r.EnvelopeFrom, r.SpfAuthScope,
+                                             r.Dkim?.Select(dkim => new DmarcDkimAuthResult(dkim.Domain, dkim.Selector, dkim.Result)).ToList(),
+                                             r.Reason)).ToList(),
                         FailureOptions:  window.Fo
                     ));
 

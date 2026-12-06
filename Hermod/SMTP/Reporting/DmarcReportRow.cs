@@ -40,7 +40,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         String?  SpfAuthDomain,
         String   SpfAuthResult,
         String   EnvelopeFrom   = "",       // RFC5321.MailFrom domain; empty for a null reverse-path
-        String   SpfAuthScope   = "mfrom"   // mfrom|helo  (the identity SPF checked)
+        String   SpfAuthScope   = "mfrom",  // mfrom|helo  (the identity SPF checked)
+        IReadOnlyList<DmarcDkimAuthResult>?  DkimAuthResults  = null,   // every DKIM signature evaluated; null: only DkimAuthDomain and DkimAuthResult are known
+        String?  PolicyOverride = null      // why the disposition is not the policy requested: sampled_out|local_policy|...  (policy_evaluated/reason/type)
+    );
+
+    /// <summary>
+    /// One dkim element of a record's auth_results (RFC 7489 Appendix C, DKIMAuthResultType):
+    /// the d= of a signature evaluated, its s= if known, and its result.
+    /// </summary>
+    public sealed record DmarcDkimAuthResult(
+        String   Domain,
+        String?  Selector,
+        String   Result         // none|pass|fail|policy|neutral|temperror|permerror
     );
 
 }

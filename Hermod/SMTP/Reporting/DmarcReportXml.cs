@@ -67,11 +67,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
                 var authResults = new XElement("auth_results");
 
-                // dkim is optional (0+); include only when a signature domain was present.
-                if (!string.IsNullOrEmpty(row.DkimAuthDomain))
+                // dkim is 0+ - "There may be no DKIM signatures, or multiple DKIM signatures": one
+                // for every signature evaluated, its d=, its s= (minOccurs="0") and its result. A row
+                // that knows only the passing signature - of a state kept before - has that one.
+                var dkimResults = row.DkimAuthResults ??
+                                  (string.IsNullOrEmpty(row.DkimAuthDomain)
+                                       ? Array.Empty<DmarcDkimAuthResult>()
+                                       : new[] { new DmarcDkimAuthResult(row.DkimAuthDomain, null, row.DkimAuthResult) });
+
+                foreach (var dkim in dkimResults)
                     authResults.Add(new XElement("dkim",
-                        new XElement("domain", row.DkimAuthDomain),
-                        new XElement("result", row.DkimAuthResult)));
+                        new XElement("domain", dkim.Domain),
+                        string.IsNullOrEmpty(dkim.Selector) ? null : new XElement("selector", dkim.Selector),
+                        new XElement("result", dkim.Result)));
 
                 // spf is required (1+); fall back to the header-from domain if there was no domain
                 // to check. Its scope (minOccurs="1") says which identity that was: "mfrom", or
@@ -88,7 +96,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                         new XElement("policy_evaluated",
                             new XElement("disposition", row.Disposition),
                             new XElement("dkim",        row.DkimAligned),
-                            new XElement("spf",         row.SpfAligned))),
+                            new XElement("spf",         row.SpfAligned),
+                            // reason is 0+: why the disposition is not the policy requested (PolicyOverrideReason).
+                            row.PolicyOverride is null ? null : new XElement("reason", new XElement("type", row.PolicyOverride)))),
                     // envelope_from has minOccurs="1": the RFC5321.MailFrom domain, empty for a null reverse-path.
                     new XElement("identifiers",
                         new XElement("envelope_from", row.EnvelopeFrom),

@@ -69,6 +69,28 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         /// </summary>
         public Boolean Failed => Result == DmarcResult.Fail;
 
+        /// <summary>
+        /// The policy the Domain Owner requests for this message before the pct= tag samples
+        /// it: sp= for a subdomain whose organizational domain's record was used, else p=
+        /// (RFC 7489 §6.3, §6.6.3).
+        /// </summary>
+        public String PolicyRequestedForMessage
+
+            => SubdomainPolicy is not null && !HeaderFromDomain.Equals(PolicyDomain, StringComparison.OrdinalIgnoreCase)
+                   ? SubdomainPolicy
+                   : RequestedPolicy;
+
+        /// <summary>
+        /// The pct= tag exempted this failing message from the policy requested, and a weaker
+        /// one applied: under "reject" the message is treated as though "quarantine" applied
+        /// (RFC 7489 §6.6.4), under "quarantine" it is classified as any other message. The
+        /// aggregate report says so by the reason "sampled_out" (Appendix C, PolicyOverrideType).
+        /// </summary>
+        public Boolean SampledOut
+
+            => Failed && Percent < 100 &&
+               !EffectivePolicy.Equals(PolicyRequestedForMessage, StringComparison.OrdinalIgnoreCase);
+
     }
 
 }
