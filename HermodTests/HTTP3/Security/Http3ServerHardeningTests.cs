@@ -507,6 +507,12 @@ public class Http3ServerHardeningTests
     /// the 30 s default MaxIdleTimeoutMs. The budget is therefore always reached BEFORE any idle
     /// timeout, which leaves an exhausted budget meaning exactly one thing: the exchange stalled.
     /// </para>
+    /// <para>
+    /// The clock was not the only way to stall it. Under NUnit's SynchronizationContext the streaming
+    /// handler did not run in the round that gave it data but on a pool thread. A loaded machine ran
+    /// that thread only after all 4000 rounds were gone, some 260 ms of wall time. <see cref="Pump"/>
+    /// takes the context away for that reason.
+    /// </para>
     /// </summary>
     private static readonly TimeSpan RoundDuration = TimeSpan.FromMilliseconds(1);
 
@@ -518,6 +524,10 @@ public class Http3ServerHardeningTests
         // A fixed step per round, so how long the machine actually took between two rounds cannot
         // reach the connections' timers.
         clock.Advance(RoundDuration);
+
+        // And the handler runs in the round that gave it data, not on a pool thread that a loaded
+        // machine may not run before the rounds are used up.
+        using var _ = NoSynchronizationContext.Enter();
 
         client.CheckTimeouts();
         server.CheckTimeouts();

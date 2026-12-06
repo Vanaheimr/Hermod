@@ -36,6 +36,22 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP3.Api;
 [TestFixture]
 public class Http3StreamingRequestTests
 {
+    private NoSynchronizationContext noContext;
+
+    /// <summary>
+    /// "Inline" needs a thread without a SynchronizationContext, and NUnit gives its test threads
+    /// one: a read the pump completed, a handler the test released and an upload a close or a
+    /// timeout ended would all go on in the thread pool instead, which a loaded machine may run
+    /// only after the pump's rounds are used up.
+    /// </summary>
+    [SetUp]
+    public void TakeTheContextAway()
+        => noContext = NoSynchronizationContext.Enter();
+
+    [TearDown]
+    public void GiveTheContextBack()
+        => noContext.Dispose();
+
     private static (Http3ClientConnection Client, Http3ServerConnection Server, ServerCertificate Cert) Pair(
         Func<Http3Request, Http3RequestBody, CancellationToken, Task<Http3Response>> handler,
         TransportParameters? clientParams = null, TransportParameters? serverParams = null, TimeProvider? clock = null)
