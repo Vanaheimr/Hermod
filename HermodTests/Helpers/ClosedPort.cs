@@ -17,6 +17,7 @@
 
 #region Usings
 
+using System.Diagnostics;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
@@ -90,6 +91,18 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests
     /// where .NET sets SO_REUSEADDR on every socket it binds and a socket that
     /// does not listen keeps no other from listening, a server on [::] binds
     /// next to the socket like any other, and the port stays held.
+    ///
+    /// Once, with six test processes running at once, the port was found taken
+    /// when it was handed over (AddressAlreadyInUse), with nobody listening or
+    /// connected on it, in the tenth of a millisecond between the one socket
+    /// and the other. Windows hands out ports one after another and never the
+    /// one let go of a moment ago (not once in 1500 tries), so whoever took it
+    /// asked for it by its number - a socket that was bound and not listening,
+    /// which only netstat -q shows. Who that was is not known. So a bind that
+    /// finds the port taken, when it is handed over or taken back, is tried
+    /// again for some seconds, and what was on the port - bound sockets too,
+    /// with the process they belong to - goes to the test's output, or into
+    /// the exception if the port stays taken.
     /// </remarks>
     public sealed class ClosedPort : IDisposable
     {
@@ -106,6 +119,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests
         /// [::] on Linux alone.
         /// </summary>
         private Socket?  anchor;
+
+        /// <summary>
+        /// How long a bind that finds the port taken is tried again.
+        /// </summary>
+        private static readonly TimeSpan  RetryFor    = TimeSpan.FromSeconds(3);
+
+        /// <summary>
+        /// How long to wait between two of those tries.
+        /// </summary>
+        private static readonly TimeSpan  RetryEvery  = TimeSpan.FromMilliseconds(20);
 
         #endregion
 
@@ -165,14 +188,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests
                 return;
 
             // At once, with nothing to wait for in between.
-            try
-            {
-                anchor = Bind(Number, Exclusively: false);
-            }
-            catch (SocketException e)
-            {
-                throw Lost("handed over", e);
-            }
+            anchor = Keep("handed over", Exclusively: false);
 
         }
 
@@ -194,19 +210,82 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests
             anchor?.Dispose();
             anchor = null;
 
-            try
-            {
-                holder = Bind(Number, Exclusively: true);
-            }
-            catch (SocketException e)
-            {
-                throw Lost("taken back", e);
-            }
+            holder = Keep("taken back", Exclusively: true);
 
         }
 
         #endregion
 
+
+        #region (private) Keep(What, Exclusively)
+
+        /// <summary>
+        /// Bind the port again, as it is handed over or taken back - and, should
+        /// somebody be on it, try again until they have gone or the time is up.
+        /// </summary>
+        /// <exception cref="InvalidOperationException">The port stayed taken, or could not be bound for another reason.</exception>
+        private Socket Keep(String   What,
+                            Boolean  Exclusively)
+        {
+
+            try
+            {
+                return Bind(Number, Exclusively);
+            }
+            catch (SocketException first) when (first.SocketErrorCode == SocketError.AddressAlreadyInUse)
+            {
+
+                // What was on the port when it was found taken: at once what is
+                // listening or connected there, and from netstat - which takes a
+                // second - what is only bound, while the bind is tried again.
+                var onThePort  = ListenersAndConnections();
+                var bound      = Task.Run(BoundSockets);
+                var since      = Stopwatch.StartNew();
+
+                while (true)
+                {
+
+                    Thread.Sleep(RetryEvery);
+
+                    try
+                    {
+
+                        var socket = Bind(Number, Exclusively);
+
+                        // netstat may only have looked once the port was bound
+                        // again, and its own socket is not what was in the way.
+                        var own    = $"{socket.LocalEndPoint} BOUND by {ProcessName(Environment.ProcessId.ToString())}";
+
+                        TestContext.Out.WriteLine($"Port {Number} was taken for {since.ElapsedMilliseconds} ms when it was to be {What}. {Describe(onThePort, bound, own)}");
+
+                        return socket;
+
+                    }
+                    catch (SocketException e) when (e.SocketErrorCode == SocketError.AddressAlreadyInUse &&
+                                                    since.Elapsed < RetryFor)
+                    { }
+                    catch (SocketException e)
+                    {
+                        throw new InvalidOperationException(
+                                  $"Port {Number} could not be {What}: {e.SocketErrorCode}, for {since.ElapsedMilliseconds} ms. {Describe(onThePort, bound)}",
+                                  e
+                              );
+                    }
+
+                }
+
+            }
+            catch (SocketException e)
+            {
+                throw new InvalidOperationException(
+                          $"Port {Number} could not be {What}: {e.SocketErrorCode}. {Describe(ListenersAndConnections(), null)}",
+                          e
+                      );
+            }
+
+        }
+
+        #endregion
 
         #region (private static) Bind(Port, Exclusively)
 
@@ -256,14 +335,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests
 
         #endregion
 
-        #region (private) Lost(What, Exception)
+        #region (private) ListenersAndConnections()
 
         /// <summary>
-        /// Why the port could not be kept, with what the operating system says is
-        /// on it: listeners and connections, and their states.
+        /// What is listening on the port, and its connections and their states.
         /// </summary>
-        private InvalidOperationException Lost(String           What,
-                                               SocketException  Exception)
+        private String[] ListenersAndConnections()
         {
 
             var properties   = IPGlobalProperties.GetIPGlobalProperties();
@@ -276,12 +353,115 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests
                                           Where (connection => connection.LocalEndPoint.Port == Number.ToInt32()).
                                           Select(connection => $"{connection.LocalEndPoint} -> {connection.RemoteEndPoint} {connection.State}");
 
-            var onThePort    = listeners.Concat(connections).ToArray();
+            return listeners.Concat(connections).ToArray();
 
-            return new InvalidOperationException(
-                       $"Port {Number} could not be {What}: {Exception.SocketErrorCode}. On the port: {(onThePort.Length > 0 ? String.Join("; ", onThePort) : "nothing")}.",
-                       Exception
-                   );
+        }
+
+        #endregion
+
+        #region (private) BoundSockets()
+
+        /// <summary>
+        /// Every TCP socket on the port as netstat -anoq shows it - which, on
+        /// Windows alone, includes those that are bound and do nothing else -
+        /// with the process it belongs to. Nothing elsewhere, or where netstat
+        /// fails.
+        /// </summary>
+        private String[] BoundSockets()
+        {
+
+            if (!OperatingSystem.IsWindows())
+                return [];
+
+            try
+            {
+
+                using var netstat = Process.Start(new ProcessStartInfo("netstat", "-anoq") {
+                                                      RedirectStandardOutput  = true,
+                                                      UseShellExecute         = false,
+                                                      CreateNoWindow          = true
+                                                  });
+
+                if (netstat is null)
+                    return [];
+
+                var output = netstat.StandardOutput.ReadToEndAsync();
+
+                if (!netstat.WaitForExit(TimeSpan.FromSeconds(30)))
+                {
+                    try { netstat.Kill(); } catch { }
+                    return [ "netstat did not finish" ];
+                }
+
+                // TCP  127.0.0.1:59954  0.0.0.0:0  BOUND  55616
+                return output.Result.
+                           Split('\n').
+                           Select(line   => line.Split(' ', StringSplitOptions.RemoveEmptyEntries)).
+                           Where (column => column.Length == 5 &&
+                                            column[0] == "TCP" &&
+                                            column[1].EndsWith($":{Number}")).
+                           Select(column => $"{column[1]} {column[3]} by {ProcessName(column[4])}").
+                           ToArray();
+
+            }
+            catch (Exception e)
+            {
+                return [ $"netstat failed: {e.Message}" ];
+            }
+
+        }
+
+        #endregion
+
+        #region (private static) ProcessName(Id)
+
+        /// <summary>
+        /// The name and id of a process, as far as it is known.
+        /// </summary>
+        private static String ProcessName(String Id)
+        {
+
+            if (!Int32.TryParse(Id, out var id))
+                return Id;
+
+            if (id == Environment.ProcessId)
+                return $"this process ({id})";
+
+            try
+            {
+                using var process = Process.GetProcessById(id);
+                return $"{process.ProcessName} ({id})";
+            }
+            catch
+            {
+                return $"process {id}";
+            }
+
+        }
+
+        #endregion
+
+        #region (private static) Describe(OnThePort, Bound)
+
+        /// <summary>
+        /// What was on the port, in a sentence or two - leaving out one of the
+        /// lines from netstat, if asked to.
+        /// </summary>
+        private static String Describe(String[]         OnThePort,
+                                       Task<String[]>?  Bound,
+                                       String?          Without   = null)
+        {
+
+            var description = $"On the port: {(OnThePort.Length > 0 ? String.Join("; ", OnThePort) : "nothing listening or connected")}.";
+
+            if (Bound is null || !OperatingSystem.IsWindows())
+                return description;
+
+            var bound = Bound.Wait(TimeSpan.FromSeconds(40))
+                            ? Bound.Result.Where(line => line != Without).ToArray()
+                            : [ "netstat did not answer" ];
+
+            return $"{description} netstat, a moment later: {(bound.Length > 0 ? String.Join("; ", bound) : "nothing")}.";
 
         }
 
