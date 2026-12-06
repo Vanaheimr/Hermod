@@ -306,7 +306,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
                 logger.Log(LogLevel.Info, $"→ Delivering {mail.Id} to {mail.TargetDomain} (attempt {mail.RetryCount + 1})");
 
-                var result = LocalDelivery is { } local && local.IsLocalDomain(mail.TargetDomain)
+                var local  = LocalDelivery is { } localDelivery && localDelivery.IsLocalDomain(mail.TargetDomain)
+                                 ? localDelivery
+                                 : null;
+
+                var result = local is not null
 
                     ? await local.DeliverAsync(mail, ct)
 
@@ -325,7 +329,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                     mail.MessageOctets
                 );
 
-                await HandleDeliveryResultAsync(mail, result, ct);
+                await HandleDeliveryResultAsync(mail, result, ct, DeliveredHere: local is not null);
 
                 NoteDestination(mail, result);
 
@@ -344,6 +348,29 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
                 mail.LastError = ex.Message;
                 mail.RetryCount++;
+
+                // An attempt that failed with an error - a mail store that cannot take the message,
+                // a disk that is full - failed for now, as one a 4yz reply refused, and is given up
+                // on as that one is: RFC 5321 §4.5.4.1, "Retries continue until the message is
+                // transmitted or the sender gives up", and §6.1, "If there is a delivery failure
+                // after acceptance of a message, the receiver-SMTP MUST formulate and mail a
+                // notification message". Not when the queue is being stopped: then the attempt
+                // was cut short, and the message waits for the next start.
+                if (!ct.IsCancellationRequested &&
+                    RetryCalculator.ShouldGiveUp(mail, queueProcessorConfig.MaxRetries, queueProcessorConfig.GiveUpAfter))
+                {
+
+                    logger.Log(LogLevel.Warning,
+                        $"✗ Giving up on {mail.Id} after {mail.RetryCount} attempts: {mail.LastError}");
+
+                    mail.Status = QueueItemStatus.Failed;
+                    await UpdateAsync(mail, ct);
+
+                    await bounceHandler.SendBounceAsync(mail, SendResult.TempFail(ex.Message), ct);
+                    return;
+
+                }
+
                 mail.NextRetry = RetryCalculator.GetNextRetryTime(mail.RetryCount, queueProcessorConfig.RetryIntervals);
                 mail.Status = QueueItemStatus.Deferred;
 
@@ -352,7 +379,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             }
         }
 
-        private async Task HandleDeliveryResultAsync(QueuedMail mail, SendResult result, CancellationToken ct)
+        /// <summary>
+        /// What follows an attempt: the message delivered, deferred or failed, and the reports
+        /// its sender asked for.
+        /// </summary>
+        /// <param name="mail">The message.</param>
+        /// <param name="result">The answer to the attempt.</param>
+        /// <param name="ct">A cancellation token.</param>
+        /// <param name="DeliveredHere">Whether the message was stored here (LocalDelivery), not handed to a next hop.</param>
+        private async Task HandleDeliveryResultAsync(QueuedMail mail, SendResult result, CancellationToken ct, Boolean DeliveredHere = false)
         {
 
             // Accepted for some recipients, refused for others: each gets what it needs.
@@ -376,9 +411,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
                     await UpdateAsync(mail, ct);
 
-                    // Relayed status notification (RFC 3461) — only if NOTIFY=SUCCESS was requested and
-                    // the next hop did not advertise DSN (else it owns the delivered notification).
-                    await bounceHandler.SendRelayNotificationAsync(mail, result.RemoteSupportsDsn, ct);
+                    // A message stored here was delivered to the recipient's mailbox: a "delivered"
+                    // DSN (RFC 3461 §5.2.2), of no remote MTA. One handed to a next hop: a relayed
+                    // status notification - only if NOTIFY=SUCCESS was requested and the next hop
+                    // did not advertise DSN (else it owns the delivered notification).
+                    if (DeliveredHere)
+                        await bounceHandler.SendDeliveredNotificationAsync(mail, ct);
+                    else
+                        await bounceHandler.SendRelayNotificationAsync(mail, result.RemoteSupportsDsn, ct);
                     break;
 
                 case SendStatus.TempFail:

@@ -2072,9 +2072,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
 
         /// <summary>
         /// The octets of a message without the Return-Path fields of its header section - the
-        /// octets as they are, the fields as they are, but for those.
+        /// octets as they are, the fields as they are, but for those. Also for the final delivery
+        /// of a queued message (LocalDelivery).
         /// </summary>
-        private static Byte[] WithoutReturnPath(Byte[] Message)
+        internal static Byte[] WithoutReturnPath(Byte[] Message)
         {
 
             var text      = Encoding.Latin1.GetString(Message);

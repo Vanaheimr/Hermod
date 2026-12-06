@@ -114,6 +114,38 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         }
 
         /// <summary>
+        /// Generate and queue a "delivered" status notification (RFC 3461 §5.2.2) for a queued
+        /// message this server delivered itself - into its own mail store (LocalDelivery) - for the
+        /// recipients that requested NOTIFY=SUCCESS. No Remote-MTA and no Diagnostic-Code (RFC 3464
+        /// §2.3.5, §2.3.6): no MTA took the message, and none answered. No-op otherwise.
+        /// </summary>
+        /// <param name="mail">The message, stored here.</param>
+        /// <param name="ct">A cancellation token.</param>
+        public async Task SendDeliveredNotificationAsync(
+            QueuedMail          mail,
+            CancellationToken   ct = default)
+        {
+
+            if (IsNullReversePath(mail.EnvelopeFrom))
+                return;
+
+            var recipients = mail.EnvelopeTo.
+                                 Select(recipient => DsnOf(mail, recipient)).
+                                 Where (recipient => recipient.ReportsSuccess).
+                                 Select(recipient => new DsnRecipient(recipient.Recipient, DsnAction.Delivered, "2.0.0",
+                                                                      recipient.OriginalRecipient, LastAttemptDate: Timestamp.Now)).
+                                 ToList();
+
+            if (recipients.Count == 0)
+                return;
+
+            await EnqueueReportAsync(mail, mail.QueuedAt, recipients, "dsn", ct);
+
+            logger.Log(LogLevel.Info, $"Queued delivered DSN for {mail.EnvelopeFrom} ({String.Join(", ", recipients.Select(recipient => recipient.Recipient))})");
+
+        }
+
+        /// <summary>
         /// Generate and queue positive "delivered" status notifications (RFC 3461) after a message was
         /// finally delivered to one or more local mailboxes, for each recipient that requested
         /// NOTIFY=SUCCESS. No-op otherwise.
