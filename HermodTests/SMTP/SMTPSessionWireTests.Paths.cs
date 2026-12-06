@@ -190,6 +190,47 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
         }
 
+
+        [TestCase("RCPT TO:<a..b@hermod.test>")]
+        [TestCase("RCPT TO:<.alice@hermod.test>")]
+        [TestCase("RCPT TO:<john doe@hermod.test>")]
+        [TestCase("RCPT TO:<bob@elsewhere..example>")]
+        [TestCase("RCPT TO:<bob@-elsewhere.example>")]
+        [TestCase("RCPT TO:<bob@else_where.example>")]
+        [TestCase("RCPT TO:<bob@>")]
+        [TestCase("RCPT TO:<bob>")]
+        [Test(Description = "RFC 5321 §4.1.2: Local-part = Dot-string / Quoted-string, Domain = sub-domain *(\".\" sub-domain); §4.1.1.3: only \"<Postmaster>\" goes without a domain - a recipient that is no mailbox is 501, and the transaction goes on (S-68, S-69)")]
+        public async Task A_recipient_that_is_no_mailbox_is_501(String RcptTo)
+        {
+
+            await using var server = new Server();
+            using var wire         = await server.ConnectAsync();
+
+            Assert.That(await wire.CommandAsync("EHLO client.example"),               Is.EqualTo(250));
+            Assert.That(await wire.CommandAsync("MAIL FROM:<sender@client.example>"), Is.EqualTo(250));
+            Assert.That(await wire.CommandAsync(RcptTo),                              Is.EqualTo(501));
+            Assert.That(await wire.CommandAsync("RCPT TO:<alice@hermod.test>"),       Is.EqualTo(250));
+
+        }
+
+
+        [TestCase("MAIL FROM:<a..b@client.example>")]
+        [TestCase("MAIL FROM:<sender@client..example>")]
+        [TestCase("MAIL FROM:<sender>")]
+        [TestCase("MAIL FROM:<Postmaster>")]
+        [Test(Description = "RFC 5321 §4.1.2: Reverse-path = Path / \"<>\" - a reverse-path that is no mailbox is 501, and a mailbox that is one is taken after it (S-68, S-69)")]
+        public async Task A_reverse_path_that_is_no_mailbox_is_501(String MailFrom)
+        {
+
+            await using var server = new Server();
+            using var wire         = await server.ConnectAsync();
+
+            Assert.That(await wire.CommandAsync("EHLO client.example"),                Is.EqualTo(250));
+            Assert.That(await wire.CommandAsync(MailFrom),                             Is.EqualTo(501));
+            Assert.That(await wire.CommandAsync("MAIL FROM:<first.last@client.example>"), Is.EqualTo(250));
+
+        }
+
         #endregion
 
 
