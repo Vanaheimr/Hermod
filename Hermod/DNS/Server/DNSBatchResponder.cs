@@ -143,6 +143,52 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         #endregion
 
+        #region FailAll(Queries, ResponseCode, Error = null)
+
+        /// <summary>
+        /// One answer for every query, in their order, each the same error without asking anybody:
+        /// for a batch that must not be answered at all - one that came round in a loop is answered
+        /// SERVFAIL. A query that cannot be read is answered FORMERR, as by <see cref="AnswerAsync"/>.
+        /// </summary>
+        /// <param name="Queries">The queries, each a complete DNS message in wire format.</param>
+        /// <param name="ResponseCode">The RCODE of every answer.</param>
+        /// <param name="Error">The extended error of RFC 8914 every answer carries, where its query has an OPT record.</param>
+        public IReadOnlyList<Byte[]> FailAll(IReadOnlyList<Byte[]>  Queries,
+                                             DNSResponseCodes       ResponseCode,
+                                             ExtendedDNSErrorCode?  Error   = null)
+        {
+
+            ArgumentNullException.ThrowIfNull(Queries);
+
+            return [.. Queries.Select(query => {
+
+                if (query is null || query.Length < 12 || (query[2] & 0x80) != 0)
+                    return HeaderOnly(query, DNSResponseCodes.FormatError);
+
+                try
+                {
+
+                    var request = DNSPacket.Parse(
+                                      IPSocket.Zero,
+                                      IPSocket.Zero,
+                                      new MemoryStream(query)
+                                  );
+
+                    return Serialize(Answer(request, ResponseCode, Error), request);
+
+                }
+                catch (Exception)
+                {
+                    return DNSMessagePipeline.BuildFormatErrorResponse(query)
+                               ?? HeaderOnly(query, DNSResponseCodes.FormatError);
+                }
+
+            })];
+
+        }
+
+        #endregion
+
         #region (private) AnswerOneAsync(Query, Admit, Deadline)
 
         private async Task<Byte[]> AnswerOneAsync(Byte[]                 Query,

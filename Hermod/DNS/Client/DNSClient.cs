@@ -492,12 +492,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
                 CloseConnection(goneServer);
 
-                // RFC 8767 keeps an answer for when its server does not answer, not
-                // for when it is no longer asked.
-                foreach (var stale in staleAnswers.Where(stale => SameServer(stale.Value.Response.Origin, goneServer)).ToArray())
-                    staleAnswers.TryRemove(stale.Key, out _);
-
             }
+
+            // What was answered under the servers as they were is kept for later
+            // no more than it is cached: RFC 8767 keeps an answer for when its
+            // server does not answer, not for when it is no longer asked, nor for
+            // when it is asked under other terms - a server held to another
+            // certificate from now on must not go on answering from before.
+            staleAnswers.Clear();
 
             DNSCache.RemoveAll();
 
@@ -1435,14 +1437,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             => $"{DNSServiceName}|{(UInt16) Type}";
 
         /// <summary>
-        /// Keep a good answer for serving stale, where this client serves stale at all.
+        /// Keep a good answer for serving stale, where this client serves stale at all - and
+        /// caches at all: serving stale is a cache's (RFC 8767), and a client told to use no
+        /// cache keeps nothing for later, not even for when no name server answers.
         /// </summary>
         private void KeepForStale(DNSServiceName          DNSServiceName,
                                   DNSResourceRecordTypes  Type,
                                   DNSInfo                 Response)
         {
 
-            if (ServeStale <= TimeSpan.Zero)
+            if (ServeStale <= TimeSpan.Zero || !UseCache)
                 return;
 
             var now = Timestamp.Now;
@@ -1475,7 +1479,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
             Stale = null;
 
-            if (ServeStale <= TimeSpan.Zero ||
+            if (ServeStale <= TimeSpan.Zero || !UseCache ||
                 !staleAnswers.TryGetValue(StaleKeyOf(DNSServiceName, Type), out var kept))
             {
                 return false;
@@ -1504,19 +1508,6 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                Response.IsTimeout     ||
                Response.ResponseCode is DNSResponseCodes.ServerFailure or
                                         DNSResponseCodes.Refused;
-
-        /// <summary>
-        /// Whether an answer from the given origin came from the given server: the origin a
-        /// transport client names is not always the configuration it was made from.
-        /// </summary>
-        private static Boolean SameServer(DNSServerConfig  Origin,
-                                          DNSServerConfig  Server)
-
-            => Origin.Equals(Server) ||
-               (Origin.Transport == Server.Transport &&
-                ((Origin.IPAddress  is not null && Equals(Origin.IPAddress,  Server.IPAddress))  ||
-                 (Origin.DomainName is not null && Equals(Origin.DomainName, Server.DomainName)) ||
-                 (Origin.Delegate   is not null && Origin.Delegate.Name == Server.Delegate?.Name)));
 
         #endregion
 

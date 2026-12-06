@@ -380,6 +380,25 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Clients
         }
 
         [Test]
+        public void Fails_Every_Query_With_The_Same_Error_Without_Asking()
+        {
+
+            var farEnd    = new FarEnd();
+
+            var answers   = farEnd.Responder.FailAll([ QueryFor("host.example.test", DNSResourceRecordTypes.A),
+                                                       [ 0x12, 0x34 ] ],
+                                                     DNSResponseCodes.ServerFailure,
+                                                     ExtendedDNSErrorCode.Other);
+
+            Assert.That(answers,                            Has.Count.EqualTo(2));
+            Assert.That(Read(answers[0]).ResponseCode,      Is.EqualTo(DNSResponseCodes.ServerFailure));
+            Assert.That(ExtendedErrorOf(Read(answers[0])),  Is.EqualTo(ExtendedDNSErrorCode.Other));
+            Assert.That(answers[1].Length,                  Is.EqualTo(12), "what is no query gets a header alone");
+            Assert.That(answers[1][3] & 0x0F,               Is.EqualTo((Int32) DNSResponseCodes.FormatError));
+
+        }
+
+        [Test]
         public async Task Answers_A_Slow_Name_SERVFAIL_In_Time_And_The_Others()
         {
 
@@ -427,11 +446,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Clients
         {
 
             var farEnd = new FarEnd();
-            using var client = ClientOf(farEnd, UseCache: false);
+            using var client = ClientOf(farEnd);
             client.ServeStale = TimeSpan.FromHours(1);
 
             var fresh  = await client.Query(DomainName.Parse("host.example.test"), [ DNSResourceRecordTypes.A ]);
 
+            // As if its time to live had run out.
+            client.DNSCache.RemoveAll();
             farEnd.Failure = new InvalidOperationException("not connected");
 
             var stale  = await client.Query(DomainName.Parse("host.example.test"), [ DNSResourceRecordTypes.A ]);
@@ -456,10 +477,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Clients
         {
 
             var farEnd = new FarEnd();
-            using var client = ClientOf(farEnd, UseCache: false);
+            using var client = ClientOf(farEnd);
 
             await client.Query(DomainName.Parse("host.example.test"), [ DNSResourceRecordTypes.A ]);
 
+            client.DNSCache.RemoveAll();
             farEnd.Failure = new InvalidOperationException("not connected");
 
             Assert.That((await client.Query(DomainName.Parse("host.example.test"), [ DNSResourceRecordTypes.A ])).IsValid,
@@ -470,6 +492,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Clients
 
             await client.Query(DomainName.Parse("short.example.test"), [ DNSResourceRecordTypes.A ]);
 
+            client.DNSCache.RemoveAll();
             farEnd.Failure = new InvalidOperationException("not connected");
 
             await Task.Delay(TimeSpan.FromSeconds(2.5));
@@ -480,11 +503,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Clients
         }
 
         [Test]
-        public async Task Drops_The_Stale_Answers_Of_A_Name_Server_That_Is_Gone()
+        public async Task Drops_The_Stale_Answers_When_Its_Name_Servers_Are_Given_Anew()
         {
 
             var farEnd = new FarEnd();
-            using var client = ClientOf(farEnd, UseCache: false);
+            using var client = ClientOf(farEnd);
             client.ServeStale = TimeSpan.FromHours(1);
 
             await client.Query(DomainName.Parse("host.example.test"), [ DNSResourceRecordTypes.A ]);
@@ -493,7 +516,35 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Clients
 
             client.SetDNSServers([ DNSServerConfig.Delegated("lc2", farEnd.Send) ]);
 
-            Assert.That(client.StaleAnswers, Is.EqualTo(0));
+            Assert.That(client.StaleAnswers, Is.EqualTo(0), "a server that is gone");
+
+            await client.Query(DomainName.Parse("host.example.test"), [ DNSResourceRecordTypes.A ]);
+
+            Assert.That(client.StaleAnswers, Is.EqualTo(1));
+
+            // The same server again, as when what it is held to changed: what it
+            // answered under the terms before is not served for later.
+            client.SetDNSServers([ DNSServerConfig.Delegated("lc2", farEnd.Send) ]);
+
+            Assert.That(client.StaleAnswers, Is.EqualTo(0), "the same server, given anew");
+
+        }
+
+        [Test]
+        public async Task Keeps_No_Stale_Answers_Without_A_Cache()
+        {
+
+            var farEnd = new FarEnd();
+            using var client = ClientOf(farEnd, UseCache: false);
+            client.ServeStale = TimeSpan.FromHours(1);
+
+            await client.Query(DomainName.Parse("host.example.test"), [ DNSResourceRecordTypes.A ]);
+
+            farEnd.Failure = new InvalidOperationException("not connected");
+
+            Assert.That(client.StaleAnswers,                                                                  Is.EqualTo(0));
+            Assert.That((await client.Query(DomainName.Parse("host.example.test"), [ DNSResourceRecordTypes.A ])).IsValid,
+                        Is.False, "serving stale is a cache's, and this client uses none");
 
         }
 
