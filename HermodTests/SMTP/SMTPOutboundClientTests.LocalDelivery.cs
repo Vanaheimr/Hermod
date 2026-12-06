@@ -81,8 +81,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
         }
 
+        /// <summary>
+        /// A store of its own, straight in the temp directory. Under a fixed folder of the tests'
+        /// own, one left behind by a run as another user (root, say) made every delivery fail.
+        /// </summary>
         private static String NewStore()
-            => Path.Combine(Path.GetTempPath(), "HermodTests", $"store-{Guid.NewGuid():N}");
+            => Path.Combine(Path.GetTempPath(), $"hermod-store-{Guid.NewGuid():N}");
 
 
         [Test]

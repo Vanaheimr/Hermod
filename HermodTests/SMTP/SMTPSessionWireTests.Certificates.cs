@@ -17,7 +17,6 @@
 
 #region Usings
 
-using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
@@ -80,15 +79,6 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
             using var rsaCertificate  = rsaRequest.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddDays(1));
             return (rsaCertificate.ExportCertificatePem(), rsa.ExportPkcs8PrivateKeyPem());
 
-        }
-
-        private static IPPort UnusedPort()
-        {
-            var listener = new TcpListener(System.Net.IPAddress.Loopback, 0);
-            listener.Start();
-            var port = IPPort.Parse(((IPEndPoint) listener.LocalEndpoint).Port);
-            listener.Stop();
-            return port;
         }
 
         private static async Task<X509Certificate2?> StartTlsAsync(Server  Server,
@@ -192,15 +182,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
         {
 
             using var certificate  = SelfSigned("smtps.hermod.test");
-            var implicitTlsPort    = UnusedPort();
 
             await using var server = new Server(Configure: config => config with {
                                                                     EnableImplicitTls          = true,
-                                                                    ImplicitTlsPort            = implicitTlsPort,
                                                                     ServerCertificateSelector  = _ => new ServerCertificateChain(certificate)
                                                                 });
 
-            using var wire         = new Wire(new TcpClient("127.0.0.1", implicitTlsPort.ToInt32()));
+            Assert.That(server.ImplicitTlsPort, Is.Not.Null, "the implicit-TLS port is bound");
+
+            using var wire         = new Wire(new TcpClient("127.0.0.1", server.ImplicitTlsPort!.Value.ToInt32()));
 
             Assert.That((await wire.StartTlsAsync())?.Subject,          Is.EqualTo("CN=smtps.hermod.test"), "TLS from the first byte");
             Assert.That((await wire.ReplyAsync()).Code,                 Is.EqualTo(220),                    "and the greeting inside it");

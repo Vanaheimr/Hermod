@@ -115,6 +115,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
             public readonly IPPort         SubmissionPort;
 
             /// <summary>
+            /// The implicit-TLS port, if the configuration enables one and the server has a certificate for it.
+            /// </summary>
+            public readonly IPPort?        ImplicitTlsPort;
+
+            /// <summary>
             /// The queue of relayed mail - and of the reports the server sends - if it has one.
             /// </summary>
             public readonly FileMailQueue? Queue;
@@ -155,6 +160,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
                                       Port                   = IPPort.Zero,
                                       SubmissionPort         = IPPort.Zero,
                                       EnableImplicitTls      = false,
+                                      ImplicitTlsPort        = IPPort.Zero,
                                       MailStoragePath        = directory,
                                       LocalDomains           = [ "hermod.test" ],
                                       MaxMessageSize         = MaxMessageSize,
@@ -174,11 +180,18 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
                                                  mailSubmission:      Submission);
 
                 // Start() runs the accept loops for the server's lifetime; it binds before its
-                // first await, so the end points are known when it returns.
+                // first await, so the end points are known when it returns. A bind that fails
+                // does not throw here, though: it faults the task Start() returns, the ports after
+                // it stay unbound, and a client of one of them reaches whoever holds it. Thrown
+                // here, it is seen.
                 running         = server.Start();
+
+                if (running.IsFaulted)
+                    running.GetAwaiter().GetResult();
 
                 Port            = IPPort.Parse(server.MtaEndPoints[0].Port);
                 SubmissionPort  = IPPort.Parse(server.SubmissionEndPoints[0].Port);
+                ImplicitTlsPort = server.ImplicitTlsEndPoints.Count > 0 ? IPPort.Parse(server.ImplicitTlsEndPoints[0].Port) : null;
 
             }
 
