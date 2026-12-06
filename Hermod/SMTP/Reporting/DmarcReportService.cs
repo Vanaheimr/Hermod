@@ -302,7 +302,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                     // authentication method's result" - the one the report is about.
                     var results = failure switch {
                                       "signature" => $"{authservId}; dkim={DkimResultText(eval)}" +
-                                                         (ArfReport.FailedSignature(eval)?.Domain is { } d ? $" header.d={d}" : ""),
+                                                         (AuthenticationResultsFields.DomainPvalue(ArfReport.FailedSignature(eval)?.Domain) is { } d ? $" header.d={d}" : ""),
                                       "spf"       => $"{authservId}; spf={SpfResultText(eval.SpfResult)} smtp.{(eval.SpfOnHelo ? "helo" : "mailfrom")}={(eval.SpfOnHelo ? eval.SpfDomain : envelopeFrom)}",
                                       _           => authenticationResults
                                   };
