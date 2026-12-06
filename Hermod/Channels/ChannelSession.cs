@@ -198,10 +198,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Channels
         private String?              sessionToken;
         private UInt64               incarnation;
         private Boolean              negotiated;
-        private DateTimeOffset       nextOpenAt;
+        private DateTimeOffset?      lastOpenAt;
         private ChannelCloseInfo?    closedBy;
         private Boolean              closing;
         private Task?                running;
+
+        /// <summary>
+        /// One opening at a time waits for its turn, the others wait for it: in order.
+        /// </summary>
+        private readonly SemaphoreSlim turns = new (1, 1);
 
         #endregion
 
@@ -991,7 +996,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Channels
 
         /// <summary>
         /// Wait for the turn of the next opening, where the limits ask for a pause between two: the turns
-        /// are handed out in order, one per <see cref="ChannelSessionLimits.MinOpenInterval"/>.
+        /// are handed out in order, and each one comes <see cref="ChannelSessionLimits.MinOpenInterval"/>
+        /// after the previous opening began - when it began, not when it was due to: an opening that was
+        /// late does not bring the next one closer.
         /// </summary>
         private async Task WaitForTurn(CancellationToken CancellationToken)
         {
@@ -999,18 +1006,26 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Channels
             if (options.Limits.MinOpenInterval is not TimeSpan interval || interval <= TimeSpan.Zero)
                 return;
 
-            TimeSpan wait;
+            await turns.WaitAsync(CancellationToken).ConfigureAwait(false);
 
-            lock (sync)
+            try
             {
-                var now     = options.TimeProvider.GetUtcNow();
-                var turn    = nextOpenAt > now ? nextOpenAt : now;
-                nextOpenAt  = turn + interval;
-                wait        = turn - now;
-            }
 
-            if (wait > TimeSpan.Zero)
-                await Task.Delay(wait, options.TimeProvider, CancellationToken).ConfigureAwait(false);
+                // Again until the time has come: a timer may fire a little ahead of the clock.
+                while (lastOpenAt is DateTimeOffset last &&
+                       last + interval - options.TimeProvider.GetUtcNow() is var wait &&
+                       wait > TimeSpan.Zero)
+                {
+                    await Task.Delay(wait, options.TimeProvider, CancellationToken).ConfigureAwait(false);
+                }
+
+                lastOpenAt = options.TimeProvider.GetUtcNow();
+
+            }
+            finally
+            {
+                turns.Release();
+            }
 
         }
 
