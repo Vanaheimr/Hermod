@@ -281,6 +281,53 @@ DNSSECValidationResult? sec = response.DNSSECStatus;  // DNSSEC chain result
 ```
 
 
+## DNS Stateful Operations (RFC 8490)
+
+DSO messages (OPCODE 6) travel only on a connection. Their header has all four
+counts zero and is followed by TLVs instead of questions and records. They are
+the base of DNS Push Notifications (RFC 8765).
+
+So far Hermod has the **message codec** only. The server does not yet establish
+DSO sessions and still answers OPCODE 6 with NOTIMP. The client does not send
+DSO messages yet.
+
+| TLV                   | DSO-TYPE | Class                     |
+|-----------------------|----------|---------------------------|
+| Keepalive             | 0x0001   | `DSOKeepaliveTLV`         |
+| Retry Delay           | 0x0002   | `DSORetryDelayTLV`        |
+| Encryption Padding    | 0x0003   | `DSOEncryptionPaddingTLV` |
+| any other             |          | `DSOTLV` (data kept)      |
+
+`DSOType` also names SUBSCRIBE, PUSH, UNSUBSCRIBE and RECONFIRM (0x0040–0x0043).
+Their TLVs are read as plain `DSOTLV` for now.
+
+```csharp
+// A client opens a DSO session with a Keepalive request...
+var request = DSOMessage.Request(
+                  0x1234,
+                  new DSOKeepaliveTLV(InactivityTimeout: TimeSpan.FromSeconds(60),
+                                      KeepaliveInterval: TimeSpan.FromHours(1))
+              ).WithPadding(DNSPadding.QueryBlockSize);   // on TLS only
+
+Byte[] wire = request.ToByteArray();                   // without the 2-octet stream length
+
+// ...and the receiver tells DSO from ordinary DNS by the OPCODE.
+if (DSOMessage.IsDSO(wire))
+{
+    if (DSOMessage.TryParse(wire, out var message, out var failure))
+        Console.WriteLine(message);                    // DSO request 4660: Keepalive ...
+    else if (failure.AnswerWithFormatError)
+    {
+        // a request with non-zero counts: answer FORMERR (§5.4)
+    }
+    else
+    {
+        // anything else a compliant peer never sends: abort the connection (§5.3.1)
+    }
+}
+```
+
+
 ## DNS Cache
 
 - **Positive entries**: `ConcurrentDictionary<DNSServiceName, DNSCacheEntry>`

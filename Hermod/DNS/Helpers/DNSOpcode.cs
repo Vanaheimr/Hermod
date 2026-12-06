@@ -28,9 +28,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         InverseQuery  = 1,  // Inverse query (IQUERY, obsolete)
         Status        = 2,  // Server status request (STATUS)
         Notify        = 4,  // Notify (NOTIFY, RFC 1996)
-        Update        = 5   // Dynamic update (UPDATE, RFC 2136)
+        Update        = 5,  // Dynamic update (UPDATE, RFC 2136)
 
-        // Values 3,6-15 are reserved/unassigned
+        /// <summary>
+        /// DNS Stateful Operations (DSO, RFC 8490 §10.1). Only on a connection
+        /// (TCP, TLS), never in a datagram, and a DSO message carries no
+        /// questions or records: its header is followed by TLVs instead (see
+        /// <see cref="DSOMessage"/>).
+        /// </summary>
+        DSO           = 6
+
+        // Values 3,7-15 are reserved/unassigned
 
     }
 
