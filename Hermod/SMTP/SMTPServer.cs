@@ -173,7 +173,23 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
 
         }
 
-        public async Task Start(CancellationToken ct = default)
+        #region Start(ct = default)
+
+        /// <summary>
+        /// Bind every port, then serve until <see cref="Stop"/>.
+        /// </summary>
+        /// <remarks>
+        /// The ports are bound before this returns, and a port that cannot be bound - one in use,
+        /// say - throws here, not in the task returned: that task runs for the server's lifetime,
+        /// and a caller that keeps it for later, as a server does, would go on without the port,
+        /// and a client of it would reach whoever holds it. Nothing stays bound then and nothing is
+        /// served, so that Start can be called again.
+        /// </remarks>
+        /// <param name="ct">A token whose cancellation, once the server has stopped, ends the task
+        /// returned without an exception.</param>
+        /// <returns>The accept loops, which end once the server has stopped.</returns>
+        /// <exception cref="SocketException">A port could not be bound.</exception>
+        public Task Start(CancellationToken ct = default)
         {
 
             // With a selector the port is bound even while it has no certificate to give yet:
@@ -195,12 +211,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
 
             Directory.CreateDirectory(serverConfig.MailStoragePath);
 
-            var sessionLoops = new List<Task>();
+            var bound      = new List<TcpListener>();
+            var accepting  = new List<(Func<CancellationToken, ValueTask<TcpClient>> Accept, Boolean IsSubmissionPort, Boolean ImplicitTls)>();
 
-            // Bind a port on every listen address. Done before the first await, so the end points
-            // are known as soon as Start returns its task. An IPv6 listener is IPv6 only: with
-            // both Any and IPv6Any listed, a dual-mode socket would collide with the IPv4 one.
-            // Sockets handed over for a port take its place: nothing is bound for it then.
+            // Bind a port on every listen address; the accept loops start once all of them are
+            // bound. An IPv6 listener is IPv6 only: with both Any and IPv6Any listed, a dual-mode
+            // socket would collide with the IPv4 one. Sockets handed over for a port take its
+            // place: nothing is bound for it then.
             IReadOnlyList<System.Net.IPEndPoint> Listen(IPPort port, IReadOnlyList<Socket> inherited, Boolean isSubmissionPort, Boolean implicitTls)
             {
 
@@ -215,8 +232,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                         if (socket.LocalEndPoint is System.Net.IPEndPoint endPoint)
                             endPoints.Add(endPoint);
 
-                        sessionLoops.Add(AcceptConnections(async token => AsTcpClient(await socket.AcceptAsync(token)),
-                                                           isSubmissionPort, implicitTls, _cts.Token));
+                        accepting.Add((async token => AsTcpClient(await socket.AcceptAsync(token)), isSubmissionPort, implicitTls));
 
                     }
 
@@ -231,14 +247,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
 
                     var listener = new TcpListener(address, port.ToInt32());
 
+                    // Before the bind: one that fails leaves its socket open, and it is closed
+                    // with the others.
+                    bound.Add(listener);
+
                     if (address.AddressFamily == AddressFamily.InterNetworkV6)
                         listener.Server.DualMode = false;
 
                     listener.Start();
-                    _listeners.Add(listener);
                     endPoints.Add((System.Net.IPEndPoint) listener.LocalEndpoint);
 
-                    sessionLoops.Add(AcceptConnections(listener.AcceptTcpClientAsync, isSubmissionPort, implicitTls, _cts.Token));
+                    accepting.Add((listener.AcceptTcpClientAsync, isSubmissionPort, implicitTls));
 
                 }
 
@@ -246,20 +265,52 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
 
             }
 
-            // Port 25:  MTA-to-MTA (inbound)
-            MtaEndPoints         = Listen(serverConfig.Port,            serverConfig.InheritedMtaSockets,         isSubmissionPort: false, implicitTls: false);
+            IReadOnlyList<System.Net.IPEndPoint> mtaEndPoints;
+            IReadOnlyList<System.Net.IPEndPoint> submissionEndPoints;
+            IReadOnlyList<System.Net.IPEndPoint> implicitTlsEndPoints = [];
 
-            // Port 587: MUA-to-MTA (submission) RFC 6409 — AUTH required, STARTTLS offered.
-            SubmissionEndPoints  = Listen(serverConfig.SubmissionPort,  serverConfig.InheritedSubmissionSockets,  isSubmissionPort: true,  implicitTls: false);
+            try
+            {
 
-            // Port 465: MUA-to-MTA implicit-TLS submission ("SMTPS", RFC 8314). Only bound when
-            // a certificate is available, since the connection is TLS from the first byte.
-            if (implicitTlsEnabled)
-                ImplicitTlsEndPoints = Listen(serverConfig.ImplicitTlsPort, serverConfig.InheritedImplicitTlsSockets, isSubmissionPort: true, implicitTls: true);
+                // Port 25:  MTA-to-MTA (inbound)
+                mtaEndPoints         = Listen(serverConfig.Port,            serverConfig.InheritedMtaSockets,         isSubmissionPort: false, implicitTls: false);
+
+                // Port 587: MUA-to-MTA (submission) RFC 6409 — AUTH required, STARTTLS offered.
+                submissionEndPoints  = Listen(serverConfig.SubmissionPort,  serverConfig.InheritedSubmissionSockets,  isSubmissionPort: true,  implicitTls: false);
+
+                // Port 465: MUA-to-MTA implicit-TLS submission ("SMTPS", RFC 8314). Only bound when
+                // a certificate is available, since the connection is TLS from the first byte.
+                if (implicitTlsEnabled)
+                    implicitTlsEndPoints = Listen(serverConfig.ImplicitTlsPort, serverConfig.InheritedImplicitTlsSockets, isSubmissionPort: true, implicitTls: true);
+
+            }
+            catch (Exception exception)
+            {
+
+                // What was bound before goes again: a port of a server that does not serve would
+                // only keep its clients waiting, and another Start from binding it.
+                foreach (var listener in bound)
+                    listener.Stop();
+
+                _logger.Log(LogLevel.Error, $"SMTP server not started: {exception.Message}");
+
+                throw;
+
+            }
+
             if (!implicitTlsEnabled && serverConfig.EnableImplicitTls)
             {
                 _logger.Log(LogLevel.Warning, $"Implicit-TLS port {serverConfig.ImplicitTlsPort} not bound: no certificate configured");
             }
+
+            MtaEndPoints          = mtaEndPoints;
+            SubmissionEndPoints   = submissionEndPoints;
+            ImplicitTlsEndPoints  = implicitTlsEndPoints;
+
+            foreach (var listener in bound)
+                _listeners.Add(listener);
+
+            var sessionLoops = accepting.Select(loop => AcceptConnections(loop.Accept, loop.IsSubmissionPort, loop.ImplicitTls, _cts.Token)).ToArray();
 
             // DMARC aggregate-report generation loop (RFC 7489 §7.2).
             if (_dmarcReportService is not null)
@@ -268,16 +319,30 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
             _logger.Log(LogLevel.Info, $"Listening on {String.Join(", ", MtaEndPoints.Concat(SubmissionEndPoints).Concat(ImplicitTlsEndPoints))}");
             _logger.Log(LogLevel.Info, "Server started. Waiting for connections...");
 
+            return ServeAsync(sessionLoops, ct);
+
+        }
+
+        #endregion
+
+        #region (private) ServeAsync(SessionLoops, ct)
+
+        /// <summary>
+        /// The accept loops of a server that has started, until it stops.
+        /// </summary>
+        private async Task ServeAsync(Task[] SessionLoops, CancellationToken ct)
+        {
             try
             {
-                await Task.WhenAll(sessionLoops);
+                await Task.WhenAll(SessionLoops);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
                 _logger.Log(LogLevel.Info, "Server shutdown requested");
             }
-
         }
+
+        #endregion
 
         /// <summary>
         /// A TcpClient around a socket accepted on a handed-over listener - the form a session

@@ -155,6 +155,135 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
         }
 
 
+        /// <summary>
+        /// A server on the given addresses and ports, not started, and the directory it stores into.
+        /// </summary>
+        private static (SMTPServer Server, String Directory) NotStarted(IPPort Port, IPPort SubmissionPort, params System.Net.IPAddress[] Addresses)
+        {
+
+            var directory = Directory.CreateTempSubdirectory("hermod-smtp-").FullName;
+
+            return (new SMTPServer(new SMTPServerConfig {
+                                       Hostname           = "mx.hermod.test",
+                                       ListenAddresses    = Addresses,
+                                       Port               = Port,
+                                       SubmissionPort     = SubmissionPort,
+                                       EnableImplicitTls  = false,
+                                       MailStoragePath    = directory,
+                                       LocalDomains       = [ "hermod.test" ]
+                                   },
+                                   new NoDNS(),
+                                   new QuietLogger(),
+                                   mailStorage: new MemoryStorage()),
+                    directory);
+
+        }
+
+        /// <summary>
+        /// Whether a listener can be bound to the given address and port just now.
+        /// </summary>
+        private static Boolean Bindable(System.Net.IPAddress Address, Int32 Port)
+        {
+
+            var listener = new TcpListener(Address, Port);
+
+            try
+            {
+                listener.Start();
+                return true;
+            }
+            catch (SocketException)
+            {
+                return false;
+            }
+            finally
+            {
+                listener.Stop();
+            }
+
+        }
+
+
+        /// <summary>
+        /// A port in use throws at Start itself, not in the task it returns: a server keeps that
+        /// task for later, and went on without the port, while a client of it reached whoever held
+        /// it. Nothing is published as bound.
+        /// </summary>
+        [Test]
+        public async Task A_port_in_use_throws_at_Start()
+        {
+
+            var held = new TcpListener(System.Net.IPAddress.Loopback, 0);
+            held.Start();
+
+            var (server, directory) = NotStarted(IPPort.Zero,
+                                                 IPPort.Parse(((System.Net.IPEndPoint) held.LocalEndpoint).Port),
+                                                 System.Net.IPAddress.Loopback);
+
+            try
+            {
+
+                Task? running = null;
+
+                var thrown = Assert.Throws<SocketException>(() => running = server.Start());
+
+                Assert.Multiple(() => {
+                    Assert.That(thrown!.SocketErrorCode,    Is.EqualTo(SocketError.AddressAlreadyInUse));
+                    Assert.That(running,                    Is.Null,  "no task that fails later");
+                    Assert.That(server.MtaEndPoints,        Is.Empty, "the MTA port, bound before, is not published");
+                    Assert.That(server.SubmissionEndPoints, Is.Empty);
+                });
+
+            }
+            finally
+            {
+                held.Stop();
+                await server.DisposeAsync();
+                try { Directory.Delete(directory, recursive: true); } catch { }
+            }
+
+        }
+
+
+        /// <summary>
+        /// What was bound before the port that could not be is let go again: here 127.0.0.1,
+        /// bound before ::1 on the same port, which another listener holds.
+        /// </summary>
+        [Test]
+        public async Task What_was_bound_before_a_port_in_use_is_let_go()
+        {
+
+            Assume.That(IPv6LoopbackUsable(), "no IPv6 loopback on this host");
+
+            var held = new TcpListener(System.Net.IPAddress.IPv6Loopback, 0);
+            held.Start();
+
+            var port = ((System.Net.IPEndPoint) held.LocalEndpoint).Port;
+
+            var (server, directory) = NotStarted(IPPort.Parse(port),
+                                                 IPPort.Zero,
+                                                 System.Net.IPAddress.Loopback, System.Net.IPAddress.IPv6Loopback);
+
+            try
+            {
+
+                Assume.That(Bindable(System.Net.IPAddress.Loopback, port), "127.0.0.1 has the port of the ::1 listener in use already");
+
+                Assert.Throws<SocketException>(() => server.Start(), "::1 is held");
+
+                Assert.That(Bindable(System.Net.IPAddress.Loopback, port), Is.True, "127.0.0.1 let go of again");
+
+            }
+            finally
+            {
+                held.Stop();
+                await server.DisposeAsync();
+                try { Directory.Delete(directory, recursive: true); } catch { }
+            }
+
+        }
+
+
         [Test]
         public void By_default_the_server_listens_on_every_IPv4_address()
 
