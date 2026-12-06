@@ -176,11 +176,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.WebSockets
         /// moment, not the one the client started with.
         /// </summary>
         /// <remarks>
-        /// With a validity of one second, a token is taken for at most three:
-        /// the server accepts the previous, the current and the next one. The
-        /// server is away for longer than that, so a client that sent its first
-        /// token again would be answered 401 - which is final, and it would not
-        /// come back at all.
+        /// The server takes the previous, the current and the next token, so a
+        /// token is good until the end of the period after its own: for at least
+        /// one validity and at most two after it was made. The server is away
+        /// for longer than two, so a client that sent its first token again
+        /// would be answered 401 - which is final, and it would not come back
+        /// at all. That the token is a new one is asked of the tokens sent, which
+        /// no load changes.
+        /// <para>
+        /// The server that comes back is configured before it listens. Started
+        /// first, it took the client in - trying every 200 to 500 ms all the
+        /// while - before it knew the login, at 100 % CPU with four test processes
+        /// at once: answered 401, the client did not come back.
+        /// </para>
         /// </remarks>
         [Test]
         public async Task AClientThatComesBackLaterIsLetInAgain()
@@ -203,6 +211,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.WebSockets
                          ReconnectPolicy = Quickly
                      };
 
+            // The token of every attempt, and what it was answered. An attempt
+            // that got no connection has no request, and the client answers it
+            // 400 itself.
+            var attempts = new ConcurrentQueue<(String? Token, String Answer)>();
+
+            client.ResponseLogDelegate += (timestamp, webSocketClient, request, response) => {
+                attempts.Enqueue(((request?.Authorization as HTTPTOTPAuthentication)?.TOTP,
+                                  request is null ? "no connection" : response.HTTPStatusCode.Code.ToString()));
+                return Task.CompletedTask;
+            };
+
             var (_, first) = await client.Connect();
 
             Assert.That(first.HTTPStatusCode.Code, Is.EqualTo(101),
@@ -213,22 +232,43 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.WebSockets
 
             port.TakeBack();
 
-            // Longer than the three seconds the first token could be taken for.
-            await Task.Delay(TimeSpan.FromSeconds(4));
+            // Longer than the two validities the first token could be taken for.
+            await Task.Delay(validity * 2 + TimeSpan.FromSeconds(1));
 
             port.HandOver();
 
-            server = new WebSocketServer(HTTPPort: port.Number, AutoStart: true);
-            server.ClientTOTPConfig["station"] = Raw(validity);
+            // Configured before it listens: the client is trying all the while,
+            // and a server that took it in before it knew the login answered
+            // 401 - final - and an acceptance before anybody counted was lost.
+            var back   = new WebSocketServer(HTTPPort: port.Number, AutoStart: false);
+            back.ClientTOTPConfig["station"] = Raw(validity);
 
-            var logins = AcceptedLogins(server);
+            var logins = AcceptedLogins(back);
+
+            server     = back;
+
+            await back.Start();
+
             var giveUp = DateTimeOffset.UtcNow + TimeSpan.FromSeconds(10);
 
             while (DateTimeOffset.UtcNow < giveUp && logins.IsEmpty)
                 await Task.Delay(50);
 
-            Assert.That(logins, Is.EqualTo(new String?[] { "station" }),
-                        "The client came back with a token that was no longer current, or did not come back.");
+            var sent   = attempts.ToArray();
+            var later  = sent.Skip(1).ToArray();
+
+            Assert.Multiple(() => {
+
+                Assert.That(sent.First().Token, Is.Not.Null,
+                            "The first attempt carried no TOTP.");
+
+                Assert.That(later.Select(attempt => attempt.Token), Has.None.EqualTo(sent.First().Token),
+                            "The client came back with the token it started with.");
+
+                Assert.That(logins, Is.EqualTo(new String?[] { "station" }),
+                            $"The client did not come back. The attempts after the first were answered: {(later.Length > 0 ? String.Join(", ", later.Select(attempt => attempt.Answer)) : "none")}.");
+
+            });
 
         }
 
