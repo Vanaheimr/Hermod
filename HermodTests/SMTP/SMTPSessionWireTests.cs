@@ -179,15 +179,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
                                                  recipientValidator:  RecipientValidator,
                                                  mailSubmission:      Submission);
 
-                // Start() runs the accept loops for the server's lifetime; it binds before its
-                // first await, so the end points are known when it returns. A bind that fails
-                // does not throw here, though: it faults the task Start() returns, the ports after
-                // it stay unbound, and a client of one of them reaches whoever holds it. Thrown
-                // here, it is seen.
+                // Start() binds every port before it returns, and throws a bind that fails; the
+                // task it returns runs the accept loops for the server's lifetime.
                 running         = server.Start();
-
-                if (running.IsFaulted)
-                    running.GetAwaiter().GetResult();
 
                 Port            = IPPort.Parse(server.MtaEndPoints[0].Port);
                 SubmissionPort  = IPPort.Parse(server.SubmissionEndPoints[0].Port);

@@ -110,8 +110,11 @@ Last verified: **2026-10-15**
 
 - Three listeners: MTA (`25`), submission with STARTTLS (`587`), and implicit-TLS
   submission (`465`, bound only when a certificate is configured). Ports are
-  configurable and default to non-privileged values (2525/2587/2465) so the
-  server runs without elevated privileges.
+  configurable; port 0 binds a free one, and `MtaEndPoints`, `SubmissionEndPoints`
+  and `ImplicitTlsEndPoints` say which.
+- `Start()` binds every port before it returns. A port it cannot bind - one in
+  use, say - throws from `Start()` itself, not from the task it returns; the ports
+  bound before it are let go again, and nothing is served.
 - STARTTLS (RFC 3207) and implicit TLS (RFC 8314) share one handshake path;
   TLS 1.2 / 1.3.
 - The server certificate is asked for at every handshake
