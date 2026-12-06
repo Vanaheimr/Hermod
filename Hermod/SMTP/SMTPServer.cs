@@ -67,6 +67,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
         /// empty when it is not bound.
         /// </summary>
         public IReadOnlyList<System.Net.IPEndPoint>  ImplicitTlsEndPoints  { get; private set; } = [];
+
+        /// <summary>
+        /// How a queue delivers what it holds for this server's own domains: into the mail store
+        /// this server stores into, as for a message that arrived for them. For
+        /// <see cref="QueueProcessor.LocalDelivery"/> - so that a bounce, a DSN or a report for one
+        /// of this server's own senders lands in their mailbox, not at an MX that is this server.
+        /// </summary>
+        public LocalDelivery                         LocalDelivery
+            => new (serverConfig.IsLocalDomain, _storage);
+
         private readonly ConcurrentBag<Task>         _sessionTasks = [];
         private readonly CancellationTokenSource     _cts = new();
 

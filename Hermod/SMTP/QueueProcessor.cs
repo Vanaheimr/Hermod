@@ -76,6 +76,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         /// knows; what a handler throws is logged and changes nothing.
         /// </summary>
         public event Action<QueuedMail>? OnStatusChanged;
+
+        /// <summary>
+        /// Where a queued message for one of this server's own domains goes: into its own mail
+        /// store, not out through the SMTP client. A bounce, a DSN, a delay notice or a report
+        /// made here for one of its own senders is queued like any other message - and the MX of
+        /// its domain is this server, which refuses it as a routing loop, or a smart host carries
+        /// it away. Null: every message goes out, as before.
+        /// </summary>
+        public LocalDelivery?  LocalDelivery  { get; set; }
+
         public UInt32   ActiveDeliveries
             => queueProcessorConfig.MaxConcurrentDeliveries - (UInt32) _deliverySemaphore.CurrentCount;
 
@@ -296,7 +306,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
                 logger.Log(LogLevel.Info, $"→ Delivering {mail.Id} to {mail.TargetDomain} (attempt {mail.RetryCount + 1})");
 
-                var result = await smtpOutboundClient.SendAsync(
+                var result = LocalDelivery is { } local && local.IsLocalDomain(mail.TargetDomain)
+
+                    ? await local.DeliverAsync(mail, ct)
+
+                    : await smtpOutboundClient.SendAsync(
                     mail.TargetDomain,
                     mail.EnvelopeFrom,
                     mail.EnvelopeTo,
