@@ -42,10 +42,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Channels
     /// <param name="Message">Why, as far as it said.</param>
     /// <param name="RetryAfter">How long it asked to be left alone, if it said: a Retry-After, a REFUSED's retryAfter.</param>
     /// <param name="Final">Whether asking again is pointless - credentials refused, a protocol nobody speaks - rather than worth another attempt.</param>
-    public sealed class ChannelRefusedException(String     Message,
-                                                TimeSpan?  RetryAfter   = null,
-                                                Boolean    Final        = false) : Exception(Message)
+    /// <param name="Code">Why, as the other end's code says it, where it gave one: a REFUSED's code over SSH ("connection-exists", for one), an HTTP status.</param>
+    /// <param name="InnerException">The binding's own exception.</param>
+    public sealed class ChannelRefusedException(String      Message,
+                                                TimeSpan?   RetryAfter       = null,
+                                                Boolean     Final            = false,
+                                                String?     Code             = null,
+                                                Exception?  InnerException   = null) : Exception(Message, InnerException)
     {
+
+        /// <summary>
+        /// Why, as the other end's code says it, where it gave one.
+        /// </summary>
+        public String?    Code          { get; } = Code;
 
         /// <summary>
         /// How long the other end asked to be left alone, if it said.

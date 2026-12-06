@@ -304,12 +304,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
     /// <param name="Existing">The identity's connections the newcomer found.</param>
     /// <param name="Newcomer">Who signed in for the newcomer, and from where.</param>
     /// <param name="RetryAfter">What a refused newcomer was told about trying again.</param>
+    /// <param name="Channel">The further channel of a channel session the connections are of, as their HELLO's "evqiChannel" named it; null for the control channel.</param>
     public sealed record SshDuplicateConnection(String                               Identity,
                                                 SshDuplicatePolicy                   Policy,
                                                 SshDuplicateDecision                 Decision,
                                                 IReadOnlyList<SshMessageConnection>  Existing,
                                                 SshSessionInfo                       Newcomer,
-                                                TimeSpan?                            RetryAfter);
+                                                TimeSpan?                            RetryAfter,
+                                                String?                              Channel   = null);
 
 
     /// <summary>
@@ -335,6 +337,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         private readonly ConcurrentDictionary<String, ImmutableList<SshMessageConnection>>  byIdentity   = new (StringComparer.Ordinal);
         private readonly ConcurrentDictionary<String, SemaphoreSlim>                        deciding     = new (StringComparer.Ordinal);
         private readonly ConcurrentDictionary<String, Byte>                                 probing      = new (StringComparer.Ordinal);
+        private readonly ConcurrentDictionary<SshMessageConnection, SshChannelHello>        channelOf    = new ();
 
         #endregion
 
@@ -414,6 +417,37 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
             => connections.TryGetValue(Connection, out var identity)
                    ? identity
+                   : null;
+
+        #endregion
+
+        #region ConnectionsOf(Identity, Channel)
+
+        /// <summary>
+        /// The connections of the given further channel of the given identity's channel session (white
+        /// paper "EVQI Transport", section 4.9): every further channel is on books of its own, so that it
+        /// is judged as a second connection only by another of the same name - never by the control
+        /// channel, nor the control channel by it.
+        /// </summary>
+        /// <param name="Identity">The identity, as <see cref="SshHelloVerdict.Identity"/> gave it, or the SSH login.</param>
+        /// <param name="Channel">The channel's name, as its HELLO's "evqiChannel" said it; null for the control channel - the same as <see cref="ConnectionsOf(String)"/>.</param>
+        public IReadOnlyList<SshMessageConnection> ConnectionsOf(String   Identity,
+                                                                 String?  Channel)
+
+            => ConnectionsOf(BooksOf(Identity, Channel));
+
+        #endregion
+
+        #region ChannelOf(Connection)
+
+        /// <summary>
+        /// What the HELLO of the given connection said of the channel it is, while it is served: null for
+        /// a control channel, or a peer that knows nothing of channel sessions.
+        /// </summary>
+        public SshChannelHello? ChannelOf(SshMessageConnection Connection)
+
+            => channelOf.TryGetValue(Connection, out var channel)
+                   ? channel
                    : null;
 
         #endregion
@@ -509,6 +543,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
                 return;
             }
 
+            // A further channel of a channel session says so (white paper "EVQI Transport", section 4.9).
+            SshChannelHello? evqiChannel;
+
+            try
+            {
+                evqiChannel = SshChannelHello.Read(hello);
+            }
+            catch (SshMessageProtocolException exception)
+            {
+                await RefuseAsync(channel, SshMessageRefusal.InvalidHello, exception.Message).ConfigureAwait(false);
+                return;
+            }
+
             #endregion
 
             #region The subprotocol: the client's first choice the server speaks
@@ -565,17 +612,24 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
             var identity = verdict.Identity ?? Context.Session.Username.ToString();
             var policy   = verdict.DuplicatePolicy ?? Options.DuplicatePolicy;
 
+            // A further channel is on books of its own: a second connection of it is one of the same
+            // channel, and the control channel is no second connection of it.
+            var books    = BooksOf(identity, evqiChannel?.Name);
+            var whose    = evqiChannel is null
+                               ? $"'{identity}'"
+                               : $"The channel '{evqiChannel.Name}' of '{identity}'";
+
             // One newcomer of an identity is decided about at a time, and its connection is on the books
             // before the next one is decided about. While a probe runs, the next is not kept waiting but
             // refused at once.
-            if (probing.ContainsKey(identity))
+            if (probing.ContainsKey(books))
             {
-                await RefuseDuplicateAsync(Context, identity, policy, SshDuplicateDecision.RefusedWhileProbing, ConnectionsOf(identity),
-                                           $"Another connection of '{identity}' is being checked.").ConfigureAwait(false);
+                await RefuseDuplicateAsync(Context, identity, evqiChannel?.Name, policy, SshDuplicateDecision.RefusedWhileProbing, ConnectionsOf(books),
+                                           $"Another connection of {(evqiChannel is null ? "" : $"the channel '{evqiChannel.Name}' of ")}'{identity}' is being checked.").ConfigureAwait(false);
                 return;
             }
 
-            var gate = deciding.GetOrAdd(identity, _ => new SemaphoreSlim(1, 1));
+            var gate = deciding.GetOrAdd(books, _ => new SemaphoreSlim(1, 1));
 
             try
             {
@@ -592,19 +646,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
             try
             {
 
-                var existing = ConnectionsOf(identity).Where(old => old.IsAlive).ToArray();
+                var existing = ConnectionsOf(books).Where(old => old.IsAlive).ToArray();
 
                 if (existing.Length > 0)
                 {
 
-                    var (decision, replaced, code) = await DecideAsync(identity, policy, existing).ConfigureAwait(false);
+                    var (decision, replaced, code) = await DecideAsync(books, policy, existing).ConfigureAwait(false);
 
                     if (decision is SshDuplicateDecision.Refused or SshDuplicateDecision.RefusedOverLimit)
                     {
-                        await RefuseDuplicateAsync(Context, identity, policy, decision, existing,
+                        await RefuseDuplicateAsync(Context, identity, evqiChannel?.Name, policy, decision, existing,
                                                    decision == SshDuplicateDecision.RefusedOverLimit
-                                                       ? $"'{identity}' has as many connections as it may."
-                                                       : $"'{identity}' has a connection that is alive.").ConfigureAwait(false);
+                                                       ? $"{whose} has as many connections as it may."
+                                                       : $"{whose} has a connection that is alive.").ConfigureAwait(false);
                         return;
                     }
 
@@ -612,11 +666,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
                     // newcomer up, as one that stopped reading may never take its CLOSE.
                     foreach (var old in replaced)
                     {
-                        Forget(identity, old);
+                        Forget(books, old);
                         _ = EndReplacedAsync(old, code!.Value);
                     }
 
-                    duplicate = new SshDuplicateConnection(identity, policy, decision, existing, Context.Session, null);
+                    duplicate = new SshDuplicateConnection(identity, policy, decision, existing, Context.Session, null, evqiChannel?.Name);
 
                 }
 
@@ -653,7 +707,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
                         connection.TryAddCustomData(key, value);
 
                 connections.TryAdd(connection, identity);
-                Register(identity, connection);
+
+                if (evqiChannel is not null)
+                    channelOf.TryAdd(connection, evqiChannel);
+
+                Register(books, connection);
 
             }
             finally
@@ -687,7 +745,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
             {
 
                 connections.TryRemove(connection, out _);
-                Forget(identity, connection);
+                channelOf.  TryRemove(connection, out _);
+                Forget(books, connection);
 
                 await RaiseConnectionClosed(connection,
                                             connection.CloseInfo ?? new SshMessageCloseInfo(null, null, ByPeer: true),
@@ -855,6 +914,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         /// </summary>
         private async Task RefuseDuplicateAsync(SshSubsystemContext                  Context,
                                                 String                               Identity,
+                                                String?                              Channel,
                                                 SshDuplicatePolicy                   Policy,
                                                 SshDuplicateDecision                 Decision,
                                                 IReadOnlyList<SshMessageConnection>  Existing,
@@ -865,7 +925,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
             await RefuseAsync(Context.Channel, SshMessageRefusal.ConnectionExists, Description, retryAfter).ConfigureAwait(false);
 
-            await RaiseDuplicateConnection(new SshDuplicateConnection(Identity, Policy, Decision, Existing, Context.Session, retryAfter)).ConfigureAwait(false);
+            await RaiseDuplicateConnection(new SshDuplicateConnection(Identity, Policy, Decision, Existing, Context.Session, retryAfter, Channel)).ConfigureAwait(false);
 
         }
 
@@ -894,6 +954,21 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
             catch
             { }
         }
+
+        #endregion
+
+        #region (private static) BooksOf(Identity, Channel)
+
+        /// <summary>
+        /// The books a connection of the given identity and channel is on: the identity's own for the
+        /// control channel, books of their own for every further channel.
+        /// </summary>
+        private static String BooksOf(String   Identity,
+                                      String?  Channel)
+
+            => Channel is null
+                   ? Identity
+                   : $"{Identity}\u001f{Channel}";
 
         #endregion
 
