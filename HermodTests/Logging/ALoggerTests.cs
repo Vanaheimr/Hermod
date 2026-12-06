@@ -56,6 +56,37 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.Logging
             }
         }
 
+        #region (private static) DeleteOnceClosed(Directory)
+
+        /// <summary>
+        /// Delete the given folder of logfiles once the logger has let go of them. Its writer
+        /// opens a logfile for each entry, and what it wrote can be read before it has closed the
+        /// file again - and on Windows, a file still open cannot be deleted. A moment later it can.
+        /// </summary>
+        /// <param name="Directory">The folder of logfiles.</param>
+        private static Task DeleteOnceClosed(String Directory)
+
+            => AsyncTestSync.WaitUntilAsync(() => {
+
+                   try
+                   {
+
+                       if (System.IO.Directory.Exists(Directory))
+                           System.IO.Directory.Delete(Directory, recursive: true);
+
+                       return true;
+
+                   }
+                   catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                   {
+                       return false;
+                   }
+
+               }, TimeSpan.FromSeconds(30), $"The logfiles in '{Directory}' stayed open.");
+
+        #endregion
+
+
         #region Default_LogRequestAndResponse_toDisc_WritesFormattedLogEntries()
 
         [Test]
@@ -115,8 +146,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.Logging
             }
             finally
             {
-                if (Directory.Exists(tempDir))
-                    Directory.Delete(tempDir, recursive: true);
+                await DeleteOnceClosed(tempDir);
             }
 
         }
@@ -189,8 +219,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.Logging
             }
             finally
             {
-                if (Directory.Exists(tempDir))
-                    Directory.Delete(tempDir, recursive: true);
+                await DeleteOnceClosed(tempDir);
             }
 
         }
