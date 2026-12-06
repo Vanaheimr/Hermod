@@ -18,6 +18,7 @@
 #region Usings
 
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Cryptography.X509Certificates;
@@ -85,6 +86,18 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// </summary>
         private volatile        IReadOnlySet<DNSServerConfig>                   currentDNSServers = new HashSet<DNSServerConfig>();
 
+        /// <summary>
+        /// The last good answer for a name and a type, and when its time to live ran out: kept for
+        /// <see cref="ServeStale"/> beyond that, for when no name server answers (RFC 8767). Keyed
+        /// by "name|type".
+        /// </summary>
+        private readonly        ConcurrentDictionary<String, (DNSInfo Response, DateTimeOffset Expired)>  staleAnswers = new(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// The most answers kept for serving stale.
+        /// </summary>
+        private const           Int32                                           MaxStaleAnswers = 10000;
+
         private                 Boolean disposedValue;
 
 
@@ -126,6 +139,32 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// Whether to use the DNS cache.
         /// </summary>
         public Boolean                        UseCache            { get; set; }
+
+        /// <summary>
+        /// How long an answer may still be handed out after its time to live has run out, when no
+        /// name server answers - all of them down, unreachable, refusing or failing: serving stale
+        /// data, RFC 8767. Zero, the default, never does.
+        /// </summary>
+        /// <remarks>
+        /// A stale answer comes with a time to live of <see cref="StaleTimeToLive"/> and
+        /// <see cref="DNSInfo.IsStale"/> set, and the name is asked again at the next query, as
+        /// every name whose time to live ran out is. It never outlives the name server it came
+        /// from: <see cref="SetDNSServers"/> drops the answers of the servers that are gone.
+        /// What helps a node whose only name server is reached over one connection - DNS over
+        /// OCPP, section 7.4 - while that connection is down.
+        /// </remarks>
+        public TimeSpan                       ServeStale          { get; set; } = TimeSpan.Zero;
+
+        /// <summary>
+        /// The time to live of a stale answer: 30 seconds, as RFC 8767 §4 recommends.
+        /// </summary>
+        public static readonly TimeSpan       StaleTimeToLive     = TimeSpan.FromSeconds(30);
+
+        /// <summary>
+        /// How many answers are kept for serving stale.
+        /// </summary>
+        public Int32                          StaleAnswers
+            => staleAnswers.Count;
 
         /// <summary>
         /// The DNS cache used by this DNS client.
@@ -449,7 +488,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             currentDNSServers = newServers;
 
             foreach (var goneServer in oldServers.Where(server => !newServers.Contains(server)))
+            {
+
                 CloseConnection(goneServer);
+
+                // RFC 8767 keeps an answer for when its server does not answer, not
+                // for when it is no longer asked.
+                foreach (var stale in staleAnswers.Where(stale => SameServer(stale.Value.Response.Origin, goneServer)).ToArray())
+                    staleAnswers.TryRemove(stale.Key, out _);
+
+            }
 
             DNSCache.RemoveAll();
 
@@ -1309,6 +1357,30 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             #endregion
 
 
+            #region Serve stale (RFC 8767)
+
+            if (firstResponse is { IsValid: true, IsTimeout: false, IsStale: false, ResponseCode: DNSResponseCodes.NoError } &&
+                firstResponse.Answers.Any())
+            {
+                KeepForStale(DNSServiceName, resourceRecordTypes[0], firstResponse);
+            }
+
+            else if (NoServerAnswered(firstResponse) &&
+                     TryStale(DNSServiceName, resourceRecordTypes[0], stopWatch.Elapsed, out var stale))
+            {
+
+                logger.LogDebug(
+                    "No DNS server answered for '{DNSServiceName}' ({RecordType}): a stale answer is served",
+                    DNSServiceName,
+                    resourceRecordTypes[0]
+                );
+
+                return stale;
+
+            }
+
+            #endregion
+
             var response = firstResponse ?? new DNSInfo(
 
                                                 Origin:                 new DNSServerConfig(
@@ -1355,6 +1427,99 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
 
 
+        #region (private) KeepForStale(DNSServiceName, Type, Response) / TryStale(...) / NoServerAnswered(Response)
+
+        private static String StaleKeyOf(DNSServiceName          DNSServiceName,
+                                         DNSResourceRecordTypes  Type)
+
+            => $"{DNSServiceName}|{(UInt16) Type}";
+
+        /// <summary>
+        /// Keep a good answer for serving stale, where this client serves stale at all.
+        /// </summary>
+        private void KeepForStale(DNSServiceName          DNSServiceName,
+                                  DNSResourceRecordTypes  Type,
+                                  DNSInfo                 Response)
+        {
+
+            if (ServeStale <= TimeSpan.Zero)
+                return;
+
+            var now = Timestamp.Now;
+
+            if (staleAnswers.Count >= MaxStaleAnswers)
+            {
+
+                foreach (var old in staleAnswers.Where(stale => stale.Value.Expired + ServeStale < now).ToArray())
+                    staleAnswers.TryRemove(old.Key, out _);
+
+                if (staleAnswers.Count >= MaxStaleAnswers)
+                    return;
+
+            }
+
+            staleAnswers[StaleKeyOf(DNSServiceName, Type)] = (Response,
+                                                              now + Response.Answers.Min(record => record.TimeToLive));
+
+        }
+
+        /// <summary>
+        /// The answer kept for the given name and type, as a stale one, where it is not older than
+        /// <see cref="ServeStale"/> allows.
+        /// </summary>
+        private Boolean TryStale(DNSServiceName                     DNSServiceName,
+                                 DNSResourceRecordTypes             Type,
+                                 TimeSpan                           Runtime,
+                                 [NotNullWhen(true)] out DNSInfo?   Stale)
+        {
+
+            Stale = null;
+
+            if (ServeStale <= TimeSpan.Zero ||
+                !staleAnswers.TryGetValue(StaleKeyOf(DNSServiceName, Type), out var kept))
+            {
+                return false;
+            }
+
+            if (kept.Expired + ServeStale < Timestamp.Now)
+            {
+                staleAnswers.TryRemove(StaleKeyOf(DNSServiceName, Type), out _);
+                return false;
+            }
+
+            Stale = kept.Response.AsStale(StaleTimeToLive, Runtime);
+
+            return true;
+
+        }
+
+        /// <summary>
+        /// Whether the given response says that no name server answered: none was asked, none
+        /// answered in time, or every one failed or refused.
+        /// </summary>
+        private static Boolean NoServerAnswered(DNSInfo? Response)
+
+            => Response is null       ||
+              !Response.IsValid       ||
+               Response.IsTimeout     ||
+               Response.ResponseCode is DNSResponseCodes.ServerFailure or
+                                        DNSResponseCodes.Refused;
+
+        /// <summary>
+        /// Whether an answer from the given origin came from the given server: the origin a
+        /// transport client names is not always the configuration it was made from.
+        /// </summary>
+        private static Boolean SameServer(DNSServerConfig  Origin,
+                                          DNSServerConfig  Server)
+
+            => Origin.Equals(Server) ||
+               (Origin.Transport == Server.Transport &&
+                ((Origin.IPAddress  is not null && Equals(Origin.IPAddress,  Server.IPAddress))  ||
+                 (Origin.DomainName is not null && Equals(Origin.DomainName, Server.DomainName)) ||
+                 (Origin.Delegate   is not null && Origin.Delegate.Name == Server.Delegate?.Name)));
+
+        #endregion
+
         #region (private static) WithTheirSSH(DNSServers)
 
         /// <summary>
@@ -1379,6 +1544,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
             if (dnsServers.FirstOrDefault(dnsServer => dnsServer.Transport == DNSTransport.SSH && !HasSSH(dnsServer)) is DNSServerConfig overSSH)
                 throw new NotSupportedException(NoSSH(overSSH));
+
+            // A server asked through a delegate is nothing without it, and would
+            // otherwise be asked over UDP, at no address.
+            if (dnsServers.FirstOrDefault(dnsServer => dnsServer.Transport == DNSTransport.Delegated && dnsServer.Delegate is null) is DNSServerConfig withoutDelegate)
+                throw new NotSupportedException($"The DNS server '{withoutDelegate}' is to be asked through a delegate, but has none: make it with {nameof(DNSServerConfig)}.{nameof(DNSServerConfig.Delegated)}(...)!");
 
             return dnsServers;
 
@@ -1495,10 +1665,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             if (DNSServer.IPAddress is { } ipAddress)
                 return (ipAddress.ToString()!, System.Net.IPAddress.Parse(ipAddress.ToString()!));
 
-            if (DNSServer.Transport == DNSTransport.SSH && DNSServer.DomainName is DomainName domainName)
+            if ((DNSServer.Transport == DNSTransport.SSH       && DNSServer.DomainName is not null) ||
+                (DNSServer.Transport == DNSTransport.Delegated && DNSServer.Delegate   is not null))
             {
 
-                var name = domainName.ToString().ToLowerInvariant();
+                var name = (DNSServer.Delegate?.Name ?? DNSServer.DomainName!.ToString()).ToLowerInvariant();
 
                 return (name,
                         new System.Net.IPAddress(
@@ -1565,6 +1736,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             // name alone: there is nothing to connect to.
             if (DNSServer.Transport == DNSTransport.SSH)
                 return transportClients.GetOrAdd(DNSServer, _ => SSHClientFor(DNSServer, Timeout));
+
+            // Through a delegate there is no address at all. One client per server,
+            // kept: it is what collects the queries into batches.
+            if (DNSServer.Transport == DNSTransport.Delegated)
+                return transportClients.GetOrAdd(DNSServer, _ => new DNSDelegatedClient(
+                                                                     DNSServer.Delegate ?? throw new NotSupportedException($"The DNS server '{DNSServer}' is to be asked through a delegate, but has none!"),
+                                                                     QueryTimeout:   Timeout,
+                                                                     LoggerFactory:  loggerFactory
+                                                                 ));
 
             var ipAddress = AddressOf(DNSServer);
 

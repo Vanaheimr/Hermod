@@ -73,6 +73,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// </summary>
         public DNSServerSSH? SSH             { get; private init; }
 
+        /// <summary>
+        /// The delegate a server of <see cref="DNSTransport.Delegated"/> is asked through, and its
+        /// name: see <see cref="Delegated(DNSServerDelegate, TimeSpan?)"/>. Null for every other
+        /// transport.
+        /// </summary>
+        public DNSServerDelegate? Delegate   { get; private init; }
+
         #endregion
 
         #region Constructor(s)
@@ -252,6 +259,67 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         #endregion
 
+        #region (static) Delegated(...)
+
+        /// <summary>
+        /// A DNS server asked through a delegate that carries batches of queries - as messages of
+        /// another protocol, DNS over OCPP's ResolveDNS, say: a server among the others of a
+        /// <see cref="DNSClient"/>, as one over UDP, TCP or TLS is.
+        /// </summary>
+        /// <remarks>
+        /// It has neither an address nor a port. Two configurations are the same server when they
+        /// have the same <see cref="DNSServerDelegate.Name"/>: a client made for one is kept for the
+        /// other, delegate and all, so a name stands for one way of asking.
+        /// </remarks>
+        /// <param name="Delegate">The name of the server and the delegate that asks it.</param>
+        /// <param name="QueryTimeout">An optional timeout of a query to this server.</param>
+        public static DNSServerConfig Delegated(DNSServerDelegate  Delegate,
+                                                TimeSpan?          QueryTimeout   = null)
+        {
+
+            ArgumentNullException.ThrowIfNull(Delegate);
+
+            return new (Delegate, QueryTimeout);
+
+        }
+
+        /// <summary>
+        /// A DNS server asked through a delegate that carries batches of queries.
+        /// </summary>
+        /// <param name="Name">The name of the server among the others, e.g. the connection it is asked over.</param>
+        /// <param name="Send">Sends a batch of queries and hands back their answers.</param>
+        /// <param name="QueryTimeout">An optional timeout of a query to this server.</param>
+        /// <param name="MaxBatchSize">The most queries in one batch; 16 by default, as in DNS over OCPP.</param>
+        /// <param name="BatchDelay">How long the first query after a quiet spell waits for the queries asked with it; 5 ms by default.</param>
+        public static DNSServerConfig Delegated(String          Name,
+                                                DNSBatchSender  Send,
+                                                TimeSpan?       QueryTimeout   = null,
+                                                Byte?           MaxBatchSize   = null,
+                                                TimeSpan?       BatchDelay     = null)
+
+            => Delegated(
+                   new DNSServerDelegate(
+                       Name,
+                       Send,
+                       MaxBatchSize ?? DNSServerDelegate.DefaultMaxBatchSize,
+                       BatchDelay
+                   ),
+                   QueryTimeout
+               );
+
+        private DNSServerConfig(DNSServerDelegate  Delegate,
+                                TimeSpan?          QueryTimeout)
+        {
+
+            this.Transport     = DNSTransport.Delegated;
+            this.Port          = IPPort.Zero;
+            this.QueryTimeout  = QueryTimeout;
+            this.Delegate      = Delegate;
+
+        }
+
+        #endregion
+
         #region (private static) DefaultPortFor(Transport)
 
         /// <summary>
@@ -282,6 +350,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                    DNSTransport.HTTPS_GET     => IPPort.HTTPS,
 
                    DNSTransport.SSH           => IPPort.SSH,
+
+                   DNSTransport.Delegated     => IPPort.Zero,
 
                    _                          => IPPort.DNS
 
@@ -316,7 +386,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                Transport == DNSServerConfig.Transport &&
                Port      == DNSServerConfig.Port      &&
                Equals(IPAddress,  DNSServerConfig.IPAddress) &&
-               Equals(DomainName, DNSServerConfig.DomainName);
+               Equals(DomainName, DNSServerConfig.DomainName) &&
+               String.Equals(Delegate?.Name, DNSServerConfig.Delegate?.Name, StringComparison.Ordinal);
 
         /// <summary>
         /// Whether the given object is a configuration of the same DNS server.
@@ -337,7 +408,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                    Transport,
                    Port,
                    IPAddress,
-                   DomainName
+                   DomainName,
+                   Delegate?.Name
                );
 
         #endregion
@@ -351,7 +423,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
             => String.Concat(
 
-                   $"{Transport.ToString().ToLower()}://{Host}:{Port}",
+                   Delegate is not null
+                       ? $"{Transport.ToString().ToLower()}://{Host}"
+                       : $"{Transport.ToString().ToLower()}://{Host}:{Port}",
 
                    QueryTimeout.HasValue
                        ? $", timeout: {Math.Round(QueryTimeout.Value.TotalSeconds)} sec."
@@ -367,6 +441,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         {
             get
             {
+
+                if (Delegate is not null)
+                    return Delegate.Name;
 
                 if (DomainName is not null)
                     return DomainName.ToString();
@@ -396,5 +473,66 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
     public sealed record DNSServerSSH(SSH.Client.SSHClientOptions?                               Options,
                                       Func<CancellationToken, ValueTask<SSH.Client.SSHClient>>?  Connection,
                                       String?                                                    Subsystem = null);
+
+
+    /// <summary>
+    /// Sends a batch of DNS queries and hands back their answers: one for every query, in the
+    /// order of the queries, each a complete DNS message in wire format.
+    /// </summary>
+    /// <remarks>
+    /// What fails the batch as a whole - the carrier is down, the other side does not know the
+    /// message or refuses the sender - is an exception, and every query of the batch then fails.
+    /// What fails one query is said in its answer, in DNS: an RCODE, an extended error.
+    /// </remarks>
+    /// <param name="Queries">The queries: complete DNS messages in wire format, without the two-octet length of DNS over TCP.</param>
+    /// <param name="Timeout">How long the sender waits for the answers.</param>
+    /// <param name="Context">What <see cref="DNSDelegatedClient.BatchContext"/> was where the queries were asked - the same for every query of the batch -, or null.</param>
+    /// <param name="CancellationToken">Cancelled when the sender stops waiting.</param>
+    public delegate Task<IReadOnlyList<Byte[]>> DNSBatchSender(IReadOnlyList<Byte[]>  Queries,
+                                                               TimeSpan               Timeout,
+                                                               Object?                Context,
+                                                               CancellationToken      CancellationToken);
+
+
+    /// <summary>
+    /// How a DNS server of <see cref="DNSTransport.Delegated"/> is asked: through a delegate, in
+    /// batches of at most <paramref name="MaxBatchSize"/> queries.
+    /// </summary>
+    /// <param name="Name">The name of the server among the others; two configurations with the same name are the same server.</param>
+    /// <param name="Send">Sends a batch of queries and hands back their answers.</param>
+    /// <param name="MaxBatchSize">The most queries in one batch, at least one.</param>
+    /// <param name="BatchDelay">How long the first query after a quiet spell waits for the queries asked with it; 5 ms where null.</param>
+    public sealed record DNSServerDelegate(String          Name,
+                                           DNSBatchSender  Send,
+                                           Byte            MaxBatchSize   = DNSServerDelegate.DefaultMaxBatchSize,
+                                           TimeSpan?       BatchDelay     = null)
+    {
+
+        /// <summary>
+        /// The most queries in one batch where nobody says otherwise: 16, as a ResolveDNS of DNS
+        /// over OCPP carries (its section 3.2).
+        /// </summary>
+        public const Byte DefaultMaxBatchSize = 16;
+
+        /// <summary>
+        /// The name of the server among the others.
+        /// </summary>
+        public String          Name           { get; } = String.IsNullOrWhiteSpace(Name)
+                                                             ? throw new ArgumentException("A DNS server asked through a delegate needs a name.", nameof(Name))
+                                                             : Name;
+
+        /// <summary>
+        /// Sends a batch of queries and hands back their answers.
+        /// </summary>
+        public DNSBatchSender  Send           { get; } = Send ?? throw new ArgumentNullException(nameof(Send));
+
+        /// <summary>
+        /// The most queries in one batch.
+        /// </summary>
+        public Byte            MaxBatchSize   { get; } = MaxBatchSize == 0
+                                                             ? throw new ArgumentOutOfRangeException(nameof(MaxBatchSize), "A batch holds at least one query.")
+                                                             : MaxBatchSize;
+
+    }
 
 }

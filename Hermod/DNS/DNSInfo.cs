@@ -193,6 +193,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// </summary>
         public DNSSECValidationResult?          DNSSECStatus          { get; set; }
 
+        /// <summary>
+        /// Whether this answer is a stale one: kept beyond its time to live and handed out because
+        /// no name server answered (RFC 8767), with a time to live of its own - see
+        /// <see cref="DNSClient.ServeStale"/>.
+        /// </summary>
+        public Boolean                          IsStale               { get; private init; }
+
         #endregion
 
         #region Constructor(s)
@@ -516,6 +523,37 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             answers.AddRange(ResourceRecords);
         }
 
+
+        /// <summary>
+        /// This answer as a stale one (RFC 8767): every record of its answer and authority sections
+        /// with the given time to live, and <see cref="IsStale"/> set.
+        /// </summary>
+        /// <param name="TimeToLive">The time to live of the stale records: 30 seconds, RFC 8767 §4 recommends.</param>
+        /// <param name="Runtime">How long the query took that found no fresher answer.</param>
+        public DNSInfo AsStale(TimeSpan  TimeToLive,
+                               TimeSpan  Runtime)
+
+            => new (Origin,
+                    QueryId,
+                    AuthoritativeAnswer,
+                    IsTruncated,
+                    RecursionRequested,
+                    RecursionAvailable,
+                    ResponseCode,
+                    Answers.          Select(record => ADNSResourceRecord.WithTimeToLive(record, TimeToLive)),
+                    Authorities.      Select(record => ADNSResourceRecord.WithTimeToLive(record, TimeToLive)),
+                    AdditionalRecords.Select(record => record is OPT ? record : ADNSResourceRecord.WithTimeToLive(record, TimeToLive)),
+                    IsValid,
+                    false,
+                    Timeout,
+                    Runtime,
+                    AuthenticData,
+                    CheckingDisabled) {
+
+                   DNSSECStatus  = DNSSECStatus,
+                   IsStale       = true
+
+               };
 
         public static DNSInfo TimedOut(DNSServerConfig  Origin,
                                        Int32            QueryId,

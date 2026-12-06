@@ -599,6 +599,40 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         #endregion
 
+        #region (static) WithTimeToLive(ResourceRecord, TimeToLive)
+
+        /// <summary>
+        /// The given resource record with another time to live: read back from its own wire form,
+        /// so that every type of record has one, and the record itself where that fails.
+        /// </summary>
+        /// <param name="ResourceRecord">A resource record.</param>
+        /// <param name="TimeToLive">The time to live it is to have.</param>
+        public static IDNSResourceRecord WithTimeToLive(IDNSResourceRecord  ResourceRecord,
+                                                        TimeSpan            TimeToLive)
+        {
+
+            if (ResourceRecord.TimeToLive == TimeToLive)
+                return ResourceRecord;
+
+            try
+            {
+                return ReadBackFromWire(
+                           ResourceRecord.DomainName,
+                           ResourceRecord.Type,
+                           ResourceRecord.Class,
+                           TimeToLive,
+                           RDataOf(ResourceRecord)
+                       ) ?? ResourceRecord;
+            }
+            catch (Exception)
+            {
+                return ResourceRecord;
+            }
+
+        }
+
+        #endregion
+
         #region (private static) ReadBackFromWire(DNSServiceName, Type, Class, TimeToLive, RData)
 
         /// <summary>
