@@ -63,10 +63,45 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests
         /// the timers they add while they are alive, and those still running
         /// once all of them were disposed of.
         /// </summary>
+        /// <remarks>
+        /// What the rest of the run starts and stops meanwhile moves the counts:
+        /// many timers of other tests running out at once took one count from
+        /// twenty to nine. So a count that says neither "clear" nor "leaked"
+        /// for sure is taken again, up to <see cref="Rounds"/> times. A class
+        /// that leaves its timers running leaves them in every round, and one
+        /// without a timer has none in every round: neither gets through.
+        /// </remarks>
         /// <param name="Make">Make one instance, a started one for example.</param>
         /// <param name="DisposeOf">Dispose of one instance, or stop it.</param>
         public static async Task<(Int64 Alive, Int64 Left)> Of<T>(Func<Task<T>>       Make,
                                                                   Func<T, ValueTask>  DisposeOf)
+        {
+
+            var timers = await Once(Make, DisposeOf);
+
+            for (var round = 1; round < Rounds && !Clear(timers); round++)
+                timers = await Once(Make, DisposeOf);
+
+            return timers;
+
+        }
+
+        /// <summary>
+        /// How often a count is taken at most.
+        /// </summary>
+        public const Int32 Rounds = 3;
+
+        /// <summary>
+        /// Whether the instances counted ran timers while alive, and left none.
+        /// </summary>
+        private static Boolean Clear((Int64 Alive, Int64 Left) Timers)
+
+            => Timers.Alive >= Instances / 2 &&
+               Timers.Left  <  Instances / 2;
+
+
+        private static async Task<(Int64 Alive, Int64 Left)> Once<T>(Func<Task<T>>       Make,
+                                                                     Func<T, ValueTask>  DisposeOf)
         {
 
             // One made and disposed of beforehand: what the first instance of a

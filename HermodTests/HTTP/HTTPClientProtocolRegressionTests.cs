@@ -710,19 +710,27 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
 
             using var closedPort   = new ClosedPort();
 
+            // Windows answers a connect to a closed port only after trying it
+            // again some times, which takes two seconds and more on a busy
+            // machine: past the default connect timeout of five, the refusal
+            // is reported as a timeout - not what this is about.
+            var       patience     = TimeSpan.FromSeconds(30);
+
             using var httpClient   = new HTTPClient(
                                          URL.Parse($"http://127.0.0.1:{closedPort}"),
-                                         MaxNumberOfRetries: 0
+                                         ConnectTimeout:      patience,
+                                         MaxNumberOfRetries:  0
                                      );
 
             using var httpsClient  = new HTTPSClient(
                                          URL.Parse($"https://127.0.0.1:{closedPort}"),
                                          (sender, certificate, chain, client, errors) => TLSValidationResult.Success(),
-                                         MaxNumberOfRetries: 0
+                                         ConnectTimeout:      patience,
+                                         MaxNumberOfRetries:  0
                                      );
 
-            var plainResponse   = await httpClient. GET(HTTPPath.Root, RequestTimeout: TimeSpan.FromSeconds(10));
-            var secureResponse  = await httpsClient.GET(HTTPPath.Root, RequestTimeout: TimeSpan.FromSeconds(10));
+            var plainResponse   = await httpClient. GET(HTTPPath.Root, RequestTimeout: 2 * patience);
+            var secureResponse  = await httpsClient.GET(HTTPPath.Root, RequestTimeout: 2 * patience);
 
             var plainReason     = plainResponse. GetResponseBodyAsUTF8String(HTTPContentType.Text.PLAIN);
             var secureReason    = secureResponse.GetResponseBodyAsUTF8String(HTTPContentType.Text.PLAIN);
