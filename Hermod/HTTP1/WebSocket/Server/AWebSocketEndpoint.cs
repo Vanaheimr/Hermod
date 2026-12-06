@@ -821,6 +821,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
             // has become: a successor of the same identity is not touched.
             ForgetIdentityOf(Connection);
 
+            // A control channel that ended takes the further channels of its
+            // session with it (white paper "EVQI Transport", section 4.5).
+            EndChannelsOf(Connection, Replaced: false);
+
             while (webSocketConnections.TryGetValue(Connection.RemoteSocket, out var weakReference))
             {
 

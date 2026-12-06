@@ -25,6 +25,7 @@ using Microsoft.Extensions.Logging;
 using Newtonsoft.Json.Linq;
 
 using org.GraphDefined.Vanaheimr.Illias;
+using org.GraphDefined.Vanaheimr.Hermod.Channels;
 using org.GraphDefined.Vanaheimr.Hermod.Messaging;
 using org.GraphDefined.Vanaheimr.Hermod.SSH.Server;
 
@@ -434,7 +435,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         public IReadOnlyList<SshMessageConnection> ConnectionsOf(String   Identity,
                                                                  String?  Channel)
 
-            => ConnectionsOf(BooksOf(Identity, Channel));
+            => ConnectionsOf(ChannelWire.BooksOf(Identity, Channel));
 
         #endregion
 
@@ -614,7 +615,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
             // A further channel is on books of its own: a second connection of it is one of the same
             // channel, and the control channel is no second connection of it.
-            var books    = BooksOf(identity, evqiChannel?.Name);
+            var books    = ChannelWire.BooksOf(identity, evqiChannel?.Name);
             var whose    = evqiChannel is null
                                ? $"'{identity}'"
                                : $"The channel '{evqiChannel.Name}' of '{identity}'";
@@ -954,21 +955,6 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
             catch
             { }
         }
-
-        #endregion
-
-        #region (private static) BooksOf(Identity, Channel)
-
-        /// <summary>
-        /// The books a connection of the given identity and channel is on: the identity's own for the
-        /// control channel, books of their own for every further channel.
-        /// </summary>
-        private static String BooksOf(String   Identity,
-                                      String?  Channel)
-
-            => Channel is null
-                   ? Identity
-                   : $"{Identity}\u001f{Channel}";
 
         #endregion
 
