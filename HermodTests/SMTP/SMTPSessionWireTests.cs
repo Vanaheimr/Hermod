@@ -455,6 +455,22 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
         }
 
 
+        [Test(Description = "RFC 3461 §5.4: a conforming MTA MUST be able to accept SMTP command-lines which are at least 1036 characters long")]
+        public async Task A_command_line_of_1036_octets_is_read_as_a_command()
+        {
+
+            await using var server = new Server();
+            using var wire         = await server.ConnectAsync();
+
+            var line = "NOOP " + new String('x', 1036 - "NOOP ".Length - 2);
+
+            Assert.That(line.Length + 2,                Is.EqualTo(1036));
+            Assert.That(await wire.CommandAsync(line),  Is.EqualTo(250));
+            Assert.That(await wire.CommandAsync("NOOP"), Is.EqualTo(250), "the session is still in step");
+
+        }
+
+
         [Test]
         public async Task A_dot_line_inside_DATA_still_ends_the_message()
         {

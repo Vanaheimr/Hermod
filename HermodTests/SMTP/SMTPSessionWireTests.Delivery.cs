@@ -492,13 +492,21 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
         }
 
 
-        [Test(Description = "RFC 5322 §2.2: a header field is one line, unfolded - an ORCPT whose xtext hides a CR LF writes no header field of the client's choosing")]
-        public async Task An_ORCPT_with_a_line_break_writes_no_header_field()
+        [Test(Description = "RFC 3461 §4.2, §5.1: an ORCPT whose xtext hides a CR LF stands for characters it may not have - the RCPT is refused, and the message of the transaction writes no header field of the client's choosing (RFC 5322 §2.2)")]
+        public async Task An_ORCPT_with_a_line_break_is_refused_and_writes_no_header_field()
         {
 
             await using var server = new Server();
+            using var wire         = await server.ConnectAsync();
 
-            await DeliverTo(server, "<alice@hermod.test> ORCPT=rfc822;team@hermod.test+0D+0AX-Injected:+20yes");
+            Assert.That(await wire.CommandAsync("EHLO client.example"),                                                  Is.EqualTo(250));
+            Assert.That(await wire.CommandAsync("MAIL FROM:<sender@client.example>"),                                    Is.EqualTo(250));
+            Assert.That(await wire.CommandAsync("RCPT TO:<alice@hermod.test> ORCPT=rfc822;team@hermod.test+0D+0AX-Injected:+20yes"), Is.EqualTo(501));
+            Assert.That(await wire.CommandAsync("RCPT TO:<alice@hermod.test>"),                                          Is.EqualTo(250));
+            Assert.That(await wire.CommandAsync("DATA"),                                                                 Is.EqualTo(354));
+
+            await wire.SendAsync("From: sender@client.example\r\nTo: alice@hermod.test\r\nSubject: Alias\r\n\r\nHello.\r\n.\r\n");
+            Assert.That((await wire.ReplyAsync()).Code, Is.EqualTo(250));
 
             Assert.That(AfterReturnPath(server.Storage.Messages.Single()), Does.Not.Contain("X-Injected").And.Not.StartWith("Original-Recipient"));
 
