@@ -63,6 +63,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         NotZone         = 10,
 
         /// <summary>
+        /// DSO-TYPE not implemented (DSOTYPENI, RFC 8490 §10.2): the answer to a
+        /// DNS Stateful Operations request whose Primary TLV the responder does
+        /// not know. It never answers a unidirectional DSO message, which gets
+        /// no answer at all (RFC 8490 §5.4.3).
+        /// </summary>
+        DSOTypeNotImplemented = 11,
+
+        /// <summary>
         /// Bad EDNS version (RFC 6891 §9). An extended RCODE: the low 4 bits
         /// travel in the message header, the upper 8 in the OPT record's TTL
         /// field, so this value only reaches the wire when an OPT is present.
