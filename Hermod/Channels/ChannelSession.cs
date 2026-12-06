@@ -57,6 +57,34 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Channels
                                                               TimeSpan        Delay,
                                                               String          Why);
 
+    /// <summary>
+    /// A channel of the session was opened: by the application, or again by the session itself.
+    /// </summary>
+    /// <param name="Timestamp">When.</param>
+    /// <param name="Sender">The session.</param>
+    /// <param name="Channel">The channel: a new one, also where it is opened again.</param>
+    /// <param name="Reopened">Whether the session opened it again by itself, after it was lost.</param>
+    public delegate Task OnChannelOpenedDelegate(DateTimeOffset  Timestamp,
+                                                 ChannelSession  Sender,
+                                                 IChannel        Channel,
+                                                 Boolean         Reopened);
+
+    /// <summary>
+    /// The session is about to open a lost channel again (white paper "EVQI Transport", section 8.2).
+    /// </summary>
+    /// <param name="Timestamp">When.</param>
+    /// <param name="Sender">The session.</param>
+    /// <param name="Channel">The channel's name.</param>
+    /// <param name="Attempt">Which attempt in a row the next one is, from 1.</param>
+    /// <param name="Delay">How long the session waits before it.</param>
+    /// <param name="Why">What went wrong.</param>
+    public delegate Task OnChannelReopeningDelegate(DateTimeOffset  Timestamp,
+                                                    ChannelSession  Sender,
+                                                    String          Channel,
+                                                    UInt32          Attempt,
+                                                    TimeSpan        Delay,
+                                                    String          Why);
+
     #endregion
 
     #region ChannelSessionOptions
@@ -96,6 +124,24 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Channels
         /// attempt, as a refused control channel does. Null: nothing to negotiate.
         /// </summary>
         public Func<IChannel, CancellationToken, Task<String?>>?      Negotiate       { get; init; }
+
+        /// <summary>
+        /// Whether, when and how often a lost further channel is opened again by the session itself
+        /// (white paper "EVQI Transport", section 8.2). Default: <see cref="ChannelReopenPolicy.ForClass"/>.
+        /// </summary>
+        public Func<ChannelOptions, ChannelReopenPolicy>              ReopenPolicyOf  { get; init; } = ChannelReopenPolicy.ForClass;
+
+        /// <summary>
+        /// Whether a channel has work pending - a bulk transfer to resume - for a policy that opens it
+        /// again only then (<see cref="ChannelReopenPolicy.OnlyWithPendingWork"/>). Null: none ever has.
+        /// </summary>
+        public Func<ChannelOptions, Boolean>?                         PendingWork     { get; init; }
+
+        /// <summary>
+        /// What the session may open (white paper "EVQI Transport", section 9.2). Default:
+        /// <see cref="ChannelSessionLimits.None"/>; a station's is <see cref="ChannelSessionLimits.Station"/>.
+        /// </summary>
+        public ChannelSessionLimits                                   Limits          { get; init; } = ChannelSessionLimits.None;
 
         /// <summary>
         /// The clock of the session's back-off and its timestamps.
@@ -139,18 +185,28 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Channels
         private readonly ChannelSessionOptions                    options;
         private readonly Lock                                     sync              = new();
         private readonly Dictionary<String, SessionChannel>       channels          = new (StringComparer.Ordinal);
-        private readonly HashSet<String>                          opening           = new (StringComparer.Ordinal);
-        private readonly HashSet<String>                          lost              = new (StringComparer.Ordinal);
+        private readonly Dictionary<String, ChannelOptions>       opening           = new (StringComparer.Ordinal);
+        private readonly Dictionary<String, ChannelOptions>       lost              = new (StringComparer.Ordinal);
+        private readonly Dictionary<String, ChannelOptions>       carried           = new (StringComparer.Ordinal);
         private readonly CancellationTokenSource                  stopping          = new ();
         private readonly TaskCompletionSource<ChannelCloseInfo>   completion        = new (TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly TaskCompletionSource                     established       = new (TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource                     closedByCaller    = new (TaskCreationOptions.RunContinuationsAsynchronously);
 
         private ChannelSessionState  state = ChannelSessionState.Connecting;
         private SessionChannel?      control;
         private String?              sessionToken;
         private UInt64               incarnation;
+        private Boolean              negotiated;
+        private DateTimeOffset?      lastOpenAt;
         private ChannelCloseInfo?    closedBy;
+        private Boolean              closing;
         private Task?                running;
+
+        /// <summary>
+        /// One opening at a time waits for its turn, the others wait for it: in order.
+        /// </summary>
+        private readonly SemaphoreSlim turns = new (1, 1);
 
         #endregion
 
@@ -204,7 +260,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Channels
             get
             {
                 lock (sync)
-                    return [.. lost];
+                    return [.. lost.Keys];
             }
         }
 
@@ -226,6 +282,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Channels
         /// </summary>
         public event OnChannelSessionReconnectingDelegate?  OnReconnecting;
 
+        /// <summary>
+        /// A channel of the session was opened: by the application, or again by the session itself -
+        /// which is how the application learns of a channel the session opened again.
+        /// </summary>
+        public event OnChannelOpenedDelegate?               OnChannelOpened;
+
+        /// <summary>
+        /// The session is about to open a lost channel again.
+        /// </summary>
+        public event OnChannelReopeningDelegate?            OnChannelReopening;
+
         #endregion
 
         #region Constructor(s)
@@ -245,6 +312,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Channels
 
             if (Options.Control.Class != ChannelClass.Control)
                 throw new ArgumentException("The control channel is of the class Control.", nameof(Options));
+
+            if (Options.Control.IdleTimeout is not null || Options.Control.MaxLifetime is not null)
+                throw new ArgumentException("The control channel lives as long as the session does: no idle timeout, no maximum lifetime.", nameof(Options));
+
+            ArgumentNullException.ThrowIfNull(Options.ReopenPolicyOf);
+            ArgumentNullException.ThrowIfNull(Options.Limits);
 
             this.options = Options;
 
@@ -290,12 +363,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Channels
 
         #region OpenChannelAsync(Options, CancellationToken = default)
 
-        /// <inheritdoc/>
-        /// <exception cref="ArgumentException">A control channel, or a name the session has open already.</exception>
+        /// <summary>
+        /// Open a further channel of the session - once it is established, and within its
+        /// <see cref="ChannelSessionOptions.Limits"/>. Where the limits ask for a pause between two
+        /// openings, this one waits for its turn.
+        /// </summary>
+        /// <param name="Options">What the channel is.</param>
+        /// <param name="CancellationToken">An optional cancellation token.</param>
+        /// <exception cref="ArgumentException">A control channel, or a name the session has a channel of already.</exception>
+        /// <exception cref="ChannelLimitException">One channel too many for the session's limits.</exception>
         /// <exception cref="InvalidOperationException">The session is not established.</exception>
         /// <exception cref="ChannelRefusedException">The other end refused.</exception>
-        public async Task<IChannel> OpenChannelAsync(ChannelOptions     Options,
-                                                     CancellationToken  CancellationToken   = default)
+        public Task<IChannel> OpenChannelAsync(ChannelOptions     Options,
+                                               CancellationToken  CancellationToken   = default)
         {
 
             ArgumentNullException.ThrowIfNull(Options);
@@ -303,65 +383,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Channels
             if (Options.Class == ChannelClass.Control)
                 throw new ArgumentException("A session has one control channel, and opens it itself.", nameof(Options));
 
-            String?  token;
-            UInt64   openedIn;
+            if (Options.IdleTimeout is TimeSpan idle && idle <= TimeSpan.Zero)
+                throw new ArgumentOutOfRangeException(nameof(Options), idle, "An idle timeout is longer than nothing.");
 
-            lock (sync)
-            {
+            if (Options.MaxLifetime is TimeSpan lifetime && lifetime <= TimeSpan.Zero)
+                throw new ArgumentOutOfRangeException(nameof(Options), lifetime, "A maximum lifetime is longer than nothing.");
 
-                if (state is not ChannelSessionState.Established and not ChannelSessionState.Degraded)
-                    throw new InvalidOperationException($"A channel is opened in an established session, not in a {state} one.");
-
-                if (channels.ContainsKey(Options.Name) || !opening.Add(Options.Name))
-                    throw new ArgumentException($"The session has a channel '{Options.Name}' already.", nameof(Options));
-
-                token     = sessionToken;
-                openedIn  = incarnation;
-
-            }
-
-            try
-            {
-
-                using var cancel = CancellationTokenSource.CreateLinkedTokenSource(CancellationToken, stopping.Token);
-
-                var transport = await options.Binding.OpenAsync(new ChannelOpening(PeerIdentity, token, Options, IsControl: false),
-                                                                cancel.Token).ConfigureAwait(false);
-
-                var channel   = new SessionChannel(this, Options, transport);
-                var welcome   = false;
-
-                lock (sync)
-                {
-                    if (incarnation == openedIn &&
-                        state is ChannelSessionState.Established or ChannelSessionState.Degraded)
-                    {
-                        channels.Add(Options.Name, channel);
-                        welcome = true;
-                    }
-                }
-
-                if (!welcome)
-                {
-                    await channel.CloseBySessionAsync(new ChannelCloseInfo((UInt16) MessageCloseCode.GoingAway,
-                                                                           "The session lost its control channel while the channel was opened.",
-                                                                           ChannelCloseScope.Session,
-                                                                           ClosedByPeer: false)).ConfigureAwait(false);
-                    throw new InvalidOperationException("The session lost its control channel while the channel was opened.");
-                }
-
-                channel.Watch();
-
-                await Found(Options.Name).ConfigureAwait(false);
-
-                return channel;
-
-            }
-            finally
-            {
-                lock (sync)
-                    opening.Remove(Options.Name);
-            }
+            return OpenAsync(Options, Reopened: false, CancellationToken);
 
         }
 
@@ -381,7 +409,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Channels
         #region Forget(Name)
 
         /// <summary>
-        /// Give up a lost channel: no longer wanted, the session is no longer Degraded by it.
+        /// Give up a lost channel: no longer wanted, the session is no longer Degraded by it, and does not
+        /// open it again by itself - nor once it is back, where it is reconnecting.
         /// </summary>
         /// <param name="Name">The lost channel's name.</param>
         /// <returns>Whether it was lost.</returns>
@@ -392,6 +421,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Channels
 
             lock (sync)
             {
+
+                carried.Remove(Name);
 
                 if (!lost.Remove(Name))
                     return false;
@@ -428,14 +459,38 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Channels
                 if (closedBy is not null || state == ChannelSessionState.Closed)
                     return;
 
-                closedBy = info;
+                closedBy  = info;
+                closing   = true;
 
             }
 
-            stopping.Cancel();
+            ChannelSessionState before;
 
-            await TearDown(info, Code, Reason).ConfigureAwait(false);
-            await Finish  (info, $"Closed: {Reason}").ConfigureAwait(false);
+            try
+            {
+
+                stopping.Cancel();
+
+                await TearDown(info, Code, Reason).ConfigureAwait(false);
+
+                lock (sync)
+                {
+                    before  = state;
+                    state   = ChannelSessionState.Closed;
+                }
+
+            }
+            finally
+            {
+                // RunAsync, woken by the cancellation, leaves the finishing to this close, and goes on
+                // once the session is Closed: before the event, whose handler may well wait for it.
+                closedByCaller.TrySetResult();
+            }
+
+            if (before != ChannelSessionState.Closed)
+                await RaiseStateChanged(before, ChannelSessionState.Closed, $"Closed: {Reason}").ConfigureAwait(false);
+
+            completion.TrySetResult(info);
 
         }
 
@@ -505,23 +560,53 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Channels
                                     ? await options.Negotiate(channel, stopping.Token).ConfigureAwait(false)
                                     : null;
 
-                    ChannelSessionState? before = null;
+                    ChannelSessionState?  before    = null;
+                    ChannelSessionState   now       = ChannelSessionState.Established;
+                    ChannelOptions[]      reopen    = [];
+                    UInt64                current   = 0;
 
                     lock (sync)
                     {
                         if (closedBy is null && control == channel)
                         {
+
                             sessionToken  = token;
+                            negotiated    = options.Negotiate is not null;
+
+                            // What the session had, and is to have again (section 4.7): opened again
+                            // only now, after the new negotiation, and lost until then.
+                            foreach (var (name, channelOptions) in carried)
+                                lost[name] = channelOptions;
+
+                            carried.Clear();
+
+                            reopen        = [.. lost.Values];
+                            current       = incarnation;
                             before        = state;
-                            state         = ChannelSessionState.Established;
+                            now           = lost.Count > 0
+                                                ? ChannelSessionState.Degraded
+                                                : ChannelSessionState.Established;
+                            state         = now;
+
                         }
                     }
 
                     if (before is not null)
                     {
+
                         attempt = 0;
-                        await RaiseStateChanged(before.Value, ChannelSessionState.Established, null).ConfigureAwait(false);
+
+                        await RaiseStateChanged(before.Value,
+                                                now,
+                                                reopen.Length > 0
+                                                    ? $"To be opened again: {String.Join(", ", reopen.Select(channelOptions => $"'{channelOptions.Name}'"))}."
+                                                    : null).ConfigureAwait(false);
+
                         established.TrySetResult();
+
+                        foreach (var channelOptions in reopen)
+                            Reopen(channelOptions, current);
+
                     }
 
                     // Woken by CloseAsync as well, whether or not the transport ever completes.
@@ -560,6 +645,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Channels
                                                     ClosedByPeer: true,
                                                     lostWith?.RetryAfter ?? (error as ChannelRefusedException)?.RetryAfter);
 
+                Carry();
+
                 await TearDown(lostInfo, (UInt16) MessageCloseCode.GoingAway, "The session lost its control channel.").ConfigureAwait(false);
 
                 attempt++;
@@ -597,11 +684,21 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Channels
 
             }
 
-            ChannelCloseInfo info;
-            lock (sync)
-                info = closedBy ??= new ChannelCloseInfo((UInt16) MessageCloseCode.GoingAway, "Stopped.", ChannelCloseScope.Session, ClosedByPeer: false);
+            ChannelCloseInfo  info;
+            Boolean           byCaller;
 
-            await Finish(info, info.Reason).ConfigureAwait(false);
+            lock (sync)
+            {
+                info      = closedBy ??= new ChannelCloseInfo((UInt16) MessageCloseCode.GoingAway, "Stopped.", ChannelCloseScope.Session, ClosedByPeer: false);
+                byCaller  = closing;
+            }
+
+            // Closed by CloseAsync: it tears down and finishes, with its own reason - not this loop as
+            // well, at the same time.
+            if (byCaller)
+                await closedByCaller.Task.ConfigureAwait(false);
+            else
+                await Finish(info, info.Reason).ConfigureAwait(false);
 
             // Only once Closed, so that a start that fails sees the session closed.
             established.TrySetException(lastError as ChannelRefusedException
@@ -631,7 +728,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Channels
                 lost.Clear();
                 control       = null;
                 sessionToken  = null;
+                negotiated    = false;
                 incarnation++;
+
+                if (closedBy is not null)
+                    carried.Clear();
             }
 
             foreach (var channel in all)
@@ -725,7 +826,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Channels
                                  ChannelCloseInfo  Info)
         {
 
-            var degraded = false;
+            var      degraded  = false;
+            UInt64?  reopenIn  = null;
 
             lock (sync)
             {
@@ -742,13 +844,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Channels
                     Info.Code != (UInt16) MessageCloseCode.NormalClosure)
                 {
 
-                    lost.Add(Channel.Name);
+                    lost[Channel.Name] = Channel.Options;
 
                     if (state == ChannelSessionState.Established)
                     {
                         state     = ChannelSessionState.Degraded;
                         degraded  = true;
                     }
+
+                    if (state == ChannelSessionState.Degraded && closedBy is null)
+                        reopenIn = incarnation;
 
                 }
 
@@ -758,6 +863,393 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Channels
                 await RaiseStateChanged(ChannelSessionState.Established,
                                         ChannelSessionState.Degraded,
                                         $"'{Channel.Name}' was lost: {Info.Code} {Info.Reason}".TrimEnd()).ConfigureAwait(false);
+
+            if (reopenIn is UInt64 inIncarnation)
+                Reopen(Channel.Options, inIncarnation);
+
+        }
+
+        #endregion
+
+
+        #region (private) OpenAsync(Options, Reopened, CancellationToken)
+
+        /// <summary>
+        /// Open a further channel: for the application, or again for the session itself.
+        /// </summary>
+        private async Task<IChannel> OpenAsync(ChannelOptions     Options,
+                                               Boolean            Reopened,
+                                               CancellationToken  CancellationToken)
+        {
+
+            String?  token;
+            UInt64   openedIn;
+
+            lock (sync)
+            {
+
+                if (state is not ChannelSessionState.Established and not ChannelSessionState.Degraded)
+                    throw new InvalidOperationException($"A channel is opened in an established session, not in a {state} one.");
+
+                if (channels.ContainsKey(Options.Name) || opening.ContainsKey(Options.Name))
+                    throw new ArgumentException($"The session has a channel '{Options.Name}' already.", nameof(Options));
+
+                ThrowIfBeyondLimits(Options);
+
+                opening[Options.Name] = Options;
+                token     = sessionToken;
+                openedIn  = incarnation;
+
+            }
+
+            try
+            {
+
+                using var cancel = CancellationTokenSource.CreateLinkedTokenSource(CancellationToken, stopping.Token);
+
+                await WaitForTurn(cancel.Token).ConfigureAwait(false);
+
+                var transport = await options.Binding.OpenAsync(new ChannelOpening(PeerIdentity, token, Options, IsControl: false),
+                                                                cancel.Token).ConfigureAwait(false);
+
+                var channel   = new SessionChannel(this, Options, transport);
+                var welcome   = false;
+
+                lock (sync)
+                {
+                    // Not into a session that lost its control channel in the meantime: its channels
+                    // were closed, and this one would be one of a session that is no more.
+                    if (incarnation == openedIn &&
+                        state is ChannelSessionState.Established or ChannelSessionState.Degraded)
+                    {
+                        channels.Add(Options.Name, channel);
+                        welcome = true;
+                    }
+                }
+
+                if (!welcome)
+                {
+
+                    await channel.CloseBySessionAsync(new ChannelCloseInfo((UInt16) MessageCloseCode.GoingAway,
+                                                                           "The session lost its control channel while the channel was opened.",
+                                                                           ChannelCloseScope.Session,
+                                                                           ClosedByPeer: false)).ConfigureAwait(false);
+
+                    throw new InvalidOperationException("The session lost its control channel while the channel was opened.");
+
+                }
+
+                channel.Watch();
+
+                await Found(Options.Name).ConfigureAwait(false);
+                await RaiseChannelOpened(channel, Reopened).ConfigureAwait(false);
+
+                return channel;
+
+            }
+            finally
+            {
+                lock (sync)
+                    opening.Remove(Options.Name);
+            }
+
+        }
+
+        #endregion
+
+        #region (private) ThrowIfBeyondLimits(Options)
+
+        /// <summary>
+        /// Whether the given channel is one too many for the session's limits (white paper "EVQI Transport",
+        /// section 9.2). Called under the lock.
+        /// </summary>
+        private void ThrowIfBeyondLimits(ChannelOptions Options)
+        {
+
+            var limits = options.Limits;
+
+            if (limits.RequireNegotiation && !negotiated)
+                throw new ChannelLimitException($"No channel is opened without a negotiation on the control channel, and '{Options.Name}' would be one.");
+
+            if (limits.RequireTicket && Options.Class == ChannelClass.Privileged && String.IsNullOrEmpty(Options.Ticket))
+                throw new ChannelLimitException($"A privileged channel is opened only with a ticket, and '{Options.Name}' has none.");
+
+            var open = channels.Values.Select(channel => channel.Class).
+                           Concat(opening.Values.Select(channelOptions => channelOptions.Class)).
+                           ToArray();
+
+            if (limits.MaxChannels is UInt32 maxChannels && open.Length >= maxChannels)
+                throw new ChannelLimitException($"The session has {open.Length} channels, as many as it may: '{Options.Name}' would be one more.");
+
+            if (Options.Class == ChannelClass.Bulk &&
+                limits.MaxBulkChannels is UInt32 maxBulk &&
+                open.Count(@class => @class == ChannelClass.Bulk) >= maxBulk)
+            {
+                throw new ChannelLimitException($"The session has {maxBulk} bulk channel(s), as many as it may: '{Options.Name}' would be one more.");
+            }
+
+        }
+
+        #endregion
+
+        #region (private) WaitForTurn(CancellationToken)
+
+        /// <summary>
+        /// Wait for the turn of the next opening, where the limits ask for a pause between two: the turns
+        /// are handed out in order, and each one comes <see cref="ChannelSessionLimits.MinOpenInterval"/>
+        /// after the previous opening began - when it began, not when it was due to: an opening that was
+        /// late does not bring the next one closer.
+        /// </summary>
+        private async Task WaitForTurn(CancellationToken CancellationToken)
+        {
+
+            if (options.Limits.MinOpenInterval is not TimeSpan interval || interval <= TimeSpan.Zero)
+                return;
+
+            await turns.WaitAsync(CancellationToken).ConfigureAwait(false);
+
+            try
+            {
+
+                // Again until the time has come: a timer may fire a little ahead of the clock.
+                while (lastOpenAt is DateTimeOffset last &&
+                       last + interval - options.TimeProvider.GetUtcNow() is var wait &&
+                       wait > TimeSpan.Zero)
+                {
+                    await Task.Delay(wait, options.TimeProvider, CancellationToken).ConfigureAwait(false);
+                }
+
+                lastOpenAt = options.TimeProvider.GetUtcNow();
+
+            }
+            finally
+            {
+                turns.Release();
+            }
+
+        }
+
+        #endregion
+
+        #region (private) Carry()
+
+        /// <summary>
+        /// Remember the channels the session is to have again once it is back: the open ones and the lost
+        /// ones whose policy opens them again - and that have work pending, where the policy asks for it.
+        /// Kept over every failed attempt, until the session is back or closed.
+        /// </summary>
+        private void Carry()
+        {
+
+            ChannelOptions[] candidates;
+
+            lock (sync)
+                candidates = [.. channels.Values.Where (channel => channel != control).
+                                                 Select(channel => channel.Options).
+                                                 Concat(lost.Values)];
+
+            foreach (var channelOptions in candidates)
+            {
+
+                var policy = PolicyOf(channelOptions);
+
+                if (!policy.Reopen ||
+                    (policy.OnlyWithPendingWork && !HasPendingWork(channelOptions)))
+                {
+                    continue;
+                }
+
+                lock (sync)
+                    carried[channelOptions.Name] = channelOptions;
+
+            }
+
+        }
+
+        #endregion
+
+        #region (private) Reopen(Options, Incarnation)
+
+        /// <summary>
+        /// Open the given lost channel again, where its policy says so: in the background, for as long as
+        /// it is lost in the given incarnation of the session.
+        /// </summary>
+        private void Reopen(ChannelOptions  Options,
+                            UInt64          Incarnation)
+        {
+
+            if (!PolicyOf(Options).Reopen)
+                return;
+
+            _ = Task.Run(() => ReopenAsync(Options, Incarnation));
+
+        }
+
+        private async Task ReopenAsync(ChannelOptions  Options,
+                                       UInt64          Incarnation)
+        {
+
+            var policy   = PolicyOf(Options);
+            var backoff  = policy.Backoff ?? options.Reconnect;
+            var attempt  = 1U;
+            var why      = $"'{Options.Name}' was lost.";
+            var delay    = policy.MaxInitialDelay > TimeSpan.Zero
+                               ? TimeSpan.FromTicks((Int64) (Random.Shared.NextDouble() * policy.MaxInitialDelay.Ticks))
+                               : TimeSpan.Zero;
+
+            try
+            {
+
+                while (true)
+                {
+
+                    if (!IsStillLost(Options.Name, Incarnation) ||
+                        (policy.OnlyWithPendingWork && !HasPendingWork(Options)))
+                    {
+                        return;
+                    }
+
+                    await RaiseChannelReopening(Options.Name, attempt, delay, why).ConfigureAwait(false);
+
+                    if (delay > TimeSpan.Zero)
+                        await Task.Delay(delay, options.TimeProvider, stopping.Token).ConfigureAwait(false);
+
+                    // The application may have opened it, or forgotten it, in the meantime - or the work
+                    // may be done.
+                    if (!IsStillLost(Options.Name, Incarnation) ||
+                        (policy.OnlyWithPendingWork && !HasPendingWork(Options)))
+                    {
+                        return;
+                    }
+
+                    try
+                    {
+                        await OpenAsync(Options, Reopened: true, stopping.Token).ConfigureAwait(false);
+                        return;
+                    }
+                    catch (OperationCanceledException) when (stopping.IsCancellationRequested)
+                    {
+                        return;
+                    }
+                    catch (Exception e) when (e is ChannelRefusedException { Final: true } or ChannelLimitException or ArgumentException)
+                    {
+                        options.Logger?.LogInformation("The channel '{Channel}' is not opened again: {Why}", Options.Name, e.Message);
+                        return;
+                    }
+                    catch (Exception e)
+                    {
+
+                        if (backoff is null || (backoff.MaxAttempts is UInt32 max && attempt >= max))
+                        {
+                            options.Logger?.LogInformation("The channel '{Channel}' is not opened again after {Attempts} attempt(s): {Why}", Options.Name, attempt, e.Message);
+                            return;
+                        }
+
+                        delay = backoff.DelayForAttempt(attempt, (e as ChannelRefusedException)?.RetryAfter);
+                        why   = $"Opening '{Options.Name}' again failed: {e.Message}";
+                        attempt++;
+
+                    }
+
+                }
+
+            }
+            catch (OperationCanceledException) when (stopping.IsCancellationRequested)
+            { }
+            catch (Exception e)
+            {
+                options.Logger?.LogWarning(e, "Opening the channel '{Channel}' again failed.", Options.Name);
+            }
+
+        }
+
+        #endregion
+
+        #region (private) IsStillLost(Name, Incarnation) / PolicyOf(Options) / HasPendingWork(Options)
+
+        private Boolean IsStillLost(String  Name,
+                                    UInt64  Incarnation)
+        {
+            lock (sync)
+                return closedBy is null &&
+                       incarnation == Incarnation &&
+                       state is ChannelSessionState.Established or ChannelSessionState.Degraded &&
+                       lost.ContainsKey(Name) &&
+                       !channels.ContainsKey(Name) &&
+                       !opening.ContainsKey(Name);
+        }
+
+        private ChannelReopenPolicy PolicyOf(ChannelOptions Options)
+        {
+            try
+            {
+                return options.ReopenPolicyOf(Options) ?? ChannelReopenPolicy.Never;
+            }
+            catch (Exception exception)
+            {
+                options.Logger?.LogWarning(exception, "The reopen policy of the channel '{Channel}' failed.", Options.Name);
+                return ChannelReopenPolicy.Never;
+            }
+        }
+
+        private Boolean HasPendingWork(ChannelOptions Options)
+        {
+            try
+            {
+                return options.PendingWork?.Invoke(Options) ?? false;
+            }
+            catch (Exception exception)
+            {
+                options.Logger?.LogWarning(exception, "Asking whether the channel '{Channel}' has work pending failed.", Options.Name);
+                return false;
+            }
+        }
+
+        #endregion
+
+        #region (private) RaiseChannelOpened(Channel, Reopened) / RaiseChannelReopening(Channel, Attempt, Delay, Why)
+
+        private async Task RaiseChannelOpened(IChannel  Channel,
+                                              Boolean   Reopened)
+        {
+
+            if (OnChannelOpened is null)
+                return;
+
+            foreach (var handler in OnChannelOpened.GetInvocationList().Cast<OnChannelOpenedDelegate>())
+            {
+                try
+                {
+                    await handler(options.TimeProvider.GetUtcNow(), this, Channel, Reopened).ConfigureAwait(false);
+                }
+                catch (Exception exception)
+                {
+                    options.Logger?.LogWarning(exception, "A handler of {Event} failed.", nameof(OnChannelOpened));
+                }
+            }
+
+        }
+
+        private async Task RaiseChannelReopening(String    Channel,
+                                                 UInt32    Attempt,
+                                                 TimeSpan  Delay,
+                                                 String    Why)
+        {
+
+            if (OnChannelReopening is null)
+                return;
+
+            foreach (var handler in OnChannelReopening.GetInvocationList().Cast<OnChannelReopeningDelegate>())
+            {
+                try
+                {
+                    await handler(options.TimeProvider.GetUtcNow(), this, Channel, Attempt, Delay, Why).ConfigureAwait(false);
+                }
+                catch (Exception exception)
+                {
+                    options.Logger?.LogWarning(exception, "A handler of {Event} failed.", nameof(OnChannelReopening));
+                }
+            }
 
         }
 
@@ -830,6 +1322,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Channels
             private readonly TaskCompletionSource<ChannelCloseInfo> completion = new (TaskCreationOptions.RunContinuationsAsynchronously);
             private          ChannelPriority                        priority   = Options.Priority;
             private          Int32                                  disposed;
+            private          Int64                                  lastActivity;
+
+            private static readonly TimeSpan                        MaxWait    = TimeSpan.FromDays(1);
+
+            /// <summary>
+            /// What the channel was opened as.
+            /// </summary>
+            public ChannelOptions          Options           { get; } = Options;
 
             public String                  Name              => Options.Name;
             public ChannelClass            Class             => Options.Class;
@@ -846,6 +1346,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Channels
             /// </summary>
             public void Watch()
             {
+
+                Touch();
+
                 _ = Transport.Completion.ContinueWith(async ended => {
 
                         var info = ended.IsCompletedSuccessfully
@@ -859,6 +1362,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Channels
                     CancellationToken.None,
                     TaskContinuationOptions.ExecuteSynchronously,
                     TaskScheduler.Default).Unwrap();
+
+                if (Options.IdleTimeout is not null || Options.MaxLifetime is not null)
+                    _ = WatchTimeAsync();
+
             }
 
             public async Task UpdatePriorityAsync(ChannelPriority    Priority,
@@ -868,19 +1375,108 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Channels
                 priority = Priority;
             }
 
-            public Task SendTextAsync(String             Text,
-                                      CancellationToken  CancellationToken = default)
+            public async Task SendTextAsync(String             Text,
+                                            CancellationToken  CancellationToken = default)
+            {
+                await Transport.SendTextAsync(Text, CancellationToken).ConfigureAwait(false);
+                Touch();
+            }
 
-                => Transport.SendTextAsync(Text, CancellationToken);
+            public async Task SendBinaryAsync(ReadOnlyMemory<Byte>  Data,
+                                              CancellationToken     CancellationToken = default)
+            {
+                await Transport.SendBinaryAsync(Data, CancellationToken).ConfigureAwait(false);
+                Touch();
+            }
 
-            public Task SendBinaryAsync(ReadOnlyMemory<Byte>  Data,
-                                        CancellationToken     CancellationToken = default)
+            public async Task<ChannelMessage?> ReceiveAsync(CancellationToken CancellationToken = default)
+            {
 
-                => Transport.SendBinaryAsync(Data, CancellationToken);
+                var message = await Transport.ReceiveAsync(CancellationToken).ConfigureAwait(false);
 
-            public Task<ChannelMessage?> ReceiveAsync(CancellationToken CancellationToken = default)
+                if (message is not null)
+                    Touch();
 
-                => Transport.ReceiveAsync(CancellationToken);
+                return message;
+
+            }
+
+            /// <summary>
+            /// The channel was used: a message sent, or one received taken.
+            /// </summary>
+            private void Touch()
+
+                => Interlocked.Exchange(ref lastActivity, Session.options.TimeProvider.GetUtcNow().UtcTicks);
+
+            /// <summary>
+            /// Close the channel, with 1000, once it was idle for its <see cref="ChannelOptions.IdleTimeout"/>
+            /// or open for its <see cref="ChannelOptions.MaxLifetime"/>: closed by this end, it is not lost,
+            /// and not opened again.
+            /// </summary>
+            private async Task WatchTimeAsync()
+            {
+
+                var clock     = Session.options.TimeProvider;
+                var openedAt  = clock.GetUtcNow();
+
+                try
+                {
+
+                    while (!completion.Task.IsCompleted)
+                    {
+
+                        var       now    = clock.GetUtcNow();
+                        TimeSpan? until  = null;
+
+                        if (Options.MaxLifetime is TimeSpan lifetime)
+                        {
+
+                            var left = openedAt + lifetime - now;
+
+                            if (left <= TimeSpan.Zero)
+                            {
+                                await CloseAsync((UInt16) MessageCloseCode.NormalClosure, $"The channel was open for its maximum lifetime of {lifetime}.").ConfigureAwait(false);
+                                return;
+                            }
+
+                            until = left;
+
+                        }
+
+                        if (Options.IdleTimeout is TimeSpan idle)
+                        {
+
+                            var left = new DateTimeOffset(Interlocked.Read(ref lastActivity), TimeSpan.Zero) + idle - now;
+
+                            if (left <= TimeSpan.Zero)
+                            {
+                                await CloseAsync((UInt16) MessageCloseCode.NormalClosure, $"The channel was idle for {idle}.").ConfigureAwait(false);
+                                return;
+                            }
+
+                            until = until is TimeSpan sooner && sooner < left
+                                        ? sooner
+                                        : left;
+
+                        }
+
+                        // At most a day at a time: Task.Delay takes no more than about 49 days.
+                        using var timer = new CancellationTokenSource();
+
+                        await Task.WhenAny(Task.Delay(until!.Value < MaxWait ? until.Value : MaxWait, clock, timer.Token),
+                                           completion.Task).ConfigureAwait(false);
+
+                        timer.Cancel();
+
+                    }
+
+                }
+                catch (Exception exception)
+                {
+                    Session.options.Logger?.LogDebug(exception, "Closing the channel '{Channel}' in time failed.", Name);
+                }
+
+            }
 
             /// <summary>
             /// The application closes the channel.

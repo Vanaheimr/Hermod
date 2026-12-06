@@ -81,8 +81,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.Channels
             var watched = new Watched(new ChannelSession(new ChannelSessionOptions {
                                                              PeerIdentity  = Station,
                                                              Binding       = Binding,
-                                                             Reconnect     = Reconnect,
-                                                             Negotiate     = Negotiate
+                                                             Reconnect       = Reconnect,
+                                                             Negotiate       = Negotiate,
+                                                             // What the application does of a lost channel: what
+                                                             // the session does by itself is ChannelPolicyTests'.
+                                                             ReopenPolicyOf  = _ => ChannelReopenPolicy.Never
                                                          }));
 
             watched.Session.OnStateChanged += (timestamp, session, before, now, why) => {
@@ -685,6 +688,75 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.Channels
             Assert.Multiple(() => {
                 Assert.That(binding.OpenedCount("control"), Is.EqualTo(1), "A closed session does not come back.");
                 Assert.That(watched.Reconnects,             Is.Empty);
+            });
+
+        }
+
+        #endregion
+
+        #region Close_FinishesOnceEveryChannelIsClosed_WithItsOwnReason
+
+        [Test]
+        [CancelAfter(30000)]
+        public async Task Close_FinishesOnceEveryChannelIsClosed_WithItsOwnReason(CancellationToken CancellationToken)
+        {
+
+            var binding = new FakeChannelBinding();
+            await using var watched = Watch(binding, Quick());
+            var session = watched.Session;
+
+            await session.StartAsync(CancellationToken);
+
+            // A channel slow to close: the session waits for it, and its loop, woken by the close, does
+            // not finish the session meanwhile.
+            binding.CloseDelay = TimeSpan.FromMilliseconds(300);
+            await session.OpenChannelAsync(Bulk(), CancellationToken);
+
+            var slow    = binding.Latest("logs");
+            var closing = session.CloseAsync(1000, "bye", CancellationToken);
+
+            await session.Completion.WaitAsync(CancellationToken);
+
+            Assert.Multiple(() => {
+                Assert.That(slow.ClosedWith,                                            Is.EqualTo(((UInt16) 1000, "bye")), "Closed before the session is.");
+                Assert.That(watched.Moves.Where(m => m.Now == ChannelSessionState.Closed),
+                                                                                        Is.EqualTo(new[] { new Moved(ChannelSessionState.Established, ChannelSessionState.Closed, "Closed: bye") }));
+            });
+
+            await closing;
+
+        }
+
+        #endregion
+
+        #region AHandlerThatDisposesTheClosedSession_DoesNotHangTheClose
+
+        [Test]
+        [CancelAfter(30000)]
+        public async Task AHandlerThatDisposesTheClosedSession_DoesNotHangTheClose(CancellationToken CancellationToken)
+        {
+
+            var binding = new FakeChannelBinding();
+            await using var watched = Watch(binding, Quick());
+            var session  = watched.Session;
+            var disposed = false;
+
+            session.OnStateChanged += async (timestamp, sender, before, now, why) => {
+                if (now == ChannelSessionState.Closed)
+                {
+                    await sender.DisposeAsync();
+                    disposed = true;
+                }
+            };
+
+            await session.StartAsync(CancellationToken);
+            await session.OpenChannelAsync(Bulk(), CancellationToken);
+
+            await session.CloseAsync(1000, "bye", CancellationToken).WaitAsync(TimeSpan.FromSeconds(10), CancellationToken);
+
+            Assert.Multiple(() => {
+                Assert.That(disposed,         Is.True);
+                Assert.That(session.State,    Is.EqualTo(ChannelSessionState.Closed));
             });
 
         }
