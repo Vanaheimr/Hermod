@@ -418,6 +418,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// start, before that program could say anything about it. The client is made without them
         /// now, says why, and asks the servers it was given, or none: a query then fails, and says
         /// so - and <see cref="SetDNSServers"/> can still name some.
+        /// <para>
+        /// And on Linux, an interface that goes away while .NET reads them - a container's veth, say -
+        /// makes the read throw an ArgumentException ("An invalid IP address was specified."): the
+        /// native side counts the addresses of every interface getifaddrs() listed, skips those of an
+        /// interface that is gone by the time it asks for its index, and still reports the count, so
+        /// that .NET makes an IPAddress of an empty entry. A new read sees the interfaces as they are
+        /// then, so the read is tried again, <see cref="ReadsOfTheInterfaces"/> times in all, before
+        /// the configuration counts as unreadable.
+        /// </para>
         /// </remarks>
         /// <param name="AddressFamily">IPv4 or IPv6.</param>
         /// <param name="NetworkInterfaces">The machine's network interfaces.</param>
@@ -427,36 +436,57 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                                                                               Microsoft.Extensions.Logging.ILogger  Logger)
         {
 
-            try
+            System.Net.IPAddress[] dnsAddresses;
+
+            for (var read = 1; ; read++)
             {
 
-                return [ .. NetworkInterfaces().
-                                Where     (networkInterface => networkInterface.OperationalStatus == OperationalStatus.Up).
-                                SelectMany(networkInterface => networkInterface.GetIPProperties().DnsAddresses).
-                                Where     (ipAddress        => ipAddress.AddressFamily == AddressFamily).
-                                Select    (ipAddress        => new DNSServerConfig(
-                                                                   AddressFamily == AddressFamily.InterNetworkV6
-                                                                       ? IPv6Address.From(ipAddress)
-                                                                       : IPv4Address.From(ipAddress),
-                                                                   IPPort.DNS
-                                                               )) ];
+                // .NET's part only: what Hermod makes of the addresses below is not caught.
+                try
+                {
+
+                    dnsAddresses = [ .. NetworkInterfaces().
+                                            Where     (networkInterface => networkInterface.OperationalStatus == OperationalStatus.Up).
+                                            SelectMany(networkInterface => networkInterface.GetIPProperties().DnsAddresses).
+                                            Where     (ipAddress        => ipAddress.AddressFamily == AddressFamily) ];
+
+                    break;
+
+                }
+                // An interface gone while it was read: the next read does not see it.
+                catch (ArgumentException) when (read < ReadsOfTheInterfaces)
+                { }
+                catch (Exception e) when (e is NetworkInformationException or PlatformNotSupportedException or UnauthorizedAccessException or IOException or ArgumentException)
+                {
+
+                    Logger.LogWarning(
+                        "The DNS servers of this machine's network configuration could not be read ({ExceptionType}: {Message}); " +
+                        "this DNS client asks only those it was given.",
+                        e.GetType().Name,
+                        e.Message
+                    );
+
+                    return [];
+
+                }
 
             }
-            catch (Exception e) when (e is NetworkInformationException or PlatformNotSupportedException or UnauthorizedAccessException or IOException)
-            {
 
-                Logger.LogWarning(
-                    "The DNS servers of this machine's network configuration could not be read ({ExceptionType}: {Message}); " +
-                    "this DNS client asks only those it was given.",
-                    e.GetType().Name,
-                    e.Message
-                );
-
-                return [];
-
-            }
+            return [ .. dnsAddresses.Select(ipAddress => new DNSServerConfig(
+                                                             AddressFamily == AddressFamily.InterNetworkV6
+                                                                 ? IPv6Address.From(ipAddress)
+                                                                 : IPv4Address.From(ipAddress),
+                                                             IPPort.DNS
+                                                         )) ];
 
         }
+
+        /// <summary>
+        /// How often the machine's network interfaces are read before a read that keeps failing
+        /// with an ArgumentException - interfaces that keep coming and going - counts as a
+        /// configuration that cannot be read.
+        /// </summary>
+        internal const Int32 ReadsOfTheInterfaces = 3;
 
         #endregion
 
