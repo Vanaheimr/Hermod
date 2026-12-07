@@ -58,7 +58,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
     /// to cite for them.
     /// </para>
     /// </remarks>
-    public sealed class InMemoryDNSZone : IDNSZoneStore
+    public sealed class InMemoryDNSZone : IDNSZoneStore,
+                                          IDNSZoneChangeNotifier
     {
 
         #region Data
@@ -92,6 +93,38 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         private NSEC3Parameters?                                                         signingNSEC3;
 
         private TimeSpan?                                                                signingValidity;
+
+        /// <summary>
+        /// Held by every change to the records and by <see cref="Subscribe"/>, so
+        /// that a snapshot and the change sets after it fit together, and change
+        /// sets are delivered one at a time, in the order of their revisions.
+        /// Reentrant: <see cref="Sign"/> changes the records through
+        /// <see cref="Add(IEnumerable{IDNSResourceRecord})"/>.
+        /// </summary>
+        private readonly Lock                                                            changeLock    = new();
+
+        private readonly List<Subscriber>                                                subscribers   = [];
+
+        /// <summary>
+        /// How deep the changes in progress are nested: only the outermost one
+        /// tells the subscribers, and tells them once.
+        /// </summary>
+        private Int32                                                                    changeDepth;
+
+        /// <summary>
+        /// Whether change sets are being delivered: a handler may not change the
+        /// zone, which would deliver a later revision before the earlier one has
+        /// reached every subscriber.
+        /// </summary>
+        private Boolean                                                                  notifying;
+
+        #endregion
+
+        #region (record) Subscriber
+
+        private sealed record Subscriber(DNSZoneSubscription                Subscription,
+                                         Action<DNSZoneChangeSet>           OnChange,
+                                         Func<IDNSResourceRecord, Boolean>  Filter);
 
         #endregion
 
@@ -127,6 +160,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// </summary>
         public DomainName? Origin
             => Index().Origin;
+
+        /// <summary>
+        /// The revision of the records: it grows with every change to them.
+        /// </summary>
+        public Int64 Revision
+            => Interlocked.Read(ref revision);
 
         /// <summary>
         /// Whether the zone carries the NSEC/NSEC3 records needed to deny authenticated.
@@ -189,7 +228,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         public InMemoryDNSZone Add(IEnumerable<IDNSResourceRecord> ResourceRecords)
         {
 
-            foreach (var resourceRecord in ResourceRecords)
+            var resourceRecords = ResourceRecords.ToArray();
+
+            using var change = BeginChange(resourceRecords.Select(resourceRecord => resourceRecord.DomainName));
+
+            foreach (var resourceRecord in resourceRecords)
             {
 
                 records.AddOrUpdate(
@@ -222,7 +265,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         public InMemoryDNSZone Set(IEnumerable<IDNSResourceRecord> ResourceRecords)
         {
 
-            foreach (var resourceRecordGroup in ResourceRecords.GroupBy(resourceRecord => resourceRecord.DomainName))
+            var groups = ResourceRecords.GroupBy(resourceRecord => resourceRecord.DomainName).ToArray();
+
+            using var change = BeginChange(groups.Select(group => group.Key));
+
+            foreach (var resourceRecordGroup in groups)
             {
 
                 var replacementRecords = resourceRecordGroup.ToArray();
@@ -258,6 +305,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                                       DNSResourceRecordTypes? ResourceRecordType = null,
                                       DNSQueryClasses?        QueryClass         = null)
         {
+
+            using var change = BeginChange([ DomainName ]);
 
             if (!records.TryGetValue(DomainName, out var existingRecords))
                 return this;
@@ -397,6 +446,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
             var expiration = Expiration ?? DateTime.UtcNow.AddDays(30);
             var keys       = Keys.ToArray();
+
+            // One change: the subscribers see the zone before the signing and
+            // after it, not the moment in between when it was empty.
+            using var change = BeginChange(null);
 
             var unsigned   = records.Values.
                                  SelectMany(list => { lock (list) { return list.ToArray(); } }).
@@ -1038,6 +1091,210 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             => Name.Equals(Ancestor, StringComparison.OrdinalIgnoreCase) ||
                Name.EndsWith("." + Ancestor.TrimStart('.'), StringComparison.OrdinalIgnoreCase) ||
                Ancestor == ".";
+
+        #endregion
+
+        #region Subscribe(OnChange, Filter = null)
+
+        /// <summary>
+        /// The records that pass <paramref name="Filter"/> as they are now, and
+        /// every later change to them, until the subscription is disposed.
+        /// </summary>
+        /// <remarks>
+        /// The handler runs on the thread that changes the zone, while it changes
+        /// it, and the change returns only once every subscriber has been told.
+        /// That is what puts the change sets in the order of their revisions
+        /// without a queue; it is also why a handler must hand the change set on
+        /// rather than act on it at length.
+        /// </remarks>
+        /// <param name="OnChange">Called with each change set that holds a record passing the filter, with only those records. It must not change this zone; a handler that throws ends its subscription.</param>
+        /// <param name="Filter">Which records the subscription is about; all of them by default.</param>
+        public DNSZoneSubscription Subscribe(Action<DNSZoneChangeSet>             OnChange,
+                                             Func<IDNSResourceRecord, Boolean>?  Filter   = null)
+        {
+
+            ArgumentNullException.ThrowIfNull(OnChange);
+
+            var filter = Filter ?? (_ => true);
+
+            lock (changeLock)
+            {
+
+                var subscription = new DNSZoneSubscription(
+                                       Interlocked.Read(ref revision),
+                                       [ .. Capture(null).Values.Where(filter) ],
+                                       Unsubscribe
+                                   );
+
+                subscribers.Add(new Subscriber(subscription, OnChange, filter));
+
+                return subscription;
+
+            }
+
+        }
+
+        private void Unsubscribe(DNSZoneSubscription Subscription)
+        {
+            lock (changeLock)
+                subscribers.RemoveAll(subscriber => subscriber.Subscription == Subscription);
+        }
+
+        #endregion
+
+        #region (private) BeginChange(Names) / ChangeScope
+
+        /// <summary>
+        /// Begin a change to the records at the given names, or at any name. The
+        /// zone stays locked for changes until the scope is disposed, which tells
+        /// the subscribers what the change did.
+        /// </summary>
+        /// <param name="Names">The names whose records the change may touch; null for the whole zone.</param>
+        private ChangeScope BeginChange(IEnumerable<DNSServiceName>? Names)
+        {
+
+            changeLock.Enter();
+
+            try
+            {
+
+                if (notifying)
+                    throw new InvalidOperationException(
+                              "A handler of this zone's change sets may not change the zone: " +
+                              "the change set of its change would reach the subscribers not yet " +
+                              "told about the change before it, out of order.");
+
+                changeDepth++;
+
+                // Only the outermost change compares, and only when somebody is
+                // listening: a zone nobody subscribed to pays nothing for this.
+                if (changeDepth > 1 || subscribers.Count == 0)
+                    return new ChangeScope(this, null, null);
+
+                var names = Names?.Distinct().ToArray();
+
+                return new ChangeScope(this, names, Capture(names));
+
+            }
+            catch
+            {
+                changeLock.Exit();
+                throw;
+            }
+
+        }
+
+        private sealed class ChangeScope(InMemoryDNSZone                          Zone,
+                                         DNSServiceName[]?                        Names,
+                                         Dictionary<String, IDNSResourceRecord>?  Before) : IDisposable
+        {
+
+            public void Dispose()
+            {
+                try
+                {
+                    if (Before is not null)
+                        Zone.Notify(Names, Before);
+                }
+                finally
+                {
+                    Zone.changeDepth--;
+                    Zone.changeLock.Exit();
+                }
+            }
+
+        }
+
+        #endregion
+
+        #region (private) Capture(Names) / Notify(Names, Before)
+
+        /// <summary>
+        /// The records at the given names, or at all names, by their identity.
+        /// </summary>
+        private Dictionary<String, IDNSResourceRecord> Capture(DNSServiceName[]? Names)
+        {
+
+            var lists     = Names is null
+                                ? records.Values
+                                : Names.Select(name => records.TryGetValue(name, out var list) ? list : null).
+                                        OfType<List<IDNSResourceRecord>>();
+
+            var captured  = new Dictionary<String, IDNSResourceRecord>(StringComparer.Ordinal);
+
+            foreach (var list in lists)
+            {
+
+                IDNSResourceRecord[] copy;
+
+                lock (list)
+                    copy = [ .. list ];
+
+                foreach (var resourceRecord in copy)
+                    captured[DNSZoneRecordIdentity.Of(resourceRecord)] = resourceRecord;
+
+            }
+
+            return captured;
+
+        }
+
+        /// <summary>
+        /// Tell every subscriber what the change did, under the change lock.
+        /// </summary>
+        private void Notify(DNSServiceName[]?                       Names,
+                            Dictionary<String, IDNSResourceRecord>  Before)
+        {
+
+            var after      = Capture(Names);
+
+            var changeSet  = new DNSZoneChangeSet(
+                                 Interlocked.Read(ref revision),
+                                 [ .. after. Where (record => !Before.TryGetValue(record.Key, out var was) || was.TimeToLive != record.Value.TimeToLive).
+                                             Select(record => record.Value) ],
+                                 [ .. Before.Where (record => !after.ContainsKey(record.Key)).
+                                             Select(record => record.Value) ]
+                             );
+
+            if (changeSet.IsEmpty)
+                return;
+
+            notifying = true;
+
+            try
+            {
+
+                foreach (var subscriber in subscribers.ToArray())
+                {
+
+                    if (subscriber.Subscription.IsEnded)
+                        continue;
+
+                    try
+                    {
+
+                        var theirs = changeSet.Where(subscriber.Filter);
+
+                        if (!theirs.IsEmpty)
+                            subscriber.OnChange(theirs);
+
+                    }
+                    catch (Exception e)
+                    {
+                        // Its picture of the zone is now wrong in a way nobody can
+                        // tell: the subscription ends rather than go on from there.
+                        subscriber.Subscription.Faulted(e);
+                    }
+
+                }
+
+            }
+            finally
+            {
+                notifying = false;
+            }
+
+        }
 
         #endregion
 
