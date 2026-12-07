@@ -390,6 +390,52 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Server
 
         #endregion
 
+        #region DNSPush_IsServedOverTheChannel_AndRefusedOverPlainTCP(...)
+
+        /// <summary>
+        /// A channel is encrypted and authenticated as TLS is: a SUBSCRIBE on it is answered NOERROR and
+        /// followed by the records there are (RFC 8765 §6.3), where on plain TCP of the same server it
+        /// is refused (§5: "TLS is REQUIRED").
+        /// </summary>
+        [Test]
+        [CancelAfter(30000)]
+        public async Task DNSPush_IsServedOverTheChannel_AndRefusedOverPlainTCP(CancellationToken CancellationToken)
+        {
+
+            await using var running = await StartAsync(CancellationToken);
+            await using var ssh     = await ConnectAsync(running, CancellationToken);
+
+            var subscribe = DSOMessage.Request(0x0042, new DSOSubscribeTLV(DNSServiceName.Parse("csms.example.org."), DNSResourceRecordTypes.A)).ToByteArray();
+
+            var channel   = await ssh.OpenSubsystem(DNSServer.SSHSubsystemName, CancellationToken);
+            await channel.SendDataAsync(Framed(subscribe), CancellationToken);
+
+            var response  = await ReadMessageAsync(channel.Input, CancellationToken);
+            var push      = await ReadMessageAsync(channel.Input, CancellationToken);
+
+            using var tcp = new TcpClient();
+            await tcp.ConnectAsync(System.Net.IPAddress.Loopback, running.TCPPort.ToUInt16(), CancellationToken);
+            await tcp.GetStream().WriteAsync(Framed(subscribe), CancellationToken);
+            var overTCP   = await ReadMessageAsync(tcp.GetStream(), CancellationToken);
+
+            Assert.That(DSOMessage.TryParse(response!, out var overSSH,   out var failure), Is.True, failure?.ToString());
+            Assert.That(DSOMessage.TryParse(push!,     out var pushed,    out failure),     Is.True, failure?.ToString());
+            Assert.That(DSOMessage.TryParse(overTCP!,  out var refused,   out failure),     Is.True, failure?.ToString());
+
+            Assert.Multiple(() => {
+
+                Assert.That(overSSH!.ResponseCode,      Is.EqualTo(DNSResponseCodes.NoError));
+                Assert.That(pushed!.PrimaryTLV!.Type,   Is.EqualTo(DSOType.Push));
+                Assert.That(push![^4..],                Is.EqualTo(new Byte[] { 192, 0, 2, 10 }), "the one record of the name, its RDATA last");
+
+                Assert.That(refused!.ResponseCode,      Is.EqualTo(DNSResponseCodes.Refused));
+
+            });
+
+        }
+
+        #endregion
+
         #region T1_AQueryOverTheChannel_GetsTheAnswerItGetsOverTCP(...)
 
         /// <summary>

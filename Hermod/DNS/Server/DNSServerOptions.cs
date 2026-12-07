@@ -171,6 +171,32 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// </summary>
         internal TimeSpan DSOMinimumAbortDelay  { get; init; } = TimeSpan.FromSeconds(5);
 
+        /// <summary>
+        /// Whether a client on a DSO session may subscribe to DNS Push
+        /// Notifications (RFC 8765). Without it, or without <see cref="EnableDSO"/>,
+        /// a SUBSCRIBE is answered DSOTYPENI, as any DSO type the server does not
+        /// know. The zone must say what changes in it - an
+        /// <see cref="AuthoritativeDNSRequestHandler"/> whose store is an
+        /// <see cref="IDNSZoneChangeNotifier"/> -, or a SUBSCRIBE is answered
+        /// REFUSED.
+        /// </summary>
+        public Boolean   EnableDNSPush          { get; init; } = true;
+
+        /// <summary>
+        /// Whether DNS Push Notifications are served on plain TCP as well, not only
+        /// on TLS and on DNS-over-SSH channels. RFC 8765 §5 requires TLS; this is
+        /// for tests and internal networks. Without it a SUBSCRIBE over plain TCP
+        /// is answered REFUSED.
+        /// </summary>
+        public Boolean   DNSPushOverTCP         { get; init; } = false;
+
+        /// <summary>
+        /// How many record changes may wait for one client to read them. A client
+        /// that falls further behind is forcibly aborted: it would only fall
+        /// further, and the server would hold its backlog.
+        /// </summary>
+        public Int32     DNSPushMaxQueuedChanges { get; init; } = 10_000;
+
         public X509Certificate2?  TLSServerCertificate  { get; init; }
 
         public SslProtocols      TLSProtocols           { get; init; } = SslProtocols.Tls13 | SslProtocols.Tls12;

@@ -456,6 +456,101 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
 
         #endregion
 
+        #region The TLVs of DNS Push (RFC 8765)
+
+        /// <summary>
+        /// "www.example" uncompressed: 3 www 7 example 0.
+        /// </summary>
+        private static readonly Byte[] WWWExample = [ 3, (Byte) 'w', (Byte) 'w', (Byte) 'w',
+                                                      7, (Byte) 'e', (Byte) 'x', (Byte) 'a', (Byte) 'm', (Byte) 'p', (Byte) 'l', (Byte) 'e',
+                                                      0 ];
+
+        [Test]
+        public void ASubscribe_IsReadAndWritten_AsRFC8765Says()
+        {
+
+            var tlv = Parsed([ .. Header(0x4242), .. TLV(0x0040, [ .. WWWExample, 0x00, 0x1C, 0x00, 0x01 ]) ]).PrimaryTLV;
+
+            Assert.That(tlv,                                       Is.TypeOf<DSOSubscribeTLV>());
+
+            var subscribe = (DSOSubscribeTLV) tlv!;
+
+            Assert.That(subscribe.Name.FullName.TrimEnd('.'),     Is.EqualTo("www.example"));
+            Assert.That(subscribe.RRType,                          Is.EqualTo(DNSResourceRecordTypes.AAAA));
+            Assert.That(subscribe.Class,                           Is.EqualTo(DNSQueryClasses.IN));
+
+            Assert.That(new DSOSubscribeTLV(DNSServiceName.Parse("www.example."), DNSResourceRecordTypes.AAAA).Data.ToArray(),
+                        Is.EqualTo((Byte[]) [ .. WWWExample, 0x00, 0x1C, 0x00, 0x01 ]));
+
+            var all = (DSOSubscribeTLV) Parsed([ .. Header(0x4242), .. TLV(0x0040, [ .. WWWExample, 0x00, 0xFF, 0x00, 0xFF ]) ]).PrimaryTLV!;
+
+            Assert.That(all.RRType,                                Is.EqualTo(DNSResourceRecordTypes.Any));
+            Assert.That(all.Class,                                 Is.EqualTo(DNSQueryClasses.ANY));
+
+        }
+
+        [Test]
+        public void ASubscribeThatCannotBeRead_StaysAPlainTLV()
+        {
+
+            static DSOTLV? Read(params Byte[] Data) => Parsed([ .. Header(0x4242), .. TLV(0x0040, Data) ]).PrimaryTLV;
+
+            Assert.Multiple(() => {
+                Assert.That(Read([ .. WWWExample, 0x00, 0x01, 0x00, 0x01, 0x00 ]),  Is.Not.InstanceOf<DSOSubscribeTLV>(), "an octet after the class");
+                Assert.That(Read([ .. WWWExample, 0x00, 0x01, 0x00 ]),              Is.Not.InstanceOf<DSOSubscribeTLV>(), "a class of one octet");
+                Assert.That(Read([ 0xC0, 0x0C, 0x00, 0x01, 0x00, 0x01 ]),           Is.Not.InstanceOf<DSOSubscribeTLV>(), "a compression pointer");
+                Assert.That(Read([ 3, (Byte) 'w', (Byte) 'w' ]),                     Is.Not.InstanceOf<DSOSubscribeTLV>(), "a label that runs past the end");
+                Assert.That(Read([ 64, .. new Byte[64], 0, 0x00, 0x01, 0x00, 0x01 ]), Is.Not.InstanceOf<DSOSubscribeTLV>(), "a label of 64 octets");
+                Assert.That(Read([ .. Enumerable.Repeat((Byte[]) [ 63, .. new Byte[63] ], 4).SelectMany(label => label), 0, 0x00, 0x01, 0x00, 0x01 ]),
+                                                                                     Is.Not.InstanceOf<DSOSubscribeTLV>(), "a name of 257 octets");
+                Assert.That(Read([ .. Enumerable.Repeat((Byte[]) [ 63, .. Enumerable.Repeat((Byte) 'a', 63) ], 3).SelectMany(label => label),
+                                   61, .. Enumerable.Repeat((Byte) 'b', 61), 0, 0x00, 0x01, 0x00, 0x01 ]),
+                                                                                     Is.InstanceOf<DSOSubscribeTLV>(),     "a name of 255 octets, the most there may be");
+                Assert.That(Read([ 0x00, 0x00, 0x06, 0x00, 0x01 ]),                  Is.InstanceOf<DSOSubscribeTLV>(),     "the root is a name");
+            });
+
+        }
+
+        [Test]
+        public void AnUnsubscribe_IsTwoOctets()
+        {
+
+            var unsubscribe = Parsed([ .. Header(0), .. TLV(0x0042, 0x42, 0x42) ]).PrimaryTLV;
+
+            Assert.That(unsubscribe,                                          Is.TypeOf<DSOUnsubscribeTLV>());
+            Assert.That(((DSOUnsubscribeTLV) unsubscribe!).SubscribeMessageId,  Is.EqualTo(0x4242));
+            Assert.That(new DSOUnsubscribeTLV(0x4242).Data.ToArray(),          Is.EqualTo(new Byte[] { 0x42, 0x42 }));
+
+            Assert.That(Parsed([ .. Header(0), .. TLV(0x0042, 0x42) ]).PrimaryTLV,             Is.Not.InstanceOf<DSOUnsubscribeTLV>());
+            Assert.That(Parsed([ .. Header(0), .. TLV(0x0042, 0x42, 0x42, 0x42) ]).PrimaryTLV, Is.Not.InstanceOf<DSOUnsubscribeTLV>());
+
+        }
+
+        [Test]
+        public void AReconfirm_KeepsItsRDATA_AsItCame()
+        {
+
+            var reconfirm = (DSOReconfirmTLV) Parsed([ .. Header(0), .. TLV(0x0043, [ .. WWWExample, 0x00, 0x01, 0x00, 0x01, 192, 0, 2, 1 ]) ]).PrimaryTLV!;
+
+            Assert.That(reconfirm.Name.FullName.TrimEnd('.'),  Is.EqualTo("www.example"));
+            Assert.That(reconfirm.RRType,                       Is.EqualTo(DNSResourceRecordTypes.A));
+            Assert.That(reconfirm.Class,                        Is.EqualTo(DNSQueryClasses.IN));
+            Assert.That(reconfirm.RData.ToArray(),              Is.EqualTo(new Byte[] { 192, 0, 2, 1 }));
+
+            var record = new A(DNSServiceName.Parse("www.example."), DNSQueryClasses.IN, TimeSpan.FromMinutes(5), IPv4Address.Parse("192.0.2.1"));
+
+            Assert.That(new DSOReconfirmTLV(record).Data.ToArray(),
+                        Is.EqualTo((Byte[]) [ .. WWWExample, 0x00, 0x01, 0x00, 0x01, 192, 0, 2, 1 ]),
+                        "no TTL, no RDLEN (§6.5.1)");
+
+            Assert.That(Parsed([ .. Header(0), .. TLV(0x0043, [ .. WWWExample, 0x00, 0x01, 0x00 ]) ]).PrimaryTLV,
+                        Is.Not.InstanceOf<DSOReconfirmTLV>(),
+                        "no room for the class");
+
+        }
+
+        #endregion
+
         #region What cannot be built
 
         [Test]

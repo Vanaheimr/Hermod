@@ -51,6 +51,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
     /// without any message (§6.5.1). A request being processed is an operation in
     /// progress, during which neither timer runs (§6.3). Every complete message
     /// is activity, except that a Keepalive "resets only the keepalive timer".
+    /// An active DNS Push subscription is a long-lived operation in progress:
+    /// the inactivity timer does not run while there is one, the keepalive timer
+    /// does (§6.3, §6.5.1), and every PUSH the server sends resets both.
+    /// </para>
+    /// <para>
+    /// <b>DNS Push.</b> SUBSCRIBE, UNSUBSCRIBE and RECONFIRM (RFC 8765) are
+    /// taken here, on the reader; the subscriptions and the PUSH messages to the
+    /// client are a <see cref="DNSPushSession"/>'s, which writes through
+    /// <see cref="WriteAsync"/> as well.
     /// </para>
     /// <para>
     /// The watchdog aborts by cancelling <see cref="Token"/>, which the reads
@@ -67,6 +76,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         private readonly DNSServerOptions         options;
         private readonly ILogger                  logger;
         private readonly IPSocket                 remoteSocket;
+        private readonly DNSPushSource?           pushSource;
+        private readonly DNSPushSession?          push;
 
         private readonly SemaphoreSlim            writeLock  = new (1, 1);
         private readonly CancellationTokenSource  abort;
@@ -78,12 +89,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         // All under stateLock. Times are Environment.TickCount64, in milliseconds.
         private Boolean  established;
         private Boolean  busy;
+        private Boolean  longLived;
         private Int64    lastActivity;
         private Int64    lastMessage;
         private UInt32   inactivityTimeout   = DSOKeepaliveTLV.Infinity;
         private UInt32   keepaliveInterval   = DSOKeepaliveTLV.Infinity;
         private Int64?   retryDelaySentAt;
         private String?  abortReason;
+
+        /// <summary>
+        /// Both timeouts of a session no Keepalive has set: fifteen seconds
+        /// (RFC 8490 §6.2).
+        /// </summary>
+        private const UInt32 DefaultTimeoutMilliseconds = 15_000;
 
         #endregion
 
@@ -134,11 +152,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         #region Constructor(s)
 
+        /// <param name="Push">The zone to push the changes of (RFC 8765); null to refuse every SUBSCRIBE.</param>
         public DNSStreamSession(Stream             Stream,
                                 IPSocket           RemoteSocket,
                                 DNSServerOptions   Options,
                                 ILogger            Logger,
-                                CancellationToken  CancellationToken)
+                                CancellationToken  CancellationToken,
+                                DNSPushSource?     Push   = null)
         {
 
             this.stream        = Stream;
@@ -151,6 +171,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
             this.lastActivity  = Environment.TickCount64;
             this.lastMessage   = lastActivity;
+
+            this.pushSource    = Push;
+            this.push          = Push is not null
+                                     ? new DNSPushSession(this, Push.Notifier, Options.DNSPushMaxQueuedChanges, Logger, RemoteSocket)
+                                     : null;
 
         }
 
@@ -229,6 +254,48 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         #endregion
 
+        #region MessageSent()
+
+        /// <summary>
+        /// A message the server sent of its own accord - a PUSH - has gone out:
+        /// "the generation or reception of any complete DNS message" resets both
+        /// timers (§6.3). A client that is pushed to often has no reason to send
+        /// Keepalives, and is not aborted for it.
+        /// </summary>
+        public void MessageSent()
+        {
+            lock (stateLock)
+            {
+
+                var now = Environment.TickCount64;
+
+                lastMessage   = now;
+                lastActivity  = now;
+
+                Reschedule();
+
+            }
+        }
+
+        #endregion
+
+        #region (private) LongLivedOperationsChanged()
+
+        private void LongLivedOperationsChanged()
+        {
+
+            var active = push?.Count > 0;
+
+            lock (stateLock)
+            {
+                longLived = active;
+                Reschedule();
+            }
+
+        }
+
+        #endregion
+
 
         #region (internal static) Deadline(...)
 
@@ -237,6 +304,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// </summary>
         /// <param name="Established">Whether a DSO session is established.</param>
         /// <param name="Busy">Whether a message is being processed.</param>
+        /// <param name="LongLived">Whether a long-lived operation is active - a DNS Push subscription -, during which the session is not inactive (§6.3) but must still be kept alive (§6.5.1).</param>
         /// <param name="LastActivity">When the last message other than a Keepalive was received or answered.</param>
         /// <param name="LastMessage">When the last message of any kind was received or answered.</param>
         /// <param name="InactivityTimeout">The granted inactivity timeout in milliseconds; 0xFFFFFFFF for infinity.</param>
@@ -246,6 +314,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// <param name="GracePeriod">How long the client has to close after a Retry Delay (§6.6.1: "five seconds"), in milliseconds.</param>
         internal static (Int64 At, String Reason)? Deadline(Boolean  Established,
                                                             Boolean  Busy,
+                                                            Boolean  LongLived,
                                                             Int64    LastActivity,
                                                             Int64    LastMessage,
                                                             UInt32   InactivityTimeout,
@@ -264,7 +333,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
             (Int64 At, String Reason)? deadline = null;
 
-            if (InactivityTimeout != DSOKeepaliveTLV.Infinity)
+            if (InactivityTimeout != DSOKeepaliveTLV.Infinity && !LongLived)
                 deadline = (LastActivity + Math.Max(MinimumAbortDelay, 2L * InactivityTimeout),
                             "the client was inactive for longer than its inactivity timeout allows (RFC 8490 §6.4.1)");
 
@@ -312,6 +381,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
             => Deadline(established,
                         busy,
+                        longLived,
                         lastActivity,
                         lastMessage,
                         inactivityTimeout,
@@ -475,17 +545,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 case DSOMessageKind.Response:
                     throw Abort($"a DSO response to a request this server never sent: MESSAGE ID {message.MessageId} (RFC 8490 §5.5.2)");
 
-                // No unidirectional message is the client's to send yet: a Keepalive
-                // goes as a request (§7.1), a Retry Delay is the server's (§7.2.1),
-                // and an unknown one cannot be answered with DSOTYPENI (§5.4.5).
                 case DSOMessageKind.Unidirectional:
-                    throw Abort(message.PrimaryTLV!.Type switch {
-                              DSOType.Keepalive   => "a Keepalive with MESSAGE ID zero (RFC 8490 §7.1)",
-                              DSOType.RetryDelay  => "a Retry Delay from a client (RFC 8490 §7.2.1)",
-                              _                   => $"a unidirectional DSO message of unknown type {message.PrimaryTLV} (RFC 8490 §5.4.5)"
-                          });
+                    ProcessUnidirectional(message.PrimaryTLV!);
+                    return false;
 
             }
+
+            // §5.4.1: a MESSAGE ID is in use "if the client has used it to set up a
+            // long-lived operation that has not yet been canceled".
+            if (push?.IsActive(message.MessageId) == true)
+                throw Abort($"a request with MESSAGE ID {message.MessageId}, which an active subscription uses (RFC 8490 §5.4.1)");
 
             var padded = message.AdditionalTLVs.Any(tlv => tlv is DSOEncryptionPaddingTLV);
 
@@ -519,7 +588,21 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 case DSOType.RetryDelay:
                     throw Abort("a Retry Delay from a client (RFC 8490 §7.2.1)");
 
-                // Nothing else is known yet. DSOTYPENI does not establish a session
+                case DSOType.Subscribe when options.EnableDNSPush:
+                    await SubscribeAsync(message.MessageId, message.PrimaryTLV, padded).ConfigureAwait(false);
+                    return false;
+
+                // "Whether a message is a DSO request message or a DSO unidirectional
+                // message is determined only by the specification for the Primary
+                // TLV" (§5.4.1).
+                case DSOType.Unsubscribe:
+                case DSOType.Reconfirm:
+                    throw Abort($"a {message.PrimaryTLV.Type} with a MESSAGE ID: it is a unidirectional message (RFC 8490 §5.4.1)");
+
+                case DSOType.Push:
+                    throw Abort("a PUSH from a client (RFC 8765 §6.3)");
+
+                // Nothing else is known. DSOTYPENI does not establish a session
                 // (§5.1.1), so one that was not established stays as it was.
                 default:
                     await WriteAsync(Padded(DSOMessage.Response(message.MessageId, DNSResponseCodes.DSOTypeNotImplemented), padded)).ConfigureAwait(false);
@@ -539,6 +622,187 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             => (Padded
                     ? Response.WithPadding(DNSPadding.ResponseBlockSize)
                     : Response).ToByteArray();
+
+        #endregion
+
+        #region (private) ProcessUnidirectional(PrimaryTLV)
+
+        /// <summary>
+        /// A unidirectional message from the client: an UNSUBSCRIBE or a
+        /// RECONFIRM on an established session (RFC 8765), or a fatal error. A
+        /// Keepalive goes as a request (§7.1), a Retry Delay and a PUSH are the
+        /// server's (§7.2.1, RFC 8765 §6.3), a SUBSCRIBE is a request (§5.4.1),
+        /// and an unknown one cannot be answered with DSOTYPENI (§5.4.5).
+        /// </summary>
+        private void ProcessUnidirectional(DSOTLV PrimaryTLV)
+        {
+
+            switch (PrimaryTLV.Type)
+            {
+
+                case DSOType.Keepalive:
+                    throw Abort("a Keepalive with MESSAGE ID zero (RFC 8490 §7.1)");
+
+                case DSOType.RetryDelay:
+                    throw Abort("a Retry Delay from a client (RFC 8490 §7.2.1)");
+
+                case DSOType.Subscribe:
+                    throw Abort("a SUBSCRIBE with MESSAGE ID zero: it is a request (RFC 8490 §5.4.1)");
+
+                case DSOType.Push:
+                    throw Abort("a PUSH from a client (RFC 8765 §6.3)");
+
+                case DSOType.Unsubscribe or DSOType.Reconfirm when options.EnableDNSPush:
+
+                    // §5.1: "Until a DSO Session has been implicitly or explicitly
+                    // established, a client MUST NOT initiate DSO unidirectional
+                    // messages."
+                    if (!IsEstablished)
+                        throw Abort($"a unidirectional {PrimaryTLV.Type} before a DSO session was established (RFC 8490 §5.1)");
+
+                    switch (PrimaryTLV)
+                    {
+
+                        // One that is not active is ignored (RFC 8765 §6.4.1).
+                        case DSOUnsubscribeTLV unsubscribe:
+                            if (push?.End(unsubscribe.SubscribeMessageId) == true)
+                                LongLivedOperationsChanged();
+                            return;
+
+                        case DSOReconfirmTLV { RRType: DNSResourceRecordTypes.Any } or
+                             DSOReconfirmTLV { Class:  DNSQueryClasses.ANY }:
+                            throw Abort("a RECONFIRM of type or class ANY (RFC 8765 §6.5.1)");
+
+                        // What a RECONFIRM asks of a zone that is no Discovery Proxy is
+                        // "currently undefined" (RFC 8765 §6.5): it is logged, as it MAY
+                        // be, since many of them hint at a network that fails.
+                        case DSOReconfirmTLV reconfirm:
+                            logger.LogInformation("{RemoteSocket} asks to reconfirm {Name} {Type} {Class}",
+                                                  remoteSocket, reconfirm.Name, reconfirm.RRType, reconfirm.Class);
+                            return;
+
+                        default:
+                            throw Abort($"an unreadable {PrimaryTLV.Type} (RFC 8765 §6.4.1, §6.5.1)");
+
+                    }
+
+                default:
+                    throw Abort($"a unidirectional DSO message of unknown type {PrimaryTLV} (RFC 8490 §5.4.5)");
+
+            }
+
+        }
+
+        #endregion
+
+        #region (private) SubscribeAsync(MessageId, PrimaryTLV, IsPadded)
+
+        /// <summary>
+        /// Answer a SUBSCRIBE (RFC 8765 §6.2): NOERROR and the records there are,
+        /// in a PUSH right after; or one of the errors of §6.2.2, with the Retry
+        /// Delay it recommends. NOERROR establishes the session, if no Keepalive
+        /// has, with the timeouts of fifteen seconds every session has until one
+        /// does (RFC 8490 §6.2).
+        /// </summary>
+        private async Task SubscribeAsync(UInt16   MessageId,
+                                          DSOTLV   PrimaryTLV,
+                                          Boolean  IsPadded)
+        {
+
+            if (PrimaryTLV is not DSOSubscribeTLV subscribe)
+            {
+                await FailAsync(MessageId, DNSResponseCodes.FormatError, DNSPushSession.FormatErrorRetryDelay, IsPadded).ConfigureAwait(false);
+                return;
+            }
+
+            if (push is null || pushSource is null)
+            {
+                await FailAsync(MessageId, DNSResponseCodes.Refused, DNSPushSession.RefusedRetryDelay, IsPadded).ConfigureAwait(false);
+                return;
+            }
+
+            // §6.2.1: "If a server receives such a duplicate SUBSCRIBE message, this
+            // is a fatal error".
+            if (push.IsActive(subscribe))
+                throw Abort($"a second SUBSCRIBE of {subscribe.Name} {subscribe.RRType} {subscribe.Class} (RFC 8765 §6.2.1)");
+
+            // A name not in the zone is NOTAUTH; a name in the zone without records
+            // is no error at all: "The server MUST NOT return NXDOMAIN" (§6.2.1).
+            DNSZoneLookupStatus status;
+
+            try
+            {
+
+                status = (await pushSource.Store.Lookup(
+                                    new DNSQuestion(
+                                        subscribe.Name,
+                                        subscribe.RRType == DNSResourceRecordTypes.Any ? DNSResourceRecordTypes.SOA : subscribe.RRType,
+                                        subscribe.Class  == DNSQueryClasses.ANY        ? DNSQueryClasses.IN         : subscribe.Class
+                                    ),
+                                    CancellationToken: Token
+                                ).ConfigureAwait(false)).Status;
+
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            {
+                logger.LogError(e, "Could not look up {Name} for a SUBSCRIBE of {RemoteSocket}", subscribe.Name, remoteSocket);
+                await FailAsync(MessageId, DNSResponseCodes.ServerFailure, DNSPushSession.ServerFailureRetryDelay, IsPadded).ConfigureAwait(false);
+                return;
+            }
+
+            if (status is DNSZoneLookupStatus.NotAuthoritative or DNSZoneLookupStatus.Referral)
+            {
+                await FailAsync(MessageId, DNSResponseCodes.NotAuthorized, DNSPushSession.NotAuthoritativeRetryDelay, IsPadded).ConfigureAwait(false);
+                return;
+            }
+
+            try
+            {
+                push.Begin(MessageId, subscribe);
+            }
+            catch (Exception e)
+            {
+                logger.LogError(e, "Could not subscribe {RemoteSocket} to {Name}", remoteSocket, subscribe.Name);
+                await FailAsync(MessageId, DNSResponseCodes.ServerFailure, DNSPushSession.ServerFailureRetryDelay, IsPadded).ConfigureAwait(false);
+                return;
+            }
+
+            LongLivedOperationsChanged();
+
+            try
+            {
+
+                await WriteAsync(Padded(DSOMessage.Response(MessageId, DNSResponseCodes.NoError), IsPadded),
+                                 () => {
+                                     lock (stateLock)
+                                     {
+                                         if (!established)
+                                         {
+                                             established        = true;
+                                             inactivityTimeout  = DefaultTimeoutMilliseconds;
+                                             keepaliveInterval  = DefaultTimeoutMilliseconds;
+                                         }
+                                     }
+                                 }).ConfigureAwait(false);
+
+            }
+            catch
+            {
+                push.End(MessageId);
+                LongLivedOperationsChanged();
+                throw;
+            }
+
+            push.Open(MessageId);
+
+        }
+
+        private Task FailAsync(UInt16            MessageId,
+                               DNSResponseCodes  ResponseCode,
+                               TimeSpan          RetryDelay,
+                               Boolean           IsPadded)
+
+            => WriteAsync(Padded(DSOMessage.Response(MessageId, ResponseCode, new DSORetryDelayTLV(RetryDelay)), IsPadded));
 
         #endregion
 
@@ -654,6 +918,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             }
             catch (ObjectDisposedException)
             { }
+
+            // Its subscriptions end with it (RFC 8765 §6.7), and its writer, whose
+            // sends were just cancelled.
+            if (push is not null)
+                await push.DisposeAsync().ConfigureAwait(false);
 
             await writeLock.WaitAsync().ConfigureAwait(false);
             writeLock.Release();
