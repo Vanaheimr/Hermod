@@ -1057,50 +1057,61 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
                                     #region Send EHLO
 
-                                    var EHLOResponses = await SendCommandAndWaitForResponsesAsync("EHLO " + EhloArgument, cancellationToken).ConfigureAwait(false);
-
-                                    // 250-mail.ahzf.de
-                                    // 250-PIPELINING
-                                    // 250-SIZE 30720000
-                                    // 250-VRFY
-                                    // 250-ETRN
-                                    // 250-STARTTLS
-                                    // 250-AUTH LOGIN DIGEST-MD5 PLAIN CRAM-MD5
-                                    // 250-AUTH=LOGIN DIGEST-MD5 PLAIN CRAM-MD5
-                                    // 250-ENHANCEDSTATUSCODES
-                                    // 250-8BITMIME
-                                    // 250 DSN
-
-                                    // RFC 5321 §3.2: a server that does not support EHLO answers 500, 501, 502,
-                                    // 504 or 550, and "the SMTP client ... should then fall back to HELO".
-                                    // HELO negotiates no extension, so its reply stands in for the EHLO list:
-                                    // the greeting line alone. With TLSUsage.STARTTLS that ends the attempt as
-                                    // TLSUnavailable below, because no STARTTLS was offered.
-                                    if ((UInt16) EHLOResponses.First().StatusCode is 500 or 501 or 502 or 504 or 550)
+                                    // EHLO - and HELO, when the server does not know EHLO -, and its reply
+                                    // checked: after the greeting, and again inside TLS.
+                                    async Task<IEnumerable<SMTPExtendedResponse>> GreetAsync()
                                     {
 
-                                        smtpLogger.LogInformation("SMTP server {RemoteHost} refused EHLO ({StatusCode}); falling back to HELO",
-                                                                  RemoteHost, (UInt16) EHLOResponses.First().StatusCode);
+                                        var responses = await SendCommandAndWaitForResponsesAsync("EHLO " + EhloArgument, cancellationToken).ConfigureAwait(false);
 
-                                        var HELOResponse = await SendCommandAndWaitForResponseAsync("HELO " + EhloArgument, cancellationToken).ConfigureAwait(false);
+                                        // 250-mail.ahzf.de
+                                        // 250-PIPELINING
+                                        // 250-SIZE 30720000
+                                        // 250-VRFY
+                                        // 250-ETRN
+                                        // 250-STARTTLS
+                                        // 250-AUTH LOGIN DIGEST-MD5 PLAIN CRAM-MD5
+                                        // 250-AUTH=LOGIN DIGEST-MD5 PLAIN CRAM-MD5
+                                        // 250-ENHANCEDSTATUSCODES
+                                        // 250-8BITMIME
+                                        // 250 DSN
 
-                                        if (!HELOResponse.StatusCode.IsPositiveCompletion())
-                                            throw new SMTPClientException("SMTP HELO command error: " + HELOResponse.ToString());
+                                        // RFC 5321 §3.2: a server that does not support EHLO answers 500, 501, 502,
+                                        // 504 or 550, and "the SMTP client ... should then fall back to HELO".
+                                        // HELO negotiates no extension, so its reply stands in for the EHLO list:
+                                        // the greeting line alone. Before TLS, with TLSUsage.STARTTLS, that ends the
+                                        // attempt as TLSUnavailable below, because no STARTTLS was offered.
+                                        if ((UInt16) responses.First().StatusCode is 500 or 501 or 502 or 504 or 550)
+                                        {
 
-                                        EHLOResponses = [ HELOResponse ];
+                                            smtpLogger.LogInformation("SMTP server {RemoteHost} refused EHLO ({StatusCode}); falling back to HELO",
+                                                                      RemoteHost, (UInt16) responses.First().StatusCode);
 
-                                    }
+                                            var HELOResponse = await SendCommandAndWaitForResponseAsync("HELO " + EhloArgument, cancellationToken).ConfigureAwait(false);
 
-                                    else if (EHLOResponses.Any(v => !v.StatusCode.IsPositiveCompletion()))
-                                    {
+                                            if (!HELOResponse.StatusCode.IsPositiveCompletion())
+                                                throw new SMTPClientException("SMTP HELO command error: " + HELOResponse.ToString());
 
-                                        var error = EHLOResponses.Where(smtpExtendedResponse => !smtpExtendedResponse.StatusCode.IsPositiveCompletion()).
+                                            responses = [ HELOResponse ];
+
+                                        }
+
+                                        else if (responses.Any(v => !v.StatusCode.IsPositiveCompletion()))
+                                        {
+
+                                            var error = responses.Where(smtpExtendedResponse => !smtpExtendedResponse.StatusCode.IsPositiveCompletion()).
                                                                   FirstOrDefault();
 
-                                        if (error != null)
-                                            throw new SMTPClientException("SMTP EHLO command error: " + error.ToString());
+                                            if (error != null)
+                                                throw new SMTPClientException("SMTP EHLO command error: " + error.ToString());
+
+                                        }
+
+                                        return responses;
 
                                     }
+
+                                    var EHLOResponses = await GreetAsync().ConfigureAwait(false);
 
                                     #endregion
 
@@ -1156,8 +1167,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                                         }
 
                                         // RFC 3207 §4.2: everything learnt before TLS is discarded - EHLO again
-                                        // for the extensions offered inside it.
-                                        EHLOResponses = await SendCommandAndWaitForResponsesAsync("EHLO " + EhloArgument, cancellationToken).ConfigureAwait(false);
+                                        // for the extensions offered inside it. "Upon completion of the TLS
+                                        // handshake, the SMTP protocol is reset to the initial state", and "a
+                                        // client MUST issue HELO or EHLO before starting a mail transaction"
+                                        // (RFC 5321 §4.1.1.1): a refused EHLO is none - HELO for a server that
+                                        // does not know EHLO, and for any other refusal no mail transaction.
+                                        EHLOResponses = await GreetAsync().ConfigureAwait(false);
 
                                     }
 
