@@ -90,6 +90,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
         private readonly SemaphoreSlim            directoryLock   = new (1, 1);
         private volatile ACMEDirectory?           directory;
         private volatile Uri?                     accountURL;
+        private volatile Uri?                     ordersURL;
+        private volatile ACMEAccountKey           accountKey;
 
         #endregion
 
@@ -101,9 +103,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
         public Uri             DirectoryURL    { get; }
 
         /// <summary>
-        /// The key every request is signed with.
+        /// The key every request is signed with: the one the client was made
+        /// with, until <see cref="ChangeKeyAsync"/> rolls the account over to
+        /// another one.
         /// </summary>
-        public ACMEAccountKey  AccountKey      { get; }
+        public ACMEAccountKey  AccountKey
+            => accountKey;
 
         /// <summary>
         /// The URL of the account of the key, once it is known.
@@ -185,7 +190,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
         {
 
             this.DirectoryURL               = DirectoryURL ?? throw new ArgumentNullException(nameof(DirectoryURL));
-            this.AccountKey                 = AccountKey   ?? throw new ArgumentNullException(nameof(AccountKey));
+            this.accountKey                 = AccountKey   ?? throw new ArgumentNullException(nameof(AccountKey));
             this.accountURL                 = AccountURL;
             this.PollInterval               = PollInterval ?? TimeSpan.FromSeconds(2);
             this.PollTimeout                = PollTimeout  ?? TimeSpan.FromMinutes(3);
@@ -270,28 +275,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
 
             var directory  = await GetDirectoryAsync(CancellationToken);
             var payload    = new JObject();
-
-            var contacts   = Contacts?.Where (contact => !String.IsNullOrWhiteSpace(contact)).
-                                       Select(contact => contact.Contains(':') ? contact.Trim() : $"mailto:{contact.Trim()}").
-                                       ToArray() ?? [];
-
-            // RFC 8555, section 7.3: no "mailto" URL with hfields, nor with more
-            // than one address - a server refuses it, so it is refused here.
-            foreach (var contact in contacts)
-            {
-                if (contact.StartsWith("mailto:", StringComparison.OrdinalIgnoreCase))
-                {
-
-                    if (contact.Contains('?'))
-                        throw new ArgumentException($"The contact '{contact}' has header fields (\"?...\"), which an ACME server refuses (RFC 8555, section 7.3).", nameof(Contacts));
-
-                    // A raw comma separates addresses (RFC 6068, section 2); one that is
-                    // part of an address is percent-encoded, and stays allowed.
-                    if (contact.Contains(','))
-                        throw new ArgumentException($"The contact '{contact}' names more than one address, which an ACME server refuses (RFC 8555, section 7.3): one contact per address.", nameof(Contacts));
-
-                }
-            }
+            var contacts   = ContactURLs(Contacts);
 
             if (contacts.Length > 0)
                 payload["contact"] = new JArray(contacts);
@@ -342,6 +326,170 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
             {
                 return null;
             }
+
+        }
+
+        #endregion
+
+        #region GetAccountAsync(CancellationToken = default)
+
+        /// <summary>
+        /// The account as the server has it now: its status, its contacts and
+        /// where its orders are listed.
+        /// </summary>
+        /// <remarks>
+        /// Asked as an update that changes nothing - an empty object to the
+        /// account URL (RFC 8555, section 7.3.2) - which every server answers
+        /// with the account, where not all of them take a POST-as-GET of it.
+        /// </remarks>
+        public Task<ACMEAccount> GetAccountAsync(CancellationToken CancellationToken = default)
+
+            => UpdateAsync(new JObject(), CancellationToken);
+
+        #endregion
+
+        #region UpdateAccountAsync(Contacts, CancellationToken = default)
+
+        /// <summary>
+        /// Give the account new contacts (RFC 8555, section 7.3.2) - all of
+        /// them: the ones not given are gone afterwards, and none at all leaves
+        /// the certificate authority no way to write.
+        /// </summary>
+        /// <param name="Contacts">Where the certificate authority may write - e-mail addresses, with or without "mailto:".</param>
+        /// <param name="CancellationToken">To give up.</param>
+        public Task<ACMEAccount> UpdateAccountAsync(IEnumerable<String>  Contacts,
+                                                    CancellationToken    CancellationToken = default)
+
+            => UpdateAsync(new JObject(new JProperty("contact", new JArray(ContactURLs(Contacts ?? throw new ArgumentNullException(nameof(Contacts)))))),
+                           CancellationToken);
+
+        #endregion
+
+        #region DeactivateAccountAsync(CancellationToken = default)
+
+        /// <summary>
+        /// Close the account for good (RFC 8555, section 7.3.6): the server
+        /// takes no request of its key any more, and the key cannot open
+        /// another one. Its certificates stay valid until they expire.
+        /// </summary>
+        /// <param name="CancellationToken">To give up.</param>
+        public Task<ACMEAccount> DeactivateAccountAsync(CancellationToken CancellationToken = default)
+
+            => UpdateAsync(new JObject(new JProperty("status", "deactivated")), CancellationToken);
+
+        #endregion
+
+        #region ChangeKeyAsync(NewKey, CancellationToken = default)
+
+        /// <summary>
+        /// Roll the account over to another key (RFC 8555, section 7.3.5); from
+        /// then on every request of this client is signed with it.
+        /// </summary>
+        /// <remarks>
+        /// <para>
+        /// The new key signs a JWS that names the account and the old key; the
+        /// old key signs the request that carries it. So both keys agree, and
+        /// a server that knows only the old one takes it.
+        /// </para>
+        /// <para>
+        /// The new key is the account from now on: whoever keeps the account
+        /// key in a file (<see cref="ACMEAccountKey.LoadOrCreate"/>) writes the
+        /// new one there (<see cref="ACMEAccountKey.ToPem"/>), or loses the
+        /// account with the next start. A request of this client sent while
+        /// the change is under way may still carry the old key's signature,
+        /// and be refused.
+        /// </para>
+        /// </remarks>
+        /// <param name="NewKey">The new account key. Not disposed by the client, as the first one is not.</param>
+        /// <param name="CancellationToken">To give up.</param>
+        /// <exception cref="ACMEException">Where the server offers no key change, or refuses it - with "conflict" where the new key is another account's already.</exception>
+        public async Task<ACMEAccount> ChangeKeyAsync(ACMEAccountKey     NewKey,
+                                                      CancellationToken  CancellationToken = default)
+        {
+
+            ArgumentNullException.ThrowIfNull(NewKey);
+
+            var directory  = await GetDirectoryAsync(CancellationToken);
+            var keyChange  = directory.KeyChange
+                                 ?? throw new ACMEException($"The ACME server at {DirectoryURL} offers no key change: its directory names no 'keyChange'.");
+
+            var account    = accountURL
+                                 ?? throw new ACMEException($"The account key has no account at {DirectoryURL} yet: CreateAccountAsync opens one.");
+
+            var oldKey     = accountKey;
+
+            if (NewKey.Thumbprint == oldKey.Thumbprint)
+                throw new ArgumentException("The new account key is the one the account has already.", nameof(NewKey));
+
+            // RFC 8555, section 7.3.5: the inner JWS has the new key as its "jwk",
+            // the "url" of the outer one, and no nonce; its payload names the
+            // account and the old key, exactly as the server knows them.
+            var inner      = JWS(NewKey,
+                                 new JObject(
+                                     new JProperty("alg",      NewKey.Algorithm),
+                                     new JProperty("jwk",      NewKey.JWK),
+                                     new JProperty("url",      keyChange.OriginalString)
+                                 ),
+                                 new JObject(
+                                     new JProperty("account",  account.OriginalString),
+                                     new JProperty("oldKey",   oldKey.JWK)
+                                 ));
+
+            var response   = await PostAsync(keyChange, inner, CancellationToken: CancellationToken);
+
+            accountKey     = NewKey;
+
+            // The answer is the account, as Boulder and Pebble give it - or
+            // nothing, which section 7.3.5 allows: then the account is asked
+            // for, signed with the new key, which proves the change as well.
+            return String.IsNullOrWhiteSpace(response.Text)
+                       ? await GetAccountAsync(CancellationToken)
+                       : Account(response, Created: false, Known: account);
+
+        }
+
+        #endregion
+
+        #region GetOrdersAsync(CancellationToken = default)
+
+        /// <summary>
+        /// The URLs of the account's orders (RFC 8555, section 7.1.2.1): every
+        /// page of the list, in the server's order.
+        /// </summary>
+        /// <remarks>
+        /// A server need not list them all - Let's Encrypt, for one, lists only
+        /// the pending ones, or none - so this is what the server says, not
+        /// necessarily everything ever ordered.
+        /// </remarks>
+        /// <param name="CancellationToken">To give up.</param>
+        public async Task<IReadOnlyList<Uri>> GetOrdersAsync(CancellationToken CancellationToken = default)
+        {
+
+            var page    = ordersURL ?? (await GetAccountAsync(CancellationToken)).Orders
+                              ?? throw new ACMEException($"The account at {accountURL?.OriginalString} names no 'orders' URL.");
+
+            var orders  = new List<Uri>();
+            var seen    = new HashSet<String>(StringComparer.Ordinal);
+
+            // RFC 8555, section 7.1.2.1: a long list comes in pages, each with a
+            // Link header field of the relation "next" to the one after it. A
+            // server that links back to a page already read ends the list.
+            while (page is not null && seen.Add(page.OriginalString))
+            {
+
+                var response = await PostAsync(page, null, CancellationToken: CancellationToken);
+
+                foreach (var order in response.JSON()["orders"] as JArray ?? [])
+                    if (order.Type == JTokenType.String && Uri.TryCreate(order.Value<String>(), UriKind.Absolute, out var url))
+                        orders.Add(url);
+
+                page = response.Links.Where (link => link.Relation == "next").
+                                      Select(link => link.Target).
+                                      FirstOrDefault();
+
+            }
+
+            return orders;
 
         }
 
@@ -999,11 +1147,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
             for (var attempt = 0; ; attempt++)
             {
 
+                // One key for the header and the signature, even where ChangeKeyAsync
+                // swaps it meanwhile.
+                var key    = accountKey;
+
                 // RFC 8555, sections 6.4 and 6.2: the "url" and the "kid" are the exact
                 // strings the server handed out - Uri.ToString() would unescape and
                 // normalize them, OriginalString is what was received.
                 var header = new JObject(
-                                 new JProperty("alg",    AccountKey.Algorithm),
+                                 new JProperty("alg",    key.Algorithm),
                                  new JProperty("nonce",  retryNonce ?? await NonceAsync(directory, CancellationToken)),
                                  new JProperty("url",    URL.OriginalString)
                              );
@@ -1011,12 +1163,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
                 retryNonce = null;
 
                 if (UseJWK)
-                    header["jwk"] = AccountKey.JWK;
+                    header["jwk"] = key.JWK;
                 else
                     header["kid"] = accountURL!.OriginalString;
 
                 using var request = new HttpRequestMessage(HttpMethod.Post, URL) {
-                                        Content = new StringContent(JWS(header, Payload).ToString(Formatting.None), Encoding.UTF8)
+                                        Content = new StringContent(JWS(key, header, Payload).ToString(Formatting.None), Encoding.UTF8)
                                     };
 
                 // Exactly this, without a charset (RFC 8555, section 6.2).
@@ -1042,6 +1194,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
                                                 ? location.IsAbsoluteUri ? location : new Uri(URL, location)
                                                 : null,
                                             RetryAfter(response, TimeProvider.GetUtcNow()),
+                                            Links(response, URL),
                                             URL);
 
                 }
@@ -1071,8 +1224,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
         /// <summary>
         /// The flattened JSON serialization of a JWS (RFC 7515, section 7.2.2).
         /// </summary>
-        private JObject JWS(JObject   Header,
-                            JObject?  Payload)
+        private static JObject JWS(ACMEAccountKey  Key,
+                                   JObject         Header,
+                                   JObject?        Payload)
         {
 
             var protectedHeader  = Base64Url.EncodeToString(Encoding.UTF8.GetBytes(Header.ToString(Formatting.None)));
@@ -1083,7 +1237,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
             return new JObject(
                        new JProperty("protected",  protectedHeader),
                        new JProperty("payload",    payload),
-                       new JProperty("signature",  Base64Url.EncodeToString(AccountKey.Sign(Encoding.ASCII.GetBytes($"{protectedHeader}.{payload}"))))
+                       new JProperty("signature",  Base64Url.EncodeToString(Key.Sign(Encoding.ASCII.GetBytes($"{protectedHeader}.{payload}"))))
                    );
 
         }
@@ -1198,21 +1352,92 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
 
         #region (private) Account(Response, Created)
 
+        /// <summary>
+        /// The account of an answer: at the URL the answer names - a newAccount
+        /// one does (RFC 8555, section 7.3) - or at the known one, for an
+        /// answer to a request sent there.
+        /// </summary>
         private ACMEAccount Account(ACMEResponse  Response,
-                                    Boolean       Created)
+                                    Boolean       Created,
+                                    Uri?          Known   = null)
         {
 
-            var url  = Response.Location ?? throw new ACMEException("The ACME server answered for an account without saying where it is.");
-            var json = Response.JSON();
+            var url    = Known ?? Response.Location ?? throw new ACMEException("The ACME server answered for an account without saying where it is.");
+            var json   = Response.JSON();
+            var orders = json["orders"]?.Type == JTokenType.String && Uri.TryCreate(json["orders"]!.Value<String>(), UriKind.Absolute, out var list)
+                             ? list
+                             : null;
 
             accountURL = url;
+
+            if (orders is not null)
+                ordersURL = orders;
 
             return new ACMEAccount(
                        url,
                        json["status"]?.Value<String>() ?? "valid",
                        (json["contact"] as JArray)?.Select(contact => contact.Value<String>() ?? "").ToArray() ?? [],
-                       Created
+                       Created,
+                       orders
                    );
+
+        }
+
+        #endregion
+
+        #region (private) UpdateAsync(Payload, CancellationToken)
+
+        /// <summary>
+        /// Post the changed fields of the account to its URL (RFC 8555,
+        /// section 7.3.2) - none, to read it.
+        /// </summary>
+        private async Task<ACMEAccount> UpdateAsync(JObject            Payload,
+                                                    CancellationToken  CancellationToken)
+        {
+
+            var account  = accountURL
+                               ?? (await FindAccountAsync(CancellationToken))?.URL
+                               ?? throw new ACMEException($"The account key has no account at {DirectoryURL}: CreateAccountAsync opens one.");
+
+            var response = await PostAsync(account, Payload, CancellationToken: CancellationToken);
+
+            return Account(response, Created: false, Known: account);
+
+        }
+
+        #endregion
+
+        #region (private static) ContactURLs(Contacts)
+
+        /// <summary>
+        /// The contacts as URLs: an address without a scheme is a "mailto:" one.
+        /// </summary>
+        private static String[] ContactURLs(IEnumerable<String>? Contacts)
+        {
+
+            var contacts = Contacts?.Where (contact => !String.IsNullOrWhiteSpace(contact)).
+                                     Select(contact => contact.Contains(':') ? contact.Trim() : $"mailto:{contact.Trim()}").
+                                     ToArray() ?? [];
+
+            // RFC 8555, section 7.3: no "mailto" URL with hfields, nor with more
+            // than one address - a server refuses it, so it is refused here.
+            foreach (var contact in contacts)
+            {
+                if (contact.StartsWith("mailto:", StringComparison.OrdinalIgnoreCase))
+                {
+
+                    if (contact.Contains('?'))
+                        throw new ArgumentException($"The contact '{contact}' has header fields (\"?...\"), which an ACME server refuses (RFC 8555, section 7.3).", nameof(Contacts));
+
+                    // A raw comma separates addresses (RFC 6068, section 2); one that is
+                    // part of an address is percent-encoded, and stays allowed.
+                    if (contact.Contains(','))
+                        throw new ArgumentException($"The contact '{contact}' names more than one address, which an ACME server refuses (RFC 8555, section 7.3): one contact per address.", nameof(Contacts));
+
+                }
+            }
+
+            return contacts;
 
         }
 
@@ -1261,6 +1486,98 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
 
         #endregion
 
+        #region (internal static) Links(Response, Base)
+
+        /// <summary>
+        /// The Link header fields of an answer (RFC 8288): every relation of
+        /// every link, in lower case, with its target resolved against the URL
+        /// the request went to.
+        /// </summary>
+        private static IReadOnlyList<(String Relation, Uri Target)> Links(HttpResponseMessage  Response,
+                                                                         Uri                  Base)
+
+            => Response.Headers.TryGetValues("Link", out var values)
+                   ? Links(values, Base)
+                   : [];
+
+        /// <summary>
+        /// The links of the values of Link header fields (RFC 8288, section 3):
+        /// "&lt;target&gt;; rel=..." each, several of them to a field, separated by
+        /// commas - which a target or a quoted parameter may contain as well.
+        /// </summary>
+        internal static IReadOnlyList<(String Relation, Uri Target)> Links(IEnumerable<String>  Values,
+                                                                          Uri                  Base)
+        {
+
+            var links = new List<(String, Uri)>();
+
+            foreach (var value in Values)
+            {
+                foreach (var link in Split(value, ','))
+                {
+
+                    var text = link.Trim();
+
+                    if (!text.StartsWith('<') || text.IndexOf('>') is var end && end < 0)
+                        continue;
+
+                    if (!Uri.TryCreate(Base, text[1..end].Trim(), out var target))
+                        continue;
+
+                    foreach (var parameter in Split(text[(end + 1)..], ';'))
+                    {
+
+                        var equals = parameter.IndexOf('=');
+
+                        if (equals < 0 || !parameter[..equals].Trim().Equals("rel", StringComparison.OrdinalIgnoreCase))
+                            continue;
+
+                        // RFC 8288, section 3.3: one or more relation types, separated
+                        // by spaces, compared without regard to case.
+                        foreach (var relation in parameter[(equals + 1)..].Trim().Trim('"').Split(' ', StringSplitOptions.RemoveEmptyEntries))
+                            links.Add((relation.ToLowerInvariant(), target));
+
+                        // Section 3.3: only the first "rel" counts.
+                        break;
+
+                    }
+
+                }
+            }
+
+            return links;
+
+            // Split at the separator where it is neither inside "<...>" nor inside quotes.
+            static IEnumerable<String> Split(String Text, Char Separator)
+            {
+
+                var start    = 0;
+                var inTarget = false;
+                var inQuotes = false;
+
+                for (var i = 0; i < Text.Length; i++)
+                {
+                    switch (Text[i])
+                    {
+                        case '<'  when !inQuotes:                        inTarget = true;        break;
+                        case '>'  when !inQuotes:                        inTarget = false;       break;
+                        case '\\' when inQuotes:                        i++;                    break;
+                        case '"'  when !inTarget:                        inQuotes = !inQuotes;   break;
+                        case var c when c == Separator && !inTarget && !inQuotes:
+                            yield return Text[start..i];
+                            start = i + 1;
+                            break;
+                    }
+                }
+
+                yield return Text[start..];
+
+            }
+
+        }
+
+        #endregion
+
         #region (private static) ParseObject(Text, Source)
 
         private static JObject ParseObject(String  Text,
@@ -1282,11 +1599,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
 
         #region (private) ACMEResponse
 
-        private sealed record ACMEResponse(HttpStatusCode  StatusCode,
-                                           String          Text,
-                                           Uri?            Location,
-                                           TimeSpan?       RetryAfter,
-                                           Uri             Source)
+        private sealed record ACMEResponse(HttpStatusCode                               StatusCode,
+                                           String                                       Text,
+                                           Uri?                                         Location,
+                                           TimeSpan?                                    RetryAfter,
+                                           IReadOnlyList<(String Relation, Uri Target)>  Links,
+                                           Uri                                          Source)
         {
             public JObject JSON()
                 => ParseObject(Text, Source);
