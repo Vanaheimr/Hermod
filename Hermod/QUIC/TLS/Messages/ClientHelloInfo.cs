@@ -17,6 +17,8 @@
 
 #region Usings
 
+using System.Text;
+
 using org.GraphDefined.Vanaheimr.Hermod.Quic.Core.Buffers;
 
 #endregion
@@ -85,6 +87,19 @@ public sealed class ClientHelloInfo
     /// which means X.509 alone.
     /// </summary>
     public IReadOnlyList<byte>? ClientCertificateTypes { get; init; }
+
+    /// <summary>
+    /// The host name of the <c>server_name</c> extension (RFC 6066 §3); <c>null</c> when the
+    /// client sent none, or none that can be read.
+    /// </summary>
+    public string? ServerName { get; init; }
+
+    /// <summary>
+    /// The protocols of the <c>application_layer_protocol_negotiation</c> extension (RFC 7301
+    /// §3.1), by the client's preference; <c>null</c> when the client sent none, or none that
+    /// can be read.
+    /// </summary>
+    public IReadOnlyList<string>? ApplicationProtocols { get; init; }
 }
 
 /// <summary>
@@ -147,9 +162,11 @@ public static class ClientHelloParser
         int binderListOffset = -1;
         byte[]? serverCertificateTypes = null;
         byte[]? clientCertificateTypes = null;
+        string? serverName = null;
+        string[]? applicationProtocols = null;
         if (!ParseExtensions(extensions, extensionsAbsoluteStart, keyShares, supportedGroups, offeredPsks,
                 ref quicTransportParameters, ref offersPskDheKe, ref offersEarlyData, ref binderListOffset,
-                ref serverCertificateTypes, ref clientCertificateTypes))
+                ref serverCertificateTypes, ref clientCertificateTypes, ref serverName, ref applicationProtocols))
             return false;
 
         info = new ClientHelloInfo
@@ -164,6 +181,8 @@ public static class ClientHelloParser
             PskBinderListOffset = binderListOffset,
             ServerCertificateTypes = serverCertificateTypes,
             ClientCertificateTypes = clientCertificateTypes,
+            ServerName = serverName,
+            ApplicationProtocols = applicationProtocols,
         };
         return true;
     }
@@ -179,7 +198,9 @@ public static class ClientHelloParser
         ref bool offersEarlyData,
         ref int binderListOffset,
         ref byte[]? serverCertificateTypes,
-        ref byte[]? clientCertificateTypes)
+        ref byte[]? clientCertificateTypes,
+        ref string? serverName,
+        ref string[]? applicationProtocols)
     {
         var reader = new BufferReader(extensions);
         while (!reader.IsEmpty)
@@ -215,6 +236,15 @@ public static class ClientHelloParser
                     if (!TryParseCertificateTypes(data, out clientCertificateTypes))
                         return false;
                     break;
+                // What cannot be read of these two is left out, and the ClientHello is taken all
+                // the same: they say whom the client wants to talk to, and in what, not how the
+                // handshake goes.
+                case ExtensionType.ServerName:
+                    serverName = TryParseServerName(data);
+                    break;
+                case ExtensionType.Alpn:
+                    applicationProtocols = TryParseApplicationProtocols(data);
+                    break;
                 case ExtensionType.PreSharedKey:
                     // Absolute offset of the extension data (after the 4-byte extension header).
                     int dataAbsolute = extensionsAbsoluteStart + extHeaderStart + 4;
@@ -239,6 +269,53 @@ public static class ClientHelloParser
             return false;
         types = list.ToArray();
         return true;
+    }
+
+    /// <summary>
+    /// The host name of a <c>server_name</c> extension (RFC 6066 §3): a ServerNameList of
+    /// name_type 0 (host_name) entries. The first host name counts, without a trailing dot;
+    /// <c>null</c> for a list that does not fill the extension, or none that is ASCII.
+    /// </summary>
+    private static string? TryParseServerName(ReadOnlySpan<byte> data)
+    {
+        var r = new BufferReader(data);
+        if (!r.TryReadUInt16(out ushort listLength) || listLength != r.Remaining)
+            return null;
+        while (!r.IsEmpty)
+        {
+            if (!r.TryReadByte(out byte nameType) ||
+                !r.TryReadUInt16(out ushort nameLength) ||
+                !r.TryReadBytes(nameLength, out ReadOnlySpan<byte> name))
+                return null;
+            if (nameType != 0 || name.IsEmpty)
+                continue;
+            foreach (var b in name)
+                if (b <= 0x20 || b >= 0x7F)
+                    return null;
+            return Encoding.ASCII.GetString(name).TrimEnd('.');
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// The protocols of an ALPN extension (RFC 7301 §3.1): a ProtocolNameList of non-empty
+    /// names, each with a length byte. <c>null</c> for a list that does not fill the
+    /// extension, or with an empty name in it.
+    /// </summary>
+    private static string[]? TryParseApplicationProtocols(ReadOnlySpan<byte> data)
+    {
+        var r = new BufferReader(data);
+        if (!r.TryReadUInt16(out ushort listLength) || listLength == 0 || listLength != r.Remaining)
+            return null;
+        var protocols = new List<string>();
+        while (!r.IsEmpty)
+        {
+            if (!r.TryReadByte(out byte nameLength) || nameLength == 0 ||
+                !r.TryReadBytes(nameLength, out ReadOnlySpan<byte> name))
+                return null;
+            protocols.Add(Encoding.Latin1.GetString(name));
+        }
+        return [.. protocols];
     }
 
     private static bool PskModesContainDhe(ReadOnlySpan<byte> data)
