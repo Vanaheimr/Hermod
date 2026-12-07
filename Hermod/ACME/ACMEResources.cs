@@ -86,6 +86,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
         /// <summary>Where to ask when a certificate should be renewed (RFC 9773), if the server says.</summary>
         public Uri?                         RenewalInfo               { get; }
 
+        /// <summary>Where to roll an account over to another key (RFC 8555, section 7.3.5), if the server says.</summary>
+        public Uri?                         KeyChange                 { get; }
+
         /// <summary>The terms of service one agrees to by opening an account, if any.</summary>
         public Uri?                         TermsOfService            { get; }
 
@@ -108,6 +111,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
             this.NewOrder                 = Required("newOrder");
             this.RevokeCertificate        = URL("revokeCert");
             this.RenewalInfo              = URL("renewalInfo");
+            this.KeyChange                = URL("keyChange");
             this.TermsOfService           = meta?["termsOfService"]?.Value<String>() is String terms && Uri.TryCreate(terms, UriKind.Absolute, out var termsURL) ? termsURL : null;
             this.ExternalAccountRequired  = meta?["externalAccountRequired"]?.Value<Boolean>() ?? false;
             this.Profiles                 = (meta?["profiles"] as JObject)?.Properties().
@@ -127,10 +131,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
     /// <param name="Status">"valid", "deactivated" or "revoked".</param>
     /// <param name="Contacts">Its contact URLs, as "mailto:" ones.</param>
     /// <param name="Created">Whether it was opened by the request that returned it, rather than found.</param>
-    public sealed record ACMEAccount(Uri                  URL,
-                                     String               Status,
+    /// <param name="Orders">Where its orders are listed (section 7.1.2.1), where the server said.</param>
+    public sealed record ACMEAccount(Uri                   URL,
+                                     String                Status,
                                      IReadOnlyList<String> Contacts,
-                                     Boolean              Created);
+                                     Boolean               Created,
+                                     Uri?                  Orders = null);
 
 
     /// <summary>

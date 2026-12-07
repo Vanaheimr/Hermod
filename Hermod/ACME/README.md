@@ -8,7 +8,7 @@ certbot or a restart.
 | Class | What it does |
 |---|---|
 | `ACMEAccountKey` | The account key: ECDSA P-256, signs every request (ES256). `LoadOrCreate(path)` keeps it in a file, because the key *is* the account. |
-| `ACMEClient` | The protocol itself. It handles the directory, nonces (and retries a `badNonce`), opening or finding an account (with an external account binding where the CA asks for one), orders, authorizations, challenges, finalizing with a new key and CSR, downloading the chain, revocation, and renewal information (ARI, RFC 9773). `ObtainCertificateAsync` does all of RFC 8555 section 7.4 in one call. |
+| `ACMEClient` | The protocol itself. It handles the directory, nonces (and retries a `badNonce`), opening or finding an account (with an external account binding where the CA asks for one), changing its contacts, rolling it over to another key, deactivating it, listing its orders, orders, authorizations, challenges, finalizing with a new key and CSR, downloading the chain, revocation, and renewal information (ARI, RFC 9773). `ObtainCertificateAsync` does all of RFC 8555 section 7.4 in one call. |
 | `HTTP01ChallengeResponder` | Answers http-01 on `/.well-known/acme-challenge/{token}` of a Hermod `HTTPServer`. It cannot answer for a wildcard. |
 | `DNS01ChallengeResponder` | Answers dns-01 through two delegates that put a TXT record into a zone and take it out again. An optional check says when the record is visible, and a propagation delay is waited once per order. |
 | `ACMECertificateManager` | Keeps a certificate. On a schedule it fetches the certificate, renews it, and writes `fullchain.pem` and `privkey.pem` (certbot's names). It hands the certificate to a TLS server through `Current` / `Selector` and the `OnRenewed` event. |
@@ -111,10 +111,27 @@ another process therefore reads them exactly as it reads certbot's files. On
 the next start the manager finds them and asks the CA for nothing until they
 are due.
 
+## The account after it is opened
+
+```csharp
+await client.UpdateAccountAsync(["ops@example.org"]);   // all its contacts, from now on
+var orders = await client.GetOrdersAsync();             // every page of the list (section 7.1.2.1)
+
+using var newKey = ACMEAccountKey.Generate();
+await client.ChangeKeyAsync(newKey);                    // section 7.3.5: both keys sign
+File.WriteAllText("/var/lib/myserver/acme/account.pem", newKey.ToPem());
+
+await client.DeactivateAccountAsync();                  // for good (section 7.3.6)
+```
+
+After `ChangeKeyAsync` the new key *is* the account: whoever keeps the key in a
+file writes the new one there, or the next start opens a new account. Some
+servers list only some orders (Let's Encrypt lists the pending ones), so
+`GetOrdersAsync` returns what the server lists.
+
 ## Not here (yet)
 
-tls-alpn-01, choosing an alternate chain, account key rollover, and account
-deactivation.
+tls-alpn-01 and choosing an alternate chain.
 
 ## Tests
 
@@ -134,7 +151,8 @@ to. It issues certificates from its own intermediate CA.
 
 The tests cover:
 
-- accounts;
+- accounts: new contacts, a key rollover (and a conflict with another
+  account's key), deactivation, and a list of orders in pages;
 - http-01, dns-01 and wildcard orders, and IP addresses;
 - `badNonce` retries, refused answers, and responders that are cleaned up;
 - the RFC 9773 example identifier;

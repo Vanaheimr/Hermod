@@ -140,6 +140,18 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
         /// <summary>The ARI identifiers whose renewal information was asked for, in order.</summary>
         public ConcurrentQueue<String>                    RenewalInfoAsked       { get; } = new ();
 
+        /// <summary>How many orders one page of an account's list of orders has; a "next" link leads to the rest (RFC 8555, section 7.1.2.1).</summary>
+        public Int32                                      OrdersPerPage          { get; set; } = 100;
+
+        /// <summary>Whether the directory names "keyChange" (RFC 8555, section 7.3.5).</summary>
+        public Boolean                                    OfferKeyChange         { get; set; } = true;
+
+        /// <summary>Whether a key change is answered without a body, which section 7.3.5 allows.</summary>
+        public Boolean                                    KeyChangeWithoutBody   { get; set; }
+
+        /// <summary>The pages of lists of orders asked for, as "account.page".</summary>
+        public ConcurrentQueue<String>                    OrderPagesAsked        { get; } = new ();
+
         /// <summary>For the request after every badNonce: the nonce of the badNonce answer, and the one the request carried.</summary>
         public ConcurrentQueue<(String Answered, String Carried)>  NoncesAfterBadNonce  { get; } = new ();
 
@@ -220,6 +232,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
                                          HTTPDelegate: request => Task.FromResult(RenewalInfo(request, request.ParsedURLParametersX["id"])));
 
             Post("/new-account",     (request, jws)     => NewAccount(request, jws), AllowJWK: true);
+            Post("/key-change",      (request, jws)     => KeyChange (request, jws));
+            Post("/acct/{id}",       (request, jws, id) => UpdateAccount(request, jws, id));
+            Post("/orders/{id}",     (request, jws, id) => OrdersOf(request, jws, id));
             Post("/new-order",       (request, jws)     => NewOrder  (request, jws));
             Post("/order/{id}",      (request, jws, id) => Json(request, HTTPStatusCode.OK, OrderJSON(Owned(orders, id, jws))));
             Post("/authz/{id}",      (request, jws, id) => Json(request, HTTPStatusCode.OK, AuthorizationJSON(Owned(authorizations, id, jws))));
@@ -320,6 +335,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
                 account = accounts.Values.FirstOrDefault(candidate => candidate.URL == header["kid"]?.Value<String>())
                               ?? throw new ProblemException(400, "accountDoesNotExist", $"No account '{header["kid"]}'.");
                 jwk     = account.JWK;
+
+                // RFC 8555, section 7.3.6: no request of a deactivated account is taken.
+                if (account.Status == "deactivated")
+                    throw new ProblemException(401, "unauthorized", "The account is deactivated.");
             }
 
             using var key = KeyOf(jwk);
@@ -373,7 +392,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
             var thumbprint = ThumbprintOf(JWS.JWK);
 
             if (accounts.TryGetValue(thumbprint, out var existing))
-                return Json(Request, HTTPStatusCode.OK, existing.ToJSON(), existing.URL);
+                return existing.Status == "deactivated"
+                           ? throw new ProblemException(401, "unauthorized", "The account of this key is deactivated.")
+                           : Json(Request, HTTPStatusCode.OK, AccountJSON(existing), existing.URL);
 
             if (JWS.Payload?["onlyReturnExisting"]?.Value<Boolean>() == true)
                 throw new ProblemException(400, "accountDoesNotExist", "No account for this key.");
@@ -405,15 +426,152 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
 
             }
 
+            var id      = Next();
             var account = new Account(
-                              $"{BaseURL}/acct/{Next()}",
+                              id,
+                              $"{BaseURL}/acct/{id}",
                               JWS.JWK,
                               (JWS.Payload?["contact"] as JArray)?.Select(contact => contact.Value<String>()!).ToArray() ?? []
                           );
 
             accounts[thumbprint] = account;
 
-            return Json(Request, HTTPStatusCode.Created, account.ToJSON(), account.URL);
+            return Json(Request, HTTPStatusCode.Created, AccountJSON(account), account.URL);
+
+        }
+
+        #endregion
+
+        #region (private) UpdateAccount(Request, JWS, Id)
+
+        /// <summary>
+        /// RFC 8555, sections 7.3.2 and 7.3.6: new contacts, or the status
+        /// "deactivated" - or nothing, to read the account.
+        /// </summary>
+        private HTTPResponse UpdateAccount(HTTPRequest  Request,
+                                           VerifiedJWS  JWS,
+                                           String       Id)
+        {
+
+            var account = JWS.Account!;
+
+            if (account.Id != Id)
+                throw new ProblemException(403, "unauthorized", "Not this account's.");
+
+            lock (account)
+            {
+
+                if (JWS.Payload?["status"] is JToken status)
+                {
+                    if (status.Value<String>() != "deactivated")
+                        throw new ProblemException(400, "malformed", "An account's status is changed only to \"deactivated\".");
+                    account.Status = "deactivated";
+                }
+
+                if (JWS.Payload?["contact"] is JToken contact)
+                    account.Contacts = (contact as JArray ?? throw new ProblemException(400, "malformed", "\"contact\" is an array.")).
+                                           Select(url => url.Value<String>()!).
+                                           ToArray();
+
+                return Json(Request, HTTPStatusCode.OK, AccountJSON(account));
+
+            }
+
+        }
+
+        #endregion
+
+        #region (private) OrdersOf(Request, JWS, Id)
+
+        /// <summary>
+        /// RFC 8555, section 7.1.2.1: the account's orders, <see cref="OrdersPerPage"/>
+        /// to a page, each page linking to the next one.
+        /// </summary>
+        private HTTPResponse OrdersOf(HTTPRequest  Request,
+                                      VerifiedJWS  JWS,
+                                      String       Id)
+        {
+
+            var dot     = Id.IndexOf('.');
+            var account = JWS.Account!;
+
+            if (dot < 0 || account.Id != Id[..dot] || !Int32.TryParse(Id[(dot + 1)..], out var page) || page < 0)
+                throw new ProblemException(403, "unauthorized", "Not this account's.");
+
+            if (JWS.Payload is not null)
+                throw new ProblemException(400, "malformed", "A list of orders is asked for by POST-as-GET.");
+
+            OrderPagesAsked.Enqueue(Id);
+
+            var all      = orders.Values.Where(order => order.Owner == account).OrderBy(order => Int32.Parse(order.Id)).ToArray();
+            var json     = new JObject(new JProperty("orders", new JArray(all.Skip(page * OrdersPerPage).Take(OrdersPerPage).Select(order => $"{BaseURL}/order/{order.Id}"))));
+            return Json(Request, HTTPStatusCode.OK, json,
+                        Link: (page + 1) * OrdersPerPage < all.Length
+                                  ? $"<{BaseURL}/orders/{account.Id}.{page + 1}>;rel=\"next\""
+                                  : null);
+
+        }
+
+        #endregion
+
+        #region (private) KeyChange(Request, JWS)
+
+        /// <summary>
+        /// RFC 8555, section 7.3.5: the outer JWS signed by the account's key,
+        /// the inner one by the new key - with the new key as its "jwk", the
+        /// outer "url", no nonce - naming the account and its old key.
+        /// </summary>
+        private HTTPResponse KeyChange(HTTPRequest  Request,
+                                       VerifiedJWS  JWS)
+        {
+
+            var account    = JWS.Account!;
+            var inner      = JWS.Payload ?? throw new ProblemException(400, "malformed", "The payload of a key change is a JWS.");
+
+            var protected_ = inner["protected"]?.Value<String>() ?? throw new ProblemException(400, "malformed", "The inner JWS has no protected header.");
+            var payload    = inner["payload"]  ?.Value<String>() ?? throw new ProblemException(400, "malformed", "The inner JWS has no payload.");
+            var signature  = Base64Url.DecodeFromChars(inner["signature"]?.Value<String>() ?? "");
+            var header     = JObject.Parse(Encoding.UTF8.GetString(Base64Url.DecodeFromChars(protected_)));
+
+            if (header["alg"]?.Value<String>() != "ES256")
+                throw new ProblemException(400, "badSignatureAlgorithm", "ES256 only.");
+
+            if (header["nonce"] is not null)
+                throw new ProblemException(400, "malformed", "The inner JWS has a nonce.");
+
+            if (header["url"]?.Value<String>() != $"{BaseURL}{Request.Path}")
+                throw new ProblemException(400, "malformed", "The inner JWS is for another URL than the outer one.");
+
+            var newJWK     = header["jwk"] as JObject ?? throw new ProblemException(400, "malformed", "The inner JWS has no jwk.");
+
+            using (var newKey = KeyOf(newJWK))
+                if (!newKey.VerifyData(Encoding.ASCII.GetBytes($"{protected_}.{payload}"), signature, HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation))
+                    throw new ProblemException(400, "malformed", "The inner JWS is not signed by the new key.");
+
+            var change     = JObject.Parse(Encoding.UTF8.GetString(Base64Url.DecodeFromChars(payload)));
+
+            if (change["account"]?.Value<String>() != account.URL)
+                throw new ProblemException(400, "malformed", "The key change names another account.");
+
+            if (change["oldKey"] is not JObject oldKey || ThumbprintOf(oldKey) != ThumbprintOf(account.JWK))
+                throw new ProblemException(400, "malformed", "The key change names another old key.");
+
+            var oldThumbprint = ThumbprintOf(account.JWK);
+            var newThumbprint = ThumbprintOf(newJWK);
+
+            if (accounts.TryGetValue(newThumbprint, out var other))
+                return Problem(Request, 409, "conflict", "The new key is another account's.", Location: other.URL);
+
+            lock (account)
+            {
+                account.JWK = newJWK;
+                accounts[newThumbprint] = account;
+                accounts.TryRemove(oldThumbprint, out _);
+            }
+
+            return KeyChangeWithoutBody
+                       ? Plain(Request, HTTPStatusCode.OK)
+                       : Json(Request, HTTPStatusCode.OK, AccountJSON(account));
 
         }
 
@@ -698,6 +856,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
 
         #region (private) JSON of the resources
 
+        private JObject AccountJSON(Account Account)
+
+            => new (
+                   new JProperty("status",   Account.Status),
+                   new JProperty("contact",  new JArray(Account.Contacts)),
+                   new JProperty("orders",   $"{BaseURL}/orders/{Account.Id}.0")
+               );
+
         private JObject Directory()
         {
 
@@ -714,6 +880,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
 
             if (OfferRenewalInfo)
                 directory["renewalInfo"] = $"{BaseURL}/renewal-info";
+
+            if (OfferKeyChange)
+                directory["keyChange"]   = $"{BaseURL}/key-change";
 
             return directory;
 
@@ -810,7 +979,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
         private HTTPResponse Json(HTTPRequest     Request,
                                   HTTPStatusCode  StatusCode,
                                   JObject         JSON,
-                                  String?         Location = null)
+                                  String?         Location = null,
+                                  String?         Link     = null)
         {
 
             var builder = new HTTPResponse.Builder(Request) {
@@ -823,6 +993,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
 
             if (Location is not null)
                 builder.Set("Location", Location);
+
+            if (Link is not null)
+                builder.Set("Link", Link);
 
             return builder.AsImmutable;
 
@@ -839,7 +1012,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
         private HTTPResponse Problem(HTTPRequest  Request,
                                      Int32        Status,
                                      String       Type,
-                                     String       Detail)
+                                     String       Detail,
+                                     String?      Location = null)
         {
 
             var nonce = NewNonce();
@@ -847,7 +1021,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
             if (Type == "badNonce")
                 badNonceAnswer = nonce;
 
-            return new HTTPResponse.Builder(Request) {
+            var builder = new HTTPResponse.Builder(Request) {
                        HTTPStatusCode  = HTTPStatusCode.TryParseUInt16((UInt16) Status, out var statusCode) ? statusCode : HTTPStatusCode.BadRequest,
                        ContentType     = ContentType("application/problem+json"),
                        Content         = Encoding.UTF8.GetBytes(new JObject(
@@ -855,7 +1029,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
                                                                     new JProperty("detail",  Detail),
                                                                     new JProperty("status",  Status)
                                                                 ).ToString(Formatting.None))
-                   }.Set("Replay-Nonce", nonce).AsImmutable;
+                   }.Set("Replay-Nonce", nonce);
+
+            if (Location is not null)
+                builder.Set("Location", Location);
+
+            return builder.AsImmutable;
 
         }
 
@@ -887,10 +1066,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
             Account Owner { get; }
         }
 
-        private sealed record Account(String URL, JObject JWK, String[] Contacts)
+        private sealed class Account(String Id, String URL, JObject JWK, String[] Contacts)
         {
-            public JObject ToJSON()
-                => new (new JProperty("status", "valid"), new JProperty("contact", new JArray(Contacts)));
+            public String    Id        { get; } = Id;
+            public String    URL       { get; } = URL;
+            public JObject   JWK       { get; set; } = JWK;
+            public String[]  Contacts  { get; set; } = Contacts;
+            public String    Status    { get; set; } = "valid";
         }
 
         private sealed class Order(String Id, Account Owner, (String Type, String Value)[] Identifiers, String? Profile) : IOwned
