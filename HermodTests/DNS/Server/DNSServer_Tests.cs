@@ -548,16 +548,22 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Server
 
                 Assert.That(activeUDPUnicastSocket, Is.Not.Null);
 
+                // What expires is the cache entry, after the record's one second;
+                // the query timeout only has to outlast a loaded machine (the
+                // Debian runner once answered the re-query with a ServerFailure,
+                // which is what a timed-out query reports as well).
+                var queryTimeout = TimeSpan.FromSeconds(10);
+
                 using var client = new DNSClient(
                                        IPv4Address.Localhost,
                                        Port:           activeUDPUnicastSocket!.Value.Port,
-                                       QueryTimeout:   TimeSpan.FromSeconds(2),
+                                       QueryTimeout:   queryTimeout,
                                        UseQueryCache:  true
                                    );
 
                 var firstResponse = await client.Query<A>(
                                         DomainName.Parse("expires.example.test."),
-                                        Timeout:  TimeSpan.FromSeconds(2)
+                                        Timeout:  queryTimeout
                                     );
 
                 Assert.That(firstResponse.FilteredAnswers.Single().IPv4Address, Is.EqualTo(IPv4Address.Parse("127.0.0.30")));
@@ -568,10 +574,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Server
 
                 var refreshedResponse = await client.Query<A>(
                                             DomainName.Parse("expires.example.test."),
-                                            Timeout:  TimeSpan.FromSeconds(2)
+                                            Timeout:  queryTimeout
                                         );
 
-                Assert.That(refreshedResponse.ResponseCode, Is.EqualTo(DNSResponseCodes.NoError));
+                Assert.That(refreshedResponse.ResponseCode, Is.EqualTo(DNSResponseCodes.NoError),
+                            $"timed out: {refreshedResponse.IsTimeout}, after {refreshedResponse.Runtime.TotalMilliseconds} ms");
                 Assert.That(refreshedResponse.FilteredAnswers.Single().IPv4Address, Is.EqualTo(IPv4Address.Parse("127.0.0.31")));
 
             }

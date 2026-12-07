@@ -167,7 +167,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Clients
             Assert.That(addresses,           Is.EqualTo(new[] { "192.0.2.1" }));
             Assert.That(elapsed,             Is.GreaterThanOrEqualTo(TimeSpan.FromMilliseconds(40)), "the Resolution Delay is waited for");
             Assert.That(elapsed,             Is.LessThan(TimeSpan.FromSeconds(1)));
-            Assert.That(resolver.Cancelled,  Is.EqualTo(1), "the AAAA query still out is cancelled");
+
+            // Cancelled on the way out of the lookup; the query's catch that counts it is a continuation, and may
+            // run after the addresses have come back here.
+            Assert.That(() => Volatile.Read(ref resolver.Cancelled),
+                        Is.EqualTo(1).After(5_000, 10),
+                        "the AAAA query still out is cancelled");
 
         }
 
