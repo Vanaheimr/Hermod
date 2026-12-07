@@ -419,10 +419,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Server
 
                 await further.Start();
 
+                // The client waits longer than the forwarder for the server
+                // further up, so that a slow way up comes back as its answer, not
+                // as a timeout of the client's own; with 2 s up and 3 s in all the
+                // test failed after 3 s while the other suites ran beside it
+                // (2026-12-07).
                 using var upstream = new DNSClient(
                                          IPv4Address.Localhost,
                                          Port:           further.ActiveUDPUnicastSocket!.Value.Port,
-                                         QueryTimeout:   TimeSpan.FromSeconds(2),
+                                         QueryTimeout:   TimeSpan.FromSeconds(15),
                                          UseQueryCache:  false
                                      );
 
@@ -441,10 +446,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Server
                 using var client = new DNSTCPClient(
                                        IPv4Address.Localhost,
                                        Port:          forwarder.ActiveTCPUnicastSocket!.Value.Port,
-                                       QueryTimeout:  TimeSpan.FromSeconds(3)
+                                       QueryTimeout:  TimeSpan.FromSeconds(30)
                                    );
 
-                var response = await client.Query<A>(DomainName.Parse("csms.example.test."), Timeout: TimeSpan.FromSeconds(3), ForceUpdate: true);
+                var response = await client.Query<A>(DomainName.Parse("csms.example.test."), Timeout: TimeSpan.FromSeconds(30), ForceUpdate: true);
 
                 Assert.That(response.ResponseCode,                          Is.EqualTo(DNSResponseCodes.NoError));
                 Assert.That(response.RecursionAvailable,                    Is.True);

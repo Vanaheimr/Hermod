@@ -89,18 +89,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Multicast
 
             await client.StartAsync();
 
-            // A 500 ms query with a first retransmission after 100 ms: queries at 0, 100 and
-            // 300 ms, and none at the deadline.
-            await client.Query(DNSServiceName.Parse("nobody.local."), [ DNSResourceRecordTypes.A ]);
+            // A 1 s query with a first retransmission after 100 ms: queries at 0, 100, 300
+            // and 700 ms, and none at the deadline - the next would be at 1500 ms. With
+            // 500 ms the third query, due at 300 ms, came after the deadline under the load
+            // of three runs of the suite at once, and the query ended after two (2026-12-07);
+            // now the third has 700 ms to spare, and the fourth may be the one that is late.
+            // A fifth could only be at the deadline.
+            await client.Query(DNSServiceName.Parse("nobody.local."), [ DNSResourceRecordTypes.A ], Timeout: TimeSpan.FromSeconds(1));
 
             var queries = capture.Queries;
 
-            Assert.That(queries, Has.Count.EqualTo(3));
+            Assert.That(queries, Has.Count.InRange(3, 4), "queries at 0, 100, 300 and perhaps 700 ms, none at the deadline");
 
-            var firstGap   = queries[1].Timestamp - queries[0].Timestamp;
-            var secondGap  = queries[2].Timestamp - queries[1].Timestamp;
-
-            // Against the interval the client was given, not the first gap as
+            // Against the interval the client was given, not the gap before as
             // measured. The client doubles its own interval, so a first gap that a
             // busy machine stretched by twenty milliseconds does not stretch the
             // second - and comparing with twice the measured one failed two runs
@@ -109,10 +110,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Multicast
             var slack      = TimeSpan.FromMilliseconds(30);
 
             Assert.Multiple(() => {
+
                 Assert.That(queries[0].Message.Questions[0].UnicastResponseRequested,                                Is.True,  "the first question asks for a unicast reply");
                 Assert.That(queries.Skip(1).Select(query => query.Message.Questions[0].UnicastResponseRequested),    Is.All.False, "RFC 6762 §5.4: retransmissions are QM questions");
-                Assert.That(firstGap,  Is.GreaterThanOrEqualTo(interval     - slack),                               "RFC 6762 §5.2: the first interval is the one configured");
-                Assert.That(secondGap, Is.GreaterThanOrEqualTo(interval * 2 - slack),                               "RFC 6762 §5.2: every interval at least twice the one before");
+
+                for (var i = 1; i < queries.Count; i++)
+                    Assert.That(queries[i].Timestamp - queries[i - 1].Timestamp,
+                                Is.GreaterThanOrEqualTo(interval * (1 << (i - 1)) - slack),
+                                i == 1
+                                    ? "RFC 6762 §5.2: the first interval is the one configured"
+                                    : $"RFC 6762 §5.2: interval {i} at least twice the one before");
+
             });
 
         }
@@ -149,44 +157,113 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Multicast
 
         #region ADuplicateQuestion_CountsAsAsked_UnlessItKnowsMore()
 
+        /// <summary>
+        /// The other host asks the browser's own QM question before the browser asks it
+        /// again: the browser counts it as asked (RFC 6762 §7.3) - unless the other host
+        /// lists a known answer the browser does not have, which may suppress answers the
+        /// browser needs.
+        /// </summary>
+        /// <remarks>
+        /// The other host's question has to come well before the browser's second query.
+        /// With 300 ms between the browser's queries, a loaded machine let it come too late
+        /// while the tests ran twelve at a time, and the waiting for exactly one query
+        /// missed it and waited for ever (2026-12-07). Now the browser asks again after 1 s,
+        /// a question that came later than half of that makes the attempt not count, and
+        /// the attempt begins anew, three times at most. What is counted are the queries of
+        /// the first 2 s: a browser that took the question as asked asks next after 3 s.
+        /// </remarks>
         [TestCase(false, ExpectedResult = 1)]
         [TestCase(true,  ExpectedResult = 2)]
         public async Task<Int32> ADuplicateQuestion_CountsAsAsked_UnlessItKnowsMore(Boolean WithAnUnknownKnownAnswer)
         {
+
+            var lateness = new List<String>();
+
+            while (true)
+            {
+
+                var (count, late) = await ADuplicateQuestion(WithAnUnknownKnownAnswer);
+
+                if (late is null)
+                    return count;
+
+                lateness.Add(late);
+
+                if (lateness.Count == 3)
+                    Assert.Fail($"the other host's question came too late in each of {lateness.Count} attempts: {String.Join("; ", lateness)}");
+
+            }
+
+        }
+
+        /// <summary>
+        /// One attempt: how many queries the browser sent, or why the attempt does not
+        /// count.
+        /// </summary>
+        private static async Task<(Int32 Count, String? Late)> ADuplicateQuestion(Boolean WithAnUnknownKnownAnswer)
+        {
+
+            var interval = TimeSpan.FromSeconds(1);
 
             var network  = new InMemoryMulticastDNSNetwork();
             var capture  = new PacketCapture(network);
 
             await using var clientTransport  = network.CreateTransport(ClientAddress);
             await using var peerTransport    = network.CreateTransport(PeerAddress);
-            await using var client           = new MulticastDNSClient(clientTransport, FastClientOptions(InitialBrowseInterval: TimeSpan.FromMilliseconds(300)));
+            await using var client           = new MulticastDNSClient(clientTransport, FastClientOptions(InitialBrowseInterval: interval));
 
             await client.       StartAsync();
             await peerTransport.StartAsync();
 
             var browser = await client.BrowseAsync(TestService);
 
-            await WaitUntil(() => capture.PTRQueriesFor(TestService).Count == 1);
+            IReadOnlyList<CapturedDatagram> Asked()
+                => [.. capture.PTRQueriesFor(TestService).Where(query => query.Sender == clientTransport)];
 
-            // The other host asks the same QM question 100 ms later. A known answer the browser
-            // does not have means the other host's query may suppress answers this one needs.
-            await Task.Delay(100);
+            try
+            {
 
-            await peerTransport.SendAsync(MulticastDNSMessage.Query(
-                                              [ new MulticastDNSQuestion(TestService, DNSResourceRecordTypes.PTR) ],
-                                              WithAnUnknownKnownAnswer
-                                                  ? [ new MulticastDNSRecord(new PTR(TestService, DNSQueryClasses.IN, TimeSpan.FromSeconds(4500), DNSServiceName.Parse("other._test._tcp.local."))) ]
-                                                  : null
-                                          ).Serialize());
+                await WaitUntil(() => Asked().Count >= 1, TimeSpan.FromSeconds(10));
 
-            // The browser's own second query was due 300 ms after its first.
-            await Task.Delay(400);
+                var first = Asked()[0].Timestamp;
 
-            var count = capture.PTRQueriesFor(TestService).Count(query => query.Sender == clientTransport);
+                // The other host asks the same QM question 100 ms later. A known answer the
+                // browser does not have means the other host's query may suppress answers
+                // this one needs.
+                await Task.Delay(100);
 
-            await browser.StopAsync();
+                await peerTransport.SendAsync(MulticastDNSMessage.Query(
+                                                  [ new MulticastDNSQuestion(TestService, DNSResourceRecordTypes.PTR) ],
+                                                  WithAnUnknownKnownAnswer
+                                                      ? [ new MulticastDNSRecord(new PTR(TestService, DNSQueryClasses.IN, TimeSpan.FromSeconds(4500), DNSServiceName.Parse("other._test._tcp.local."))) ]
+                                                      : null
+                                              ).Serialize());
 
-            return count;
+                var asked = capture.PTRQueriesFor(TestService).Last(query => query.Sender == peerTransport).Timestamp - first;
+
+                if (asked > interval / 2)
+                    return (0, $"{asked.TotalMilliseconds:F0} ms after the browser's first query");
+
+                if (Asked().Count > 1)
+                    return (0, $"the browser had asked again before, {asked.TotalMilliseconds:F0} ms after its first query");
+
+                // The browser's own second query is due 1 s after its first. Where the
+                // browser counts the other host's question as asked, it asks next after
+                // twice the interval, 3 s after its first query: the queries of the first
+                // 2 s tell the one from the other, with a second to spare either way.
+                var cutOff = first + 2 * interval;
+                var until  = cutOff - DateTimeOffset.UtcNow;
+
+                if (until > TimeSpan.Zero)
+                    await Task.Delay(until);
+
+                return (Asked().Count(query => query.Timestamp < cutOff), null);
+
+            }
+            finally
+            {
+                await browser.StopAsync();
+            }
 
         }
 

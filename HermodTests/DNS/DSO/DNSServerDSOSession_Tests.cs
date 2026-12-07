@@ -834,12 +834,24 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
             catch (IOException e) when (IsReset(e))
             {
 
-                // Less a little for the coarse tick count the server keeps its
-                // time with, and for the query's way to the server.
-                if (sent < IdleFor.TotalMilliseconds / 2)
-                    Assert.Fail($"the query sent {sent} ms after the connect began was answered with a reset {clock.ElapsedMilliseconds} ms after the connect began; a session is not idle while a request is being processed (RFC 8490 §6.3)");
+                var resetAt = clock.ElapsedMilliseconds;
 
-                return $"the query sent {sent} ms after the connect began was reset";
+                // The server's fault where the query came well within the idle
+                // time - less a little for the coarse tick count the server keeps
+                // its time with, and for the query's way to the server - and the
+                // reset before the answer was due. A later reset may follow an
+                // answer the client did not read in time: the session is idle
+                // again once it is sent, and a reset takes what was received but
+                // not read with it. Under the load of three runs of the suite at
+                // once, queries sent after 72 and 184 ms were reset after 6.9 s,
+                // 2.3 s after their answers were due (2026-12-07).
+                if (sent < IdleFor.TotalMilliseconds / 2 &&
+                    resetAt - sent < (3 * IdleFor).TotalMilliseconds)
+                {
+                    Assert.Fail($"the query sent {sent} ms after the connect began was answered with a reset {resetAt} ms after the connect began, before its answer was due; a session is not idle while a request is being processed (RFC 8490 §6.3)");
+                }
+
+                return $"the query sent {sent} ms after the connect began was reset, {resetAt} ms after the connect began";
 
             }
             catch (OperationCanceledException)

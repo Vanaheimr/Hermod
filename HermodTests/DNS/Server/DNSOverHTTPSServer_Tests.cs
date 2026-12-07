@@ -47,6 +47,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Server
     public class DNSOverHTTPSServer_Tests
     {
 
+        /// <summary>
+        /// How long a query may take where its answer, not its time, is under test:
+        /// with a few seconds, queries timed out while the other suites ran beside
+        /// this one (2026-12-07). An answer that comes returns at once.
+        /// </summary>
+        private static readonly TimeSpan Patience = TimeSpan.FromSeconds(30);
+
+
         #region Data
 
         private const String  DNSMessage  = "application/dns-message";
@@ -183,12 +191,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Server
                 await using var client = new DNSHTTPSClient(
                                              URL.Parse(UrlOf(server)),
                                              Mode:          DNSHTTPSMode.GET,
-                                             QueryTimeout:  TimeSpan.FromSeconds(5)
+                                             QueryTimeout:  Patience
                                          );
 
                 var response = await client.Query<A>(
                                    DomainName.Parse("api.example.test."),
-                                   Timeout:  TimeSpan.FromSeconds(5)
+                                   Timeout:  Patience
                                );
 
                 Assert.That(response.ResponseCode,            Is.EqualTo(DNSResponseCodes.NoError));
@@ -224,12 +232,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Server
                 await using var client = new DNSHTTPSClient(
                                              URL.Parse(UrlOf(server)),
                                              Mode:          DNSHTTPSMode.POST,
-                                             QueryTimeout:  TimeSpan.FromSeconds(5)
+                                             QueryTimeout:  Patience
                                          );
 
                 var response = await client.Query<A>(
                                    DomainName.Parse("api.example.test."),
-                                   Timeout:  TimeSpan.FromSeconds(5)
+                                   Timeout:  Patience
                                );
 
                 Assert.That(response.ResponseCode,            Is.EqualTo(DNSResponseCodes.NoError));
@@ -790,13 +798,18 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Server
                 await using var client = new DNSHTTPSClient(
                                              URL.Parse($"https://127.0.0.1:{socket!.Value.Port}/dns-query"),
                                              Mode:                        DNSHTTPSMode.POST,
-                                             QueryTimeout:                TimeSpan.FromSeconds(5),
+                                             QueryTimeout:                Patience,
+                                             // The TLS handshake runs under the connect timeout, 5 s
+                                             // unless given: a first handshake took longer while the
+                                             // tests ran twelve at a time, and the query reported a
+                                             // ServerFailure after 6-7 s (2026-12-07).
+                                             ConnectTimeout:              Patience,
                                              RemoteCertificateValidator:  (_, _, _, _, _) => TLSValidationResult.Success()
                                          );
 
                 var response = await client.Query<A>(
                                    DomainName.Parse("api.example.test."),
-                                   Timeout:  TimeSpan.FromSeconds(5)
+                                   Timeout:  Patience
                                );
 
                 Assert.That(response.ResponseCode,            Is.EqualTo(DNSResponseCodes.NoError));

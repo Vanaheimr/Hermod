@@ -46,7 +46,20 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Clients
     public class DNSClientDispose_Tests
     {
 
-        private static readonly TimeSpan Deadline = TimeSpan.FromSeconds(6);
+        /// <summary>
+        /// The deadline of an abandoned query; "at once" is less than half of it.
+        /// A query that is not ended by the dispose reports a timeout at the
+        /// deadline, whatever it is. With 6 s - "at once" under 3 s - and 3 s for
+        /// the server to see a query, ManyQueriesOverTCP_EndWithTheirClients failed
+        /// twice under the load of three runs of the suite at once (2026-12-07),
+        /// how is not known; both are times a loaded machine can pass.
+        /// </summary>
+        private static readonly TimeSpan Deadline = TimeSpan.FromSeconds(12);
+
+        /// <summary>
+        /// How long the server may take to see the query arrive.
+        /// </summary>
+        private static readonly TimeSpan ArrivalWait = TimeSpan.FromSeconds(10);
 
 
         #region (private) Abandon(Client, Arrived)
@@ -62,7 +75,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Clients
             var clock = Stopwatch.StartNew();
             var query = Client.Query(DNSServiceName.Parse("abandoned.example."), [ DNSResourceRecordTypes.A ], Deadline);
 
-            await Arrived.WaitAsync(TimeSpan.FromSeconds(3));
+            await Arrived.WaitAsync(ArrivalWait);
             await Client.DisposeAsync();
 
             try
@@ -283,8 +296,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Clients
 
             // Two queries, one connection, one at a time - and one deadline. The
             // second used to begin its own once the first was done with the
-            // connection: 2.0 s for a 1 s query.
-            var deadline = TimeSpan.FromSeconds(1);
+            // connection: 2.0 s for a 1 s query - two deadlines one after the
+            // other, never less than twice the one. Anything short of that, less
+            // a second, is one deadline, however late a loaded machine let it
+            // end: with 1 s and 0.5 s beside it, and with 2 s and 1.5 s, the
+            // test failed while the tests ran twelve at a time, the latter 4 of
+            // 24 times with up to 2.0 s late (2026-12-07).
+            var deadline = TimeSpan.FromSeconds(4);
 
             var listener = new TcpListener(System.Net.IPAddress.Loopback, 0);
             listener.Start();
@@ -306,7 +324,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Clients
 
                 Assert.Multiple(() => {
                     Assert.That(info.IsTimeout, Is.True,                                           "neither type was answered");
-                    Assert.That(clock.Elapsed,  Is.LessThan(deadline + TimeSpan.FromSeconds(0.5)), "and that was known once, at the deadline");
+                    Assert.That(clock.Elapsed,  Is.LessThan(2 * deadline - TimeSpan.FromSeconds(1)), "and that was known once, at the deadline");
                 });
 
             }

@@ -34,6 +34,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Server
     public class DNSServer_Tests
     {
 
+        /// <summary>
+        /// How long a query may take where its answer, not its time, is under test:
+        /// with a few seconds, queries timed out while the other suites ran beside
+        /// this one (2026-12-07). An answer that comes returns at once.
+        /// </summary>
+        private static readonly TimeSpan Patience = TimeSpan.FromSeconds(30);
+
+
         private static InMemoryDNSZone CreateTestZone()
 
             => new InMemoryDNSZone().
@@ -250,13 +258,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Server
                 using var client = new DNSClient(
                                        IPv4Address.Localhost,
                                        Port:           activeUDPUnicastSocket!.Value.Port,
-                                       QueryTimeout:   TimeSpan.FromSeconds(2),
+                                       QueryTimeout:   Patience,
                                        UseQueryCache:  false
                                    );
 
                 var response = await client.Query<A>(
                                          DomainName.Parse("api.example.test."),
-                                         Timeout:      TimeSpan.FromSeconds(2),
+                                         Timeout:      Patience,
                                          ForceUpdate:  true
                                      );
 
@@ -304,12 +312,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Server
                 using var client = new DNSTCPClient(
                                        IPv4Address.Localhost,
                                        Port:          activeTCPUnicastSocket!.Value.Port,
-                                       QueryTimeout:  TimeSpan.FromSeconds(2)
+                                       QueryTimeout:  Patience
                                    );
 
                 var response = await client.Query<A>(
                                    DomainName.Parse("api.example.test."),
-                                   Timeout:  TimeSpan.FromSeconds(2)
+                                   Timeout:  Patience
                                );
 
                 Assert.That(response.ResponseCode,              Is.EqualTo(DNSResponseCodes.NoError));
@@ -358,13 +366,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Server
                 using var client = new DNSClient(
                                        IPv4Address.Localhost,
                                        Port:           activeUDPUnicastSocket!.Value.Port,
-                                       QueryTimeout:   TimeSpan.FromSeconds(2),
+                                       QueryTimeout:   Patience,
                                        UseQueryCache:  false
                                    );
 
                 var response = await client.Query<A>(
                                    DomainName.Parse("api.example.test."),
-                                   Timeout:      TimeSpan.FromSeconds(2),
+                                   Timeout:      Patience,
                                    ForceUpdate:  true
                                );
 
@@ -419,13 +427,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Server
                 using var client = new DNSClient(
                                        IPv4Address.Localhost,
                                        Port:           activeUDPUnicastSocket!.Value.Port,
-                                       QueryTimeout:   TimeSpan.FromSeconds(2),
+                                       QueryTimeout:   Patience,
                                        UseQueryCache:  true
                                    );
 
                 var firstResponse = await client.Query<A>(
                                         DomainName.Parse("cache.example.test."),
-                                        Timeout:  TimeSpan.FromSeconds(2)
+                                        Timeout:  Patience
                                     );
 
                 Assert.That(firstResponse.ResponseCode, Is.EqualTo(DNSResponseCodes.NoError));
@@ -435,7 +443,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Server
 
                 var cachedResponse = await client.Query<A>(
                                          DomainName.Parse("cache.example.test."),
-                                         Timeout:  TimeSpan.FromSeconds(2)
+                                         Timeout:  Patience
                                      );
 
                 Assert.That(cachedResponse.FilteredAnswers.Single().IPv4Address, Is.EqualTo(IPv4Address.Parse("127.0.0.10")));
@@ -443,7 +451,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Server
 
                 var refreshedResponse = await client.Query<A>(
                                             DomainName.Parse("cache.example.test."),
-                                            Timeout:  TimeSpan.FromSeconds(2)
+                                            Timeout:  Patience
                                         );
 
                 Assert.That(refreshedResponse.ResponseCode, Is.EqualTo(DNSResponseCodes.NoError));
@@ -489,13 +497,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Server
                 using var client = new DNSClient(
                                        IPv4Address.Localhost,
                                        Port:           activeUDPUnicastSocket!.Value.Port,
-                                       QueryTimeout:   TimeSpan.FromSeconds(2),
+                                       QueryTimeout:   Patience,
                                        UseQueryCache:  true
                                    );
 
                 var firstResponse = await client.Query<A>(
                                         DomainName.Parse("force-update.example.test."),
-                                        Timeout:  TimeSpan.FromSeconds(2)
+                                        Timeout:  Patience
                                     );
 
                 Assert.That(firstResponse.FilteredAnswers.Single().IPv4Address, Is.EqualTo(IPv4Address.Parse("127.0.0.20")));
@@ -504,7 +512,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Server
 
                 var forceUpdatedResponse = await client.Query<A>(
                                            DomainName.Parse("force-update.example.test."),
-                                           Timeout:      TimeSpan.FromSeconds(2),
+                                           Timeout:      Patience,
                                            ForceUpdate:  true
                                        );
 
@@ -650,13 +658,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Server
                 await using var client = new DNSTLSClient(
                                              IPv4Address.Localhost,
                                              TCPPort:                     activeTLSUnicastSocket!.Value.Port,
-                                             QueryTimeout:                TimeSpan.FromSeconds(2),
+                                             QueryTimeout:                Patience,
+                                             // The TLS handshake runs under the connect timeout, 5 s
+                                             // unless given.
+                                             ConnectTimeout:              Patience,
                                              RemoteCertificateValidator:  (_, _, _, _, _) => TLSValidationResult.Success()
                                          );
 
                 var response = await client.Query<A>(
                                    DomainName.Parse("api.example.test."),
-                                   Timeout:  TimeSpan.FromSeconds(2)
+                                   Timeout:  Patience
                                );
 
                 Assert.That(response.ResponseCode,              Is.EqualTo(DNSResponseCodes.NoError));
