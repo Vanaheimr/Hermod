@@ -430,8 +430,11 @@ await server.Start();
 zone.Add(newRecord);    // pushed to every client subscribed to its name
 ```
 
-The **TCP and TLS clients** (`DNSTCPClient`, `DNSTLSClient`) establish a
-session with `EstablishDSOAsync(InactivityTimeout, KeepaliveInterval)`. It
+The **TCP, TLS and SSH clients** (`DNSTCPClient`, `DNSTLSClient`,
+`DNSSSHClient`) establish a session with
+`EstablishDSOAsync(InactivityTimeout, KeepaliveInterval)`. On DNS-over-SSH the
+session is the DNS channel; an abort closes that channel, never the shared SSH
+connection. It
 connects if needed, sends a Keepalive, and returns a `DSOEstablishment`:
 
 - `Established` comes with the values the server granted. Ordinary queries
@@ -475,19 +478,84 @@ if (session.IsEstablished)
     Console.WriteLine($"granted: {session.InactivityTimeout} / {session.KeepaliveInterval}");
 ```
 
+### DNS Push Notifications (RFC 8765) — client
+
+`DNSPushClient` subscribes on the DSO session of a DNS client's connection:
+`DNSTLSClient`, `DNSSSHClient`, or `DNSTCPClient` for a server that allows push
+on plain TCP. It does not own the DNS client, which keeps answering queries on
+the same connection. A DNS client has one push client at a time.
+
+- **SubscribeAsync(Name, Type, Class, OnChanges)** establishes the session if
+  needed (Keepalive first, with `InactivityTimeout` and `KeepaliveInterval` of
+  the push client), sends the SUBSCRIBE, and returns a `DNSPushSubscription`
+  once the first attempt has an outcome. A refusal is no exception: the
+  subscription is then `Waiting`, with `ResponseCode` and `RetryAt`. The same
+  name, type and class twice is an `InvalidOperationException`.
+- **Changes** come as `DNSPushChanges(Added, Removed)` through the
+  subscription's `OnChanges` event, one PUSH at a time and in order, off the
+  connection's reader. The records PUSHed right after NOERROR are the first
+  change. A record that comes again with the same TTL is no change; one with a
+  new TTL is added again. `Records` is what the client knows now.
+- **Retries.** The client keeps every subscription until it is disposed. After
+  a refusal or a lost session it tries again at the latest of: the backoff (1 s,
+  doubling up to 5 min, reset on success), the server's Retry Delay, the DSO
+  session's Retry Delay or not-supported period, and a default per RCODE when
+  the server sent no delay (SERVFAIL 1 min, FORMERR, REFUSED and NOTAUTH
+  5 min, DSOTYPENI and NOTIMP 1 h).
+- **A lost session** ends TTL-0 records at once. The others age by their TTLs
+  and are reported removed when they run out, unless the server confirms them
+  after the new SUBSCRIBE (RFC 8765 §6.3.1).
+- **DisposeAsync** of a subscription sends an UNSUBSCRIBE; that of the push
+  client unsubscribes everything. A SUBSCRIBE given up on before its answer is
+  unsubscribed when the server accepts it after all.
+- **ReconfirmAsync(record)** sends a RECONFIRM (§6.5).
+- A subscription keeps its session from being idle (RFC 8490 §6.3); after the
+  last UNSUBSCRIBE the inactivity timeout runs again.
+- **Fatal** (the connection is aborted, subscriptions wait for their retry): a
+  PUSH without changes, an added or individually removed record of type or
+  class ANY, a collective removal with RDATA, a change that runs past its TLV or
+  whose record does not fill its RDLENGTH, a PUSH as a request, and any other
+  unidirectional message the client does not know. TTLs from 0x80000000 on,
+  other than the two removal markers, are ignored; so are changes of names
+  nobody subscribed to.
+
+```csharp
+await using var dns  = new DNSTLSClient(IPv4Address.Parse("192.0.2.53"));
+await using var push = new DNSPushClient(dns);
+
+var subscription = await push.SubscribeAsync(
+                       DNSServiceName.Parse("printer._ipp._tcp.example.org."),
+                       DNSResourceRecordTypes.Any,
+                       OnChanges: (subscription, changes) => {
+                           foreach (var added   in changes.Added)   Console.WriteLine($"+ {added}");
+                           foreach (var removed in changes.Removed) Console.WriteLine($"- {removed}");
+                           return Task.CompletedTask;
+                       });
+
+// later
+await subscription.DisposeAsync();      // UNSUBSCRIBE
+```
+
+Not yet: discovery of the push server through `_dns-push-tls._tcp` and
+`_dns-push-ssh._tcp` SRV records, and feeding pushed records into the
+`DNSClient` cache.
+
 | TLV                   | DSO-TYPE | Class                     |
 |-----------------------|----------|---------------------------|
 | Keepalive             | 0x0001   | `DSOKeepaliveTLV`         |
 | Retry Delay           | 0x0002   | `DSORetryDelayTLV`        |
 | Encryption Padding    | 0x0003   | `DSOEncryptionPaddingTLV` |
 | SUBSCRIBE             | 0x0040   | `DSOSubscribeTLV`         |
+| PUSH                  | 0x0041   | `DSOTLV`, read by `DNSPushClient` |
 | UNSUBSCRIBE           | 0x0042   | `DSOUnsubscribeTLV`       |
 | RECONFIRM             | 0x0043   | `DSOReconfirmTLV`         |
 | any other             |          | `DSOTLV` (data kept)      |
 
 A SUBSCRIBE, UNSUBSCRIBE or RECONFIRM whose data cannot be read stays a plain
 `DSOTLV`; what that means depends on the type (FORMERR for a SUBSCRIBE, an
-abort for the others). A PUSH (0x0041) is read as a plain `DSOTLV` for now.
+abort for the others). A PUSH (0x0041) stays a plain `DSOTLV`: its owner names
+are compressed against the whole message, so `DNSPushClient` reads its changes
+from the wire.
 
 ```csharp
 // A client opens a DSO session with a Keepalive request...

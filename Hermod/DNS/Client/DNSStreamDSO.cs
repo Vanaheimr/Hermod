@@ -26,14 +26,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
     /// <summary>
     /// The client half of DNS Stateful Operations (RFC 8490) for a DNS client
-    /// that holds a TCP or TLS connection: establishing a session, its timers,
-    /// the server's Keepalive and Retry Delay, and the errors that end it.
+    /// that holds a TCP or TLS connection, or the DNS channel of an SSH
+    /// connection: establishing a session, its timers, the server's Keepalive
+    /// and Retry Delay, the errors that end it, and the requests and
+    /// unidirectional messages a DNS Push client sends and takes in.
     /// </summary>
     /// <remarks>
     /// <para>
     /// Shared rather than written into each client, for the reason
     /// <see cref="DNSKeepalivePolicy"/> is: RFC 8490 does not tell DoT from plain
-    /// TCP, and neither should the code. The clients lend it what only they
+    /// TCP or an SSH channel, and neither should the code. The clients lend it what only they
     /// have - their stream lock and connection, by way of the delegates - and
     /// read with the pipeline it makes.
     /// </para>
@@ -134,6 +136,29 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
             public Timer?           Timer               { get; set; }
 
+            /// <summary>
+            /// Whoever waits for the response to a DSO request other than a
+            /// Keepalive, by MESSAGE ID.
+            /// </summary>
+            public Dictionary<UInt16, TaskCompletionSource<DSOMessage?>> Waiting { get; } = [];
+
+            /// <summary>
+            /// The requests that start a long-lived operation when answered
+            /// NOERROR: a SUBSCRIBE (RFC 8765 §6.2).
+            /// </summary>
+            public HashSet<UInt16>  StartsLongLived     { get; } = [];
+
+            /// <summary>
+            /// How many long-lived operations are active: for as long as one is,
+            /// the session is not inactive (RFC 8490 §6.3).
+            /// </summary>
+            public Int32            LongLived           { get; set; }
+
+            /// <summary>
+            /// Whether its end has been told.
+            /// </summary>
+            public Boolean          Ended               { get; set; }
+
         }
 
         #endregion
@@ -214,6 +239,43 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// (§6.6.1).
         /// </summary>
         public TimeSpan           RetryDelayCloseWait      { get; set; } = TimeSpan.FromSeconds(2);
+
+        /// <summary>
+        /// How long a DSO request other than a Keepalive is given for its
+        /// response before the connection is aborted, as for the Keepalive that
+        /// establishes a session (RFC 8490 §5.1.1).
+        /// </summary>
+        public TimeSpan           ResponseTimeout          { get; set; } = TimeSpan.FromSeconds(30);
+
+        /// <summary>
+        /// A unidirectional message from the server whose Primary TLV is none of
+        /// RFC 8490's: a PUSH (RFC 8765 §6.3). Called on the reader, in the order
+        /// the messages arrived, with the connection, the message and its wire
+        /// form (the owner names of a PUSH are compressed against it). Returns
+        /// null when it took the message, or why the connection is to be
+        /// aborted. Without it, every such message is a fatal error (§5.4.5).
+        /// </summary>
+        public Func<Int32, DSOMessage, Byte[], String?>?  OnUnidirectional  { get; set; }
+
+        /// <summary>
+        /// The session of the given connection is over, however it ended: with
+        /// its connection, a Retry Delay, a protocol error, or the client.
+        /// </summary>
+        public event Action<Int32>?  SessionEnded;
+
+        /// <summary>
+        /// The connection of the established session, if there is one.
+        /// </summary>
+        public Int32? EstablishedConnection
+        {
+            get
+            {
+                lock (sync)
+                    return session is { State: DSOSessionStates.Established } established
+                               ? established.Connection
+                               : null;
+            }
+        }
 
 
         /// <summary>
@@ -473,6 +535,218 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         #endregion
 
+        #region RequestAsync(PrimaryTLV, StartsLongLived, CancellationToken)
+
+        /// <summary>
+        /// Send a DSO request other than a Keepalive on the established session,
+        /// and wait for its response (RFC 8490 §5.4). Null when there is no
+        /// established session, the request could not be written, or the session
+        /// ended before the response came.
+        /// </summary>
+        /// <param name="PrimaryTLV">The request's Primary TLV: a SUBSCRIBE, mostly.</param>
+        /// <param name="StartsLongLived">Whether a NOERROR response starts a long-lived operation, which keeps the session from being inactive until <see cref="EndLongLived"/> (§6.3).</param>
+        /// <param name="CancellationToken">Stops the waits. A request already written stays outstanding: its response is still matched and, where it says NOERROR, still starts its operation.</param>
+        /// <remarks>
+        /// A server that does not answer within <see cref="ResponseTimeout"/> has
+        /// left the session "in an unspecified state" (§5.1.1): the connection is
+        /// aborted, as for the Keepalive that establishes a session.
+        /// </remarks>
+        public async Task<(Int32 Connection, DSOMessage Response)?> RequestAsync(DSOTLV             PrimaryTLV,
+                                                                                Boolean            StartsLongLived,
+                                                                                CancellationToken  CancellationToken)
+        {
+
+            ObjectDisposedException.ThrowIf(disposed, this);
+
+            Session                                current;
+            UInt16                                 id;
+            TaskCompletionSource<DSOMessage?>      waiter = new (TaskCreationOptions.RunContinuationsAsynchronously);
+
+            lock (sync)
+            {
+
+                if (session is not { State: DSOSessionStates.Established } established)
+                    return null;
+
+                current                = established;
+                id                     = NewMessageId(current);
+
+                current.Pending[id]    = false;
+                current.Waiting[id]    = waiter;
+
+                if (StartsLongLived)
+                    current.StartsLongLived.Add(id);
+
+            }
+
+            (Int32 Connection, Boolean Written)? written = null;
+
+            try
+            {
+                written = await write(connection => {
+
+                                          lock (sync)
+                                              if (session != current || connection != current.Connection)
+                                                  return null;
+
+                                          return Serialized(DSOMessage.Request(id, PrimaryTLV));
+
+                                      },
+                                      false,
+                                      CancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                if (written is not { Written: true })
+                    Withdraw(current, id);
+            }
+
+            if (written is not { Written: true })
+                return null;
+
+            lock (sync)
+                Touch(current, Activity: true);
+
+            DSOMessage? response;
+
+            try
+            {
+                response = await waiter.Task.WaitAsync(ResponseTimeout, CancellationToken).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                Fatal(current, $"the server did not answer a DSO request with Primary TLV {PrimaryTLV.Type} within {ResponseTimeout} (RFC 8490 §5.1.1)");
+                return null;
+            }
+
+            return response is not null
+                       ? (current.Connection, response)
+                       : null;
+
+        }
+
+        /// <summary>
+        /// A request that did not go out: nobody waits for it, and it is no
+        /// operation of the session.
+        /// </summary>
+        private void Withdraw(Session  Session,
+                              UInt16   MessageId)
+        {
+
+            TaskCompletionSource<DSOMessage?>? waiter;
+
+            lock (sync)
+            {
+
+                Session.Pending.        Remove(MessageId);
+                Session.StartsLongLived.Remove(MessageId);
+                Session.Waiting.        Remove(MessageId, out waiter);
+
+                if (session == Session)
+                    Reschedule(Session);
+
+            }
+
+            waiter?.TrySetResult(null);
+
+        }
+
+        #endregion
+
+        #region SendUnidirectionalAsync(PrimaryTLV, Connection, CancellationToken)
+
+        /// <summary>
+        /// Send a DSO unidirectional message on the established session of the
+        /// given connection: an UNSUBSCRIBE or a RECONFIRM (RFC 8765 §6.4, §6.5).
+        /// False when that session is not established any more, or the write
+        /// failed.
+        /// </summary>
+        /// <param name="PrimaryTLV">The message's Primary TLV.</param>
+        /// <param name="Connection">The connection whose session it is for; null for whichever is established.</param>
+        /// <param name="CancellationToken">Stops the wait for the stream lock and the write.</param>
+        public async Task<Boolean> SendUnidirectionalAsync(DSOTLV             PrimaryTLV,
+                                                           Int32?             Connection,
+                                                           CancellationToken  CancellationToken)
+        {
+
+            ObjectDisposedException.ThrowIf(disposed, this);
+
+            Session current;
+
+            lock (sync)
+            {
+
+                if (session is not { State: DSOSessionStates.Established } established ||
+                    (Connection is Int32 wanted && established.Connection != wanted))
+                {
+                    return false;
+                }
+
+                current = established;
+
+            }
+
+            (Int32 Connection, Boolean Written)? written = null;
+
+            try
+            {
+                written = await write(connection => {
+
+                                          lock (sync)
+                                              if (session != current || connection != current.Connection)
+                                                  return null;
+
+                                          return Serialized(DSOMessage.Unidirectional(PrimaryTLV));
+
+                                      },
+                                      false,
+                                      CancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception e) when (e is not OperationCanceledException)
+            { }
+
+            if (written is not { Written: true })
+                return false;
+
+            // §6.3: "the generation or reception of any complete DNS message ...
+            // resets both timers".
+            lock (sync)
+                Touch(current, Activity: true);
+
+            return true;
+
+        }
+
+        #endregion
+
+        #region EndLongLived(Connection)
+
+        /// <summary>
+        /// A long-lived operation on the session of the given connection has
+        /// ended - an UNSUBSCRIBE went out - and keeps the session busy no longer
+        /// (RFC 8490 §6.3).
+        /// </summary>
+        public void EndLongLived(Int32 Connection)
+        {
+            lock (sync)
+            {
+
+                if (session is null || session.Connection != Connection || session.LongLived == 0)
+                    return;
+
+                session.LongLived--;
+
+                // The inactivity timeout runs from now, not from the last
+                // message: until now, the session was not inactive.
+                session.LastActivity = Environment.TickCount64;
+
+                Reschedule(session);
+
+            }
+        }
+
+        #endregion
+
         #region Bars(out NotBefore)
 
         /// <summary>
@@ -642,7 +916,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                     break;
 
                 case DSOMessageKind.Unidirectional:
-                    HandleUnidirectional(Session, message);
+                    HandleUnidirectional(Session, message, Message);
                     break;
 
                 default:
@@ -661,9 +935,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                                     DSOMessage  Response)
         {
 
-            Boolean matched;
-            Boolean keepalive;
-            Boolean establishing = false;
+            Boolean                             matched;
+            Boolean                             keepalive;
+            Boolean                             establishing  = false;
+            TaskCompletionSource<DSOMessage?>?  waiter        = null;
 
             lock (sync)
             {
@@ -675,6 +950,21 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
                     establishing = Response.MessageId == Session.EstablishingId &&
                                    Session.State      == DSOSessionStates.Establishing;
+
+                    if (!keepalive)
+                    {
+
+                        Session.Waiting.Remove(Response.MessageId, out waiter);
+
+                        // Counted before the timer is pointed anew below: the
+                        // operation is active from its response on (§6.3).
+                        if (Session.StartsLongLived.Remove(Response.MessageId) &&
+                            Response.ResponseCode == DNSResponseCodes.NoError)
+                        {
+                            Session.LongLived++;
+                        }
+
+                    }
 
                     Touch(Session, Activity: !keepalive);
 
@@ -691,7 +981,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             }
 
             if (!keepalive)
+            {
+                waiter?.TrySetResult(Response);
                 return;
+            }
 
             var granted = Response.TLVs.FirstOrDefault() as DSOKeepaliveTLV;
 
@@ -785,7 +1078,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         #region (private) HandleUnidirectional(Session, Message)
 
         private void HandleUnidirectional(Session     Session,
-                                          DSOMessage  Message)
+                                          DSOMessage  Message,
+                                          Byte[]      Wire)
         {
 
             // §5.1: a server sends nothing of its own before the session is
@@ -812,6 +1106,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
                 case DSORetryDelayTLV retryDelay:
                     RetryDelay(Session, retryDelay, Message.ResponseCode);
+                    break;
+
+                // One that whoever uses the session knows: a PUSH, for a DNS
+                // Push client. A complete message, so both timers start anew
+                // (§6.3).
+                case DSOTLV other when other.Type != DSOType.EncryptionPadding && OnUnidirectional is not null:
+
+                    lock (sync)
+                        Touch(Session, Activity: true);
+
+                    if (OnUnidirectional(Session.Connection, Message, Wire) is String reason)
+                        Fatal(Session, reason);
+
                     break;
 
                 // §5.4.5: "a DSO unidirectional message ... containing both an
@@ -852,6 +1159,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 case DSOType.RetryDelay:
                 case DSOType.EncryptionPadding:
                     Fatal(Session, $"the server sent a DSO request with Primary TLV {Request.PrimaryTLV!.Type}, which is never one (RFC 8490 §8.2)");
+                    return;
+
+                // RFC 8765 §6.3.1: a PUSH is unidirectional, its MESSAGE ID zero.
+                // Told apart from an unknown request only where the session is
+                // used for DNS Push.
+                case DSOType.Push when OnUnidirectional is not null:
+                    Fatal(Session, "the server sent a PUSH as a request (RFC 8765 §6.3.1)");
                     return;
 
                 // §5.4.5: an unrecognized Primary TLV in a request gets DSOTYPENI,
@@ -1104,20 +1418,46 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         }
 
         /// <summary>
-        /// The session's timer ends with it.
+        /// The session's timer ends with it, and so does every wait for one of
+        /// its responses. Whoever listens is told, once.
         /// </summary>
         private void Stop(Session Session)
         {
 
-            Timer? timer;
+            Timer?                               timer;
+            TaskCompletionSource<DSOMessage?>[]  waiting;
+            Boolean                              first;
 
             lock (sync)
             {
+
                 timer          = Session.Timer;
                 Session.Timer  = null;
+
+                waiting        = [.. Session.Waiting.Values];
+                Session.Waiting.Clear();
+
+                first          = !Session.Ended;
+                Session.Ended  = true;
+
             }
 
             try { timer?.Dispose(); } catch { }
+
+            foreach (var waiter in waiting)
+                waiter.TrySetResult(null);
+
+            if (first)
+            {
+                try
+                {
+                    SessionEnded?.Invoke(Session.Connection);
+                }
+                catch (Exception e)
+                {
+                    logger.LogWarning(e, "A handler of the end of the DSO session with {DNSServer} failed", serverLabel());
+                }
+            }
 
         }
 
@@ -1506,7 +1846,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         private (Int64 At, Due Action)? Next(Session  Session,
                                              Int64    Now)
 
-            => Next(Pipeline.Outstanding > 0 || Session.Pending.ContainsValue(false),
+            => Next(Pipeline.Outstanding > 0 || Session.Pending.ContainsValue(false) || Session.LongLived > 0,
                     Session.Pending.ContainsValue(true),
                     Session.LastActivity,
                     Session.LastMessage,
