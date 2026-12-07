@@ -132,6 +132,48 @@ Example names (§6.5) and `.alt` names (RFC 9476 §3.2) are not special to a
 server and are refused like any other.
 
 
+### Zone changes — `IDNSZoneChangeNotifier`
+
+A zone store that can say what changes in it implements
+`IDNSZoneChangeNotifier` beside `IDNSZoneStore`; this is what DNS Push
+(RFC 8765) will notify from. It is optional: a store without it is served all
+the same, just not pushed from. `InMemoryDNSZone` implements it.
+
+```csharp
+var zone = new InMemoryDNSZone().AddZoneFile(zoneFile);
+
+using var subscription = zone.Subscribe(
+                             changeSet => queue.Enqueue(changeSet),
+                             record    => record.DomainName.FullName == "printer._ipp._tcp.example.com.");
+
+// subscription.Records:  the matching records as they are now
+// subscription.Revision: the revision they are a snapshot of
+// every change set after it: Revision, Added, Removed - only the matching records
+```
+
+- **Snapshot and subscription are one step.** `Subscribe` takes the records and
+  registers the handler under the zone's change lock, so no change falls
+  between the two: the handler gets exactly the change sets with a revision
+  above `subscription.Revision`.
+- **In order, one at a time.** The handler runs on the thread that changes the
+  zone, while it changes it, so change sets arrive in the order of their
+  revisions. It must therefore hand the change set on rather than act on it at
+  length, and it must not change the zone: that throws, and ends its
+  subscription.
+- **A handler that throws ends its subscription** (`Fault`, `IsEnded`): its
+  picture of the zone may be wrong from then on, and only a new subscription
+  sets it right. The other subscribers are not affected.
+- **What a record is.** Owner name (case-insensitive), type, class and RDATA in
+  canonical form (RFC 4034 §6.2), not its TTL (`DNSZoneRecordIdentity`). Adding
+  a record that is already there is no change; a record whose TTL changes is in
+  `Added` with its new TTL and not in `Removed`.
+- **One call, one change set.** `Add`, `Set` and `Remove` each give one change
+  set, or none if they changed nothing; `Sign` gives one from the unsigned zone to the signed one, not a removal
+  of everything followed by an addition of everything.
+- **Free without subscribers.** The zone only compares its records before and
+  after a change while somebody is subscribed. The revision grows with every
+  change either way, so change sets may skip revisions.
+
 ## DNSClient — The Orchestrator
 
 `DNSClient` wraps the individual transport clients and adds cross-cutting
