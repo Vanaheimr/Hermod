@@ -67,6 +67,11 @@ public sealed class MailSender
     }
 
 
+    // What a message whose envelope has an address with a control character in it - a CR, an LF,
+    // an HT - is refused with: it would end the MAIL or RCPT command it is put into.
+    private const String ControlCharacterInTheEnvelope = "An envelope address has an ASCII control character in it, which RFC 5321 §4.1.2 keeps out of MAIL and RCPT.";
+
+
     #region SendAsync(EMailEnvelop, ...)
 
     /// <summary>
@@ -91,6 +96,10 @@ public sealed class MailSender
 
         if (EMailEnvelop.Dsn.EnvIdError is { } envIdError)
             throw new ArgumentException(envIdError, nameof(EMailEnvelop));
+
+        // RFC 5321 §4.1.2: ASCII control characters "MUST NOT be used in MAIL or RCPT commands".
+        if (recipients.Select(rcpt => rcpt.Address.ToString()).Prepend(from).Any(SmtpPath.HasControlCharacter))
+            throw new ArgumentException(ControlCharacterInTheEnvelope, nameof(EMailEnvelop));
 
         // Serialize the composed message to the RFC 5322 wire format. CRLF is forced here (never
         // Environment.NewLine); dot-stuffing is applied later by the outbound client, not now.
@@ -183,6 +192,13 @@ public sealed class MailSender
 
         if (Dsn?.EnvIdError is { } envIdError)
             throw new ArgumentException(envIdError, nameof(Dsn));
+
+        // RFC 5321 §4.1.2: ASCII control characters "MUST NOT be used in MAIL or RCPT commands".
+        if (SmtpPath.HasControlCharacter(EnvelopeFrom))
+            throw new ArgumentException(ControlCharacterInTheEnvelope, nameof(EnvelopeFrom));
+
+        if (recipients.Any(SmtpPath.HasControlCharacter))
+            throw new ArgumentException(ControlCharacterInTheEnvelope, nameof(Recipients));
 
         var ids = new List<String>();
 

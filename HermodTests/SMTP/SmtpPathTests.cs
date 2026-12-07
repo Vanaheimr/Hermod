@@ -191,6 +191,30 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
         }
 
+
+        [TestCase("you@hermod.test\r\nRCPT TO:<postmaster",  TestName = "A mailbox with CR LF and a command has a control character")]
+        [TestCase("you\nthere@hermod.test",                  TestName = "A mailbox with a bare LF has a control character")]
+        [TestCase("you@hermod.test\r",                       TestName = "A mailbox with a bare CR has a control character")]
+        [TestCase("you\there@hermod.test",                   TestName = "A mailbox with an HT has a control character")]
+        [TestCase("you\0@hermod.test",                       TestName = "A mailbox with a NUL has a control character")]
+        [TestCase("you\x1F@hermod.test",                     TestName = "A mailbox with a US has a control character")]
+        [TestCase("you\x7F@hermod.test",                     TestName = "A mailbox with a DEL has a control character")]
+        [Description("RFC 5321 §4.1.2: ASCII \"control characters\" (decimal value 0-31 and 127) \"MUST NOT be used in MAIL or RCPT commands\" (C-29, O-39)")]
+        public void A_mailbox_with_a_control_character(String Mailbox)
+
+            => Assert.That(SmtpPath.HasControlCharacter(Mailbox), Is.True);
+
+
+        [TestCase("you@hermod.test")]
+        [TestCase("\"you there\"@hermod.test")]
+        [TestCase("a-b+c~!#$%&'*/=?^_`{|}@hermod.test")]
+        [TestCase("jörg@bücher.example")]
+        [TestCase("")]
+        [Description("RFC 5321 §4.1.2: a space, graphic ASCII and UTF-8 are no control characters (a guard for C-29, O-39)")]
+        public void A_mailbox_without_a_control_character(String Mailbox)
+
+            => Assert.That(SmtpPath.HasControlCharacter(Mailbox), Is.False);
+
     }
 
 }

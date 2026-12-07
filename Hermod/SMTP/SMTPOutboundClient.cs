@@ -109,6 +109,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             // in U-labels are those of its A-labels.
             targetDomain = Idna.ToAscii(targetDomain);
 
+            // RFC 5321 §4.1.2: ASCII control characters "MUST NOT be used in MAIL or RCPT commands";
+            // §2.3.8: CR and LF go only as the CRLF that ends a line. An envelope address with one in
+            // it - a CR LF would end the command and name the next hop a recipient, or a command, of
+            // its own - goes to no host. RFC 3463 X.1.7: "The sender's address was syntactically
+            // invalid"; X.1.3: "The destination address was syntactically invalid".
+            if (SmtpPath.HasControlCharacter(envelopeFrom))
+                return SendResult.PermFail(553, "5.1.7 The reverse-path has a control character in it");
+
+            if (recipients.Any(SmtpPath.HasControlCharacter))
+                return SendResult.PermFail(553, "5.1.3 A forward-path has a control character in it");
+
             try
             {
 
