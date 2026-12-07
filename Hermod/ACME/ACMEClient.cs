@@ -424,7 +424,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
             // RFC 8555, section 7.3.5: the inner JWS has the new key as its "jwk",
             // the "url" of the outer one, and no nonce; its payload names the
             // account and the old key, exactly as the server knows them.
-            var inner      = JWS(NewKey,
+            var inner      = JWS(NewKey.Sign,
                                  new JObject(
                                      new JProperty("alg",      NewKey.Algorithm),
                                      new JProperty("jwk",      NewKey.JWK),
@@ -562,6 +562,34 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
 
         #endregion
 
+        #region DeactivateAuthorizationAsync(AuthorizationURL, CancellationToken = default)
+
+        /// <summary>
+        /// Give up an authorization (RFC 8555, section 7.5.2): the account no
+        /// longer counts as in control of its identifier - after the domain was
+        /// handed on, say, or where the authorization was won by mistake.
+        /// </summary>
+        /// <remarks>
+        /// For good: a deactivated authorization is never valid again, and an
+        /// order that needs it becomes invalid. A new order brings a new one.
+        /// </remarks>
+        /// <param name="AuthorizationURL">The authorization, as an order names it.</param>
+        /// <param name="CancellationToken">To give up.</param>
+        public async Task<ACMEAuthorization> DeactivateAuthorizationAsync(Uri                AuthorizationURL,
+                                                                          CancellationToken  CancellationToken = default)
+        {
+
+            ArgumentNullException.ThrowIfNull(AuthorizationURL);
+
+            return new ((await PostAsync(AuthorizationURL,
+                                         new JObject(new JProperty("status", "deactivated")),
+                                         CancellationToken: CancellationToken)).JSON(),
+                        AuthorizationURL);
+
+        }
+
+        #endregion
+
         #region RespondToChallengeAsync(ChallengeURL, CancellationToken = default)
 
         /// <summary>
@@ -602,16 +630,158 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
         /// <exception cref="ACMEException">When the download holds anything but certificates (RFC 8555, section 11.4).</exception>
         public async Task<String> DownloadCertificateAsync(Uri                CertificateURL,
                                                            CancellationToken  CancellationToken = default)
+
+            => (await DownloadChainAsync(CertificateURL, CancellationToken)).Chain;
+
+        #endregion
+
+        #region (private) DownloadChainAsync(CertificateURL, CancellationToken)
+
+        /// <summary>
+        /// A chain, and where the server says there are others of the same
+        /// certificate: its "alternate" links (RFC 8555, section 7.4.2).
+        /// </summary>
+        private async Task<(String Chain, IReadOnlyList<Uri> Alternates)> DownloadChainAsync(Uri                CertificateURL,
+                                                                                             CancellationToken  CancellationToken)
         {
 
-            var chain = (await PostAsync(CertificateURL,
-                                         null,
-                                         Accept:             "application/pem-certificate-chain",
-                                         CancellationToken:  CancellationToken)).Text;
+            var response = await PostAsync(CertificateURL,
+                                           null,
+                                           Accept:             "application/pem-certificate-chain",
+                                           CancellationToken:  CancellationToken);
 
-            CheckCertificatesOnly(chain, CertificateURL);
+            CheckCertificatesOnly(response.Text, CertificateURL);
 
-            return chain;
+            return (response.Text,
+                    response.Links.Where (link => link.Relation == "alternate").
+                                   Select(link => link.Target).
+                                   Distinct().
+                                   ToArray());
+
+        }
+
+        #endregion
+
+        #region (private) ChainsAsync(CertificateURL, PreferredChain, CancellationToken)
+
+        /// <summary>
+        /// The most alternate chains fetched: Let's Encrypt has offered one at a
+        /// time, and a server that lists hundreds is not to be followed.
+        /// </summary>
+        private const Int32 MaxAlternateChains = 8;
+
+        /// <summary>
+        /// The chain of an issued certificate - the preferred one, where one is
+        /// asked for and offered - and the others the server offers.
+        /// </summary>
+        /// <remarks>
+        /// The certificate is issued already, and its key exists only here: an
+        /// alternate chain that cannot be fetched, or that is not of the same
+        /// certificate, is left out rather than failing the whole issuance.
+        /// </remarks>
+        private async Task<(String Chain, IReadOnlyList<String> Others)> ChainsAsync(Uri                CertificateURL,
+                                                                                     String?            PreferredChain,
+                                                                                     CancellationToken  CancellationToken)
+        {
+
+            var (defaultChain, alternateURLs) = await DownloadChainAsync(CertificateURL, CancellationToken);
+            var leaf                          = FirstCertificate(defaultChain);
+            var chains                        = new List<String> { defaultChain };
+
+            foreach (var alternateURL in alternateURLs.Take(MaxAlternateChains))
+            {
+
+                CancellationToken.ThrowIfCancellationRequested();
+
+                try
+                {
+
+                    var (alternate, _) = await DownloadChainAsync(alternateURL, CancellationToken);
+
+                    if (leaf is not null && FirstCertificate(alternate)?.SequenceEqual(leaf) == true)
+                        chains.Add(alternate);
+
+                }
+                catch (ACMEException)
+                { }
+                catch (HttpRequestException)
+                { }
+                // The HttpClient's timeout, not the caller giving up.
+                catch (OperationCanceledException) when (!CancellationToken.IsCancellationRequested)
+                { }
+
+            }
+
+            var chosen = PreferredChain is not null
+                             ? chains.FirstOrDefault(chain => String.Equals(TopIssuer(chain), PreferredChain.Trim(), StringComparison.OrdinalIgnoreCase)) ?? defaultChain
+                             : defaultChain;
+
+            return (chosen, chains.Where(chain => !ReferenceEquals(chain, chosen)).ToArray());
+
+        }
+
+        #endregion
+
+        #region (static) TopIssuer(Chain)
+
+        /// <summary>
+        /// The name of the issuer of the topmost certificate of a chain in PEM -
+        /// its common name, as certbot's --preferred-chain matches it: "ISRG
+        /// Root X1" for Let's Encrypt's chain that ends in its own root. Null
+        /// for a text without a certificate.
+        /// </summary>
+        public static String? TopIssuer(String Chain)
+        {
+
+            var certificates = new X509Certificate2Collection();
+
+            try
+            {
+                certificates.ImportFromPem(Chain);
+            }
+            catch (CryptographicException)
+            {
+                return null;
+            }
+
+            try
+            {
+
+                if (certificates.Count == 0)
+                    return null;
+
+                var name = certificates[^1].GetNameInfo(X509NameType.SimpleName, forIssuer: true);
+
+                return String.IsNullOrEmpty(name) ? null : name;
+
+            }
+            finally
+            {
+                foreach (var certificate in certificates)
+                    certificate.Dispose();
+            }
+
+        }
+
+        private static Byte[]? FirstCertificate(String Chain)
+        {
+
+            var certificates = new X509Certificate2Collection();
+
+            try
+            {
+                certificates.ImportFromPem(Chain);
+                return certificates.Count > 0 ? certificates[0].RawData : null;
+            }
+            catch (CryptographicException)
+            {
+                return null;
+            }
+            finally
+            {
+                foreach (var certificate in certificates)
+                    certificate.Dispose();
+            }
 
         }
 
@@ -680,6 +850,131 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
             await PostAsync(directory.RevokeCertificate ?? throw new ACMEException($"The ACME server at {DirectoryURL} revokes no certificates."),
                             payload,
                             CancellationToken: CancellationToken);
+
+        }
+
+        #endregion
+
+
+        #region RevokeCertificateByItsKeyAsync(Certificate, CertificateKey = null, Reason = null, CancellationToken = default)
+
+        /// <summary>
+        /// Revoke a certificate by its own key, without an account (RFC 8555,
+        /// section 7.6): the request is signed by the certificate's private key,
+        /// which it carries as its "jwk". For a certificate whose account is
+        /// lost - or another account's, whose key has been compromised.
+        /// </summary>
+        /// <remarks>
+        /// Needs no account, nor the one that ordered the certificate: whoever
+        /// holds the key may revoke - the client may be one without any account.
+        /// </remarks>
+        /// <param name="Certificate">The certificate - with its private key, unless that is given apart.</param>
+        /// <param name="CertificateKey">Its private key, RSA or ECDSA (P-256, P-384, P-521), where the certificate does not carry it. Not disposed.</param>
+        /// <param name="Reason">The CRL reason code (RFC 5280, section 5.3.1): 1 for "keyCompromise", 4 for "superseded"...</param>
+        /// <param name="CancellationToken">To give up.</param>
+        /// <exception cref="ArgumentException">Where there is no private key, or it is not the certificate's.</exception>
+        public async Task RevokeCertificateByItsKeyAsync(X509Certificate2      Certificate,
+                                                         AsymmetricAlgorithm?  CertificateKey      = null,
+                                                         Int32?                Reason              = null,
+                                                         CancellationToken     CancellationToken   = default)
+        {
+
+            ArgumentNullException.ThrowIfNull(Certificate);
+
+            AsymmetricAlgorithm? ownKey = null;
+
+            try
+            {
+
+                var key = CertificateKey
+                              ?? (ownKey = (AsymmetricAlgorithm?) Certificate.GetECDsaPrivateKey() ?? Certificate.GetRSAPrivateKey())
+                              ?? throw new ArgumentException("The certificate carries no private key: give it as CertificateKey.", nameof(Certificate));
+
+                if (!key.ExportSubjectPublicKeyInfo().AsSpan().SequenceEqual(Certificate.PublicKey.ExportSubjectPublicKeyInfo()))
+                    throw new ArgumentException("The key is not the certificate's.", nameof(CertificateKey));
+
+                var signer    = CertificateKeySigner(key);
+                var directory = await GetDirectoryAsync(CancellationToken);
+                var payload   = new JObject(new JProperty("certificate", Base64Url.EncodeToString(Certificate.RawData)));
+
+                if (Reason.HasValue)
+                    payload["reason"] = Reason.Value;
+
+                await PostAsync(directory.RevokeCertificate ?? throw new ACMEException($"The ACME server at {DirectoryURL} revokes no certificates."),
+                                payload,
+                                SignedBy:           signer,
+                                CancellationToken:  CancellationToken);
+
+            }
+            finally
+            {
+                ownKey?.Dispose();
+            }
+
+        }
+
+        #endregion
+
+        #region (private static) CertificateKeySigner(Key)
+
+        /// <summary>
+        /// What signs a request by a certificate's key (RFC 7518, section 3.1):
+        /// ES256, ES384 or ES512 by the curve of an ECDSA key, RS256 for RSA.
+        /// </summary>
+        private static JWSSigner CertificateKeySigner(AsymmetricAlgorithm Key)
+        {
+
+            switch (Key)
+            {
+
+                case ECDsa ecdsa:
+                {
+
+                    var parameters        = ecdsa.ExportParameters(false);
+                    var (curve, algorithm, hash) = parameters.Curve.Oid?.Value switch {
+                                                       "1.2.840.10045.3.1.7"  => ("P-256", "ES256", HashAlgorithmName.SHA256),
+                                                       "1.3.132.0.34"         => ("P-384", "ES384", HashAlgorithmName.SHA384),
+                                                       "1.3.132.0.35"         => ("P-521", "ES512", HashAlgorithmName.SHA512),
+                                                       _                      => parameters.Curve.Oid?.FriendlyName switch {
+                                                                                     "nistP256" or "ECDSA_P256" or "secp256r1" or "prime256v1"  => ("P-256", "ES256", HashAlgorithmName.SHA256),
+                                                                                     "nistP384" or "ECDSA_P384" or "secp384r1"                  => ("P-384", "ES384", HashAlgorithmName.SHA384),
+                                                                                     "nistP521" or "ECDSA_P521" or "secp521r1"                  => ("P-521", "ES512", HashAlgorithmName.SHA512),
+                                                                                     _ => throw new ArgumentException($"An ECDSA key on {parameters.Curve.Oid?.FriendlyName ?? "this curve"} signs no JWS: P-256, P-384 and P-521 do.", nameof(Key))
+                                                                                 }
+                                                   };
+
+                    // RFC 7518, section 6.2.1.2: x and y in the full length of the
+                    // field, as ExportParameters gives them.
+                    return new JWSSigner(algorithm,
+                                         new JObject(
+                                             new JProperty("crv",  curve),
+                                             new JProperty("kty",  "EC"),
+                                             new JProperty("x",    Base64Url.EncodeToString(parameters.Q.X!)),
+                                             new JProperty("y",    Base64Url.EncodeToString(parameters.Q.Y!))
+                                         ),
+                                         data => ecdsa.SignData(data, hash, DSASignatureFormat.IeeeP1363FixedFieldConcatenation));
+
+                }
+
+                case RSA rsa:
+                {
+
+                    var parameters = rsa.ExportParameters(false);
+
+                    return new JWSSigner("RS256",
+                                         new JObject(
+                                             new JProperty("e",    Base64Url.EncodeToString(parameters.Exponent!)),
+                                             new JProperty("kty",  "RSA"),
+                                             new JProperty("n",    Base64Url.EncodeToString(parameters.Modulus!))
+                                         ),
+                                         data => rsa.SignData(data, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1));
+
+                }
+
+                default:
+                    throw new ArgumentException($"A {Key.GetType().Name} signs no JWS: RSA and ECDSA keys do.", nameof(Key));
+
+            }
 
         }
 
@@ -774,7 +1069,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
         #endregion
 
 
-        #region ObtainCertificateAsync(Names, Responders, KeyType = ECDSA_P256, Profile = null, Replacing = null, CancellationToken = default)
+        #region ObtainCertificateAsync(Names, Responders, KeyType = ECDSA_P256, Profile = null, Replacing = null, PreferredChain = null, CancellationToken = default)
 
         /// <summary>
         /// Order a certificate, prove control of everything it is for, have it
@@ -785,12 +1080,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
         /// <param name="KeyType">The kind of the new certificate's key - a new one for every certificate.</param>
         /// <param name="Profile">The certificate profile, where the server offers several.</param>
         /// <param name="Replacing">The certificate this one replaces, so that the server may know (ARI).</param>
+        /// <param name="PreferredChain">The chain to take where the server offers several (RFC 8555, section 7.4.2): the one whose topmost certificate is issued by this common name - "ISRG Root X1", say - as certbot's --preferred-chain. The server's default chain where none is.</param>
         /// <param name="CancellationToken">To give up.</param>
         public async Task<ACMECertificate> ObtainCertificateAsync(IEnumerable<String>                   Names,
                                                                   IEnumerable<IACMEChallengeResponder>  Responders,
                                                                   ACMEKeyType                           KeyType             = ACMEKeyType.ECDSA_P256,
                                                                   String?                               Profile             = null,
                                                                   X509Certificate2?                     Replacing           = null,
+                                                                  String?                               PreferredChain      = null,
                                                                   CancellationToken                     CancellationToken   = default)
         {
 
@@ -839,9 +1136,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
                               ? new ACMEException($"The order at {order.URL} was not issued", order.Error)
                               : new ACMEException($"The order at {order.URL} was not issued: it is {order.Status}.");
 
-                var fullChainPem = await DownloadCertificateAsync(order.Certificate, CancellationToken);
+                var (fullChainPem, alternateChains) = await ChainsAsync(order.Certificate, PreferredChain, CancellationToken);
 
-                return ACMECertificate.FromPem(fullChainPem, keyPem, order.Certificate.ToString());
+                return ACMECertificate.FromPem(fullChainPem, keyPem, order.Certificate.ToString(), alternateChains);
 
             }
 
@@ -1123,22 +1420,24 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
         #endregion
 
 
-        #region (private) PostAsync(URL, Payload, UseJWK = false, Accept = null, CancellationToken = default)
+        #region (private) PostAsync(URL, Payload, UseJWK = false, Accept = null, SignedBy = null, CancellationToken = default)
 
         /// <summary>
         /// Send a signed request: with the payload, or with none for a
         /// POST-as-GET.
         /// </summary>
+        /// <param name="SignedBy">Another key than the account's to sign with, as its "jwk": a certificate's own, for its revocation.</param>
         private async Task<ACMEResponse> PostAsync(Uri                URL,
                                                    JObject?           Payload,
                                                    Boolean            UseJWK              = false,
                                                    String?            Accept              = null,
+                                                   JWSSigner?         SignedBy            = null,
                                                    CancellationToken  CancellationToken   = default)
         {
 
             var directory = await GetDirectoryAsync(CancellationToken);
 
-            if (!UseJWK && accountURL is null)
+            if (!UseJWK && SignedBy is null && accountURL is null)
                 throw new ACMEException($"The account key has no account at {DirectoryURL} yet: CreateAccountAsync opens one.");
 
             // The nonce of a badNonce answer, for the retry of it (RFC 8555, section 6.5).
@@ -1150,25 +1449,26 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
                 // One key for the header and the signature, even where ChangeKeyAsync
                 // swaps it meanwhile.
                 var key    = accountKey;
+                var signer = SignedBy ?? new JWSSigner(key.Algorithm, key.JWK, key.Sign);
 
                 // RFC 8555, sections 6.4 and 6.2: the "url" and the "kid" are the exact
                 // strings the server handed out - Uri.ToString() would unescape and
                 // normalize them, OriginalString is what was received.
                 var header = new JObject(
-                                 new JProperty("alg",    key.Algorithm),
+                                 new JProperty("alg",    signer.Algorithm),
                                  new JProperty("nonce",  retryNonce ?? await NonceAsync(directory, CancellationToken)),
                                  new JProperty("url",    URL.OriginalString)
                              );
 
                 retryNonce = null;
 
-                if (UseJWK)
-                    header["jwk"] = key.JWK;
+                if (UseJWK || SignedBy is not null)
+                    header["jwk"] = signer.JWK;
                 else
                     header["kid"] = accountURL!.OriginalString;
 
                 using var request = new HttpRequestMessage(HttpMethod.Post, URL) {
-                                        Content = new StringContent(JWS(key, header, Payload).ToString(Formatting.None), Encoding.UTF8)
+                                        Content = new StringContent(JWS(signer.Sign, header, Payload).ToString(Formatting.None), Encoding.UTF8)
                                     };
 
                 // Exactly this, without a charset (RFC 8555, section 6.2).
@@ -1224,9 +1524,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
         /// <summary>
         /// The flattened JSON serialization of a JWS (RFC 7515, section 7.2.2).
         /// </summary>
-        private static JObject JWS(ACMEAccountKey  Key,
-                                   JObject         Header,
-                                   JObject?        Payload)
+        private static JObject JWS(Func<Byte[], Byte[]>  Sign,
+                                   JObject               Header,
+                                   JObject?              Payload)
         {
 
             var protectedHeader  = Base64Url.EncodeToString(Encoding.UTF8.GetBytes(Header.ToString(Formatting.None)));
@@ -1237,7 +1537,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
             return new JObject(
                        new JProperty("protected",  protectedHeader),
                        new JProperty("payload",    payload),
-                       new JProperty("signature",  Base64Url.EncodeToString(Key.Sign(Encoding.ASCII.GetBytes($"{protectedHeader}.{payload}"))))
+                       new JProperty("signature",  Base64Url.EncodeToString(Sign(Encoding.ASCII.GetBytes($"{protectedHeader}.{payload}"))))
                    );
 
         }
@@ -1596,6 +1896,18 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
 
         #endregion
 
+
+        #region (private) JWSSigner
+
+        /// <summary>
+        /// A key a request is signed by: its JWS algorithm, its public key as a
+        /// JWK, and what signs.
+        /// </summary>
+        private sealed record JWSSigner(String               Algorithm,
+                                        JObject              JWK,
+                                        Func<Byte[], Byte[]> Sign);
+
+        #endregion
 
         #region (private) ACMEResponse
 

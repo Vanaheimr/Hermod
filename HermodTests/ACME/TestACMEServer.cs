@@ -44,7 +44,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
     /// <b>Strict:</b> every request is a JWS whose ES256 signature is checked
     /// against the account's key, whose nonce must be one handed out and not
     /// used before, and whose "url" must be the URL it was sent to. A "jwk"
-    /// is taken for a new account only, a "kid" for everything else. A
+    /// is taken for a new account and for a revocation by the certificate's
+    /// own key (ES256, ES384, ES512 or RS256 there), a "kid" for everything
+    /// else. A
     /// certificate signing request must be signed by its key and name exactly
     /// the identifiers of the order.
     /// </para>
@@ -78,6 +80,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
 
         private readonly ECDsa             rootKey;
         private readonly ECDsa             intermediateKey;
+        private readonly ConcurrentDictionary<Int32, X509Certificate2>  crossSigned  = new ();
 
         #endregion
 
@@ -154,6 +157,24 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
 
         /// <summary>For the request after every badNonce: the nonce of the badNonce answer, and the one the request carried.</summary>
         public ConcurrentQueue<(String Answered, String Carried)>  NoncesAfterBadNonce  { get; } = new ();
+
+        /// <summary>What went wrong where a certificate was not issued.</summary>
+        public ConcurrentQueue<String>                    IssuanceErrors         { get; } = new ();
+
+        /// <summary>The revoked certificates, by serial number: the reason given, and what signed the request - "account", or the JWS algorithm of the certificate's key.</summary>
+        public ConcurrentDictionary<String, (Int32? Reason, String SignedBy)>  Revoked  { get; } = new ();
+
+        /// <summary>How many alternate chains every certificate has (RFC 8555, section 7.4.2): the n-th up to a root "Hermod Test ACME Alternate Root n" of its own.</summary>
+        public Int32                                      AlternateChains        { get; set; }
+
+        /// <summary>Whether an alternate chain is refused when it is fetched.</summary>
+        public Boolean                                    RefuseAlternateChains  { get; set; }
+
+        /// <summary>Whether an alternate chain is of another certificate than the one it is an alternate of.</summary>
+        public Boolean                                    AlternateOfAnotherCertificate { get; set; }
+
+        /// <summary>The alternate chains fetched, as "certificate-n".</summary>
+        public ConcurrentQueue<String>                    AlternatesAsked        { get; } = new ();
 
         private volatile String?                          badNonceAnswer;
 
@@ -237,17 +258,18 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
             Post("/orders/{id}",     (request, jws, id) => OrdersOf(request, jws, id));
             Post("/new-order",       (request, jws)     => NewOrder  (request, jws));
             Post("/order/{id}",      (request, jws, id) => Json(request, HTTPStatusCode.OK, OrderJSON(Owned(orders, id, jws))));
-            Post("/authz/{id}",      (request, jws, id) => Json(request, HTTPStatusCode.OK, AuthorizationJSON(Owned(authorizations, id, jws))));
+            Post("/authz/{id}",      (request, jws, id) => AuthorizationOf(request, jws, id));
             Post("/chall/{id}",      (request, jws, id) => RespondToChallenge(request, jws, id));
             Post("/finalize/{id}",   (request, jws, id) => Finalize(request, jws, id));
             Post("/cert/{id}",       (request, jws, id) => Certificate(request, jws, id));
+            Post("/revoke-cert",     (request, jws)     => Revoke(request, jws), OrJWK: true);
 
         }
 
-        private void Post(String Path, Func<HTTPRequest, VerifiedJWS, HTTPResponse> Handler, Boolean AllowJWK = false)
+        private void Post(String Path, Func<HTTPRequest, VerifiedJWS, HTTPResponse> Handler, Boolean AllowJWK = false, Boolean OrJWK = false)
 
             => httpServer.AddMethodCallback(HTTPHostname.Any, HTTPMethod.POST, HTTPPath.Parse(Path),
-                                            HTTPDelegate: request => Task.FromResult(Handle(request, AllowJWK, Handler)));
+                                            HTTPDelegate: request => Task.FromResult(Handle(request, AllowJWK, OrJWK, Handler)));
 
         private void Post(String Path, Func<HTTPRequest, VerifiedJWS, String, HTTPResponse> Handler)
 
@@ -259,11 +281,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
 
         private HTTPResponse Handle(HTTPRequest                                   Request,
                                     Boolean                                       AllowJWK,
+                                    Boolean                                       OrJWK,
                                     Func<HTTPRequest, VerifiedJWS, HTTPResponse>  Handler)
         {
             try
             {
-                return Handler(Request, Verify(Request, AllowJWK));
+                return Handler(Request, Verify(Request, AllowJWK, OrJWK));
             }
             catch (ProblemException problem)
             {
@@ -273,15 +296,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
 
         #endregion
 
-        #region (private) Verify(Request, AllowJWK)
+        #region (private) Verify(Request, AllowJWK, OrJWK)
 
         /// <summary>
         /// Check a request as RFC 8555, section 6.2 asks: a flattened JWS, ES256,
         /// a fresh nonce, the URL it was sent to, a "jwk" only where it may be,
-        /// and a signature by the key of the account.
+        /// and a signature by the key of the account - or, where OrJWK says, by
+        /// a key of its own: a certificate's, for its revocation.
         /// </summary>
         private VerifiedJWS Verify(HTTPRequest  Request,
-                                   Boolean      AllowJWK)
+                                   Boolean      AllowJWK,
+                                   Boolean      OrJWK = false)
         {
 
             if (Request.ContentType?.ToString().StartsWith("application/jose+json", StringComparison.Ordinal) != true)
@@ -295,7 +320,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
             var signature  = Base64Url.DecodeFromChars(jws["signature"]?.Value<String>() ?? "");
             var header     = JObject.Parse(Encoding.UTF8.GetString(Base64Url.DecodeFromChars(protected_)));
 
-            if (header["alg"]?.Value<String>() != "ES256")
+            var algorithm  = header["alg"]?.Value<String>() ?? "";
+
+            if (algorithm != "ES256" && !(OrJWK && header["jwk"] is not null))
                 throw new ProblemException(400, "badSignatureAlgorithm", "ES256 only.");
 
             var nonce      = header["nonce"]?.Value<String>() ?? "";
@@ -322,7 +349,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
 
             if (header["jwk"] is JObject givenJWK)
             {
-                if (!AllowJWK)
+                if (!AllowJWK && !OrJWK)
                     throw new ProblemException(400, "malformed", "A jwk where a kid belongs.");
                 if (header["kid"] is not null)
                     throw new ProblemException(400, "malformed", "Both jwk and kid.");
@@ -341,16 +368,101 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
                     throw new ProblemException(401, "unauthorized", "The account is deactivated.");
             }
 
-            using var key = KeyOf(jwk);
+            var signed = Encoding.ASCII.GetBytes($"{protected_}.{payload}");
 
-            if (!key.VerifyData(Encoding.ASCII.GetBytes($"{protected_}.{payload}"), signature, HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation))
-                throw new ProblemException(400, "malformed", "The signature does not check.");
+            if (OrJWK && account is null)
+            {
+                if (!SignatureChecks(jwk, algorithm, signed, signature))
+                    throw new ProblemException(400, "malformed", "The signature does not check.");
+            }
+            else
+            {
+                using var key = KeyOf(jwk);
+                if (!key.VerifyData(signed, signature, HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation))
+                    throw new ProblemException(400, "malformed", "The signature does not check.");
+            }
 
             return new VerifiedJWS(
                        jwk,
                        account,
-                       payload.Length == 0 ? null : JObject.Parse(Encoding.UTF8.GetString(Base64Url.DecodeFromChars(payload)))
+                       payload.Length == 0 ? null : JObject.Parse(Encoding.UTF8.GetString(Base64Url.DecodeFromChars(payload))),
+                       algorithm
                    );
+
+        }
+
+        /// <summary>
+        /// A signature by a key of any kind a certificate may have (RFC 7518,
+        /// section 3.1), the algorithm matching the key.
+        /// </summary>
+        private static Boolean SignatureChecks(JObject  JWK,
+                                               String   Algorithm,
+                                               Byte[]   Data,
+                                               Byte[]   Signature)
+        {
+
+            switch (Algorithm, JWK["kty"]?.Value<String>(), JWK["crv"]?.Value<String>())
+            {
+
+                case ("ES256", "EC", "P-256"):
+                case ("ES384", "EC", "P-384"):
+                case ("ES512", "EC", "P-521"):
+                {
+                    using var ecdsa = ECDsa.Create();
+                    ecdsa.ImportSubjectPublicKeyInfo(PublicKeyOf(JWK), out _);
+                    return ecdsa.VerifyData(Data, Signature, Algorithm switch { "ES384" => HashAlgorithmName.SHA384, "ES512" => HashAlgorithmName.SHA512, _ => HashAlgorithmName.SHA256 }, DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
+                }
+
+                case ("RS256", "RSA", _):
+                {
+                    using var rsa = RSA.Create();
+                    rsa.ImportSubjectPublicKeyInfo(PublicKeyOf(JWK), out _);
+                    return rsa.VerifyData(Data, Signature, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+                }
+
+                default:
+                    throw new ProblemException(400, "badSignatureAlgorithm", $"{Algorithm} with a {JWK["kty"]} key {JWK["crv"]} is not taken.");
+
+            }
+
+        }
+
+        /// <summary>
+        /// The SubjectPublicKeyInfo of a JWK: EC on P-256, P-384 or P-521, or RSA.
+        /// </summary>
+        private static Byte[] PublicKeyOf(JObject JWK)
+        {
+
+            Byte[] Member(String Name)
+                => Base64Url.DecodeFromChars(JWK[Name]?.Value<String>() ?? throw new ProblemException(400, "badPublicKey", $"The jwk has no '{Name}'."));
+
+            switch (JWK["kty"]?.Value<String>())
+            {
+
+                case "EC":
+                {
+                    using var ecdsa = ECDsa.Create(new ECParameters {
+                                          Curve = JWK["crv"]?.Value<String>() switch {
+                                                      "P-256" => ECCurve.NamedCurves.nistP256,
+                                                      "P-384" => ECCurve.NamedCurves.nistP384,
+                                                      "P-521" => ECCurve.NamedCurves.nistP521,
+                                                      _       => throw new ProblemException(400, "badPublicKey", $"No curve '{JWK["crv"]}'.")
+                                                  },
+                                          Q     = new ECPoint { X = Member("x"), Y = Member("y") }
+                                      });
+                    return ecdsa.ExportSubjectPublicKeyInfo();
+                }
+
+                case "RSA":
+                {
+                    using var rsa = RSA.Create(new RSAParameters { Modulus = Member("n"), Exponent = Member("e") });
+                    return rsa.ExportSubjectPublicKeyInfo();
+                }
+
+                default:
+                    throw new ProblemException(400, "badPublicKey", $"No key type '{JWK["kty"]}'.");
+
+            }
 
         }
 
@@ -729,7 +841,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
             var csr = CertificateRequest.LoadSigningRequest(
                           Base64Url.DecodeFromChars(JWS.Payload?["csr"]?.Value<String>() ?? ""),
                           HashAlgorithmName.SHA256,
-                          CertificateRequestLoadOptions.UnsafeLoadCertificateExtensions
+                          CertificateRequestLoadOptions.UnsafeLoadCertificateExtensions,
+                          // An RSA key's request is signed with PKCS#1 v1.5, as ACMEClient makes it.
+                          RSASignaturePadding.Pkcs1
                       );
 
             var named = csr.CertificateExtensions.OfType<X509SubjectAlternativeNameExtension>().
@@ -746,34 +860,46 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
 
                 await Task.Delay(150);
 
-                var request = new CertificateRequest(csr.SubjectName, csr.PublicKey, HashAlgorithmName.SHA256);
+                try
+                {
 
-                foreach (var extension in csr.CertificateExtensions)
-                    request.CertificateExtensions.Add(extension);
+                    var request = new CertificateRequest(csr.SubjectName, csr.PublicKey, HashAlgorithmName.SHA256);
 
-                request.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
-                request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension([ new Oid("1.3.6.1.5.5.7.3.1") ], false));
-                request.CertificateExtensions.Add(X509AuthorityKeyIdentifierExtension.CreateFromCertificate(Intermediate, true, false));
+                    foreach (var extension in csr.CertificateExtensions)
+                        request.CertificateExtensions.Add(extension);
 
-                // A serial number whose first octet has its high bit set: its DER
-                // encoding gets a leading zero, which belongs in the ARI identifier.
-                var serial    = RandomNumberGenerator.GetBytes(16);
-                serial[0]    |= 0x80;
+                    request.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
+                    request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension([ new Oid("1.3.6.1.5.5.7.3.1") ], false));
+                    request.CertificateExtensions.Add(X509AuthorityKeyIdentifierExtension.CreateFromCertificate(Intermediate, true, false));
 
-                var notBefore = DateTimeOffset.UtcNow.AddMinutes(-1);
-                var leaf      = request.Create(Intermediate, notBefore, notBefore + CertificateLifetime, serial);
-                var issued    = new Issued(Next(), JWS.Account!, leaf,
-                                           leaf.ExportCertificatePem() + "\n" + Intermediate.ExportCertificatePem() + "\n");
+                    // A serial number whose first octet has its high bit set: its DER
+                    // encoding gets a leading zero, which belongs in the ARI identifier.
+                    var serial    = RandomNumberGenerator.GetBytes(16);
+                    serial[0]    |= 0x80;
 
-                // The authority's own reckoning of the ARI identifier: the key
-                // identifier of the intermediate, and the serial number as encoded.
-                var keyIdentifier = new X509SubjectKeyIdentifierExtension(
-                                        new AsnEncodedData(Intermediate.Extensions.First(extension => extension.Oid?.Value == "2.5.29.14")), false
-                                    ).SubjectKeyIdentifierBytes;
+                    var notBefore = DateTimeOffset.UtcNow.AddMinutes(-1);
+                    // By the generator, not the issuer's certificate: that one refuses a key
+                    // of another kind than its own - an RSA key under the ECDSA intermediate.
+                    var leaf      = request.Create(Intermediate.SubjectName, X509SignatureGenerator.CreateForECDsa(intermediateKey), notBefore, notBefore + CertificateLifetime, serial);
+                    var issued    = new Issued(Next(), JWS.Account!, leaf,
+                                               leaf.ExportCertificatePem() + "\n" + Intermediate.ExportCertificatePem() + "\n");
 
-                CertificateIdentifiers[issued.Id] = $"{Base64Url.EncodeToString(keyIdentifier.Span)}.{Base64Url.EncodeToString([ 0x00, .. serial ])}";
-                certificates[issued.Id]           = issued;
-                order.CertificateId               = issued.Id;
+                    // The authority's own reckoning of the ARI identifier: the key
+                    // identifier of the intermediate, and the serial number as encoded.
+                    var keyIdentifier = new X509SubjectKeyIdentifierExtension(
+                                            new AsnEncodedData(Intermediate.Extensions.First(extension => extension.Oid?.Value == "2.5.29.14")), false
+                                        ).SubjectKeyIdentifierBytes;
+
+                    CertificateIdentifiers[issued.Id] = $"{Base64Url.EncodeToString(keyIdentifier.Span)}.{Base64Url.EncodeToString([ 0x00, .. serial ])}";
+                    certificates[issued.Id]           = issued;
+                    order.CertificateId               = issued.Id;
+
+                }
+                catch (Exception e)
+                {
+                    // Seen by the test, rather than an order that never comes.
+                    IssuanceErrors.Enqueue(e.ToString());
+                }
 
             });
 
@@ -783,8 +909,87 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
 
         #endregion
 
+        #region (private) AuthorizationOf(Request, JWS, Id)
+
+        /// <summary>
+        /// An authorization, read by POST-as-GET - or deactivated (RFC 8555,
+        /// section 7.5.2), the one change a client may make to it, and only
+        /// while it is pending or valid.
+        /// </summary>
+        private HTTPResponse AuthorizationOf(HTTPRequest  Request,
+                                             VerifiedJWS  JWS,
+                                             String       Id)
+        {
+
+            var authorization = Owned(authorizations, Id, JWS);
+
+            if (JWS.Payload is JObject payload)
+            {
+
+                if (payload["status"]?.Value<String>() != "deactivated" || payload.Count != 1)
+                    throw new ProblemException(400, "malformed", "An authorization is changed only to \"deactivated\" (RFC 8555, section 7.5.2).");
+
+                lock (authorization)
+                {
+
+                    if (authorization.Status is not "pending" and not "valid")
+                        throw new ProblemException(400, "malformed", $"The authorization is {authorization.Status}: only a pending or a valid one is deactivated.");
+
+                    authorization.Status = "deactivated";
+
+                }
+
+            }
+
+            return Json(Request, HTTPStatusCode.OK, AuthorizationJSON(authorization));
+
+        }
+
+        #endregion
+
+        #region (private) Revoke(Request, JWS)
+
+        /// <summary>
+        /// RFC 8555, section 7.6: a certificate is revoked by the account that
+        /// ordered it, or by whoever signs with its own key.
+        /// </summary>
+        private HTTPResponse Revoke(HTTPRequest  Request,
+                                    VerifiedJWS  JWS)
+        {
+
+            var der    = Base64Url.DecodeFromChars(JWS.Payload?["certificate"]?.Value<String>() ?? throw new ProblemException(400, "malformed", "No \"certificate\"."));
+            var reason = JWS.Payload!["reason"]?.Value<Int32?>();
+            var issued = certificates.Values.FirstOrDefault(candidate => candidate.Certificate.RawData.AsSpan().SequenceEqual(der))
+                             ?? throw new ProblemException(404, "malformed", "No certificate of this authority.");
+
+            if (JWS.Account is not null)
+            {
+                if (issued.Owner != JWS.Account)
+                    throw new ProblemException(403, "unauthorized", "The certificate is another account's.");
+            }
+            else if (!PublicKeyOf(JWS.JWK).AsSpan().SequenceEqual(issued.Certificate.PublicKey.ExportSubjectPublicKeyInfo()))
+                throw new ProblemException(403, "unauthorized", "The \"jwk\" is not the certificate's key.");
+
+            // RFC 5280, section 5.3.1: 0 to 10 but 7; a CA takes a few of them only.
+            if (reason is not null and not (0 or 1 or 3 or 4 or 5))
+                throw new ProblemException(400, "badRevocationReason", $"The reason {reason} is not taken.");
+
+            if (!Revoked.TryAdd(issued.Certificate.SerialNumber, (reason, JWS.Account is not null ? "account" : JWS.Algorithm)))
+                throw new ProblemException(400, "alreadyRevoked", "The certificate is revoked already.");
+
+            return Plain(Request, HTTPStatusCode.OK);
+
+        }
+
+        #endregion
+
         #region (private) Certificate(Request, JWS, Id)
 
+        /// <summary>
+        /// A certificate's chain (RFC 8555, section 7.4.2) - its default one, or
+        /// with "-n" its n-th alternate; each with "alternate" links to all
+        /// others, in one Link field.
+        /// </summary>
         private HTTPResponse Certificate(HTTPRequest  Request,
                                          VerifiedJWS  JWS,
                                          String       Id)
@@ -793,15 +998,67 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
             if (Request.Accept.ToString().Contains("application/pem-certificate-chain") != true)
                 throw new ProblemException(406, "malformed", "Accept application/pem-certificate-chain.");
 
-            var issued = Owned(certificates, Id, JWS);
+            var dash      = Id.IndexOf('-');
+            var alternate = dash > 0 && Int32.TryParse(Id[(dash + 1)..], out var n) && n >= 1 && n <= AlternateChains ? n : 0;
+            var issued    = Owned(certificates, dash > 0 ? Id[..dash] : Id, JWS);
+            var pem       = issued.Pem;
 
-            return new HTTPResponse.Builder(Request) {
-                       HTTPStatusCode  = HTTPStatusCode.OK,
-                       ContentType     = ContentType("application/pem-certificate-chain"),
-                       Content         = Encoding.ASCII.GetBytes(issued.Pem)
-                   }.Set("Replay-Nonce", NewNonce()).AsImmutable;
+            if (dash > 0)
+            {
+
+                if (alternate == 0)
+                    throw new ProblemException(404, "malformed", $"No alternate '{Id}'.");
+
+                AlternatesAsked.Enqueue(Id);
+
+                if (RefuseAlternateChains)
+                    throw new ProblemException(500, "serverInternal", "The alternate chain is not there today.");
+
+                pem = (AlternateOfAnotherCertificate ? Intermediate : issued.Certificate).ExportCertificatePem() + "\n" +
+                      CrossSigned(alternate).ExportCertificatePem() + "\n";
+
+            }
+
+            var links     = Enumerable.Range(0, AlternateChains + 1).
+                                       Where (other => other != alternate).
+                                       Select(other => $"<{BaseURL}/cert/{issued.Id}{(other > 0 ? $"-{other}" : "")}>;rel=\"alternate\"").
+                                       ToArray();
+
+            var builder   = new HTTPResponse.Builder(Request) {
+                                HTTPStatusCode  = HTTPStatusCode.OK,
+                                ContentType     = ContentType("application/pem-certificate-chain"),
+                                Content         = Encoding.ASCII.GetBytes(pem)
+                            }.Set("Replay-Nonce", NewNonce());
+
+            if (AlternateChains > 0)
+                builder.Set("Link", String.Join(", ", links));
+
+            return builder.AsImmutable;
 
         }
+
+        /// <summary>
+        /// The intermediate, cross-signed by the n-th alternate root.
+        /// </summary>
+        private X509Certificate2 CrossSigned(Int32 N)
+
+            => crossSigned.GetOrAdd(N, n => {
+
+                   using var alternateRootKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+
+                   var rootRequest   = new CertificateRequest($"CN=Hermod Test ACME Alternate Root {n}", alternateRootKey, HashAlgorithmName.SHA256);
+                   rootRequest.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
+                   rootRequest.CertificateExtensions.Add(new X509SubjectKeyIdentifierExtension(rootRequest.PublicKey, false));
+                   using var root    = rootRequest.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(10));
+
+                   var crossRequest  = new CertificateRequest(Intermediate.SubjectName, intermediateKey, HashAlgorithmName.SHA256);
+                   crossRequest.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, true, 0, true));
+                   crossRequest.CertificateExtensions.Add(new X509SubjectKeyIdentifierExtension(crossRequest.PublicKey, false));
+                   crossRequest.CertificateExtensions.Add(X509AuthorityKeyIdentifierExtension.CreateFromCertificate(root, true, false));
+
+                   return crossRequest.Create(root, DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(5), [ 0x02, (Byte) n ]);
+
+               });
 
         #endregion
 
@@ -871,6 +1128,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
                                 new JProperty("newNonce",    $"{BaseURL}/new-nonce"),
                                 new JProperty("newAccount",  $"{BaseURL}/new-account"),
                                 new JProperty("newOrder",    $"{BaseURL}/new-order"),
+                                new JProperty("revokeCert",  $"{BaseURL}/revoke-cert"),
                                 new JProperty("meta",        new JObject(
                                                                  new JProperty("termsOfService",           "https://example.org/terms"),
                                                                  new JProperty("externalAccountRequired",  ExternalAccountBinding is not null),
@@ -891,7 +1149,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
         private String StatusOf(Order Order)
 
             => Order.CertificateId is not null                                       ? "valid"
-             : Order.Authorizations.Any(authorization => authorization.Status == "invalid") ? "invalid"
+             : Order.Authorizations.Any(authorization => authorization.Status is "invalid" or "deactivated") ? "invalid"
              : Order.Finalized                                                        ? "processing"
              : Order.Authorizations.All(authorization => authorization.Status == "valid")   ? "ready"
              :                                                                          "pending";
@@ -1053,7 +1311,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
 
         #region (private) Types
 
-        private sealed record VerifiedJWS(JObject JWK, Account? Account, JObject? Payload);
+        private sealed record VerifiedJWS(JObject JWK, Account? Account, JObject? Payload, String Algorithm);
 
         private sealed class ProblemException(Int32 Status, String Type, String Detail) : Exception(Detail)
         {
