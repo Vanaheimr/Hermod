@@ -442,8 +442,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
             Assert.That(key.KeyAuthorization("abc"),       Is.EqualTo($"abc.{key.Thumbprint}"));
             Assert.That(ACMEAccountKey.FromPem(key.ToPem()).Thumbprint, Is.EqualTo(key.Thumbprint));
 
+            // P-384 is an account key as well now (ES384); an RSA key too small for RS256 is not.
             using var p384 = ECDsa.Create(ECCurve.NamedCurves.nistP384);
-            Assert.Throws<ArgumentException>(() => ACMEAccountKey.FromPem(p384.ExportPkcs8PrivateKeyPem()));
+            using var rsa  = RSA.Create(1024);
+            Assert.That(ACMEAccountKey.FromPem(p384.ExportPkcs8PrivateKeyPem()).Algorithm, Is.EqualTo("ES384"));
+            Assert.Throws<ArgumentException>(() => ACMEAccountKey.FromPem(rsa.ExportPkcs8PrivateKeyPem()));
 
         }
 

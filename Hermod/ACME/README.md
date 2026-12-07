@@ -7,7 +7,7 @@ certbot or a restart.
 
 | Class | What it does |
 |---|---|
-| `ACMEAccountKey` | The account key: ECDSA P-256, signs every request (ES256). `LoadOrCreate(path)` keeps it in a file, because the key *is* the account. |
+| `ACMEAccountKey` | The account key, which signs every request: ECDSA P-256 (ES256) by default, or P-384 (ES384), P-521 (ES512) or RSA (RS256). `LoadOrCreate(path)` keeps it in a file, because the key *is* the account. |
 | `ACMEClient` | The protocol itself. It handles the directory, nonces (and retries a `badNonce`), opening or finding an account (with an external account binding where the CA asks for one), changing its contacts, rolling it over to another key, deactivating it, listing its orders, orders, authorizations (and deactivating them), challenges, finalizing with a new key and CSR, downloading the chain and its alternates, revocation (by the account or by the certificate's own key), and renewal information (ARI, RFC 9773). `ObtainCertificateAsync` does all of RFC 8555 section 7.4 in one call. |
 | `HTTP01ChallengeResponder` | Answers http-01 on `/.well-known/acme-challenge/{token}` of a Hermod `HTTPServer`. It cannot answer for a wildcard. |
 | `DNS01ChallengeResponder` | Answers dns-01 through two delegates that put a TXT record into a zone and take it out again. An optional check says when the record is visible, and a propagation delay is waited once per order. |
@@ -35,7 +35,19 @@ What the client holds to, beyond the happy path:
   default) (section 7.5.1);
 - every request names `Hermod-ACME/<version> .NET/<version>` as its
   User-Agent and sends `Accept-Language: en` by default (section 6.1);
-- a `Retry-After` date is read by the client's `TimeProvider`.
+- a `Retry-After` date is read by the client's `TimeProvider`;
+- a busy server (a 503, or `rateLimited`) whose `Retry-After` is at most
+  `MaxRetryAfterWait` (ten seconds by default) is waited out, and the request
+  sent again, three times at most; a longer one fails the request with
+  `ACMEException.RetryAfter` (section 6.6);
+- a `userActionRequired` says the new terms of service (its
+  `Link: rel="terms-of-service"`, in `ACMEException.TermsOfService`) and where
+  to agree (the problem's `instance`, in `ACMEProblem.Instance`), in its
+  message as well (section 7.3.3);
+- a `badSignatureAlgorithm` names the algorithms the server takes
+  (`ACMEProblem.Algorithms`). Where the account is still to be opened, the
+  client makes a key of the first one it can sign with and opens the account
+  with that (section 6.2); see below.
 
 ## A server reachable on port 80
 
@@ -125,7 +137,14 @@ await client.DeactivateAccountAsync();                  // for good (section 7.3
 ```
 
 After `ChangeKeyAsync` the new key *is* the account: whoever keeps the key in a
-file writes the new one there, or the next start opens a new account. Some
+file writes the new one there, or the next start opens a new account. The same
+holds where `CreateAccountAsync` had to open the account with a key of another
+algorithm, because the server refused the one it was given. Both say so through
+`OnAccountKeyChanged`:
+
+```csharp
+client.OnAccountKeyChanged += key => File.WriteAllText("/var/lib/myserver/acme/account.pem", key.ToPem());
+``` Some
 servers list only some orders (Let's Encrypt lists the pending ones), so
 `GetOrdersAsync` returns what the server lists.
 
@@ -166,9 +185,10 @@ tls-alpn-01.
 `HermodTests/ACME` runs against `TestACMEServer`, a small ACME CA running in the
 test process on a Hermod HTTP server. It is strict about:
 
-- the ES256 signature of every request against the account key (and, for a
-  revocation by the certificate's key, ES256, ES384, ES512 or RS256 against
-  that key);
+- the signature of every request against the account key, in the algorithms
+  of `AccountAlgorithms` (all four by default; others refused with
+  `badSignatureAlgorithm` and the list), and for a revocation by the
+  certificate's key, against that key;
 - nonces that were handed out and not used before;
 - the `url` in the protected header;
 - `jwk` versus `kid`;
@@ -182,8 +202,13 @@ chains through cross-signed copies of the intermediate where a test asks.
 
 The tests cover:
 
-- accounts: new contacts, a key rollover (and a conflict with another
-  account's key), deactivation, and a list of orders in pages;
+- accounts: keys of all four algorithms, a refused algorithm taken up for a
+  new account (and not for one there is), new contacts, a key rollover (also
+  between algorithms, and a conflict with another account's key),
+  deactivation, and a list of orders in pages;
+- changed terms of service (`userActionRequired`), and a busy server: a short
+  `Retry-After` waited out (503 and 429), a long one, none, and one that never
+  ends;
 - http-01, dns-01 and wildcard orders, and IP addresses;
 - deactivated authorizations, revocation by the account and by the
   certificate's key (ECDSA P-256, P-384 and RSA), and alternate chains: the
