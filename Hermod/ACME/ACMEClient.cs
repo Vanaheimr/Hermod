@@ -81,6 +81,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
         /// </summary>
         private const Int32         MaxBadNonceRetries   = 3;
 
+        /// <summary>
+        /// How often a request is sent again after a short Retry-After of a busy
+        /// server (RFC 8555, section 6.6), before its refusal stands.
+        /// </summary>
+        private const Int32         MaxBusyRetries       = 3;
+
         private static readonly JsonSerializerSettings jsonSettings = new () {
                                                                           DateParseHandling  = DateParseHandling.None
                                                                       };
@@ -105,7 +111,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
         /// <summary>
         /// The key every request is signed with: the one the client was made
         /// with, until <see cref="ChangeKeyAsync"/> rolls the account over to
-        /// another one.
+        /// another one - or <see cref="CreateAccountAsync"/> opens the account
+        /// with a key of another algorithm, because the server refused the
+        /// first one's (RFC 8555, section 6.2). <see cref="OnAccountKeyChanged"/>
+        /// says when.
         /// </summary>
         public ACMEAccountKey  AccountKey
             => accountKey;
@@ -147,6 +156,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
         public TimeSpan        ValidationRequestTimeout    { get; }
 
         /// <summary>
+        /// The longest Retry-After of a busy server - a 503, or a rateLimited
+        /// problem - that is waited out, after which the request is sent again
+        /// (RFC 8555, section 6.6); a longer one fails the request, with
+        /// <see cref="ACMEException.RetryAfter"/>. 10 seconds by default; zero
+        /// for never.
+        /// </summary>
+        public TimeSpan        MaxRetryAfterWait           { get; }
+
+        /// <summary>
         /// Whether a profile the directory does not advertise may be asked for
         /// all the same - where one was agreed with the certificate authority
         /// out of band. No by default (draft-ietf-acme-profiles, section 4).
@@ -177,6 +195,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
         /// <param name="AcceptLanguage">The languages of the server's error messages, as an Accept-Language header; "en" by default, none when empty.</param>
         /// <param name="ValidationRequestTimeout">How long to wait for the server's validation request before polling all the same; 10 seconds by default.</param>
         /// <param name="AllowUnadvertisedProfiles">Whether a profile the directory does not advertise may be asked for, where one was agreed out of band.</param>
+        /// <param name="MaxRetryAfterWait">The longest Retry-After of a busy server that is waited out before the request is sent again; 10 seconds by default, zero for never.</param>
         public ACMEClient(Uri                  DirectoryURL,
                           ACMEAccountKey       AccountKey,
                           HttpMessageHandler?  HTTPHandler                 = null,
@@ -186,7 +205,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
                           TimeProvider?        TimeProvider                = null,
                           String?              AcceptLanguage              = "en",
                           TimeSpan?            ValidationRequestTimeout    = null,
-                          Boolean              AllowUnadvertisedProfiles   = false)
+                          Boolean              AllowUnadvertisedProfiles   = false,
+                          TimeSpan?            MaxRetryAfterWait           = null)
         {
 
             this.DirectoryURL               = DirectoryURL ?? throw new ArgumentNullException(nameof(DirectoryURL));
@@ -198,6 +218,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
             this.AcceptLanguage             = String.IsNullOrWhiteSpace(AcceptLanguage) ? null : AcceptLanguage.Trim();
             this.ValidationRequestTimeout   = ValidationRequestTimeout ?? TimeSpan.FromSeconds(10);
             this.AllowUnadvertisedProfiles  = AllowUnadvertisedProfiles;
+            this.MaxRetryAfterWait          = MaxRetryAfterWait ?? TimeSpan.FromSeconds(10);
+
+            if (this.MaxRetryAfterWait < TimeSpan.Zero)
+                throw new ArgumentOutOfRangeException(nameof(MaxRetryAfterWait), "The longest Retry-After waited out is not negative.");
 
             this.httpClient                 = new HttpClient(HTTPHandler ?? new SocketsHttpHandler(), disposeHandler: HTTPHandler is null) {
                                                   Timeout = TimeSpan.FromSeconds(60)
@@ -212,6 +236,21 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
                 httpClient.DefaultRequestHeaders.AcceptLanguage.ParseAdd(this.AcceptLanguage);
 
         }
+
+        #endregion
+
+
+        #region Events
+
+        /// <summary>
+        /// The account key changed: by <see cref="ChangeKeyAsync"/>, or because
+        /// <see cref="CreateAccountAsync"/> had to open the account with a key
+        /// of another algorithm. The new key is the account from now on; whoever
+        /// keeps the key in a file writes it there - <see cref="ACMEAccountKey.ToPem"/> -
+        /// or the next start opens another account. The client does not dispose
+        /// either key.
+        /// </summary>
+        public event Action<ACMEAccountKey>?  OnAccountKeyChanged;
 
         #endregion
 
@@ -266,6 +305,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
         /// <param name="EABKeyId">For a server that requires an external account binding: the key identifier it gave.</param>
         /// <param name="EABHMACKey">And the MAC key, base64url-encoded, as it gave it.</param>
         /// <param name="CancellationToken">To give up.</param>
+        /// <remarks>
+        /// RFC 8555, section 6.2: a server that does not take the algorithm of the
+        /// account key refuses with badSignatureAlgorithm and names those it
+        /// takes. As no account exists for the key yet, the client makes a new
+        /// key of the first of them it can sign with, and opens the account with
+        /// that one: <see cref="AccountKey"/> is the new key then, and
+        /// <see cref="OnAccountKeyChanged"/> says so - to be written where the
+        /// first one was kept.
+        /// </remarks>
         public async Task<ACMEAccount> CreateAccountAsync(IEnumerable<String>?  Contacts               = null,
                                                           Boolean               TermsOfServiceAgreed   = false,
                                                           String?               EABKeyId               = null,
@@ -274,26 +322,67 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
         {
 
             var directory  = await GetDirectoryAsync(CancellationToken);
-            var payload    = new JObject();
             var contacts   = ContactURLs(Contacts);
 
-            if (contacts.Length > 0)
-                payload["contact"] = new JArray(contacts);
-
-            if (TermsOfServiceAgreed)
-                payload["termsOfServiceAgreed"] = true;
-
             if (EABKeyId is not null || EABHMACKey is not null)
-                payload["externalAccountBinding"] = ExternalAccountBinding(
-                                                        EABKeyId   ?? throw new ArgumentNullException(nameof(EABKeyId),   "An external account binding needs its key identifier."),
-                                                        EABHMACKey ?? throw new ArgumentNullException(nameof(EABHMACKey), "An external account binding needs its MAC key."),
-                                                        directory.NewAccount
-                                                    );
-
+            {
+                ArgumentNullException.ThrowIfNull(EABKeyId,   nameof(EABKeyId));
+                ArgumentNullException.ThrowIfNull(EABHMACKey, nameof(EABHMACKey));
+            }
             else if (directory.ExternalAccountRequired)
                 throw new ACMEException($"The ACME server at {DirectoryURL} opens accounts only with an external account binding: its key identifier and MAC key.");
 
-            var response   = await PostAsync(directory.NewAccount, payload, UseJWK: true, CancellationToken: CancellationToken);
+            // Built anew for each key: the external account binding binds the key.
+            JObject Payload()
+            {
+
+                var payload = new JObject();
+
+                if (contacts.Length > 0)
+                    payload["contact"] = new JArray(contacts);
+
+                if (TermsOfServiceAgreed)
+                    payload["termsOfServiceAgreed"] = true;
+
+                if (EABKeyId is not null && EABHMACKey is not null)
+                    payload["externalAccountBinding"] = ExternalAccountBinding(EABKeyId, EABHMACKey, directory.NewAccount);
+
+                return payload;
+
+            }
+
+            ACMEResponse response;
+
+            try
+            {
+                response = await PostAsync(directory.NewAccount, Payload(), UseJWK: true, CancellationToken: CancellationToken);
+            }
+            catch (ACMEException e) when (e.Problem?.ShortType == "badSignatureAlgorithm" &&
+                                          accountURL is null &&
+                                          e.Problem.Algorithms.FirstOrDefault(ACMEAccountKey.Algorithms.Contains) is String algorithm &&
+                                          algorithm != accountKey.Algorithm)
+            {
+
+                var givenKey  = accountKey;
+                var newKey    = ACMEAccountKey.Generate(algorithm);
+
+                accountKey    = newKey;
+
+                try
+                {
+                    response = await PostAsync(directory.NewAccount, Payload(), UseJWK: true, CancellationToken: CancellationToken);
+                }
+                catch
+                {
+                    // Nothing was opened with it: the key the client was given stays.
+                    accountKey = givenKey;
+                    newKey.Dispose();
+                    throw;
+                }
+
+                OnAccountKeyChanged?.Invoke(newKey);
+
+            }
 
             return Account(response, Created: response.StatusCode == HttpStatusCode.Created);
 
@@ -438,6 +527,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
             var response   = await PostAsync(keyChange, inner, CancellationToken: CancellationToken);
 
             accountKey     = NewKey;
+
+            OnAccountKeyChanged?.Invoke(NewKey);
 
             // The answer is the account, as Boulder and Pebble give it - or
             // nothing, which section 7.3.5 allows: then the account is asked
@@ -923,59 +1014,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
         /// </summary>
         private static JWSSigner CertificateKeySigner(AsymmetricAlgorithm Key)
         {
-
-            switch (Key)
-            {
-
-                case ECDsa ecdsa:
-                {
-
-                    var parameters        = ecdsa.ExportParameters(false);
-                    var (curve, algorithm, hash) = parameters.Curve.Oid?.Value switch {
-                                                       "1.2.840.10045.3.1.7"  => ("P-256", "ES256", HashAlgorithmName.SHA256),
-                                                       "1.3.132.0.34"         => ("P-384", "ES384", HashAlgorithmName.SHA384),
-                                                       "1.3.132.0.35"         => ("P-521", "ES512", HashAlgorithmName.SHA512),
-                                                       _                      => parameters.Curve.Oid?.FriendlyName switch {
-                                                                                     "nistP256" or "ECDSA_P256" or "secp256r1" or "prime256v1"  => ("P-256", "ES256", HashAlgorithmName.SHA256),
-                                                                                     "nistP384" or "ECDSA_P384" or "secp384r1"                  => ("P-384", "ES384", HashAlgorithmName.SHA384),
-                                                                                     "nistP521" or "ECDSA_P521" or "secp521r1"                  => ("P-521", "ES512", HashAlgorithmName.SHA512),
-                                                                                     _ => throw new ArgumentException($"An ECDSA key on {parameters.Curve.Oid?.FriendlyName ?? "this curve"} signs no JWS: P-256, P-384 and P-521 do.", nameof(Key))
-                                                                                 }
-                                                   };
-
-                    // RFC 7518, section 6.2.1.2: x and y in the full length of the
-                    // field, as ExportParameters gives them.
-                    return new JWSSigner(algorithm,
-                                         new JObject(
-                                             new JProperty("crv",  curve),
-                                             new JProperty("kty",  "EC"),
-                                             new JProperty("x",    Base64Url.EncodeToString(parameters.Q.X!)),
-                                             new JProperty("y",    Base64Url.EncodeToString(parameters.Q.Y!))
-                                         ),
-                                         data => ecdsa.SignData(data, hash, DSASignatureFormat.IeeeP1363FixedFieldConcatenation));
-
-                }
-
-                case RSA rsa:
-                {
-
-                    var parameters = rsa.ExportParameters(false);
-
-                    return new JWSSigner("RS256",
-                                         new JObject(
-                                             new JProperty("e",    Base64Url.EncodeToString(parameters.Exponent!)),
-                                             new JProperty("kty",  "RSA"),
-                                             new JProperty("n",    Base64Url.EncodeToString(parameters.Modulus!))
-                                         ),
-                                         data => rsa.SignData(data, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1));
-
-                }
-
-                default:
-                    throw new ArgumentException($"A {Key.GetType().Name} signs no JWS: RSA and ECDSA keys do.", nameof(Key));
-
-            }
-
+            var (algorithm, jwk, sign) = JWSKey.Of(Key);
+            return new JWSSigner(algorithm, jwk, sign);
         }
 
         #endregion
@@ -1443,6 +1483,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
             // The nonce of a badNonce answer, for the retry of it (RFC 8555, section 6.5).
             String? retryNonce = null;
 
+            var busyRetries = 0;
+
             for (var attempt = 0; ; attempt++)
             {
 
@@ -1510,6 +1552,18 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
                 }
 
                 RememberNonce(nonce);
+
+                // RFC 8555, section 6.6: a busy server - a 503, or a rate limit -
+                // may say when to come back. Soon enough, the client waits and sends
+                // the request again; a refused request did nothing, so that is safe.
+                if ((response.StatusCode == HttpStatusCode.ServiceUnavailable || failure.Problem?.ShortType == "rateLimited") &&
+                    failure.RetryAfter is TimeSpan wait &&
+                    wait <= MaxRetryAfterWait &&
+                    busyRetries++ < MaxBusyRetries)
+                {
+                    await Task.Delay(wait < TimeSpan.Zero ? TimeSpan.Zero : wait, TimeProvider, CancellationToken);
+                    continue;
+                }
 
                 throw failure;
 
@@ -1760,9 +1814,20 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
             catch (JsonException)
             { }
 
-            return problem is not null
-                       ? new ACMEException(Message, problem, RetryAfter(Response, TimeProvider.GetUtcNow()))
-                       : new ACMEException($"{Message}: HTTP {(Int32) Response.StatusCode} {Response.ReasonPhrase}");
+            if (problem is null)
+                return new ACMEException($"{Message}: HTTP {(Int32) Response.StatusCode} {Response.ReasonPhrase}");
+
+            // RFC 8555, section 7.3.3: changed terms of service come with a link to
+            // them - and the problem's "instance" is where the user agrees.
+            var termsOfService = Links(Response, Response.RequestMessage?.RequestUri ?? DirectoryURL).
+                                     Where (link => link.Relation == "terms-of-service").
+                                     Select(link => link.Target).
+                                     FirstOrDefault();
+
+            return new ACMEException(Message,
+                                     problem,
+                                     RetryAfter(Response, TimeProvider.GetUtcNow()),
+                                     termsOfService);
 
         }
 

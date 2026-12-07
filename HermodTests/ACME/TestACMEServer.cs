@@ -41,8 +41,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
     /// </summary>
     /// <remarks>
     /// <para>
-    /// <b>Strict:</b> every request is a JWS whose ES256 signature is checked
-    /// against the account's key, whose nonce must be one handed out and not
+    /// <b>Strict:</b> every request is a JWS whose signature - ES256, ES384,
+    /// ES512 or RS256, as far as <see cref="AccountAlgorithms"/> lets - is
+    /// checked against the account's key, whose nonce must be one handed out and not
     /// used before, and whose "url" must be the URL it was sent to. A "jwk"
     /// is taken for a new account and for a revocation by the certificate's
     /// own key (ES256, ES384, ES512 or RS256 there), a "kid" for everything
@@ -160,6 +161,30 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
 
         /// <summary>What went wrong where a certificate was not issued.</summary>
         public ConcurrentQueue<String>                    IssuanceErrors         { get; } = new ();
+
+        /// <summary>The JWS algorithms of account keys taken; another is refused with badSignatureAlgorithm, which names these (RFC 8555, section 6.2).</summary>
+        public String[]                                   AccountAlgorithms      { get; set; } = [ "ES256", "ES384", "ES512", "RS256" ];
+
+        /// <summary>The algorithm of every newAccount request that got through to the account.</summary>
+        public ConcurrentQueue<String>                    NewAccountAlgorithms   { get; } = new ();
+
+        /// <summary>Changed terms of service, where they are: every new order is refused with userActionRequired, linking to them (RFC 8555, section 7.3.3).</summary>
+        public String?                                    ChangedTermsOfService  { get; set; }
+
+        /// <summary>Where to agree to the changed terms: the "instance" of the userActionRequired.</summary>
+        public String?                                    AgreeAt                { get; set; }
+
+        /// <summary>How many new orders are refused next, as by a busy server (RFC 8555, section 6.6).</summary>
+        public Int32                                      BusyAnswers;
+
+        /// <summary>How many were refused so.</summary>
+        public Int32                                      BusyRefused;
+
+        /// <summary>The status of a busy refusal: 503 (serverInternal) or 429 (rateLimited).</summary>
+        public Int32                                      BusyStatus             { get; set; } = 503;
+
+        /// <summary>Its Retry-After, as sent; none where null.</summary>
+        public String?                                    BusyRetryAfter         { get; set; } = "1";
 
         /// <summary>The revoked certificates, by serial number: the reason given, and what signed the request - "account", or the JWS algorithm of the certificate's key.</summary>
         public ConcurrentDictionary<String, (Int32? Reason, String SignedBy)>  Revoked  { get; } = new ();
@@ -290,7 +315,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
             }
             catch (ProblemException problem)
             {
-                return Problem(Request, problem.Status, problem.Type, problem.Message);
+                return Problem(Request, problem.Status, problem.Type, problem.Message, Extra: problem.Extra, Link: problem.Link, RetryAfter: problem.RetryAfter);
             }
         }
 
@@ -322,8 +347,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
 
             var algorithm  = header["alg"]?.Value<String>() ?? "";
 
-            if (algorithm != "ES256" && !(OrJWK && header["jwk"] is not null))
-                throw new ProblemException(400, "badSignatureAlgorithm", "ES256 only.");
+            // A certificate's key, for its revocation, signs as it can; an account's
+            // key signs with what the server takes.
+            if (!(OrJWK && header["jwk"] is not null) && !AccountAlgorithms.Contains(algorithm))
+                throw new ProblemException(400, "badSignatureAlgorithm", $"{algorithm} is not taken here.") {
+                          Extra = new JObject(new JProperty("algorithms", new JArray(AccountAlgorithms)))
+                      };
 
             var nonce      = header["nonce"]?.Value<String>() ?? "";
 
@@ -370,17 +399,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
 
             var signed = Encoding.ASCII.GetBytes($"{protected_}.{payload}");
 
-            if (OrJWK && account is null)
-            {
-                if (!SignatureChecks(jwk, algorithm, signed, signature))
-                    throw new ProblemException(400, "malformed", "The signature does not check.");
-            }
-            else
-            {
-                using var key = KeyOf(jwk);
-                if (!key.VerifyData(signed, signature, HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation))
-                    throw new ProblemException(400, "malformed", "The signature does not check.");
-            }
+            if (!SignatureChecks(jwk, algorithm, signed, signature))
+                throw new ProblemException(400, "malformed", "The signature does not check.");
 
             return new VerifiedJWS(
                        jwk,
@@ -466,31 +486,24 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
 
         }
 
-        private static ECDsa KeyOf(JObject JWK)
-        {
-
-            if (JWK["kty"]?.Value<String>() != "EC" || JWK["crv"]?.Value<String>() != "P-256")
-                throw new ProblemException(400, "badPublicKey", "P-256 only.");
-
-            return ECDsa.Create(new ECParameters {
-                       Curve  = ECCurve.NamedCurves.nistP256,
-                       Q      = new ECPoint {
-                                    X = Base64Url.DecodeFromChars(JWK["x"]!.Value<String>()!),
-                                    Y = Base64Url.DecodeFromChars(JWK["y"]!.Value<String>()!)
-                                }
-                   });
-
-        }
-
+        /// <summary>
+        /// RFC 7638: the required members of the key type, in lexicographic order.
+        /// </summary>
         private static String ThumbprintOf(JObject JWK)
 
             => Base64Url.EncodeToString(SHA256.HashData(Encoding.UTF8.GetBytes(
-                   new JObject(
-                       new JProperty("crv", JWK["crv"]),
-                       new JProperty("kty", JWK["kty"]),
-                       new JProperty("x",   JWK["x"]),
-                       new JProperty("y",   JWK["y"])
-                   ).ToString(Formatting.None))));
+                   (JWK["kty"]?.Value<String>() == "RSA"
+                        ? new JObject(
+                              new JProperty("e",   JWK["e"]),
+                              new JProperty("kty", JWK["kty"]),
+                              new JProperty("n",   JWK["n"])
+                          )
+                        : new JObject(
+                              new JProperty("crv", JWK["crv"]),
+                              new JProperty("kty", JWK["kty"]),
+                              new JProperty("x",   JWK["x"]),
+                              new JProperty("y",   JWK["y"])
+                          )).ToString(Formatting.None))));
 
         #endregion
 
@@ -502,6 +515,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
         {
 
             var thumbprint = ThumbprintOf(JWS.JWK);
+
+            NewAccountAlgorithms.Enqueue(JWS.Algorithm);
 
             if (accounts.TryGetValue(thumbprint, out var existing))
                 return existing.Status == "deactivated"
@@ -645,8 +660,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
             var signature  = Base64Url.DecodeFromChars(inner["signature"]?.Value<String>() ?? "");
             var header     = JObject.Parse(Encoding.UTF8.GetString(Base64Url.DecodeFromChars(protected_)));
 
-            if (header["alg"]?.Value<String>() != "ES256")
-                throw new ProblemException(400, "badSignatureAlgorithm", "ES256 only.");
+            var innerAlgorithm = header["alg"]?.Value<String>() ?? "";
+
+            if (!AccountAlgorithms.Contains(innerAlgorithm))
+                throw new ProblemException(400, "badSignatureAlgorithm", $"{innerAlgorithm} is not taken here.") {
+                          Extra = new JObject(new JProperty("algorithms", new JArray(AccountAlgorithms)))
+                      };
 
             if (header["nonce"] is not null)
                 throw new ProblemException(400, "malformed", "The inner JWS has a nonce.");
@@ -656,9 +675,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
 
             var newJWK     = header["jwk"] as JObject ?? throw new ProblemException(400, "malformed", "The inner JWS has no jwk.");
 
-            using (var newKey = KeyOf(newJWK))
-                if (!newKey.VerifyData(Encoding.ASCII.GetBytes($"{protected_}.{payload}"), signature, HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation))
-                    throw new ProblemException(400, "malformed", "The inner JWS is not signed by the new key.");
+            if (!SignatureChecks(newJWK, innerAlgorithm, Encoding.ASCII.GetBytes($"{protected_}.{payload}"), signature))
+                throw new ProblemException(400, "malformed", "The inner JWS is not signed by the new key.");
 
             var change     = JObject.Parse(Encoding.UTF8.GetString(Base64Url.DecodeFromChars(payload)));
 
@@ -694,6 +712,20 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
         private HTTPResponse NewOrder(HTTPRequest  Request,
                                       VerifiedJWS  JWS)
         {
+
+            if (Interlocked.Decrement(ref BusyAnswers) >= 0)
+            {
+                Interlocked.Increment(ref BusyRefused);
+                throw new ProblemException(BusyStatus, BusyStatus == 429 ? "rateLimited" : "serverInternal", "Busy; come again later.") {
+                          RetryAfter = BusyRetryAfter
+                      };
+            }
+
+            if (ChangedTermsOfService is String terms)
+                throw new ProblemException(403, "userActionRequired", "The terms of service have changed.") {
+                          Extra = AgreeAt is not null ? new JObject(new JProperty("instance", AgreeAt)) : null,
+                          Link  = $"<{terms}>;rel=\"terms-of-service\""
+                      };
 
             var identifiers = (JWS.Payload?["identifiers"] as JArray)?.OfType<JObject>().
                                   Select(identifier => (Type: identifier["type"]!.Value<String>()!, Value: identifier["value"]!.Value<String>()!)).
@@ -1271,7 +1303,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
                                      Int32        Status,
                                      String       Type,
                                      String       Detail,
-                                     String?      Location = null)
+                                     String?      Location    = null,
+                                     JObject?     Extra       = null,
+                                     String?      Link        = null,
+                                     String?      RetryAfter  = null)
         {
 
             var nonce = NewNonce();
@@ -1279,18 +1314,29 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
             if (Type == "badNonce")
                 badNonceAnswer = nonce;
 
+            var problem = new JObject(
+                              new JProperty("type",    $"urn:ietf:params:acme:error:{Type}"),
+                              new JProperty("detail",  Detail),
+                              new JProperty("status",  Status)
+                          );
+
+            if (Extra is not null)
+                problem.Merge(Extra);
+
             var builder = new HTTPResponse.Builder(Request) {
                        HTTPStatusCode  = HTTPStatusCode.TryParseUInt16((UInt16) Status, out var statusCode) ? statusCode : HTTPStatusCode.BadRequest,
                        ContentType     = ContentType("application/problem+json"),
-                       Content         = Encoding.UTF8.GetBytes(new JObject(
-                                                                    new JProperty("type",    $"urn:ietf:params:acme:error:{Type}"),
-                                                                    new JProperty("detail",  Detail),
-                                                                    new JProperty("status",  Status)
-                                                                ).ToString(Formatting.None))
+                       Content         = Encoding.UTF8.GetBytes(problem.ToString(Formatting.None))
                    }.Set("Replay-Nonce", nonce);
 
             if (Location is not null)
                 builder.Set("Location", Location);
+
+            if (Link is not null)
+                builder.Set("Link", Link);
+
+            if (RetryAfter is not null)
+                builder.Set("Retry-After", RetryAfter);
 
             return builder.AsImmutable;
 
@@ -1315,8 +1361,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
 
         private sealed class ProblemException(Int32 Status, String Type, String Detail) : Exception(Detail)
         {
-            public Int32  Status { get; } = Status;
-            public String Type   { get; } = Type;
+            public Int32     Status      { get; } = Status;
+            public String    Type        { get; } = Type;
+            public JObject?  Extra       { get; init; }
+            public String?   Link        { get; init; }
+            public String?   RetryAfter  { get; init; }
         }
 
         private interface IOwned
