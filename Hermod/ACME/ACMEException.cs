@@ -41,6 +41,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
     {
 
         /// <summary>
+        /// A URL of this occurrence of the problem (RFC 7807): for a
+        /// userActionRequired, the page where the user is to act - agree to new
+        /// terms of service, say (RFC 8555, section 7.3.3).
+        /// </summary>
+        public Uri?                   Instance     { get; init; }
+
+        /// <summary>
+        /// For a badSignatureAlgorithm, the JWS algorithms the server takes
+        /// (RFC 8555, section 6.2); empty otherwise.
+        /// </summary>
+        public IReadOnlyList<String>  Algorithms   { get; init; } = [];
+
+        /// <summary>
         /// The prefix of every error type of RFC 8555.
         /// </summary>
         public const String ErrorNamespace = "urn:ietf:params:acme:error:";
@@ -64,7 +77,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
                          JSON["status"]?.Type == JTokenType.Integer ? JSON["status"]!.Value<Int32>() : null,
                          JSON["identifier"] is JObject identifier ? ACMEIdentifier.Parse(identifier) : null,
                          (JSON["subproblems"] as JArray)?.OfType<JObject>().Select(Parse).OfType<ACMEProblem>().ToArray() ?? []
-                     );
+                     ) {
+                         Instance    = JSON["instance"]?.Type == JTokenType.String && Uri.TryCreate(JSON["instance"]!.Value<String>(), UriKind.Absolute, out var instance) ? instance : null,
+                         Algorithms  = (JSON["algorithms"] as JArray)?.Where(algorithm => algorithm.Type == JTokenType.String).Select(algorithm => algorithm.Value<String>()!).ToArray() ?? []
+                     };
 
         /// <summary>
         /// The problem in one line: its type, what the server said, and what it
@@ -75,6 +91,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
             => String.Concat(
                    ShortType,
                    Detail is not null ? $": {Detail}" : "",
+                   Algorithms.Count > 0 ? $" (it takes {String.Join(", ", Algorithms)})" : "",
+                   Instance is not null ? $" - see {Instance}" : "",
                    String.Concat(Subproblems.Select(subproblem => $"; {subproblem.Identifier?.Value ?? "?"}: {subproblem.ShortType}{(subproblem.Detail is not null ? $" - {subproblem.Detail}" : "")}"))
                );
 
@@ -99,6 +117,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
         public TimeSpan?     RetryAfter    { get; }
 
         /// <summary>
+        /// The terms of service the server links to with its refusal - changed
+        /// ones, for a userActionRequired (RFC 8555, section 7.3.3), to be agreed
+        /// to where <see cref="ACMEProblem.Instance"/> says.
+        /// </summary>
+        public Uri?          TermsOfService  { get; }
+
+        /// <summary>
         /// A failure the server did not put into a problem document.
         /// </summary>
         public ACMEException(String      Message,
@@ -120,6 +145,21 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
         {
             this.Problem     = Problem;
             this.RetryAfter  = RetryAfter;
+        }
+
+        /// <summary>
+        /// A failure the server named, linking to its terms of service - changed
+        /// ones, for a userActionRequired (RFC 8555, section 7.3.3).
+        /// </summary>
+        public ACMEException(String       Message,
+                             ACMEProblem  Problem,
+                             TimeSpan?    RetryAfter,
+                             Uri?         TermsOfService)
+            : base($"{Message}: {Problem}{(TermsOfService is not null ? $"; the terms of service: {TermsOfService}" : "")}")
+        {
+            this.Problem         = Problem;
+            this.RetryAfter      = RetryAfter;
+            this.TermsOfService  = TermsOfService;
         }
 
     }
