@@ -85,6 +85,60 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Clients
         }
 
 
+        /// <summary>
+        /// What .NET throws on Linux where an interface goes away while it is read: it counts the
+        /// addresses before it skips those of the vanished interface, and makes an IPAddress of an
+        /// empty entry. A docker veth of another test run did it once, in a DNS client's constructor.
+        /// </summary>
+        private static ArgumentException InterfaceGoneWhileRead()
+            => new ("An invalid IP address was specified.", "address");
+
+
+        [Test]
+        public void AnInterfaceGoneWhileRead_IsReadAgain_WithoutAWarning()
+        {
+
+            var warnings  = new Warnings();
+            var reads     = 0;
+
+            var servers   = DNSClient.DNSServersOfTheMachine(AddressFamily.InterNetwork,
+                                                             () => ++reads == 1
+                                                                       ? throw InterfaceGoneWhileRead()
+                                                                       : NetworkInterface.GetAllNetworkInterfaces(),
+                                                             warnings);
+
+            var direct    = DNSClient.DNSServersOfTheMachine(AddressFamily.InterNetwork, NetworkInterface.GetAllNetworkInterfaces, new Warnings());
+
+            Assert.Multiple(() => {
+                Assert.That(reads,            Is.EqualTo(2));
+                Assert.That(warnings.Logged,  Is.Empty);
+                Assert.That(servers,          Is.EquivalentTo(direct), "what a read that goes well gives");
+            });
+
+        }
+
+
+        [Test]
+        public void InterfacesThatNeverStayStill_AreNoServers_AndAWarning()
+        {
+
+            var warnings  = new Warnings();
+            var reads     = 0;
+
+            var servers   = DNSClient.DNSServersOfTheMachine(AddressFamily.InterNetworkV6,
+                                                             () => { reads++; throw InterfaceGoneWhileRead(); },
+                                                             warnings);
+
+            Assert.Multiple(() => {
+                Assert.That(reads,            Is.EqualTo(DNSClient.ReadsOfTheInterfaces));
+                Assert.That(servers,          Is.Empty);
+                Assert.That(warnings.Logged,  Has.Count.EqualTo(1));
+                Assert.That(warnings.Logged,  Has.Some.Contains("could not be read").And.Contains(nameof(ArgumentException)));
+            });
+
+        }
+
+
         [Test]
         public void InterfacesThatCanBeRead_SayNoWarning()
         {
