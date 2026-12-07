@@ -440,7 +440,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
                 var removals = await ReceiveUntil(stream, change => change.IsRemoval && change.Type == DNSResourceRecordTypes.TXT);
 
                 Assert.That(removals.Count(change => change.Type == DNSResourceRecordTypes.A),  Is.EqualTo(1), "§6.3.1: one removal for a record that two subscriptions match");
-                Assert.That(removals,                                                            Has.All.Matches<Change>(change => change.IsRemoval));
+                Assert.That(removals,                                                            Has.All.Matches<Change>(change => change is { IsRemoval: true }));
                 Assert.That(removals,                                                            Has.Count.EqualTo(2));
 
             }
