@@ -98,7 +98,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
                                                          Boolean            PushOverTCP   = true,
                                                          Boolean            EnablePush    = true,
                                                          X509Certificate2?  Certificate   = null,
-                                                         TimeSpan?          Inactivity    = null)
+                                                         TimeSpan?          Inactivity    = null,
+                                                         TimeSpan?          AbortDelay    = null)
         {
 
             var server = new DNSServer(
@@ -112,7 +113,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
                                  TLSServerCertificate  = Certificate,
                                  EnableDNSPush         = EnablePush,
                                  DNSPushOverTCP        = PushOverTCP,
-                                 DSOInactivityTimeout  = Inactivity ?? TimeSpan.FromSeconds(15)
+                                 DSOInactivityTimeout  = Inactivity ?? TimeSpan.FromSeconds(15),
+                                 DSOMinimumAbortDelay  = AbortDelay ?? TimeSpan.FromSeconds(5)
                              }
                          );
 
@@ -598,7 +600,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
         {
 
             var zone   = NewZone();
-            var server = await StartServer(zone, Inactivity: TimeSpan.FromSeconds(1));
+            // The server gives a client that does not close its idle session
+            // 30 s before it aborts it (RFC 8490 §6.4.1): a session that ends
+            // within the 10 s of Eventually below was ended by the client.
+            var server = await StartServer(zone, Inactivity: TimeSpan.FromSeconds(1), AbortDelay: TimeSpan.FromSeconds(30));
 
             try
             {
@@ -631,14 +636,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
 
                 await subscription.DisposeAsync();
 
-                // Within the inactivity timeout and some slack - well before the
-                // server gives up on a client that does not close (5 s).
-                var unsubscribed = DateTime.UtcNow;
-
+                // The client closes it, well before the server would: the
+                // UNSUBSCRIBE ended the long-lived operation.
                 await Eventually(() => client.DSOSessionState == DSOSessionStates.None,
                                  "without the subscription, the session is idle and the client closes it after the inactivity timeout");
-
-                Assert.That(DateTime.UtcNow - unsubscribed, Is.LessThan(TimeSpan.FromSeconds(3)), "the client closed it, not the server: the UNSUBSCRIBE ended the long-lived operation");
 
             }
             finally
