@@ -144,10 +144,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
 
         }
 
-        private static async Task<Byte[]> Receive(Stream Stream)
+        private static async Task<Byte[]> Receive(Stream Stream, TimeSpan? Timeout = null)
         {
 
-            using var timeout = new CancellationTokenSource(Wait);
+            using var timeout = new CancellationTokenSource(Timeout ?? Wait);
 
             var length = new Byte[2];
             await Stream.ReadExactlyAsync(length, timeout.Token);
@@ -743,26 +743,108 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
             // RFC 8490 §6.3: "the inactivity timer is cleared upon reception of a
             // request and remains cleared until transmission of the corresponding
             // response". The answer takes three times as long as the session may
-            // be idle.
-            var server = await StartServer(new DNSServerOptions {
-                                               DSOInactivityTimeout  = TimeSpan.FromMilliseconds(400),
-                                               DSOMinimumAbortDelay  = TimeSpan.FromMilliseconds(500)
-                                           },
-                                           new Slow(TimeSpan.FromMilliseconds(2400)));
+            // be idle: twice the inactivity timeout, 1.5 s from the connection on.
+            //
+            // The query must come within those 1.5 s, and on a loaded machine it
+            // sometimes does not: with 800 ms the answer neither came nor was
+            // reset within 10 s while the other suites ran beside it
+            // (2026-12-07). A reset of a query sent well within the idle time
+            // is the server's fault, and fails at once; a later reset, or
+            // nothing at all within the read timeout, means the exchange
+            // stalled, and it begins anew on a new connection, three times at
+            // most.
+            var idleFor = TimeSpan.FromMilliseconds(1500);
+
+            var server  = await StartServer(new DNSServerOptions {
+                                                DSOInactivityTimeout  = idleFor / 2,
+                                                DSOMinimumAbortDelay  = TimeSpan.FromMilliseconds(500)
+                                            },
+                                            new Slow(3 * idleFor));
 
             try
             {
 
-                var (client, stream) = await Connect(server);
-                using var _ = client;
+                var stalls = new List<String>();
 
-                await Establish(stream);
-                await ExpectAnswer(stream, 0x0400);
+                while (await ALongRequestKeepsTheSession(server, idleFor) is String stall)
+                {
+
+                    stalls.Add(stall);
+
+                    if (stalls.Count == 3)
+                        Assert.Fail($"the exchange stalled in each of {stalls.Count} attempts (the server aborts a session idle for {idleFor.TotalMilliseconds} ms): {String.Join("; ", stalls)}");
+
+                }
 
             }
             finally
             {
                 await server.Stop();
+            }
+
+        }
+
+        /// <summary>
+        /// A query on a new session whose answer takes longer than the session
+        /// may be idle: null when it was answered, what stalled when the exchange
+        /// did. A reset that can only be the server's fails the test.
+        /// </summary>
+        private static async Task<String?> ALongRequestKeepsTheSession(DNSServer  Server,
+                                                                       TimeSpan   IdleFor)
+        {
+
+            // Started before the connect: until the query the server's activity
+            // is the connection's beginning, never earlier than this.
+            var clock = Stopwatch.StartNew();
+
+            var (client, stream) = await Connect(Server);
+            using var _ = client;
+
+            Int64 sent;
+
+            try
+            {
+
+                await Establish(stream);
+
+                await Send(stream, Query(0x0400));
+                sent = clock.ElapsedMilliseconds;
+
+            }
+            catch (IOException e) when (IsReset(e))
+            {
+                return $"reset before the query was sent, {clock.ElapsedMilliseconds} ms after the connect began";
+            }
+            catch (OperationCanceledException)
+            {
+                return $"the session was not established within {Wait.TotalSeconds} s";
+            }
+
+            try
+            {
+
+                var answer = await Receive(stream, 3 * IdleFor + Wait);
+
+                Assert.That(BinaryPrimitives.ReadUInt16BigEndian(answer), Is.EqualTo(0x0400));
+                Assert.That(answer[3] & 0x0F,                             Is.Zero, "NOERROR");
+
+                return null;
+
+            }
+            catch (IOException e) when (IsReset(e))
+            {
+
+                // Less a little for the coarse tick count the server keeps its
+                // time with, and for the query's way to the server.
+                if (sent < IdleFor.TotalMilliseconds / 2)
+                    Assert.Fail($"the query sent {sent} ms after the connect began was answered with a reset {clock.ElapsedMilliseconds} ms after the connect began; a session is not idle while a request is being processed (RFC 8490 §6.3)");
+
+                return $"the query sent {sent} ms after the connect began was reset";
+
+            }
+            catch (OperationCanceledException)
+            {
+                return $"the query got neither an answer nor a reset within {(3 * IdleFor + Wait).TotalSeconds} s";
             }
 
         }

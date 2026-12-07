@@ -54,6 +54,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
 
         private static readonly TimeSpan Wait = TimeSpan.FromSeconds(10);
 
+        /// <summary>
+        /// How long establishing a session with Hermod's DNS server may take: the
+        /// client's own EstablishmentTimeout. It begins with the connection, the
+        /// first TLS handshake of the process among it, and that took longer than
+        /// the 10 s of Wait while the other suites ran beside it (2026-12-07).
+        /// </summary>
+        private static readonly TimeSpan EstablishWait = TimeSpan.FromSeconds(30);
+
         private static readonly DomainName Name = DomainName.Parse("api.example.test.");
 
         /// <summary>
@@ -379,7 +387,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
 
                 await using var client = new HermodClient(server, TLS);
 
-                var established = await client.EstablishDSOAsync(TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1)).WaitAsync(Wait);
+                var established = await client.EstablishDSOAsync(TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1)).WaitAsync(EstablishWait);
 
                 Assert.That(established.Result,             Is.EqualTo(DSOEstablishmentResults.Established));
                 Assert.That(established.InactivityTimeout,  Is.EqualTo(TimeSpan.FromMinutes(5)), "the server decides (§7.1)");
@@ -418,7 +426,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
 
                 await using var client = new HermodClient(server, TLS: false);
 
-                var refused = await client.EstablishDSOAsync().WaitAsync(Wait);
+                var refused = await client.EstablishDSOAsync().WaitAsync(EstablishWait);
 
                 Assert.That(refused.Result,        Is.EqualTo(DSOEstablishmentResults.NotSupported));
                 Assert.That(refused.ResponseCode,  Is.EqualTo(DNSResponseCodes.NotImplemented));
@@ -454,7 +462,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
 
             await using var client = new HermodClient(server, TLS);
 
-            Assert.That((await client.EstablishDSOAsync().WaitAsync(Wait)).IsEstablished, Is.True);
+            try
+            {
+                Assert.That((await client.EstablishDSOAsync().WaitAsync(EstablishWait)).IsEstablished, Is.True);
+            }
+            catch
+            {
+                await server.Stop();
+                throw;
+            }
 
             // Stop returns once every client has closed after its Retry Delay,
             // or after the grace period: well before it, if this one did.
