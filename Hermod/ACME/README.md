@@ -8,7 +8,7 @@ certbot or a restart.
 | Class | What it does |
 |---|---|
 | `ACMEAccountKey` | The account key: ECDSA P-256, signs every request (ES256). `LoadOrCreate(path)` keeps it in a file, because the key *is* the account. |
-| `ACMEClient` | The protocol itself. It handles the directory, nonces (and retries a `badNonce`), opening or finding an account (with an external account binding where the CA asks for one), changing its contacts, rolling it over to another key, deactivating it, listing its orders, orders, authorizations, challenges, finalizing with a new key and CSR, downloading the chain, revocation, and renewal information (ARI, RFC 9773). `ObtainCertificateAsync` does all of RFC 8555 section 7.4 in one call. |
+| `ACMEClient` | The protocol itself. It handles the directory, nonces (and retries a `badNonce`), opening or finding an account (with an external account binding where the CA asks for one), changing its contacts, rolling it over to another key, deactivating it, listing its orders, orders, authorizations (and deactivating them), challenges, finalizing with a new key and CSR, downloading the chain and its alternates, revocation (by the account or by the certificate's own key), and renewal information (ARI, RFC 9773). `ObtainCertificateAsync` does all of RFC 8555 section 7.4 in one call. |
 | `HTTP01ChallengeResponder` | Answers http-01 on `/.well-known/acme-challenge/{token}` of a Hermod `HTTPServer`. It cannot answer for a wildcard. |
 | `DNS01ChallengeResponder` | Answers dns-01 through two delegates that put a TXT record into a zone and take it out again. An optional check says when the record is visible, and a propagation delay is waited once per order. |
 | `ACMECertificateManager` | Keeps a certificate. On a schedule it fetches the certificate, renews it, and writes `fullchain.pem` and `privkey.pem` (certbot's names). It hands the certificate to a TLS server through `Current` / `Selector` and the `OnRenewed` event. |
@@ -129,16 +129,46 @@ file writes the new one there, or the next start opens a new account. Some
 servers list only some orders (Let's Encrypt lists the pending ones), so
 `GetOrdersAsync` returns what the server lists.
 
+## Chains, revocation, authorizations
+
+Where the CA offers other chains of the same certificate (RFC 8555, section
+7.4.2, `Link: rel="alternate"`), `ObtainCertificateAsync` fetches them, and
+`PreferredChain` picks one by the common name of the issuer of its topmost
+certificate, as certbot's `--preferred-chain` does. The manager takes the same
+`PreferredChain`. Without a match the default chain stays; the others are in
+`ACMECertificate.AlternateChains`. An alternate that cannot be fetched, or that
+begins with another certificate, is left out: the certificate is issued
+already, and its key exists only in the client.
+
+```csharp
+var certificate = await client.ObtainCertificateAsync(["www.example.org"], [ http01 ],
+                                                      PreferredChain: "ISRG Root X1");
+
+await client.RevokeCertificateAsync(certificate.Certificate, Reason: 4);   // by the account
+
+using var anyClient = new ACMEClient(ACMEClient.LetsEncrypt, ACMEAccountKey.Generate());
+await anyClient.RevokeCertificateByItsKeyAsync(certificate.Certificate, Reason: 1);   // by its key, no account
+
+await client.DeactivateAuthorizationAsync(authorizationURL);              // section 7.5.2: one no longer needed
+```
+
+`RevokeCertificateByItsKeyAsync` signs with the certificate's private key
+(ES256, ES384, ES512 or RS256, as the key is) and needs no account. It takes
+the key apart from the certificate as well, the one from `privkey.pem`, and
+refuses a key that is not the certificate's before anything is sent.
+
 ## Not here (yet)
 
-tls-alpn-01 and choosing an alternate chain.
+tls-alpn-01.
 
 ## Tests
 
 `HermodTests/ACME` runs against `TestACMEServer`, a small ACME CA running in the
 test process on a Hermod HTTP server. It is strict about:
 
-- the ES256 signature of every request against the account key;
+- the ES256 signature of every request against the account key (and, for a
+  revocation by the certificate's key, ES256, ES384, ES512 or RS256 against
+  that key);
 - nonces that were handed out and not used before;
 - the `url` in the protected header;
 - `jwk` versus `kid`;
@@ -147,13 +177,17 @@ test process on a Hermod HTTP server. It is strict about:
 
 It checks http-01 by really requesting the token from a second Hermod HTTP
 server, with the name as Host, and dns-01 in a zone the test's delegates write
-to. It issues certificates from its own intermediate CA.
+to. It issues certificates from its own intermediate CA, and offers alternate
+chains through cross-signed copies of the intermediate where a test asks.
 
 The tests cover:
 
 - accounts: new contacts, a key rollover (and a conflict with another
   account's key), deactivation, and a list of orders in pages;
 - http-01, dns-01 and wildcard orders, and IP addresses;
+- deactivated authorizations, revocation by the account and by the
+  certificate's key (ECDSA P-256, P-384 and RSA), and alternate chains: the
+  preferred one, none matching, one refused, one of another certificate;
 - `badNonce` retries, refused answers, and responders that are cleaned up;
 - the RFC 9773 example identifier;
 - the manager's files, ARI windows, the one-third rule, failures, and the

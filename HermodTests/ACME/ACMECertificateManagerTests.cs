@@ -590,6 +590,36 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
 
         #endregion
 
+        #region APreferredChainIsTheOneKept()
+
+        /// <summary>
+        /// The manager asks for the chain it is told to prefer, and that is
+        /// the one in fullchain.pem and the one presented.
+        /// </summary>
+        [Test]
+        public async Task APreferredChainIsTheOneKept()
+        {
+
+            ca!.AlternateChains = 1;
+
+            using var client        = NewClient();
+            await using var manager = new ACMECertificateManager(
+                                          client,
+                                          [ "time.example.org" ],
+                                          [ http01! ],
+                                          Directory:       directory!.FullName,
+                                          PreferredChain:  "Hermod Test ACME Alternate Root 1"
+                                      );
+
+            Assert.That(await manager.StartAsync(), Is.True);
+
+            Assert.That(manager.Current!.Intermediates.Single().Issuer,             Is.EqualTo("CN=Hermod Test ACME Alternate Root 1"));
+            Assert.That(ACMEClient.TopIssuer(File.ReadAllText(manager.FullChainPath!)), Is.EqualTo("Hermod Test ACME Alternate Root 1"));
+
+        }
+
+        #endregion
+
         #region (private) ListLogger
 
         private sealed class ListLogger : ILogger

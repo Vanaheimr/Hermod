@@ -126,6 +126,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
         public String?                                Profile                { get; }
 
         /// <summary>
+        /// The chain to take where the certificate authority offers several: the
+        /// one whose topmost certificate is issued by this common name, as
+        /// certbot's --preferred-chain. The default chain where null.
+        /// </summary>
+        public String?                                PreferredChain         { get; }
+
+        /// <summary>
         /// The share of a certificate's lifetime that is left when it is renewed,
         /// where the certificate authority does not say when.
         /// </summary>
@@ -226,6 +233,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
         /// <param name="RetryInterval">How long to wait after a failure; an hour by default.</param>
         /// <param name="TimeProvider">The clock.</param>
         /// <param name="Logger">Where the renewal windows, and a subscriber of an event that throws, are reported - if anywhere.</param>
+        /// <param name="PreferredChain">The chain to take where the certificate authority offers several, by the common name of the issuer of its topmost certificate - "ISRG Root X1", say.</param>
         public ACMECertificateManager(ACMEClient                            Client,
                                       IEnumerable<String>                   Names,
                                       IEnumerable<IACMEChallengeResponder>  Responders,
@@ -236,7 +244,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
                                       TimeSpan?                             CheckInterval        = null,
                                       TimeSpan?                             RetryInterval        = null,
                                       TimeProvider?                         TimeProvider         = null,
-                                      ILogger?                              Logger               = null)
+                                      ILogger?                              Logger               = null,
+                                      String?                               PreferredChain       = null)
         {
 
             this.Client              = Client ?? throw new ArgumentNullException(nameof(Client));
@@ -250,6 +259,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
             this.RetryInterval       = RetryInterval      ?? TimeSpan.FromHours(1);
             this.TimeProvider        = TimeProvider       ?? TimeProvider.System;
             this.Logger              = Logger;
+            this.PreferredChain      = PreferredChain;
 
             if (this.Identifiers.Count == 0)
                 throw new ArgumentException("A certificate is for at least one name.", nameof(Names));
@@ -452,6 +462,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
                                              KeyType,
                                              Profile,
                                              replacing?.Certificate,
+                                             PreferredChain,
                                              CancellationToken
                                          );
 

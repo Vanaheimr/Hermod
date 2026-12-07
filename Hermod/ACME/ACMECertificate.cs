@@ -91,18 +91,28 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
         /// </summary>
         public IReadOnlyList<ACMEIdentifier> Identifiers      { get; }
 
+        /// <summary>
+        /// The other chains the server offered for the same certificate (RFC 8555,
+        /// section 7.4.2, "alternate"), in PEM - the server's default one among
+        /// them, where a preferred chain was taken instead. Empty for a
+        /// certificate read from files.
+        /// </summary>
+        public IReadOnlyList<String>         AlternateChains  { get; }
+
         #endregion
 
         #region Constructor(s)
 
         private ACMECertificate(String                  FullChainPem,
                                 String                  PrivateKeyPem,
-                                ServerCertificateChain  Chain)
+                                ServerCertificateChain  Chain,
+                                IReadOnlyList<String>   AlternateChains)
         {
 
-            this.FullChainPem   = FullChainPem;
-            this.PrivateKeyPem  = PrivateKeyPem;
-            this.Chain          = Chain;
+            this.FullChainPem     = FullChainPem;
+            this.PrivateKeyPem    = PrivateKeyPem;
+            this.Chain            = Chain;
+            this.AlternateChains  = AlternateChains;
             this.NotBefore      = new DateTimeOffset(Chain.Certificate.NotBefore.ToUniversalTime());
             this.NotAfter       = new DateTimeOffset(Chain.Certificate.NotAfter. ToUniversalTime());
             this.Identifiers    = IdentifiersOf(Chain.Certificate);
@@ -124,9 +134,21 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
                                               String   PrivateKeyPem,
                                               String?  Source   = null)
 
+            => FromPem(FullChainPem, PrivateKeyPem, Source, []);
+
+        /// <summary>
+        /// A certificate out of the two PEM texts, with the other chains the
+        /// server offered.
+        /// </summary>
+        internal static ACMECertificate FromPem(String                 FullChainPem,
+                                                String                 PrivateKeyPem,
+                                                String?                Source,
+                                                IReadOnlyList<String>  AlternateChains)
+
             => new (FullChainPem,
                     PrivateKeyPem,
-                    ServerCertificateChain.FromPem(FullChainPem, PrivateKeyPem, Source));
+                    ServerCertificateChain.FromPem(FullChainPem, PrivateKeyPem, Source),
+                    AlternateChains);
 
         #endregion
 
