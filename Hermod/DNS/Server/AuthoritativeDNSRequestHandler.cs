@@ -50,6 +50,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         private const Int32 MaxRedirectionChainLength   = 16;
 
 
+        /// <summary>
+        /// The zone this handler answers from - and, where it is an
+        /// <see cref="IDNSZoneChangeNotifier"/>, the one the server pushes
+        /// changes of (RFC 8765).
+        /// </summary>
+        public IDNSZoneStore  ZoneStore
+            => zoneStore;
+
         public Boolean  RecursionAvailable  { get; }
 
         /// <summary>

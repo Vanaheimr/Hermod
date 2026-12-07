@@ -136,7 +136,7 @@ server and are refused like any other.
 
 A zone store that can say what changes in it implements
 `IDNSZoneChangeNotifier` beside `IDNSZoneStore`; this is what DNS Push
-(RFC 8765) will notify from. It is optional: a store without it is served all
+(RFC 8765) notifies from. It is optional: a store without it is served all
 the same, just not pushed from. `InMemoryDNSZone` implements it.
 
 ```csharp
@@ -359,7 +359,8 @@ DNS-over-SSH channels (`DNSServerOptions.EnableDSO`, on by default):
   values it grants (`DSOInactivityTimeout`, default 15 s;
   `DSOKeepaliveInterval`, default 1 h, at least 10 s). Ordinary queries go on
   over the same connection.
-- Any other request is answered DSOTYPENI, which does not establish a session.
+- A SUBSCRIBE starts a DNS Push subscription (below). Any other request is
+  answered DSOTYPENI, which does not establish a session.
   A request with non-zero counts gets FORMERR. A padded request gets a padded
   response.
 - Anything a compliant client never sends is answered with a TCP RST (on SSH:
@@ -373,6 +374,61 @@ DNS-over-SSH channels (`DNSServerOptions.EnableDSO`, on by default):
 - `Stop()` sends every session a Retry Delay (`DSORetryDelayOnStop`, RCODE
   NOERROR) and waits up to `DSOStopGracePeriod` for its client to close. Then
   it aborts what is left. A server without DSO sessions stops as fast as before.
+
+### DNS Push Notifications (RFC 8765) — server
+
+On a DSO session a client subscribes to the records of one name, type and
+class, and the server pushes every change to them until the client
+unsubscribes or the connection ends (`DNSServerOptions.EnableDNSPush`, on by
+default). The zone is the store of the `AuthoritativeDNSRequestHandler`; it
+must implement `IDNSZoneChangeNotifier`, as `InMemoryDNSZone` does.
+
+- **Where.** On TLS and on DNS-over-SSH channels. On plain TCP only with
+  `DNSPushOverTCP` (RFC 8765 §5 requires TLS; the option is for tests and
+  internal networks).
+- **SUBSCRIBE** is answered NOERROR, followed at once by a PUSH with the records
+  there are, if any. A SUBSCRIBE that succeeds establishes the session, with
+  the 15-second timeouts of RFC 8490 §6.2 unless a Keepalive set others. A name
+  in the zone without records is no error. TYPE and CLASS 255 mean all types and
+  all classes; a CNAME of the name belongs to every single-type subscription;
+  an asterisk is no wildcard.
+- **Errors** come with the Retry Delay that §6.2.2 recommends: FORMERR for an
+  unreadable SUBSCRIBE (5 min), REFUSED on plain TCP without the option or for
+  a zone that cannot say what changes (5 min), NOTAUTH for a name outside the
+  zone or below a delegation (5 min), SERVFAIL when the zone fails (1 min).
+  None of them establishes a session or ends the connection. With
+  `EnableDNSPush` off, a SUBSCRIBE is DSOTYPENI.
+- **PUSH** messages carry every change of a zone call (`Add`, `Set`, `Remove`,
+  `Sign`) as additions (with the TTL; a new TTL is an addition) and individual
+  removals (TTL 0xFFFFFFFF), at most 16 382 octets each, owner names
+  compressed. A change two subscriptions match is pushed once.
+- **UNSUBSCRIBE** ends a subscription; one that is not active is ignored.
+  **RECONFIRM** is logged and has no other effect, since the zone is no
+  Discovery Proxy.
+- **Timers.** A subscription is an operation in progress: no inactivity
+  timeout while one is active, but the keepalive interval still applies. Every
+  PUSH the server sends counts as a message for both timers.
+- **Backlog.** A client that falls more than `DNSPushMaxQueuedChanges` changes
+  (default 10 000) behind is aborted. The zone never waits for a client.
+- **Fatal** (TCP RST): a second SUBSCRIBE of the same name, type and class, a
+  SUBSCRIBE without a MESSAGE ID, an UNSUBSCRIBE or RECONFIRM with one, either
+  of them before a session was established or unreadable, a RECONFIRM of type
+  or class ANY, a PUSH from the client, and any request that reuses the MESSAGE
+  ID of an active subscription.
+
+```csharp
+var zone   = new InMemoryDNSZone().AddZoneFile(zoneFile);
+
+var server = new DNSServer(new AuthoritativeDNSRequestHandler(zone),
+                           new DNSServerOptions {
+                               EnableTLSUnicast      = true,
+                               TLSServerCertificate  = certificate
+                           });
+
+await server.Start();
+
+zone.Add(newRecord);    // pushed to every client subscribed to its name
+```
 
 The **TCP and TLS clients** (`DNSTCPClient`, `DNSTLSClient`) establish a
 session with `EstablishDSOAsync(InactivityTimeout, KeepaliveInterval)`. It
@@ -424,10 +480,14 @@ if (session.IsEstablished)
 | Keepalive             | 0x0001   | `DSOKeepaliveTLV`         |
 | Retry Delay           | 0x0002   | `DSORetryDelayTLV`        |
 | Encryption Padding    | 0x0003   | `DSOEncryptionPaddingTLV` |
+| SUBSCRIBE             | 0x0040   | `DSOSubscribeTLV`         |
+| UNSUBSCRIBE           | 0x0042   | `DSOUnsubscribeTLV`       |
+| RECONFIRM             | 0x0043   | `DSOReconfirmTLV`         |
 | any other             |          | `DSOTLV` (data kept)      |
 
-`DSOType` also names SUBSCRIBE, PUSH, UNSUBSCRIBE and RECONFIRM (0x0040–0x0043).
-Their TLVs are read as plain `DSOTLV` for now.
+A SUBSCRIBE, UNSUBSCRIBE or RECONFIRM whose data cannot be read stays a plain
+`DSOTLV`; what that means depends on the type (FORMERR for a SUBSCRIBE, an
+abort for the others). A PUSH (0x0041) is read as a plain `DSOTLV` for now.
 
 ```csharp
 // A client opens a DSO session with a Keepalive request...

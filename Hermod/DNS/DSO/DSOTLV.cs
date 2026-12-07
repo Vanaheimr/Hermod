@@ -32,8 +32,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
     /// <remarks>
     /// A TLV of a type this library knows is read as its own class
     /// (<see cref="DSOKeepaliveTLV"/>, <see cref="DSORetryDelayTLV"/>,
-    /// <see cref="DSOEncryptionPaddingTLV"/>); every other one is read as this
-    /// class and keeps its data as it came. Whether an unknown TLV is an error
+    /// <see cref="DSOEncryptionPaddingTLV"/>, and of DNS Push
+    /// <see cref="DSOSubscribeTLV"/>, <see cref="DSOUnsubscribeTLV"/>,
+    /// <see cref="DSOReconfirmTLV"/> where their data can be read); every other
+    /// one is read as this class and keeps its data as it came. Whether an unknown TLV is an error
     /// depends on where it stands, which is for the session to decide: as the
     /// Primary TLV of a request it is answered with DSOTYPENI, as an Additional
     /// TLV it is ignored (RFC 8490 §5.4.5).
@@ -142,6 +144,20 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
                 case DSOType.EncryptionPadding:
                     TLV = new DSOEncryptionPaddingTLV(Data);
+                    return true;
+
+                // What cannot be read of these stays a plain TLV: a SUBSCRIBE that
+                // cannot is answered FORMERR (RFC 8765 §6.2.2), not a fatal error.
+                case DSOType.Subscribe when DSOSubscribeTLV.TryRead(Data, out var subscribe):
+                    TLV = subscribe;
+                    return true;
+
+                case DSOType.Unsubscribe when DSOUnsubscribeTLV.TryRead(Data, out var unsubscribe):
+                    TLV = unsubscribe;
+                    return true;
+
+                case DSOType.Reconfirm when DSOReconfirmTLV.TryRead(Data, out var reconfirm):
+                    TLV = reconfirm;
                     return true;
 
                 default:

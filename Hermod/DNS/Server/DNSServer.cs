@@ -927,7 +927,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                                   LocalSocket,
                                   remoteSocket,
                                   "TCP Unicast",
-                                  CancellationToken
+                                  CancellationToken,
+                                  Secure: false
                               ).ConfigureAwait(false);
 
                     }
@@ -1107,7 +1108,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                                   LocalSocket,
                                   remoteSocket,
                                   "TLS Unicast",
-                                  CancellationToken
+                                  CancellationToken,
+                                  Secure: true
                               ).ConfigureAwait(false);
 
                     }
@@ -1159,6 +1161,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// <param name="Transport">What the transport is called in the log and in the events of this server: "SSH".</param>
         /// <param name="ClientIdentity">Who the transport knows the client as, where it does: <see cref="DNSPacket.ClientIdentity"/> of every request.</param>
         /// <param name="EndOnProtocolError">Whether a length of 0 and a message too short for a DNS header end the stream with an <see cref="InvalidDataException"/>, instead of being skipped as over TCP.</param>
+        /// <param name="Secure">Whether the transport is encrypted and authenticated, as TLS and SSH are: DNS Push Notifications are served on such a stream only, unless <see cref="DNSServerOptions.DNSPushOverTCP"/> (RFC 8765 §5).</param>
         /// <param name="CancellationToken">Ends it.</param>
         public Task ServeFramedStreamAsync(Stream             Stream,
                                            IPSocket           LocalSocket,
@@ -1166,9 +1169,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                                            String             Transport,
                                            String?            ClientIdentity       = null,
                                            Boolean            EndOnProtocolError   = false,
+                                           Boolean            Secure               = false,
                                            CancellationToken  CancellationToken    = default)
 
-            => HandleFramedDNSStreamAsync(Stream, LocalSocket, RemoteSocket, Transport, CancellationToken, ClientIdentity, EndOnProtocolError);
+            => HandleFramedDNSStreamAsync(Stream, LocalSocket, RemoteSocket, Transport, CancellationToken, ClientIdentity, EndOnProtocolError, Secure);
 
         #endregion
 
@@ -1219,7 +1223,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                           SSHServerType,
                           CancellationToken,
                           Context.Session.Username.ToString(),
-                          EndOnProtocolError: true
+                          EndOnProtocolError: true,
+                          Secure:             true
                       ).ConfigureAwait(false);
 
             }
@@ -1259,7 +1264,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                                                       String             ServerType,
                                                       CancellationToken  CancellationToken,
                                                       String?            ClientIdentity       = null,
-                                                      Boolean            EndOnProtocolError   = false)
+                                                      Boolean            EndOnProtocolError   = false,
+                                                      Boolean            Secure               = false)
         {
 
             var sharedBuffer = ArrayPool<Byte>.Shared.Rent(UInt16.MaxValue);
@@ -1268,7 +1274,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             // of a DSO session once the client establishes one (RFC 8490). It ends
             // before the caller closes the stream, and waits for the write that
             // still runs on it, so that the stream never goes under a write.
-            var session = new DNSStreamSession(Stream, RemoteSocket, Options, logger, CancellationToken);
+            var session = new DNSStreamSession(Stream, RemoteSocket, Options, logger, CancellationToken, PushSourceFor(Secure));
             await using var sessionScope = session.ConfigureAwait(false);
 
             streamSessions.TryAdd(session, 0);
@@ -1455,6 +1461,26 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             }
 
         }
+
+        #endregion
+
+        #region (private) PushSourceFor(Secure)
+
+        /// <summary>
+        /// The zone a stream may subscribe to (RFC 8765), or null when every
+        /// SUBSCRIBE on it is to be refused: on plain TCP unless
+        /// <see cref="DNSServerOptions.DNSPushOverTCP"/> (§5: "TLS is REQUIRED"),
+        /// and for a zone that cannot say what changes in it.
+        /// </summary>
+        private DNSPushSource? PushSourceFor(Boolean Secure)
+
+            => Options.EnableDSO                    &&
+               Options.EnableDNSPush                &&
+               (Secure || Options.DNSPushOverTCP)  &&
+               pipeline.RequestHandler is AuthoritativeDNSRequestHandler { ZoneStore: IDNSZoneChangeNotifier notifier } handler
+
+                   ? new DNSPushSource(handler.ZoneStore, notifier)
+                   : null;
 
         #endregion
 

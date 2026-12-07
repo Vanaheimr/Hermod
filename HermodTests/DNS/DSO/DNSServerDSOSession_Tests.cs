@@ -105,7 +105,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
 
         }
 
-        private static async Task<(TcpClient Client, Stream Stream)> Connect(DNSServer server)
+        internal static async Task<(TcpClient Client, Stream Stream)> Connect(DNSServer server)
         {
 
             var client = new TcpClient();
@@ -116,7 +116,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
 
         }
 
-        private static async Task<(TcpClient Client, Stream Stream)> ConnectTLS(DNSServer server)
+        internal static async Task<(TcpClient Client, Stream Stream)> ConnectTLS(DNSServer server)
         {
 
             var client = new TcpClient();
@@ -131,7 +131,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
 
         }
 
-        private static async Task Send(Stream Stream, Byte[] Message)
+        internal static async Task Send(Stream Stream, Byte[] Message)
         {
 
             var framed = new Byte[Message.Length + 2];
@@ -144,7 +144,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
 
         }
 
-        private static async Task<Byte[]> Receive(Stream Stream, TimeSpan? Timeout = null)
+        internal static async Task<Byte[]> Receive(Stream Stream, TimeSpan? Timeout = null)
         {
 
             using var timeout = new CancellationTokenSource(Timeout ?? Wait);
@@ -159,7 +159,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
 
         }
 
-        private static async Task<DSOMessage> ReceiveDSO(Stream Stream)
+        internal static async Task<DSOMessage> ReceiveDSO(Stream Stream)
         {
 
             var bytes = await Receive(Stream);
@@ -174,7 +174,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
         /// The connection ends with a TCP RST - "forcibly abort" (RFC 8490 §5.3) -
         /// and not with a FIN, and nothing more arrives before it.
         /// </summary>
-        private static async Task ExpectReset(Stream Stream, String Because)
+        internal static async Task ExpectReset(Stream Stream, String Because)
         {
 
             using var timeout = new CancellationTokenSource(Wait);
@@ -194,7 +194,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
 
         }
 
-        private static Boolean IsReset(Exception? Exception)
+        internal static Boolean IsReset(Exception? Exception)
         {
 
             for (var e = Exception; e is not null; e = e.InnerException)
@@ -208,7 +208,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
         /// <summary>
         /// An A query for api.example.test., with an edns-tcp-keepalive option if asked for.
         /// </summary>
-        private static Byte[] Query(UInt16 Id, Boolean EDNSKeepalive = false)
+        internal static Byte[] Query(UInt16 Id, Boolean EDNSKeepalive = false)
         {
 
             var query = new List<Byte> { (Byte) (Id >> 8), (Byte) Id, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, (Byte) (EDNSKeepalive ? 1 : 0) };
@@ -229,7 +229,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
 
         }
 
-        private static async Task ExpectAnswer(Stream Stream, UInt16 Id)
+        internal static async Task ExpectAnswer(Stream Stream, UInt16 Id)
         {
 
             await Send(Stream, Query(Id));
@@ -241,7 +241,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
 
         }
 
-        private static async Task<DSOKeepaliveTLV> Establish(Stream Stream, UInt16 Id = 0x0D50)
+        internal static async Task<DSOKeepaliveTLV> Establish(Stream Stream, UInt16 Id = 0x0D50)
         {
 
             await Send(Stream, DSOMessage.Request(Id, ClientKeepalive).ToByteArray());
@@ -257,7 +257,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
 
         }
 
-        private static X509Certificate2 CreateSelfSignedServerCertificate()
+        internal static X509Certificate2 CreateSelfSignedServerCertificate()
         {
 
             using var rsa = RSA.Create(2048);
@@ -330,8 +330,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
                 var (client, stream) = await Connect(server);
                 using var _ = client;
 
-                // A SUBSCRIBE, which this server does not know yet.
-                await Send(stream, DSOMessage.Request(0x0042, new DSOTLV(DSOType.Subscribe, [ 0x00, 0x00, 0x01, 0x00, 0x01 ])).ToByteArray());
+                // A type no specification has defined yet.
+                await Send(stream, DSOMessage.Request(0x0042, new DSOTLV((DSOType) 0x7777, [ 0x00, 0x00, 0x01, 0x00, 0x01 ])).ToByteArray());
 
                 var response = await ReceiveDSO(stream);
 
@@ -890,9 +890,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
             const UInt32 Infinity = DSOKeepaliveTLV.Infinity;
 
             static Int64? At(Boolean Established = true, Boolean Busy = false, Int64 LastActivity = 1000, Int64 LastMessage = 1000,
-                             UInt32 Inactivity = 15_000, UInt32 Keepalive = 3_600_000, Int64? RetryDelaySentAt = null)
+                             UInt32 Inactivity = 15_000, UInt32 Keepalive = 3_600_000, Int64? RetryDelaySentAt = null, Boolean LongLived = false)
 
-                => DNSStreamSession.Deadline(Established, Busy, LastActivity, LastMessage, Inactivity, Keepalive, RetryDelaySentAt, 5_000, 5_000)?.At;
+                => DNSStreamSession.Deadline(Established, Busy, LongLived, LastActivity, LastMessage, Inactivity, Keepalive, RetryDelaySentAt, 5_000, 5_000)?.At;
 
             Assert.That(At(Established: false),                         Is.Null,         "no session: the read timeout keeps the time");
             Assert.That(At(),                                           Is.EqualTo(31_000), "twice the inactivity timeout");
@@ -906,6 +906,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
             // deadline, not the inactivity deadline.
             Assert.That(At(LastActivity: 1000, LastMessage: 50_000, Keepalive: 10_000), Is.EqualTo(31_000));
             Assert.That(At(LastActivity: 1000, LastMessage: 2_000,  Keepalive: 10_000), Is.EqualTo(22_000));
+
+            // A subscription is an operation in progress: no inactivity, but the
+            // client must still keep the session alive (§6.3, §6.5.1).
+            Assert.That(At(LongLived: true),                                       Is.EqualTo(7_201_000), "a subscription suspends the inactivity timer only");
+            Assert.That(At(LongLived: true, Keepalive: 10_000),                    Is.EqualTo(21_000));
+            Assert.That(At(LongLived: true, Keepalive: Infinity),                  Is.Null);
 
             // After a Retry Delay only the grace period counts, busy or not.
             Assert.That(At(RetryDelaySentAt: 7_000, Busy: true, Inactivity: Infinity, Keepalive: Infinity), Is.EqualTo(12_000));
