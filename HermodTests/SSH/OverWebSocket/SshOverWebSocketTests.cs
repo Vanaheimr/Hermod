@@ -29,6 +29,7 @@ using org.GraphDefined.Vanaheimr.Hermod.SSH;
 using org.GraphDefined.Vanaheimr.Hermod.SSH.Client;
 using org.GraphDefined.Vanaheimr.Hermod.SSH.Server;
 using org.GraphDefined.Vanaheimr.Hermod.WebSocket;
+using org.GraphDefined.Vanaheimr.Hermod.Tests;
 
 #endregion
 
@@ -445,6 +446,59 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
                 await Task.Delay(20, CancellationToken);
 
             Assert.That(endpoint.SshConnections, Is.Zero);
+
+        }
+
+        #endregion
+
+        #region NoServer_TheFailureSaysWhy
+
+        /// <summary>
+        /// Nobody listens where the WebSocket goes: the failure says what went wrong on the
+        /// way, and not only the 400 the WebSocket client answers itself with.
+        /// </summary>
+        [Test]
+        [CancelAfter(30000)]
+        public async Task NoServer_TheFailureSaysWhy(CancellationToken CancellationToken)
+        {
+
+            using var closedPort = new ClosedPort();
+            using var webSocket  = new SshWebSocketClient(URL.Parse($"ws://127.0.0.1:{closedPort.Number}/ssh"));
+
+            var failure = (await Assert.ThrowsAsync<SshWebSocketException>(() => webSocket.OpenAsync(CancellationToken)))!;
+
+            Assert.That(failure.Message, Does.StartWith("The server did not take the upgrade to SSH over WebSocket: "));
+            Assert.That(failure.Message, Is.Not.EqualTo($"The server did not take the upgrade to SSH over WebSocket: {failure.HTTPStatusCode}."), "a reason beside the status");
+
+        }
+
+        #endregion
+
+
+        #region ReasonOf_TheMessageOfJSON_OrTheText
+
+        /// <summary>
+        /// The reason of an answer that is no 101: the message of the JSON the WebSocket
+        /// client writes where it answers itself, the text a server sends, and no more
+        /// than 300 characters of it.
+        /// </summary>
+        [Test]
+        public void ReasonOf_TheMessageOfJSON_OrTheText()
+        {
+
+            static HTTPResponse With(String? Body)
+                => new HTTPResponse.Builder(Timestamp.Now, EventTracking_Id.New, TimeSpan.Zero, new HTTPSource(),
+                                            IPSocket.Zero, IPSocket.Zero, ConnectionType.Close, HTTPStatusCode.BadRequest) {
+                       Content = Body?.ToUTF8Bytes()
+                   }.AsImmutable;
+
+            Assert.Multiple(() => {
+                Assert.That(SshWebSocketClient.ReasonOf(With("""{"message":"Connection refused","stackTrace":"at ..."}""")), Is.EqualTo("Connection refused"));
+                Assert.That(SshWebSocketClient.ReasonOf(With("Only SSH is spoken here.")),                                       Is.EqualTo("Only SSH is spoken here."));
+                Assert.That(SshWebSocketClient.ReasonOf(With("{ not json")),                                                     Is.EqualTo("{ not json"));
+                Assert.That(SshWebSocketClient.ReasonOf(With(null)),                                                             Is.Null);
+                Assert.That(SshWebSocketClient.ReasonOf(With(new String('x', 400)))!.Length,                                    Is.EqualTo(301));
+            });
 
         }
 

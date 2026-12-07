@@ -19,6 +19,7 @@
 
 using System.Net.Security;
 using System.Security.Authentication;
+using System.Text.Json;
 using System.Security.Cryptography.X509Certificates;
 
 using org.GraphDefined.Vanaheimr.Illias;
@@ -240,7 +241,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
                                                     FromProxy:       true,
                                                     InnerException:  proxyFailure);
 
-                throw new SshWebSocketException($"The server did not take the upgrade to SSH over WebSocket: {response.HTTPStatusCode}.", response.HTTPStatusCode);
+                // With the reason the answer gives: the server's text, or where the
+                // client made the answer itself - the connection could not be made,
+                // or failed before an answer came - what went wrong. A 400 alone said
+                // nothing of either (a test under load, 2026-12-07).
+                var reason = ReasonOf(response);
+
+                throw new SshWebSocketException($"The server did not take the upgrade to SSH over WebSocket: {response.HTTPStatusCode}{(reason is null ? "" : $" - {reason.TrimEnd('.')}")}.", response.HTTPStatusCode);
 
             }
 
@@ -311,6 +318,60 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
             await base.ProcessBinaryMessage(Timestamp, Connection, BinaryFrame, EventTrackingId, BinaryMessage, CancellationToken).ConfigureAwait(false);
 
             await BridgeFor(Connection).ReceivedAsync(BinaryMessage, CancellationToken).ConfigureAwait(false);
+
+        }
+
+        #endregion
+
+        #region (internal static) ReasonOf (Response)
+
+        /// <summary>
+        /// What an answer to the upgrade says of why it is no 101: the "message"
+        /// of a JSON body - as the WebSocket client writes one where it answers
+        /// itself -, or the text of the body, at most 300 characters; null for
+        /// none.
+        /// </summary>
+        internal static String? ReasonOf(HTTPResponse Response)
+        {
+
+            String? body;
+
+            try
+            {
+                body = Response.HTTPBodyAsUTF8String?.Trim();
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+
+            if (body.IsNullOrEmpty())
+                return null;
+
+            if (body.StartsWith('{'))
+            {
+                try
+                {
+
+                    using var json = JsonDocument.Parse(body);
+
+                    if (json.RootElement.ValueKind == JsonValueKind.Object &&
+                        json.RootElement.TryGetProperty("message", out var message) &&
+                        message.ValueKind == JsonValueKind.String &&
+                        message.GetString() is String text &&
+                        !String.IsNullOrWhiteSpace(text))
+                    {
+                        body = text.Trim();
+                    }
+
+                }
+                catch (JsonException)
+                { }
+            }
+
+            return body.Length > 300
+                       ? body[..300] + "…"
+                       : body;
 
         }
 
