@@ -1434,6 +1434,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                                         break;
                                     }
 
+                                    // RFC 5321 §4.1.2: ASCII control characters "MUST NOT be used in MAIL or RCPT
+                                    // commands"; §2.3.8: CR and LF go only as the CRLF that ends a line. An
+                                    // envelope address with one in it - a CR LF would end the command and name the
+                                    // server a recipient, or a command, of its own - is the caller's error; nothing
+                                    // is sent. The address is not logged: it would make log lines of its own too.
+                                    if (EMailEnvelop.MailFrom.Take(1).Concat(EMailEnvelop.RcptTo).
+                                                     Any(address => SmtpPath.HasControlCharacter(address.Address.ToString())))
+                                    {
+                                        smtpLogger.LogWarning("An envelope address has a control character in it; the message is not sent");
+                                        result = MailSentStatus.InvalidEnvelopeAddress;
+                                        break;
+                                    }
+
                                     #endregion
 
                                     #region MAIL FROM: / RCPT TO:

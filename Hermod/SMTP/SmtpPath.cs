@@ -65,6 +65,20 @@ public static class SmtpPath
 
 
     /// <summary>
+    /// Whether a mailbox has an ASCII control character in it - one of decimal 0 to 31, or 127.
+    /// RFC 5321 §4.1.2: "These characters MUST NOT be used in MAIL or RCPT commands or other
+    /// commands that require mailbox names"; §2.3.8: "SMTP client implementations MUST NOT
+    /// transmit these characters except when they are intended as line terminators". No
+    /// encoding carries one in a mailbox - qtextSMTP and quoted-pairSMTP are %d32-126 -, and a
+    /// client that put a CR LF between "&lt;" and "&gt;" would end its command there and make a
+    /// command of its own of what follows.
+    /// </summary>
+    /// <param name="Mailbox">A mailbox, as a client is to put it into MAIL or RCPT.</param>
+    public static Boolean HasControlCharacter(String Mailbox)
+        => Mailbox.Any(character => character < ' ' || character == '\x7F');
+
+
+    /// <summary>
     /// The path and the parameters of a MAIL or RCPT argument - "FROM:&lt;path&gt; parameters"
     /// or "TO:&lt;path&gt; parameters".
     /// </summary>
