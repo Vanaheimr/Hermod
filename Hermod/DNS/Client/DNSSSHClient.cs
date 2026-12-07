@@ -183,7 +183,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// <summary>
         /// The queries outstanding on this client's channel, and whose turn it is to read it.
         /// </summary>
-        private readonly DNSStreamPipeline pipeline = new();
+        private readonly DNSStreamPipeline pipeline;
+
+        /// <summary>
+        /// DNS Stateful Operations (RFC 8490) in this client's channel - see
+        /// <see cref="EstablishDSOAsync"/>. The DSO session is the channel (section 3.7 of the
+        /// Internet-Draft): it ends with it.
+        /// </summary>
+        private readonly DNSStreamDSO dso;
 
         /// <summary>
         /// Counts this client's channels, so that a query knows which one it was written to and is
@@ -328,6 +335,47 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             => keepalive.ServerTimeout;
 
         /// <summary>
+        /// Where the DSO session of the current channel stands (RFC 8490).
+        /// </summary>
+        public DSOSessionStates  DSOSessionState
+            => dso.State;
+
+        /// <summary>
+        /// The inactivity timeout the server granted the established DSO session;
+        /// <see cref="Timeout.InfiniteTimeSpan"/> for infinity.
+        /// </summary>
+        public TimeSpan?         DSOInactivityTimeout
+            => dso.InactivityTimeout;
+
+        /// <summary>
+        /// The keepalive interval the server granted the established DSO session;
+        /// <see cref="Timeout.InfiniteTimeSpan"/> for infinity.
+        /// </summary>
+        public TimeSpan?         DSOKeepaliveInterval
+            => dso.KeepaliveInterval;
+
+        /// <summary>
+        /// Until when a DSO Retry Delay from the server keeps this client from opening a channel to
+        /// it, queries included (RFC 8490 §6.6.3); null when none does.
+        /// </summary>
+        public DateTimeOffset?   DSORetryNotBefore
+            => dso.RetryNotBefore;
+
+        /// <summary>
+        /// Until when the server counts as not supporting DSO, and is not asked again (RFC 8490
+        /// §5.1.1, §6.6.3.3); null when it does not.
+        /// </summary>
+        public DateTimeOffset?   DSONotSupportedUntil
+            => dso.NotSupportedUntil;
+
+        /// <summary>
+        /// The DSO half of this client: for <see cref="DNSPushClient"/>, and for the tests to shorten
+        /// its timers.
+        /// </summary>
+        internal DNSStreamDSO    DSO
+            => dso;
+
+        /// <summary>
         /// The SSH connection the channel is on, while that connection lasts; null where none was made
         /// or handed yet, or the last one ended.
         /// </summary>
@@ -460,6 +508,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             this.RecursionDesired  = RecursionDesired ?? true;
             this.QueryTimeout      = QueryTimeout     ?? DefaultQueryTimeout;
             this.logger            = (LoggerFactory ?? NullLoggerFactory.Instance).CreateLogger<DNSSSHClient>();
+            this.dso               = NewDSO();
+            this.pipeline          = dso.Pipeline;
             this.keepalive         = new DNSKeepalivePolicy(streamLock, CloseConnectionOf, () => pipeline.Outstanding == 0);
 
         }
@@ -500,6 +550,43 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             {
                 streamLock.Release();
             }
+
+        }
+
+        #endregion
+
+        #region EstablishDSOAsync(InactivityTimeout = null, KeepaliveInterval = null, CancellationToken = default)
+
+        /// <summary>
+        /// Establish a DNS Stateful Operations session (RFC 8490) in this client's channel - opening
+        /// one, if there is none - by sending a Keepalive that asks for the given session timeouts
+        /// (section 3.7 of the Internet-Draft "DNS over SSH").
+        /// </summary>
+        /// <param name="InactivityTimeout">The inactivity timeout to ask for; 15 seconds by default (§6.2), <see cref="Timeout.InfiniteTimeSpan"/> for infinity. The server decides.</param>
+        /// <param name="KeepaliveInterval">The keepalive interval to ask for; 15 seconds by default, <see cref="Timeout.InfiniteTimeSpan"/> for infinity. The server decides.</param>
+        /// <param name="CancellationToken">Stops the wait, not the attempt: the server's answer still decides the session.</param>
+        /// <remarks>
+        /// <para>
+        /// As in <see cref="DNSTLSClient.EstablishDSOAsync"/>, the session keeps itself once it is
+        /// established. What closes a TLS connection closes the channel here, never the SSH
+        /// connection, which may carry other channels: a channel has no TCP RST, so a protocol error
+        /// closes it as the inactivity timeout does.
+        /// </para>
+        /// <para>
+        /// A session lasts as long as its channel. The client does not establish a new one by itself
+        /// in the next channel: ask again.
+        /// </para>
+        /// </remarks>
+        public Task<DSOEstablishment> EstablishDSOAsync(TimeSpan?          InactivityTimeout   = null,
+                                                        TimeSpan?          KeepaliveInterval   = null,
+                                                        CancellationToken  CancellationToken   = default)
+        {
+
+            ObjectDisposedException.ThrowIf(disposed, this);
+
+            return dso.EstablishAsync(InactivityTimeout ?? TimeSpan.FromSeconds(15),
+                                      KeepaliveInterval ?? TimeSpan.FromSeconds(15),
+                                      CancellationToken);
 
         }
 
@@ -566,24 +653,47 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             #endregion
 
 
-            var dnsQuery = DNSPacket.Query(
-                               DNSServiceName,
-                               UDPPayloadSize,
-                               RecursionDesired ?? this.RecursionDesired ?? true,
-                               this.DnssecOK,
-                               EDNSOptions.Count > 0 ? EDNSOptions : null,
-                               [.. resourceRecordTypes]
-                           );
+            // RFC 8490 §7.1.2: once a DSO message has gone out on a channel, no
+            // edns-tcp-keepalive option follows it there - see DNSTLSClient for
+            // why the guess made here is made again under the stream lock.
+            var ednsOptions           = EDNSOptions.ToArray();
+            var carriesEDNSKeepalive  = ednsOptions.OfType<EDNSKeepaliveOption>().Any();
+            var withoutEDNSKeepalive  = carriesEDNSKeepalive && dso.SuppressesEDNSKeepalive(Volatile.Read(ref connection));
 
-            var signedQuery = SerializeQuery(dnsQuery, out var requestMAC);
+            DNSPacket  dnsQuery     = null!;
+            Byte[]     signedQuery  = null!;
+            Byte[]?    requestMAC   = null;
+            Byte[]     data         = null!;
 
-            // The length and the message as one array, for one write: what keeps a
-            // message whole on a channel (section 3.2 of the white paper), and what
-            // RFC 7766 §8 asks for over TCP.
-            var data        = new Byte[signedQuery.Length + 2];
-            data[0] = (Byte) (signedQuery.Length >> 8);
-            data[1] = (Byte) (signedQuery.Length & 0xFF);
-            Buffer.BlockCopy(signedQuery, 0, data, 2, signedQuery.Length);
+            void Prepare()
+            {
+
+                var options = withoutEDNSKeepalive
+                                  ? ednsOptions.Where(option => option is not EDNSKeepaliveOption).ToArray()
+                                  : ednsOptions;
+
+                dnsQuery     = DNSPacket.Query(
+                                   DNSServiceName,
+                                   UDPPayloadSize,
+                                   RecursionDesired ?? this.RecursionDesired ?? true,
+                                   this.DnssecOK,
+                                   options.Length > 0 ? options : null,
+                                   [.. resourceRecordTypes]
+                               );
+
+                signedQuery  = SerializeQuery(dnsQuery, out requestMAC);
+
+                // The length and the message as one array, for one write: what
+                // keeps a message whole on a channel (section 3.2 of the white
+                // paper), and what RFC 7766 §8 asks for over TCP.
+                data         = new Byte[signedQuery.Length + 2];
+                data[0]      = (Byte) (signedQuery.Length >> 8);
+                data[1]      = (Byte) (signedQuery.Length & 0xFF);
+                Buffer.BlockCopy(signedQuery, 0, data, 2, signedQuery.Length);
+
+            }
+
+            Prepare();
 
             #region SSH (pipelined on one channel, a new channel when it broke)
 
@@ -624,6 +734,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                     try
                     {
 
+                        // RFC 8490 §6.6.3: after a Retry Delay, nothing is asked
+                        // before the delay has passed - see DNSTLSClient.
+                        if (dso.Bars(out var notBefore))
+                            return RetryDelayed(dnsQuery, effectiveTimeout, Stopwatch.GetElapsedTime(asked), notBefore);
+
                         // RFC 7828 §3.2.2, a TIMEOUT of 0: no more queries on that
                         // channel, and it is closed once its outstanding answers are
                         // in - see DNSTCPClient.
@@ -634,6 +749,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                         }
 
                         var channel  = await ChannelAsync(deadline.Token).ConfigureAwait(false);
+
+                        if (carriesEDNSKeepalive &&
+                            dso.SuppressesEDNSKeepalive(channel.Number) != withoutEDNSKeepalive)
+                        {
+                            withoutEDNSKeepalive = !withoutEDNSKeepalive;
+                            Prepare();
+                        }
+
                         var sent     = Stopwatch.GetTimestamp();
 
                         exchange     = pipeline.Register(
@@ -645,6 +768,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                         try
                         {
                             await channel.Stream.WriteAsync(data, deadline.Token).ConfigureAwait(false);
+                            dso.Sent(exchange.Connection);
                         }
                         // Not when the client is being disposed - see DNSTCPClient.
                         catch (IOException) when (!disposed && attempt == 1)
@@ -669,7 +793,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                                                      exchange,
                                                      StreamOf,
                                                      CloseConnectionOf,
-                                                     keepalive.ApplyAsync,
+                                                     dso.OnAnswerAsync,
                                                      deadline.Token
                                                  ).ConfigureAwait(false);
 
@@ -1056,6 +1180,204 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         #endregion
 
+
+        #region (private) NewDSO()
+
+        /// <summary>
+        /// The DSO half of this client, lent what only the client has.
+        /// </summary>
+        private DNSStreamDSO NewDSO()
+
+            => new (WriteDSOAsync,
+                    StreamOf,
+                    CloseConnectionOf,
+                    CloseGracefullyOf,
+                    AbortConnectionOf,
+                    (connection, answer) => keepalive.ApplyAsync(connection, answer),
+                    connection           => keepalive.StandAsideFor(connection),
+                    ()                   => PaddingBlockSize,
+                    logger,
+                    ()                   => DNSServerLabel);
+
+        #endregion
+
+        #region (private) WriteDSOAsync(Message, Connect, CancellationToken)
+
+        /// <summary>
+        /// Write a DSO message under the stream lock, in the channel held then, opening one first if
+        /// asked to and there is none.
+        /// </summary>
+        /// <param name="Message">The message for the given channel, without its length; null to write nothing.</param>
+        /// <param name="Connect">Whether to open a channel when there is none: only to establish a session.</param>
+        /// <param name="CancellationToken">Stops the wait for the lock, the channel and the write.</param>
+        /// <returns>The channel written to, and whether anything was; null when there was none to write to, or the write failed.</returns>
+        private async Task<(Int32 Connection, Boolean Written)?> WriteDSOAsync(Func<Int32, Byte[]?>  Message,
+                                                                              Boolean               Connect,
+                                                                              CancellationToken     CancellationToken)
+        {
+
+            using var ending = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token, CancellationToken);
+
+            await streamLock.WaitAsync(ending.Token).ConfigureAwait(false);
+
+            try
+            {
+
+                if (disposed)
+                    return null;
+
+                Opened? current;
+
+                if (Connect)
+                {
+
+                    if (keepalive.ClosesWhenDrained(Volatile.Read(ref connection)))
+                    {
+                        await pipeline.Drained.WaitAsync(ending.Token).ConfigureAwait(false);
+                        await CloseConnectionOf(Volatile.Read(ref connection)).ConfigureAwait(false);
+                    }
+
+                    try
+                    {
+                        current = await ChannelAsync(ending.Token).ConfigureAwait(false);
+                    }
+                    catch (Exception e) when (e is not OperationCanceledException)
+                    {
+
+                        logger.LogWarning(
+                            "DNS SSH channel to {DNSServer} for a DSO session failed: [{Exception}] {Message}",
+                            DNSServerLabel,
+                            e.GetType().Name,
+                            e.Message
+                        );
+
+                        return null;
+
+                    }
+
+                }
+
+                else
+                    current = Volatile.Read(ref opened);
+
+                if (current is null                                    ||
+                    current.Number != Volatile.Read(ref connection)    ||
+                    current.Channel.Closed.IsCompleted                 ||
+                    current.Ssh.Closed.IsCompleted)
+                {
+                    return null;
+                }
+
+                var message = Message(current.Number);
+
+                if (message is null)
+                    return (current.Number, false);
+
+                var framed = new Byte[message.Length + 2];
+                framed[0] = (Byte) (message.Length >> 8);
+                framed[1] = (Byte) (message.Length & 0xFF);
+                Buffer.BlockCopy(message, 0, framed, 2, message.Length);
+
+                await current.Stream.WriteAsync(framed, ending.Token).ConfigureAwait(false);
+
+                return (current.Number, true);
+
+            }
+            catch (Exception e) when (e is IOException or ObjectDisposedException)
+            {
+                return null;
+            }
+            finally
+            {
+                streamLock.Release();
+            }
+
+        }
+
+        #endregion
+
+        #region (private) CloseGracefullyOf(Connection, StillWanted, LockWait) / AbortConnectionOf(Connection)
+
+        /// <summary>
+        /// Close the given channel gracefully (RFC 8490 §5.3): EOF and CLOSE (section 3.6 of the
+        /// Internet-Draft) - under the stream lock, so that neither lands in the middle of a query
+        /// being written. The SSH connection stays.
+        /// </summary>
+        /// <param name="Connection">The channel to close.</param>
+        /// <param name="StillWanted">Asked under the lock: whether to close after all.</param>
+        /// <param name="LockWait">How long to wait for the lock.</param>
+        /// <returns>False when the lock was not to be had in time, or the close no longer wanted.</returns>
+        private async Task<Boolean> CloseGracefullyOf(Int32          Connection,
+                                                      Func<Boolean>  StillWanted,
+                                                      TimeSpan       LockWait)
+        {
+
+            if (!await streamLock.WaitAsync(LockWait).ConfigureAwait(false))
+                return false;
+
+            try
+            {
+
+                var current = Volatile.Read(ref opened);
+
+                // Gone already.
+                if (current is null || current.Number != Connection)
+                    return true;
+
+                if (!StillWanted())
+                    return false;
+
+                await CloseConnectionOf(Connection).ConfigureAwait(false);
+
+                return true;
+
+            }
+            finally
+            {
+                streamLock.Release();
+            }
+
+        }
+
+        /// <summary>
+        /// Forcibly abort the given channel (RFC 8490 §5.3). A channel has no TCP RST, and the SSH
+        /// connection is not this client's to end where others share it: the channel is closed at
+        /// once, without waiting for the stream lock.
+        /// </summary>
+        private void AbortConnectionOf(Int32 Connection)
+
+            => _ = CloseConnectionOf(Connection);
+
+        #endregion
+
+        #region (private) RetryDelayed(Query, Timeout, Runtime, NotBefore)
+
+        /// <summary>
+        /// The answer to a query asked while a DSO Retry Delay keeps the client away from the server.
+        /// </summary>
+        private DNSInfo RetryDelayed(DNSPacket       Query,
+                                     TimeSpan        Timeout,
+                                     TimeSpan        Runtime,
+                                     DateTimeOffset  NotBefore)
+        {
+
+            logger.LogWarning(
+                "DNS SSH query to {DNSServer} not sent: the server asked for a DSO Retry Delay until {NotBefore}",
+                DNSServerLabel,
+                NotBefore
+            );
+
+            return DNSInfo.Failed(
+                       OriginOf(),
+                       Query.TransactionId,
+                       Timeout,
+                       Runtime
+                   );
+
+        }
+
+        #endregion
+
         #region (private) DNSServerLabel / OriginOf(QueryTimeout = null)
 
         /// <summary>
@@ -1160,6 +1482,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             disposed = true;
 
             keepalive.Dispose();
+            dso.Dispose();
 
             // Ends what the queries in flight wait for: each of them then answers
             // "failed", and lets the lock go.
