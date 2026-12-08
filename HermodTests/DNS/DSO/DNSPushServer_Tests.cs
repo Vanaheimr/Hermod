@@ -883,6 +883,44 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
 
         }
 
+        [Test]
+        public async Task AnAbortBetweenTwoMessages_StillResets()
+        {
+
+            var zone   = NewZone();
+            var server = await StartServer(zone, MaxQueuedChanges: 10);
+
+            // After the answer to 0x1102 has gone out, and before the server reads
+            // the next message: the client falls too far behind just then, and
+            // nothing more of that message would notice the abort.
+            server.OnDNSResponseSent += (timestamp, dnsServer, serverType, response, cancellationToken) => {
+
+                if (response.TransactionId == 0x1102)
+                    zone.Add(Enumerable.Range(1, 11).Select(i => AnA(Fresh, $"192.0.2.{i}")));
+
+                return Task.CompletedTask;
+
+            };
+
+            try
+            {
+
+                var (client, stream) = await Connect(server);
+                using var _ = client;
+
+                await Subscribed (stream, 0x1101, Fresh, DNSResourceRecordTypes.A);
+                await ExpectAnswer(stream, 0x1102);
+
+                await ExpectReset(stream, "a session aborted between two messages");
+
+            }
+            finally
+            {
+                await server.Stop();
+            }
+
+        }
+
         #endregion
 
         #region PUSH messages
