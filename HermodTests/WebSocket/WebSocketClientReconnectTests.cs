@@ -224,12 +224,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.WebSockets
             port.TakeBack();
 
             // At least three attempts into the silence, however the backoff
-            // falls.
+            // falls. On Windows an attempt that is refused takes two seconds
+            // of its own - the SYN is sent again twice after the RST - so the
+            // third is told of after some five seconds, and later on a busy
+            // machine: it is given twenty.
             await AsyncTestSync.WaitUntilAsync(() => Volatile.Read(ref attempts) >= 3,
-                                               TimeSpan.FromSeconds(5),
+                                               TimeSpan.FromSeconds(20),
                                                $"The client made {Volatile.Read(ref attempts)} attempt(s) while its server was away, and stopped trying.");
 
-            Assert.That(await ComesBack(port, TimeSpan.FromSeconds(10)), Is.True,
+            Assert.That(await ComesBack(port, TimeSpan.FromSeconds(20)), Is.True,
                         "The server came back after a while, and the client did not.");
 
         }

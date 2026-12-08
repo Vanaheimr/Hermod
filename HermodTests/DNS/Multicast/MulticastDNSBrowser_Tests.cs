@@ -687,10 +687,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Multicast
             // The query loop's first query.
             await WaitUntil(() => capture.PTRQueriesFor(TestService).Count == 1);
 
-            // A pointer of a hundred seconds, and nobody to answer for it again.
+            // A pointer of a thousand seconds, and nobody to answer for it again. The
+            // clock is shifted, but real time passes as well: a pointer of a hundred
+            // seconds, looked for at 98 %, expired after two seconds of a busy machine,
+            // before its last refresh. Now each look comes at the middle of the 2.5 %
+            // between the end of one window and the start of the next - 25 seconds of
+            // real time to either side.
             await clientTransport.InjectAsync(
                       MulticastDNSMessage.Response(
-                          [ new MulticastDNSRecord(new PTR(TestService, DNSQueryClasses.IN, TimeSpan.FromSeconds(100), MyInstance)) ]
+                          [ new MulticastDNSRecord(new PTR(TestService, DNSQueryClasses.IN, TimeSpan.FromSeconds(1000), MyInstance)) ]
                       ).Serialize(),
                       PeerSocket("10.0.0.7")
                   );
@@ -698,11 +703,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Multicast
             await WaitUntil(() => browser.AllInstances.Count == 1);
 
             // RFC 6762 §5.2: at 80-82 %, 85-87 %, 90-92 % and 95-97 % of the lifetime, each
-            // looked for just past the end of its window.
-            foreach (var (seconds, refreshes) in new[] { (83, 1), (5, 2), (5, 3), (5, 4) })
+            // looked for at 82.5, 87.5, 92.5 and 97.5 %.
+            foreach (var (seconds, refreshes) in new[] { (825, 1), (50, 2), (50, 3), (50, 4) })
             {
                 clock.Shift(TimeSpan.FromSeconds(seconds));
-                await WaitUntil(() => capture.PTRQueriesFor(TestService).Count == 1 + refreshes);
+                await WaitUntil(() => capture.PTRQueriesFor(TestService).Count == 1 + refreshes, TimeSpan.FromSeconds(15));
             }
 
             // Four, and no fifth: "If no answer is received after four queries, the record is
