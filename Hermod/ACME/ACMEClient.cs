@@ -28,6 +28,8 @@ using System.Text;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
+using org.GraphDefined.Vanaheimr.Hermod.DNS;
+
 #endregion
 
 namespace org.GraphDefined.Vanaheimr.Hermod.ACME
@@ -36,8 +38,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
     /// <summary>
     /// A client of the Automatic Certificate Management Environment (ACME,
     /// RFC 8555): orders certificates from Let's Encrypt or any other ACME
-    /// certificate authority, proves control of their names through http-01
-    /// or dns-01, and fetches them.
+    /// certificate authority, proves control of their names through http-01,
+    /// dns-01 or tls-alpn-01, and fetches them.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -55,6 +57,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
     /// POST ("POST-as-GET", RFC 8555 section 6.3). A nonce the server no
     /// longer likes (badNonce) is no failure: it comes with a new one, and the
     /// request is sent again.
+    /// </para>
+    /// <para>
+    /// <b>The server's name is resolved with Hermod's own DNS client</b>, never
+    /// with the resolver of the operating system (<see cref="NameResolution"/>):
+    /// with the one given as <c>DNSClient</c>, or one that asks the name
+    /// servers of the machine. No proxy is used, as the system's would say
+    /// which one, and how its own name is looked up. A caller that gives its
+    /// own <c>HTTPHandler</c> connects as that handler does.
     /// </para>
     /// <para>
     /// Thread-safe; one client may order several certificates at once.
@@ -92,6 +102,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
                                                                       };
 
         private readonly HttpClient               httpClient;
+        private readonly IDNSClient?              givenDNSClient;
+        private readonly Lazy<DNSClient>?         machineDNSClient;
         private readonly ConcurrentQueue<String>  nonces          = new ();
         private readonly SemaphoreSlim            directoryLock   = new (1, 1);
         private volatile ACMEDirectory?           directory;
@@ -107,6 +119,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
         /// Where the directory of the ACME server is.
         /// </summary>
         public Uri             DirectoryURL    { get; }
+
+        /// <summary>
+        /// The DNS client the server's name is resolved with: the one given,
+        /// or one of the client's own that asks the name servers of the machine,
+        /// made when it is first needed. Null where an HTTP handler was given,
+        /// which connects as it does.
+        /// </summary>
+        public IDNSClient?     DNSClient
+            => givenDNSClient ?? machineDNSClient?.Value;
 
         /// <summary>
         /// The key every request is signed with: the one the client was made
@@ -196,6 +217,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
         /// <param name="ValidationRequestTimeout">How long to wait for the server's validation request before polling all the same; 10 seconds by default.</param>
         /// <param name="AllowUnadvertisedProfiles">Whether a profile the directory does not advertise may be asked for, where one was agreed out of band.</param>
         /// <param name="MaxRetryAfterWait">The longest Retry-After of a busy server that is waited out before the request is sent again; 10 seconds by default, zero for never.</param>
+        /// <param name="DNSClient">The DNS client the server's name is resolved with; by default one that asks the name servers of the machine - never the resolver of the operating system. Not disposed by the client. Not together with an HTTP handler, which connects by itself.</param>
         public ACMEClient(Uri                  DirectoryURL,
                           ACMEAccountKey       AccountKey,
                           HttpMessageHandler?  HTTPHandler                 = null,
@@ -206,7 +228,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
                           String?              AcceptLanguage              = "en",
                           TimeSpan?            ValidationRequestTimeout    = null,
                           Boolean              AllowUnadvertisedProfiles   = false,
-                          TimeSpan?            MaxRetryAfterWait           = null)
+                          TimeSpan?            MaxRetryAfterWait           = null,
+                          IDNSClient?          DNSClient                   = null)
         {
 
             this.DirectoryURL               = DirectoryURL ?? throw new ArgumentNullException(nameof(DirectoryURL));
@@ -223,7 +246,30 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
             if (this.MaxRetryAfterWait < TimeSpan.Zero)
                 throw new ArgumentOutOfRangeException(nameof(MaxRetryAfterWait), "The longest Retry-After waited out is not negative.");
 
-            this.httpClient                 = new HttpClient(HTTPHandler ?? new SocketsHttpHandler(), disposeHandler: HTTPHandler is null) {
+            // A handler of the caller's connects as it does: a DNS client
+            // beside it would not be asked, and should not seem to be.
+            if (HTTPHandler is not null && DNSClient is not null)
+                throw new ArgumentException("An HTTP handler connects by itself; give it a DNS client of its own (NameResolution.HTTPHandler), or give the DNS client here without one.", nameof(DNSClient));
+
+            // PLAN of the PKI conformance tests, section 0.3, and Hermod's own
+            // rule (NameResolution): a name is resolved by Hermod's DNS client,
+            // never by the operating system. The machine's name servers by
+            // default - made only when a host name is met, an IP address or
+            // "localhost" needs none.
+            this.givenDNSClient             = DNSClient;
+            this.machineDNSClient           = HTTPHandler is null && DNSClient is null
+                                                  ? new Lazy<DNSClient>(() => new DNSClient(), LazyThreadSafetyMode.ExecutionAndPublication)
+                                                  : null;
+
+            this.httpClient                 = new HttpClient(HTTPHandler ?? new SocketsHttpHandler {
+                                                                                UseProxy         = false,
+                                                                                ConnectCallback  = (context, cancellationToken) => NameResolution.ConnectCallback(
+                                                                                                                                       NameResolution.TryLiteral(context.DnsEndPoint.Host, out _)
+                                                                                                                                           ? null
+                                                                                                                                           : this.DNSClient
+                                                                                                                                   )(context, cancellationToken)
+                                                                            },
+                                                             disposeHandler: HTTPHandler is null) {
                                                   Timeout = TimeSpan.FromSeconds(60)
                                               };
 
@@ -1996,8 +2042,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
         /// </summary>
         public void Dispose()
         {
+
             httpClient.Dispose();
             directoryLock.Dispose();
+
+            // Only its own: a DNS client given is the caller's.
+            if (machineDNSClient?.IsValueCreated == true)
+                machineDNSClient.Value.Dispose();
+
         }
 
         #endregion

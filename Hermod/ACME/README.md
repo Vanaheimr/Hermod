@@ -21,6 +21,21 @@ profiles, such as Let's Encrypt's `shortlived`, where the CA offers them. It
 refuses a profile the directory does not advertise, unless the client was
 made with `AllowUnadvertisedProfiles` for one agreed with the CA out of band.
 
+The name of the ACME server is resolved with Hermod's own DNS client, never
+with the resolver of the operating system (see `DNS/NameResolution`): with the
+`IDNSClient` given as `DNSClient`, or by default with a `DNSClient` of its own
+that asks the machine's name servers. No proxy is used. An IP address or
+`localhost` asks no DNS client. A caller that gives its own `HTTPHandler`
+connects as that handler does; it cannot give a `DNSClient` as well, and
+`NameResolution.HTTPHandler(dnsClient)` makes a handler that resolves the same
+way.
+
+```csharp
+using var client = new ACMEClient(ACMEClient.LetsEncrypt,
+                                  ACMEAccountKey.LoadOrCreate("account.key"),
+                                  DNSClient: new DNSClient(IPv4Address.Parse("9.9.9.9")));
+```
+
 What the client holds to, beyond the happy path:
 
 - the `url` and `kid` of every request are the exact strings the server
@@ -254,6 +269,10 @@ The tests cover:
   preferred one, none matching, one refused, one of another certificate;
 - `badNonce` retries, refused answers, and responders that are cleaned up;
 - the RFC 9773 example identifier;
+- the server's name resolved by the DNS client given, a name it does not know
+  left unresolved rather than asked of the operating system, addresses and
+  `localhost` without a DNS client, the machine's name servers by default, and
+  a caller's HTTP handler;
 - the manager's files, ARI windows, the one-third rule, failures, and the
   background loop;
 - the RFC points listed above: exact nonces after a `badNonce`, base64url
