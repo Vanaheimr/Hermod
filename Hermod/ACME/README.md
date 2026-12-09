@@ -10,11 +10,12 @@ certbot or a restart.
 | `ACMEAccountKey` | The account key, which signs every request: ECDSA P-256 (ES256) by default, or P-384 (ES384), P-521 (ES512) or RSA (RS256). `LoadOrCreate(path)` keeps it in a file, because the key *is* the account. |
 | `ACMEClient` | The protocol itself. It handles the directory, nonces (and retries a `badNonce`), opening or finding an account (with an external account binding where the CA asks for one), changing its contacts, rolling it over to another key, deactivating it, listing its orders, orders, authorizations (and deactivating them), challenges, finalizing with a new key and CSR, downloading the chain and its alternates, revocation (by the account or by the certificate's own key), and renewal information (ARI, RFC 9773). `ObtainCertificateAsync` does all of RFC 8555 section 7.4 in one call. |
 | `HTTP01ChallengeResponder` | Answers http-01 on `/.well-known/acme-challenge/{token}` of a Hermod `HTTPServer`. It cannot answer for a wildcard. |
+| `TLSALPN01ChallengeResponder` | Answers tls-alpn-01 (RFC 8737) with a validation certificate to a TLS handshake that offers `acme-tls/1`. It listens on port 443 only while a challenge is open, or hands the certificate to a TLS server of the caller's. It cannot answer for a wildcard. |
 | `DNS01ChallengeResponder` | Answers dns-01 through two delegates that put a TXT record into a zone and take it out again. An optional check says when the record is visible, and a propagation delay is waited once per order. |
 | `ACMECertificateManager` | Keeps a certificate. On a schedule it fetches the certificate, renews it, and writes `fullchain.pem` and `privkey.pem` (certbot's names). It hands the certificate to a TLS server through `Current` / `Selector` and the `OnRenewed` event. |
 
-The client works with HTTP-01 and DNS-01 identifiers, wildcards, and IP
-addresses (RFC 8738). Certificate keys can be ECDSA P-256 (the default) or
+The client proves names by http-01, dns-01 and tls-alpn-01, for wildcards
+(dns-01 only) and IP addresses (RFC 8738) too. Certificate keys can be ECDSA P-256 (the default) or
 P-384, or RSA with 2048 or 4096 bits. The client also supports certificate
 profiles, such as Let's Encrypt's `shortlived`, where the CA offers them. It
 refuses a profile the directory does not advertise, unless the client was
@@ -97,6 +98,35 @@ can stay as it is, with a CNAME from `_acme-challenge.time.example.org` to a
 name in a zone kept only for this purpose. Wildcard certificates are always
 proven this way.
 
+## A server reachable on port 443: tls-alpn-01
+
+The certificate authority opens a TLS connection to port 443 of the name,
+offers the application protocol `acme-tls/1` alone, and expects a self-signed
+certificate for that name, with the digest of the key authorization in a
+critical `acmeIdentifier` extension (RFC 8737). An IP address is asked for by
+its reverse name, such as `7.2.0.192.in-addr.arpa`, because SNI takes no
+addresses (RFC 8738, section 6).
+
+```csharp
+await using var tlsALPN01 = new TLSALPN01ChallengeResponder();   // port 443, IPv4 and IPv6
+
+var certificate = await client.ObtainCertificateAsync(["www.example.org"], [ tlsALPN01 ]);
+```
+
+The responder listens from the first challenge prepared to the last one
+cleaned up, and closes every connection that does not offer `acme-tls/1` or
+asks for a name without an open challenge. On Linux, port 443 needs
+`CAP_NET_BIND_SERVICE` or a lower `net.ipv4.ip_unprivileged_port_start`.
+
+Where an HTTPS server holds port 443 already, it answers the challenge
+itself:
+1. Make the responder with `TLSALPN01ChallengeResponder.WithoutListener()`.
+2. Read the ClientHello first with `TLSClientHelloPeek`, which gives
+   `ServerName` and `ApplicationProtocols`.
+3. For a handshake that offers `acme-tls/1`, present the certificate from
+   `TryGetCertificate(serverName, out var certificate)` and negotiate
+   `acme-tls/1`.
+
 ## When a certificate is renewed
 
 - **When the CA suggests**: where the CA offers renewal information (ARI), the
@@ -144,8 +174,9 @@ algorithm, because the server refused the one it was given. Both say so through
 
 ```csharp
 client.OnAccountKeyChanged += key => File.WriteAllText("/var/lib/myserver/acme/account.pem", key.ToPem());
-``` Some
-servers list only some orders (Let's Encrypt lists the pending ones), so
+```
+
+Some servers list only some orders (Let's Encrypt lists the pending ones), so
 `GetOrdersAsync` returns what the server lists.
 
 ## Chains, revocation, authorizations
@@ -178,7 +209,9 @@ refuses a key that is not the certificate's before anything is sent.
 
 ## Not here (yet)
 
-tls-alpn-01.
+Hermod's own HTTPS servers (`HTTPServer`, `HTTP2Server`) do not answer
+tls-alpn-01 on their port yet. Next to one of them, the responder needs a
+port 443 of its own, or a server that hands it the `acme-tls/1` handshakes.
 
 ## Tests
 
@@ -196,8 +229,9 @@ test process on a Hermod HTTP server. It is strict about:
 - a CSR that names exactly the order's identifiers.
 
 It checks http-01 by really requesting the token from a second Hermod HTTP
-server, with the name as Host, and dns-01 in a zone the test's delegates write
-to. It issues certificates from its own intermediate CA, and offers alternate
+server, with the name as Host; dns-01 in a zone the test's delegates write
+to; and tls-alpn-01 by a TLS handshake of its own that offers `acme-tls/1`
+alone and names the identifier, or the reverse name of an address, as SNI. It issues certificates from its own intermediate CA, and offers alternate
 chains through cross-signed copies of the intermediate where a test asks.
 
 The tests cover:
@@ -210,6 +244,11 @@ The tests cover:
   `Retry-After` waited out (503 and 429), a long one, none, and one that never
   ends;
 - http-01, dns-01 and wildcard orders, and IP addresses;
+- tls-alpn-01 for names and for IPv4 and IPv6 addresses: the validation
+  certificate, a listener only while a challenge is open (shared by the names
+  of an order, and refused cleanly where the port is taken), handshakes
+  without `acme-tls/1` or for other names left unanswered, a responder without
+  a listener, and the server name and protocols read from a real ClientHello;
 - deactivated authorizations, revocation by the account and by the
   certificate's key (ECDSA P-256, P-384 and RSA), and alternate chains: the
   preferred one, none matching, one refused, one of another certificate;

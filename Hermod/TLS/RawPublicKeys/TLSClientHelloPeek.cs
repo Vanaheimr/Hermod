@@ -87,18 +87,34 @@ namespace org.GraphDefined.Vanaheimr.Hermod
         public Boolean               OffersARawClientKey
             => ClientCertificateTypes?.Contains((Byte) TLSCertificateType.RawPublicKey) == true;
 
+        /// <summary>
+        /// The host name the client asks for (server_name, RFC 6066), or null
+        /// where it sent none.
+        /// </summary>
+        public String?               ServerName                 { get; }
+
+        /// <summary>
+        /// The application protocols the client offers (ALPN, RFC 7301), by
+        /// its preference, or null where it sent none.
+        /// </summary>
+        public IReadOnlyList<String>? ApplicationProtocols      { get; }
+
         #endregion
 
         #region Constructor(s)
 
-        private TLSClientHelloPeek(Byte[]                Bytes,
-                                   IReadOnlyList<Byte>?  ServerCertificateTypes   = null,
-                                   IReadOnlyList<Byte>?  ClientCertificateTypes   = null)
+        private TLSClientHelloPeek(Byte[]                  Bytes,
+                                   IReadOnlyList<Byte>?    ServerCertificateTypes   = null,
+                                   IReadOnlyList<Byte>?    ClientCertificateTypes   = null,
+                                   String?                 ServerName               = null,
+                                   IReadOnlyList<String>?  ApplicationProtocols     = null)
         {
 
             this.Bytes                   = Bytes;
             this.ServerCertificateTypes  = ServerCertificateTypes;
             this.ClientCertificateTypes  = ClientCertificateTypes;
+            this.ServerName              = ServerName;
+            this.ApplicationProtocols    = ApplicationProtocols;
 
         }
 
@@ -155,7 +171,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod
                     continue;
 
                 return ClientHelloParser.TryParse(message.AsSpan(0, messageLength), out var clientHello) && clientHello is not null
-                           ? new TLSClientHelloPeek(everything.ToArray(), clientHello.ServerCertificateTypes, clientHello.ClientCertificateTypes)
+                           ? new TLSClientHelloPeek(everything.ToArray(),
+                                                    clientHello.ServerCertificateTypes,
+                                                    clientHello.ClientCertificateTypes,
+                                                    clientHello.ServerName,
+                                                    clientHello.ApplicationProtocols)
                            : new TLSClientHelloPeek(everything.ToArray());
 
             }

@@ -19,6 +19,10 @@
 
 using System.Buffers.Text;
 using System.Collections.Concurrent;
+using System.Net;
+using System.Net.Security;
+using System.Net.Sockets;
+using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
@@ -33,6 +37,8 @@ using org.GraphDefined.Vanaheimr.Hermod.HTTP;
 
 namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
 {
+
+    using IPAddress = System.Net.IPAddress;
 
     /// <summary>
     /// A small ACME certificate authority for the tests, on a Hermod HTTP
@@ -55,8 +61,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
     /// <b>Challenges are really looked at:</b> http-01 by a GET to
     /// <see cref="HTTP01Port"/> on 127.0.0.1 with the identifier as Host, as a
     /// certificate authority would on port 80; dns-01 in <see cref="TXTRecords"/>,
-    /// the zone the tests' dns-01 delegates write to. Both asynchronously, as
-    /// a real one does, so that the client has to wait for the verdict.
+    /// the zone the tests' dns-01 delegates write to; tls-alpn-01, where
+    /// <see cref="TLSALPN01EndPoint"/> is set, by a TLS handshake that offers
+    /// "acme-tls/1" alone and names the identifier - or the reverse name of
+    /// an address - as SNI (RFC 8737, RFC 8738). All asynchronously, as a
+    /// real one does, so that the client has to wait for the verdict.
     /// </para>
     /// <para>
     /// The certificates come from an intermediate under a root of its own,
@@ -98,6 +107,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
 
         /// <summary>Where http-01 answers are asked for: the port of the tests' "port 80".</summary>
         public UInt16                                     HTTP01Port             { get; set; }
+
+        /// <summary>Where tls-alpn-01 answers are asked for, as on port 443, when the time comes; tls-alpn-01 is offered only where this is set.</summary>
+        public Func<IPEndPoint?>?                         TLSALPN01EndPoint      { get; set; }
+
+        /// <summary>The server names tls-alpn-01 handshakes asked for.</summary>
+        public ConcurrentQueue<String>                    TLSALPN01ServerNames   { get; } = new ();
 
         /// <summary>The zone dns-01 answers are looked for in: name to values.</summary>
         public ConcurrentDictionary<String, ConcurrentDictionary<String, Byte>>  TXTRecords  { get; } = new (StringComparer.OrdinalIgnoreCase);
@@ -759,6 +774,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
                 if (type == "dns")
                     authorization.Challenges.Add(challenges[$"{authorization.Id}d"] = new Challenge($"{authorization.Id}d", authorization, "dns-01",  token));
 
+                if (!wildcard && TLSALPN01EndPoint is not null)
+                    authorization.Challenges.Add(challenges[$"{authorization.Id}t"] = new Challenge($"{authorization.Id}t", authorization, "tls-alpn-01", token));
+
                 authorizations[authorization.Id] = authorization;
                 order.Authorizations.Add(authorization);
 
@@ -821,6 +839,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
                             error = $"http-01: '{body}' is not the key authorization";
 
                     }
+                    else if (challenge.Type == "tls-alpn-01")
+                        error = await TLSALPN01Error(challenge, keyAuthorization);
+
                     else
                     {
 
@@ -853,6 +874,96 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
             });
 
             return Json(Request, HTTPStatusCode.OK, ChallengeJSON(challenge));
+
+        }
+
+        #endregion
+
+        #region (private) TLSALPN01Error(Challenge, KeyAuthorization)
+
+        /// <summary>
+        /// What is wrong with the tls-alpn-01 answer (RFC 8737, section 3), or
+        /// null: a handshake that offers "acme-tls/1" alone, with the name - or
+        /// the reverse name of an address (RFC 8738, section 6) - as SNI, must
+        /// negotiate it, and show a certificate with that name or address as its
+        /// only alternative name, and the digest of the key authorization in a
+        /// critical acmeIdentifier extension.
+        /// </summary>
+        private async Task<String?> TLSALPN01Error(Challenge  Challenge,
+                                                   String     KeyAuthorization)
+        {
+
+            var identifier  = Challenge.Authorization.Identifier;
+
+            if (TLSALPN01EndPoint?.Invoke() is not IPEndPoint endPoint)
+                return "tls-alpn-01: nothing listens";
+
+            var address     = identifier.Type == "ip" ? IPAddress.Parse(identifier.Value) : null;
+            var serverName  = address is null
+                                  ? identifier.Value
+                                  : address.AddressFamily == AddressFamily.InterNetwork
+                                        ? String.Join('.', address.GetAddressBytes().Reverse()) + ".in-addr.arpa"
+                                        : String.Concat(address.GetAddressBytes().Reverse().Select(b => $"{b & 0xF:x}.{b >> 4:x}.")) + "ip6.arpa";
+
+            TLSALPN01ServerNames.Enqueue(serverName);
+
+            using var timeout  = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            using var tcp      = new TcpClient(endPoint.AddressFamily);
+
+            await tcp.ConnectAsync(endPoint.Address.Equals(IPAddress.IPv6Any) ? IPAddress.IPv6Loopback :
+                                   endPoint.Address.Equals(IPAddress.Any)     ? IPAddress.Loopback     :
+                                                                                endPoint.Address,
+                                   endPoint.Port,
+                                   timeout.Token);
+
+            X509Certificate2? shown = null;
+
+            await using var tls = new SslStream(tcp.GetStream(), false, (sender, certificate, chain, errors) => {
+                                      if (certificate is not null)
+                                          shown = X509CertificateLoader.LoadCertificate(certificate.GetRawCertData());
+                                      return true;
+                                  });
+
+            await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions {
+                                                    TargetHost                      = serverName,
+                                                    ApplicationProtocols            = [ new SslApplicationProtocol("acme-tls/1") ],
+                                                    EnabledSslProtocols             = SslProtocols.Tls12 | SslProtocols.Tls13,
+                                                    CertificateRevocationCheckMode  = X509RevocationMode.NoCheck
+                                                },
+                                                timeout.Token);
+
+            using var shownCertificate = shown;
+
+            if (tls.NegotiatedApplicationProtocol.ToString() != "acme-tls/1")
+                return $"tls-alpn-01: '{tls.NegotiatedApplicationProtocol}' negotiated, not acme-tls/1";
+
+            if (shownCertificate is null)
+                return "tls-alpn-01: no certificate";
+
+            var alternativeNames  = shownCertificate.Extensions["2.5.29.17"] is X509Extension extension
+                                        ? new X509SubjectAlternativeNameExtension(extension.RawData)
+                                        : null;
+            var dnsNames          = alternativeNames?.EnumerateDnsNames().  ToArray() ?? [];
+            var ipAddresses       = alternativeNames?.EnumerateIPAddresses().ToArray() ?? [];
+
+            var namesIt           = address is null
+                                        ? dnsNames.Length == 1 && ipAddresses.Length == 0 && String.Equals(dnsNames[0], identifier.Value, StringComparison.OrdinalIgnoreCase)
+                                        : ipAddresses.Length == 1 && dnsNames.Length == 0 && ipAddresses[0].Equals(address);
+
+            if (!namesIt)
+                return $"tls-alpn-01: the certificate names '{String.Join(", ", dnsNames.Concat(ipAddresses.Select(ip => ip.ToString())))}', not {identifier.Value} alone";
+
+            var acmeIdentifier    = shownCertificate.Extensions["1.3.6.1.5.5.7.1.31"];
+
+            if (acmeIdentifier is null || !acmeIdentifier.Critical)
+                return "tls-alpn-01: no critical acmeIdentifier extension";
+
+            Byte[] digest = [ 0x04, 0x20, .. SHA256.HashData(Encoding.UTF8.GetBytes(KeyAuthorization)) ];
+
+            if (!acmeIdentifier.RawData.SequenceEqual(digest))
+                return "tls-alpn-01: the acmeIdentifier is not the digest of the key authorization";
+
+            return null;
 
         }
 
