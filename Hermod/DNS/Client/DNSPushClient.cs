@@ -348,6 +348,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         public const UInt32 IndividualRemoval   = 0xFFFFFFFF;
 
         /// <summary>
+        /// The longest PUSH message a server may send, counted from the start of
+        /// the DSO header: 16,384 octets with the two of the length prefix (RFC
+        /// 8765 §6.3.1). A longer one is a fatal error.
+        /// </summary>
+        public const Int32  MaximumPushMessageLength = 16_382;
+
+        /// <summary>
         /// Where the Primary TLV's data of a DSO message begins.
         /// </summary>
         private const Int32 PushDataOffset      = DSOMessage.HeaderLength + DSOTLV.HeaderLength;
@@ -1152,6 +1159,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 return false;
             }
 
+            // §6.3.1: "If a client receives a PUSH message with a DNS message
+            // length larger than 16,382 bytes, this is a fatal error".
+            if (Wire.Length > MaximumPushMessageLength)
+            {
+                Error = $"the server sent a PUSH message of {Wire.Length} octets, longer than {MaximumPushMessageLength} (RFC 8765 §6.3.1)";
+                return false;
+            }
+
             var end  = PushDataOffset + BinaryPrimitives.ReadUInt16BigEndian(Wire.AsSpan(DSOMessage.HeaderLength + 2));
 
             if (end > Wire.Length)
@@ -1223,8 +1238,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
                 else if (ttl != IndividualRemoval && ttl >= 0x80000000)
                 {
-                    // §6.3.1: a TTL from 0x80000000 on, other than the two above,
-                    // "MUST be silently ignored".
+                    // §6.3.1 gives a TTL from 0x80000000 on a meaning only for the
+                    // two values above, and names no error for the others: such a
+                    // change is ignored.
                 }
 
                 else

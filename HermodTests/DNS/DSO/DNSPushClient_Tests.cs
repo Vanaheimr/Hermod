@@ -434,6 +434,29 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
 
         private static readonly Byte[] Address42 = [ 127, 0, 0, 42 ];
 
+        /// <summary>
+        /// A PUSH of the given length: an A record of api.example.test., then a
+        /// TXT record of the same name whose RDATA fills the message up.
+        /// </summary>
+        private static Byte[] LongPush(Int32 Length)
+        {
+
+            var add      = RawChange("api.example.test", 1, 1, 300, Address42);
+            var fixedLen = DSOMessage.HeaderLength + DSOTLV.HeaderLength + add.Length + RawChange("api.example.test", 16, 1, 300, []).Length;
+            var rdata    = new Byte[Length - fixedLen];
+
+            // TXT strings of at most 255 octets, each behind its length octet.
+            for (var i = 0; i < rdata.Length; i += 256)
+                rdata[i] = (Byte) Math.Min(255, rdata.Length - i - 1);
+
+            var push = RawDSO(0, (UInt16) DSOType.Push, add, RawChange("api.example.test", 16, 1, 300, rdata));
+
+            Assert.That(push, Has.Length.EqualTo(Length));
+
+            return push;
+
+        }
+
         #endregion
 
 
@@ -1099,6 +1122,22 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
 
             yield return new TestCaseData(RawDSO(0, (UInt16) DSOType.Subscribe, add)).
                              SetName("{m}(a unidirectional SUBSCRIBE)");
+
+            // RFC 8765 §6.2, §6.4, §6.5: what only a client sends, as a request
+            // from the server. Not DSOTYPENI, which an unknown TLV would get.
+            yield return new TestCaseData(RawDSO(0x4243, (UInt16) DSOType.Subscribe, RawChange("api.example.test", 1, 1, 0, [])[..^6])).
+                             SetName("{m}(a SUBSCRIBE request)");
+
+            yield return new TestCaseData(RawDSO(0x4244, (UInt16) DSOType.Unsubscribe, [ 0x00, 0x01 ])).
+                             SetName("{m}(an UNSUBSCRIBE request)");
+
+            yield return new TestCaseData(RawDSO(0x4245, (UInt16) DSOType.Reconfirm, RawChange("api.example.test", 1, 1, 0, Address42)[..^(4 + 2 + 4)], Address42)).
+                             SetName("{m}(a RECONFIRM request)");
+
+            // §6.3.1: a DNS message length larger than 16,382 octets. One add
+            // whose RDATA makes the message 16,383 octets long.
+            yield return new TestCaseData(LongPush(16_383)).
+                             SetName("{m}(a PUSH of 16,383 octets)");
 
         }
 

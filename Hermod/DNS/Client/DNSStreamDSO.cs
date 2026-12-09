@@ -1168,6 +1168,18 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                     Fatal(Session, "the server sent a PUSH as a request (RFC 8765 §6.3.1)");
                     return;
 
+                // RFC 8765 §6.2: "If a server does send a SUBSCRIBE request over a
+                // DSO session initiated by a client, this is a fatal error"; §6.4
+                // and §6.5 say the same of UNSUBSCRIBE and RECONFIRM, which are
+                // unidirectional besides (RFC 8490 §5.4.1). Known as such, like a
+                // PUSH, only where the session is used for DNS Push; elsewhere they
+                // are unknown TLVs, and DSOTYPENI is the answer (§5.4.5).
+                case DSOType.Subscribe   when OnUnidirectional is not null:
+                case DSOType.Unsubscribe when OnUnidirectional is not null:
+                case DSOType.Reconfirm   when OnUnidirectional is not null:
+                    Fatal(Session, $"the server sent a {Request.PrimaryTLV!.Type} request, which only a client sends (RFC 8765 §6.2, §6.4, §6.5)");
+                    return;
+
                 // §5.4.5: an unrecognized Primary TLV in a request gets DSOTYPENI,
                 // without the TLV, and the session goes on.
                 default:
