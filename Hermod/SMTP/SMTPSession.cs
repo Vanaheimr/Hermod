@@ -1941,7 +1941,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
         {
 
             // from-clause: HELO name + (reverse-DNS or "unknown") + [address-literal]
-            var reverseDns   = await dnsVerifier.ReverseLookupAsync(_clientIp, ct) ?? "unknown";
+            // RFC 5321 §4.4: TCP-info = address-literal / ( Domain FWS address-literal ). The PTR
+            // record is written by whoever owns the address, and a DNS label may hold any octet
+            // (RFC 2181 §11) - a CR LF in it would make a header field of its own. A reverse name
+            // that is no Domain is no name of the client's here: "unknown", as without one.
+            var reverseName  = await dnsVerifier.ReverseLookupAsync(_clientIp, ct);
+            var reverseDns   = reverseName is not null && Domain.IsMatch(reverseName)
+                                   ? reverseName
+                                   : "unknown";
             var addrLiteral  = _clientIp.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6
                                    ? $"[IPv6:{_clientIp}]"
                                    : $"[{_clientIp}]";
@@ -2077,6 +2084,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
         /// or an address literal: what the From-domain of a Received field may be (§4.4).
         /// </summary>
         private static readonly Regex ExtendedDomain   = new (@"^(?:\[[!-Z^-~]+\]|[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*)$", RegexOptions.CultureInvariant);
+
+        /// <summary>
+        /// RFC 5321 §4.1.2: Domain = sub-domain *("." sub-domain), sub-domain = Let-dig [Ldh-str] -
+        /// the name in the TCP-info of a Received field (§4.4). Anchored with
+        /// "\z", not "$": a name of the DNS may end in a line feed, which "$" lets by.
+        /// </summary>
+        private static readonly Regex Domain           = new (@"^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*\z", RegexOptions.CultureInvariant);
 
         /// <summary>
         /// The octets of a message without the Return-Path fields of its header section - the
