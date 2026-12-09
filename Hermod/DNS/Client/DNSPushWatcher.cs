@@ -1,0 +1,1295 @@
+/*
+ * Copyright (c) 2010-2026 GraphDefined GmbH <achim.friedland@graphdefined.com>
+ * This file is part of Vanaheimr Hermod <https://www.github.com/Vanaheimr/Hermod>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+#region Usings
+
+using System.Diagnostics.CodeAnalysis;
+using System.Net.Security;
+using System.Security.Cryptography.X509Certificates;
+
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+
+using org.GraphDefined.Vanaheimr.Illias;
+using org.GraphDefined.Vanaheimr.Hermod.SSH.Client;
+
+#endregion
+
+namespace org.GraphDefined.Vanaheimr.Hermod.DNS
+{
+
+    /// <summary>
+    /// What answers a <see cref="DNSClient"/>'s queries for the names a push server keeps
+    /// it up to date about.
+    /// </summary>
+    internal interface IDNSPushAnswers
+    {
+
+        Boolean TryAnswer(DNSServiceName                    Name,
+                          DNSResourceRecordTypes            Type,
+                          Boolean                           RecursionDesired,
+                          TimeSpan                          Timeout,
+                          TimeSpan                          Runtime,
+                          [NotNullWhen(true)] out DNSInfo?  Answer);
+
+    }
+
+
+    /// <summary>
+    /// Where the records of a <see cref="DNSPushWatch"/> come from.
+    /// </summary>
+    public enum DNSPushWatchModes
+    {
+
+        /// <summary>
+        /// Neither a subscription nor a first answer yet.
+        /// </summary>
+        Starting,
+
+        /// <summary>
+        /// A push server has the subscription and pushes the changes (RFC 8765).
+        /// </summary>
+        Pushed,
+
+        /// <summary>
+        /// No push server has it: the records are asked for again when their TTL
+        /// runs out (RFC 8765 §6.8).
+        /// </summary>
+        Polling,
+
+        /// <summary>
+        /// The watch was disposed of, or its watcher.
+        /// </summary>
+        Ended
+
+    }
+
+
+    /// <summary>
+    /// The records of a <see cref="DNSPushWatch"/> changed.
+    /// </summary>
+    /// <param name="Watch">The watch.</param>
+    /// <param name="Changes">What changed.</param>
+    public delegate Task OnDNSPushWatchChangesDelegate(DNSPushWatch    Watch,
+                                                       DNSPushChanges  Changes);
+
+
+    /// <summary>
+    /// The records of one name, type and class, kept up to date by a push server where
+    /// one can be found and has the subscription, and by asking again at the end of
+    /// their TTL where not.
+    /// </summary>
+    public sealed class DNSPushWatch : IAsyncDisposable
+    {
+
+        #region Data
+
+        private readonly DNSPushWatcher  watcher;
+
+        #endregion
+
+        #region Properties
+
+        /// <summary>
+        /// The name watched.
+        /// </summary>
+        public DNSServiceName          Name     { get; }
+
+        /// <summary>
+        /// The record type watched; <see cref="DNSResourceRecordTypes.Any"/> for all.
+        /// </summary>
+        public DNSResourceRecordTypes  Type     { get; }
+
+        /// <summary>
+        /// The class watched; <see cref="DNSQueryClasses.ANY"/> for all.
+        /// </summary>
+        public DNSQueryClasses         Class    { get; }
+
+        /// <summary>
+        /// Where the records come from now.
+        /// </summary>
+        public DNSPushWatchModes       Mode
+        {
+            get
+            {
+                lock (Sync)
+                    return mode;
+            }
+        }
+
+        /// <summary>
+        /// While <see cref="DNSPushWatchModes.Pushed"/>: the push server that has the
+        /// subscription.
+        /// </summary>
+        public DNSPushServer?          Server
+        {
+            get
+            {
+                lock (Sync)
+                    return mode == DNSPushWatchModes.Pushed
+                               ? subscribedAt
+                               : null;
+            }
+        }
+
+        /// <summary>
+        /// The records as they are known now.
+        /// </summary>
+        public IReadOnlyList<IDNSResourceRecord>  Records
+        {
+            get
+            {
+                lock (Sync)
+                    return [ .. records.Values.Select(entry => entry.Record) ];
+            }
+        }
+
+        #endregion
+
+        #region Events
+
+        /// <summary>
+        /// The records changed. Handlers are called one after another, in the order of
+        /// the changes, and the watch waits for them; one that throws is logged.
+        /// </summary>
+        public event OnDNSPushWatchChangesDelegate?  OnChanges;
+
+        #endregion
+
+        #region State
+
+        internal readonly Object                   Sync        = new();
+
+        // Guarded by Sync.
+        internal DNSPushWatchModes                 mode        = DNSPushWatchModes.Starting;
+        internal readonly Dictionary<String, (IDNSResourceRecord Record, Int64? ExpiresAt)>  records  = [];
+        private  TaskCompletionSource              wakeup      = new (TaskCreationOptions.RunContinuationsAsynchronously);
+
+        // The watch's own task's, and EndAsync's once that task ended.
+        internal DNSPushSubscription?              subscription;
+        internal DNSPushWatcher.Session?           session;
+        internal DNSPushServer?                    subscribedAt;
+
+        /// <summary>
+        /// Whether the subscription brought its first PUSH, and until when it is due:
+        /// the records come after the NOERROR (RFC 8765 §6.2).
+        /// </summary>
+        internal volatile Boolean                  pushedYet;
+        internal          Int64                    firstPushDue;
+
+        /// <summary>
+        /// Push servers not to be tried again before the tick (Environment.TickCount64)
+        /// given: they turned the subscription down or could not be reached.
+        /// </summary>
+        internal readonly Dictionary<String, Int64>  notBefore  = [];
+
+        internal readonly CancellationTokenSource  lifetime    = new();
+        internal readonly TaskCompletionSource     started     = new (TaskCreationOptions.RunContinuationsAsynchronously);
+        internal          Task                     loop        = Task.CompletedTask;
+
+        internal readonly String                   Key;
+
+        #endregion
+
+        #region Constructor(s)
+
+        internal DNSPushWatch(DNSPushWatcher                  Watcher,
+                              DNSServiceName                  Name,
+                              DNSResourceRecordTypes          Type,
+                              DNSQueryClasses                 Class,
+                              OnDNSPushWatchChangesDelegate?  OnChanges)
+        {
+
+            this.watcher  = Watcher;
+            this.Name     = Name;
+            this.Type     = Type;
+            this.Class    = Class;
+            this.Key      = KeyOf(Name, Type, Class);
+
+            if (OnChanges is not null)
+                this.OnChanges += OnChanges;
+
+        }
+
+        #endregion
+
+
+        #region (internal static) KeyOf(Name, Type, Class)
+
+        internal static String KeyOf(DNSServiceName          Name,
+                                     DNSResourceRecordTypes  Type,
+                                     DNSQueryClasses         Class)
+
+            => $"{ZoneDenialOfExistence.Normalize(Name.FullName)}|{Type}|{Class}";
+
+        #endregion
+
+        #region (internal) Wake() / Woken()
+
+        /// <summary>
+        /// Something the watch's task waits for happened. Called under the lock of a
+        /// push client, too: it only completes a task, whose continuations run elsewhere.
+        /// </summary>
+        internal void Wake()
+        {
+            lock (Sync)
+                wakeup.TrySetResult();
+        }
+
+        /// <summary>
+        /// What the next <see cref="Wake"/> completes. Taken before the state is looked
+        /// at, so that no wake-up in between is lost.
+        /// </summary>
+        internal Task Woken()
+        {
+            lock (Sync)
+            {
+
+                if (wakeup.Task.IsCompleted)
+                    wakeup = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+                return wakeup.Task;
+
+            }
+        }
+
+        #endregion
+
+        #region (internal) Apply(Current, ExpiresAt, Mode, Server)
+
+        /// <summary>
+        /// The records are now these, from the given source: what changed. Records are the
+        /// same when their owner, type, class and data are, whatever their TTL.
+        /// </summary>
+        internal DNSPushChanges? Apply(IEnumerable<IDNSResourceRecord>      Current,
+                                       Func<IDNSResourceRecord, Int64?>     ExpiresAt,
+                                       DNSPushWatchModes                    Mode,
+                                       DNSPushServer?                       Server)
+        {
+
+            var next = new Dictionary<String, (IDNSResourceRecord Record, Int64? ExpiresAt)>();
+
+            foreach (var record in Current)
+                next[DNSZoneRecordIdentity.Of(record)] = (record, ExpiresAt(record));
+
+            lock (Sync)
+            {
+
+                mode          = Mode;
+                subscribedAt  = Server;
+
+                var removed   = records.Where (entry => !next.   ContainsKey(entry.Key)).Select(entry => entry.Value.Record).ToArray();
+                var added     = next.   Where (entry => !records.ContainsKey(entry.Key)).Select(entry => entry.Value.Record).ToArray();
+
+                records.Clear();
+
+                foreach (var entry in next)
+                    records[entry.Key] = entry.Value;
+
+                return added.Length > 0 || removed.Length > 0
+                           ? new DNSPushChanges(added, removed)
+                           : null;
+
+            }
+
+        }
+
+        #endregion
+
+        #region (internal) Age(Now, Mode)
+
+        /// <summary>
+        /// No fresh records came: those known go on aging from when they stopped being
+        /// pushed (RFC 8765 §6.3.1), and the expired ones go.
+        /// </summary>
+        internal DNSPushChanges? Age(Int64              Now,
+                                     DNSPushWatchModes  Mode)
+        {
+            lock (Sync)
+            {
+
+                mode          = Mode;
+                subscribedAt  = null;
+
+                foreach (var key in records.Keys.ToArray())
+                    if (records[key].ExpiresAt is null)
+                        records[key] = (records[key].Record, Now + (Int64) records[key].Record.TimeToLive.TotalMilliseconds);
+
+                var expired = records.Where(entry => entry.Value.ExpiresAt <= Now).ToArray();
+
+                foreach (var entry in expired)
+                    records.Remove(entry.Key);
+
+                return expired.Length > 0
+                           ? new DNSPushChanges([], [ .. expired.Select(entry => entry.Value.Record) ])
+                           : null;
+
+            }
+        }
+
+        #endregion
+
+        #region (internal) RaiseAsync(Changes, Logger)
+
+        internal Task RaiseAsync(DNSPushChanges  Changes,
+                                 ILogger         Logger)
+
+            => OnChanges.InvokeAllAsync(handler => handler(this, Changes),
+                                        Logger);
+
+        #endregion
+
+
+        #region DisposeAsync()
+
+        /// <summary>
+        /// End the watch: its subscription is cancelled, and no change is reported any more.
+        /// </summary>
+        public ValueTask DisposeAsync()
+            => new (watcher.EndAsync(this));
+
+        #endregion
+
+        #region (override) ToString()
+
+        /// <inheritdoc/>
+        public override String ToString()
+            => $"{Name} {Type} {Class}: {Mode}";
+
+        #endregion
+
+    }
+
+
+    /// <summary>
+    /// Keeps records up to date the way RFC 8765 has a client do it: by DNS Push
+    /// Notifications from the push servers of their zone where there are any, and by
+    /// asking again at the end of their TTL where not - and answers the queries of its
+    /// <see cref="DNSClient"/> for them while they are pushed.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// For every watch the zone apex is found by its SOA record, and the push servers by
+    /// the SRV records of the services in <see cref="Services"/>, in that order: TLS or
+    /// SSH is this client's choice, never the SRV records' (DNS Push for OCPP, section
+    /// 4.4). The servers of a service are tried in the order RFC 2782 gives them. A TLS
+    /// server's certificate must be valid for the SRV target. An SSH server is only
+    /// tried where <see cref="SSHOptions"/> gives a login and a host key check for it.
+    /// </para>
+    /// <para>
+    /// A server that turns the subscription down, cannot be reached, or fails its
+    /// authentication is not tried again for that watch before its Retry Delay, or
+    /// <see cref="RetryDelay"/>. With none left, the records are asked for at the end of
+    /// their TTL plus two seconds (§6.8), at most every <see cref="MaximumPollInterval"/>,
+    /// and the servers are tried again before every such query.
+    /// </para>
+    /// <para>
+    /// Watches on one server share its session (§6.1). When a session is lost, its push
+    /// client subscribes again on its own; the records are asked for meanwhile, and age
+    /// from the moment they stopped being pushed when no answer comes.
+    /// </para>
+    /// <para>
+    /// The watcher answers its DNS client's queries for a watched name and type from
+    /// the pushed records - ahead of the cache, as RFC 8765 §6.3.1 keeps them current
+    /// without aging them - and drops the cached answers of a name whose records were
+    /// pushed to change. Not for a client that wants DNSSEC records: a PUSH has no
+    /// signatures, and for a validating client only invalidates (DNS Push for OCPP,
+    /// section 6.4).
+    /// </para>
+    /// </remarks>
+    public sealed class DNSPushWatcher : IAsyncDisposable,
+                                         IDNSPushAnswers
+    {
+
+        #region (internal class) Session
+
+        /// <summary>
+        /// The connection to one push server, and its push client, shared by every watch
+        /// subscribed there.
+        /// </summary>
+        internal sealed class Session(String            Key,
+                                      IAsyncDisposable  Transport,
+                                      DNSPushClient     Push)
+        {
+            public String            Key        { get; } = Key;
+            public IAsyncDisposable  Transport  { get; } = Transport;
+            public DNSPushClient     Push       { get; } = Push;
+            public Int32             Users      { get; set; }
+        }
+
+        #endregion
+
+        #region Data
+
+        private static readonly TimeSpan                  PollSlack  = TimeSpan.FromSeconds(2);
+
+        private readonly DNSClient                        resolver;
+        private readonly Dictionary<String, DNSPushWatch> watches    = [];
+        private readonly Dictionary<String, Session>      sessions   = [];
+        private readonly SemaphoreSlim                    sessionLock = new (1, 1);
+        private readonly ILogger<DNSPushWatcher>          logger;
+        private readonly ILoggerFactory                   loggerFactory;
+        private          Boolean                          disposed;
+
+        #endregion
+
+        #region Properties
+
+        /// <summary>
+        /// The push services looked up, in the order they are tried. TLS only, by default.
+        /// </summary>
+        public IReadOnlyList<DNSPushServices>             Services               { get; set; } = [ DNSPushServices.TLS ];
+
+        /// <summary>
+        /// Judges a TLS push server's certificate, which TLS compared with the SRV target
+        /// already. Where none is given, the DNS client's
+        /// <see cref="DNSClient.RemoteCertificateValidator"/> does - a push server is a name
+        /// server like any other - and where it has none, the machine.
+        /// </summary>
+        public DNSServerCertificateValidationHandler?     CertificateValidator   { get; set; }
+
+        /// <summary>
+        /// The login and the host key check for an SSH push server: an SRV record names no
+        /// account, and its SSHFP records are only as good as the DNSSEC validation they
+        /// passed (Internet-Draft "DNS over SSH", section 3.8). Null - or no delegate -
+        /// leaves the server out.
+        /// </summary>
+        public Func<DNSPushServer, SSHClientOptions?>?    SSHOptions             { get; set; }
+
+        /// <summary>
+        /// How long a server is left alone that could not be reached, or turned a
+        /// subscription down without a Retry Delay; and how soon a query that failed is
+        /// asked again. One minute, by default.
+        /// </summary>
+        public TimeSpan                                   RetryDelay             { get; set; } = TimeSpan.FromMinutes(1);
+
+        /// <summary>
+        /// The longest time between two queries while no push server has a watch, however
+        /// long the TTL: the push servers are tried again before every query. One hour,
+        /// by default.
+        /// </summary>
+        public TimeSpan                                   MaximumPollInterval    { get; set; } = TimeSpan.FromHours(1);
+
+        /// <summary>
+        /// The timeout of the queries this watcher asks: for the zone, its push servers,
+        /// their addresses and the records. The DNS client's own, by default.
+        /// </summary>
+        public TimeSpan?                                  QueryTimeout           { get; set; }
+
+        /// <summary>
+        /// Whether the DNS client's queries for a pushed name are answered with the pushed
+        /// records. True, by default.
+        /// </summary>
+        public Boolean                                    AnswerQueries          { get; set; } = true;
+
+        /// <summary>
+        /// Where the order of SRV records of one priority comes from.
+        /// </summary>
+        internal Random                                   Random                 { get; set; } = Random.Shared;
+
+        /// <summary>
+        /// The watches.
+        /// </summary>
+        public IReadOnlyList<DNSPushWatch> Watches
+        {
+            get
+            {
+                lock (watches)
+                    return [ .. watches.Values ];
+            }
+        }
+
+        /// <summary>
+        /// How many push servers this watcher has a session with now.
+        /// </summary>
+        public Int32 Sessions
+        {
+            get
+            {
+                lock (sessions)
+                    return sessions.Count;
+            }
+        }
+
+        #endregion
+
+        #region Constructor(s)
+
+        /// <summary>
+        /// A DNS Push watcher on a DNS client: the client finds the zones and their push
+        /// servers, asks for the records no push server has, and is answered for the
+        /// pushed ones. A DNS client has one watcher at a time.
+        /// </summary>
+        /// <param name="Resolver">The DNS client.</param>
+        /// <param name="Logger">Where to say what happened to a watch.</param>
+        /// <param name="LoggerFactory">Makes the logger, and those of the push clients.</param>
+        public DNSPushWatcher(DNSClient                 Resolver,
+                              ILogger<DNSPushWatcher>?  Logger          = null,
+                              ILoggerFactory?           LoggerFactory   = null)
+        {
+
+            ArgumentNullException.ThrowIfNull(Resolver);
+
+            this.resolver       = Resolver;
+            this.loggerFactory  = LoggerFactory ?? NullLoggerFactory.Instance;
+            this.logger         = Logger        ?? this.loggerFactory.CreateLogger<DNSPushWatcher>();
+
+            if (!Resolver.AttachPush(this))
+                throw new InvalidOperationException("The DNS client has a DNS Push watcher already.");
+
+        }
+
+        #endregion
+
+
+        #region WatchAsync(Name, Type, Class = IN, OnChanges = null, CancellationToken = default)
+
+        /// <summary>
+        /// Watch the records of a name, a type and a class. Returns once a push server has
+        /// the subscription, or the records were asked for because none has.
+        /// </summary>
+        /// <param name="Name">The name.</param>
+        /// <param name="Type">The record type; <see cref="DNSResourceRecordTypes.Any"/> for all.</param>
+        /// <param name="Class">The class; <see cref="DNSQueryClasses.ANY"/> for all.</param>
+        /// <param name="OnChanges">Told of every change.</param>
+        /// <param name="CancellationToken">Gives up waiting for the first outcome, and ends the watch.</param>
+        /// <exception cref="InvalidOperationException">The name, type and class are watched already.</exception>
+        public async Task<DNSPushWatch> WatchAsync(DNSServiceName                  Name,
+                                                   DNSResourceRecordTypes          Type,
+                                                   DNSQueryClasses                 Class               = DNSQueryClasses.IN,
+                                                   OnDNSPushWatchChangesDelegate?  OnChanges           = null,
+                                                   CancellationToken               CancellationToken   = default)
+        {
+
+            ArgumentNullException.ThrowIfNull(Name);
+
+            var watch = new DNSPushWatch(this, Name, Type, Class, OnChanges);
+
+            lock (watches)
+            {
+
+                ObjectDisposedException.ThrowIf(disposed, this);
+
+                if (!watches.TryAdd(watch.Key, watch))
+                    throw new InvalidOperationException($"{Name} {Type} {Class} is watched already.");
+
+            }
+
+            watch.loop = Task.Run(() => RunAsync(watch), CancellationToken.None);
+
+            try
+            {
+                await watch.started.Task.WaitAsync(CancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (CancellationToken.IsCancellationRequested)
+            {
+                await EndAsync(watch).ConfigureAwait(false);
+                throw;
+            }
+
+            return watch;
+
+        }
+
+        #endregion
+
+
+        #region (private) RunAsync(Watch)
+
+        /// <summary>
+        /// The task of a watch: subscribed where it can be, asked for where it cannot.
+        /// </summary>
+        private async Task RunAsync(DNSPushWatch Watch)
+        {
+
+            var    token     = Watch.lifetime.Token;
+            Int64? nextPoll  = null;
+
+            while (!token.IsCancellationRequested)
+            {
+
+                var woken = Watch.Woken();
+
+                try
+                {
+
+                    // A server that turns the subscription down when its push client
+                    // subscribes again after a lost session: on to the next one.
+                    if (Watch.subscription is DNSPushSubscription turnedDown && IsTurnedDown(turnedDown))
+                        await DropSubscriptionAsync(Watch, turnedDown.RetryAt).ConfigureAwait(false);
+
+                    if (Watch.subscription is DNSPushSubscription { State: DNSPushSubscriptionStates.Subscribed } subscription)
+                    {
+
+                        nextPoll = null;
+
+                        // Subscribed, but the first PUSH is still on its way: what was
+                        // polled stays as it is, instead of going and coming back. A
+                        // server that has sent nothing within a query's time holds
+                        // no records.
+                        var due = Watch.firstPushDue - Environment.TickCount64;
+
+                        if (!Watch.pushedYet && subscription.Records.Count == 0 && due > 0)
+                        {
+
+                            lock (Watch.Sync)
+                                Watch.mode = DNSPushWatchModes.Pushed;
+
+                            Watch.started.TrySetResult();
+
+                            await Task.WhenAny(woken, Task.Delay(TimeSpan.FromMilliseconds(due), token)).ConfigureAwait(false);
+                            continue;
+
+                        }
+
+                        Watch.pushedYet = true;
+
+                        var pushed = Watch.Apply(subscription.Records, _ => null, DNSPushWatchModes.Pushed, Watch.subscribedAt);
+
+                        if (pushed is not null)
+                        {
+                            resolver.RemoveFromCache(Watch.Name);
+                            await Watch.RaiseAsync(pushed, logger).ConfigureAwait(false);
+                        }
+
+                        Watch.started.TrySetResult();
+
+                        await woken.WaitAsync(token).ConfigureAwait(false);
+                        continue;
+
+                    }
+
+                    if (nextPoll is null || Environment.TickCount64 >= nextPoll)
+                    {
+
+                        // §6.8: "the client should first make a new attempt to establish
+                        // a DNS Push subscription" before every query.
+                        if (Watch.subscription is null &&
+                            await TrySubscribeAsync(Watch, token).ConfigureAwait(false))
+                        {
+                            continue;
+                        }
+
+                        var (answer, interval) = await PollAsync(Watch, token).ConfigureAwait(false);
+                        var now                = Environment.TickCount64;
+
+                        var polled = answer is not null
+                                         ? Watch.Apply(answer, record => now + (Int64) record.TimeToLive.TotalMilliseconds, DNSPushWatchModes.Polling, null)
+                                         : Watch.Age  (now, DNSPushWatchModes.Polling);
+
+                        if (polled is not null)
+                            await Watch.RaiseAsync(polled, logger).ConfigureAwait(false);
+
+                        Watch.started.TrySetResult();
+
+                        nextPoll = Environment.TickCount64 + (Int64) interval.TotalMilliseconds;
+
+                    }
+
+                    var wait = TimeSpan.FromMilliseconds(Math.Max(0, nextPoll.Value - Environment.TickCount64));
+
+                    await Task.WhenAny(woken, Task.Delay(wait, token)).ConfigureAwait(false);
+
+                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch (Exception e)
+                {
+
+                    logger.LogWarning(e, "DNS Push watch {Watch} failed; trying again in {RetryDelay}", Watch, RetryDelay);
+
+                    Watch.started.TrySetResult();
+                    nextPoll = Environment.TickCount64 + (Int64) RetryDelay.TotalMilliseconds;
+
+                    try
+                    {
+                        await Task.WhenAny(woken, Task.Delay(RetryDelay, token)).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        break;
+                    }
+
+                }
+
+            }
+
+        }
+
+        #endregion
+
+        #region (private) TrySubscribeAsync(Watch, CancellationToken)
+
+        /// <summary>
+        /// Find the push servers of the watch's zone and subscribe at the first that
+        /// accepts; whether one did.
+        /// </summary>
+        private async Task<Boolean> TrySubscribeAsync(DNSPushWatch       Watch,
+                                                      CancellationToken  CancellationToken)
+        {
+
+            var zone = await DNSPushDiscovery.FindZoneAsync(resolver, Watch.Name, QueryTimeout, CancellationToken).ConfigureAwait(false);
+
+            if (zone is null)
+            {
+                logger.LogDebug("No zone found for {Name}: it is asked for instead", Watch.Name);
+                return false;
+            }
+
+            foreach (var service in Services.Distinct())
+            {
+
+                var servers = await DNSPushDiscovery.FindServersAsync(resolver, zone, service, QueryTimeout, Random, CancellationToken).ConfigureAwait(false);
+
+                foreach (var server in servers)
+                {
+
+                    var key = KeyOf(server);
+
+                    if (Watch.notBefore.TryGetValue(key, out var notBefore) && Environment.TickCount64 < notBefore)
+                        continue;
+
+                    var session = await AcquireAsync(server, CancellationToken).ConfigureAwait(false);
+
+                    if (session is null)
+                    {
+                        Watch.notBefore[key] = Environment.TickCount64 + (Int64) RetryDelay.TotalMilliseconds;
+                        continue;
+                    }
+
+                    DNSPushSubscription subscription;
+
+                    try
+                    {
+                        subscription = await session.Push.SubscribeAsync(Watch.Name, Watch.Type, Watch.Class, CancellationToken: CancellationToken).ConfigureAwait(false);
+                    }
+                    catch (Exception e) when (e is not OperationCanceledException || !CancellationToken.IsCancellationRequested)
+                    {
+                        logger.LogDebug(e, "Could not subscribe to {Name} at {Server}", Watch.Name, server);
+                        Watch.notBefore[key] = Environment.TickCount64 + (Int64) RetryDelay.TotalMilliseconds;
+                        await ReleaseAsync(session).ConfigureAwait(false);
+                        continue;
+                    }
+                    catch
+                    {
+                        await ReleaseAsync(session).ConfigureAwait(false);
+                        throw;
+                    }
+
+                    if (subscription.State == DNSPushSubscriptionStates.Subscribed)
+                    {
+
+                        Watch.subscription   = subscription;
+                        Watch.session        = session;
+                        Watch.subscribedAt   = server;
+                        Watch.pushedYet      = false;
+                        Watch.firstPushDue   = Environment.TickCount64 + (Int64) (QueryTimeout ?? resolver.QueryTimeout).TotalMilliseconds;
+
+                        subscription.OnChanges += (_, _) => {
+                            Watch.pushedYet = true;
+                            Watch.Wake();
+                            return Task.CompletedTask;
+                        };
+
+                        lock (session.Push.Sync)
+                            subscription.StateChanged = Watch.Wake;
+
+                        logger.LogDebug("{Name} {Type} is pushed by {Server}", Watch.Name, Watch.Type, server);
+
+                        return true;
+
+                    }
+
+                    logger.LogDebug("{Server} did not take the subscription to {Name}: {ResponseCode}", server, Watch.Name, subscription.ResponseCode);
+
+                    Watch.notBefore[key] = NotBefore(subscription.RetryAt);
+
+                    await subscription.DisposeAsync().ConfigureAwait(false);
+                    await ReleaseAsync(session).ConfigureAwait(false);
+
+                }
+
+            }
+
+            return false;
+
+        }
+
+        #endregion
+
+        #region (private) DropSubscriptionAsync(Watch, RetryAt)
+
+        private async Task DropSubscriptionAsync(DNSPushWatch     Watch,
+                                                 DateTimeOffset?  RetryAt)
+        {
+
+            var subscription = Watch.subscription;
+            var session      = Watch.session;
+            var server       = Watch.subscribedAt;
+
+            Watch.subscription = null;
+            Watch.session      = null;
+
+            if (server is not null)
+                Watch.notBefore[KeyOf(server)] = NotBefore(RetryAt);
+
+            if (subscription is not null)
+                await subscription.DisposeAsync().ConfigureAwait(false);
+
+            if (session is not null)
+                await ReleaseAsync(session).ConfigureAwait(false);
+
+        }
+
+        #endregion
+
+        #region (private) PollAsync(Watch, CancellationToken)
+
+        /// <summary>
+        /// Ask for the records: what they are, or null where no answer came, and when to
+        /// ask again.
+        /// </summary>
+        private async Task<(IDNSResourceRecord[]? Records, TimeSpan Interval)> PollAsync(DNSPushWatch       Watch,
+                                                                                          CancellationToken  CancellationToken)
+        {
+
+            DNSInfo response;
+
+            try
+            {
+                response = await resolver.Query(Watch.Name,
+                                                [ Watch.Type ],
+                                                QueryTimeout,
+                                                ForceUpdate:        true,
+                                                CancellationToken:  CancellationToken).
+                                          ConfigureAwait(false);
+            }
+            catch (Exception e) when (e is not OperationCanceledException || !CancellationToken.IsCancellationRequested)
+            {
+                logger.LogDebug(e, "Could not ask for {Name} {Type}", Watch.Name, Watch.Type);
+                return (null, RetryDelay);
+            }
+
+            if (response.IsTimeout ||
+                response.IsStale   ||
+                response.ResponseCode is not (DNSResponseCodes.NoError or DNSResponseCodes.NameError))
+            {
+                return (null, RetryDelay);
+            }
+
+            var normalizedName = ZoneDenialOfExistence.Normalize(Watch.Name.FullName);
+
+            var records        = response.Answers.
+                                     Where(record => ZoneDenialOfExistence.Normalize(record.DomainName.FullName) == normalizedName &&
+                                                     (Watch.Class == DNSQueryClasses.ANY        || record.Class == Watch.Class) &&
+                                                     (Watch.Type  == DNSResourceRecordTypes.Any || record.Type  == Watch.Type   || record.Type == DNSResourceRecordTypes.CNAME)).
+                                     ToArray();
+
+            // §6.8: "at least the minimum of 900 seconds (15 minutes) or two seconds more
+            // than the TTL of the answer RRset".
+            var ttl            = records.Length > 0
+                                     ? records.Min(record => record.TimeToLive)
+                                     : DNSCache.ComputeNegativeCacheTTL(response);
+
+            var interval       = ttl + PollSlack;
+
+            return (records, interval < MaximumPollInterval ? interval : MaximumPollInterval);
+
+        }
+
+        #endregion
+
+        #region (private) AcquireAsync(Server, CancellationToken)
+
+        /// <summary>
+        /// The session with a push server: the one there is, or a new one; null where the
+        /// server cannot be used.
+        /// </summary>
+        private async Task<Session?> AcquireAsync(DNSPushServer      Server,
+                                                  CancellationToken  CancellationToken)
+        {
+
+            var key = KeyOf(Server);
+
+            await sessionLock.WaitAsync(CancellationToken).ConfigureAwait(false);
+
+            try
+            {
+
+                lock (sessions)
+                {
+                    if (sessions.TryGetValue(key, out var existing))
+                    {
+                        existing.Users++;
+                        return existing;
+                    }
+                }
+
+                SSHClientOptions? sshOptions = null;
+
+                if (Server.Service == DNSPushServices.SSH)
+                {
+
+                    sshOptions = SSHOptions?.Invoke(Server);
+
+                    if (sshOptions is null)
+                    {
+                        logger.LogDebug("No SSH login for {Server}: it is not used", Server);
+                        return null;
+                    }
+
+                }
+
+                var address = await AddressOfAsync(Server.Target, CancellationToken).ConfigureAwait(false);
+
+                if (address is null)
+                {
+                    logger.LogDebug("No address for {Server}", Server);
+                    return null;
+                }
+
+                Session session;
+
+                if (Server.Service == DNSPushServices.SSH)
+                {
+
+                    var ssh = new DNSSSHClient(address.Value.ToString(),
+                                               sshOptions!,
+                                               Server.Port,
+                                               LoggerFactory: loggerFactory);
+
+                    session = new Session(key, ssh, new DNSPushClient(ssh, LoggerFactory: loggerFactory));
+
+                }
+                else
+                {
+
+                    var asKnown = new DNSServerConfig(Server.Target,
+                                                      address.Value,
+                                                      Server.Port,
+                                                      DNSTransport.TLS);
+
+                    var tls     = new DNSTLSClient(address.Value,
+                                                   Server.Port,
+                                                   TLSHostname:                 Server.Target.FullName.TrimEnd('.'),
+                                                   RemoteCertificateValidator:  (sender, certificate, chain, client, policyErrors) => Judge(asKnown, certificate, chain, policyErrors),
+                                                   LoggerFactory:               loggerFactory);
+
+                    session     = new Session(key, tls, new DNSPushClient(tls, LoggerFactory: loggerFactory));
+
+                }
+
+                session.Users = 1;
+
+                lock (sessions)
+                    sessions[key] = session;
+
+                return session;
+
+            }
+            finally
+            {
+                sessionLock.Release();
+            }
+
+        }
+
+        #endregion
+
+        #region (private) ReleaseAsync(Session)
+
+        private async Task ReleaseAsync(Session Session)
+        {
+
+            await sessionLock.WaitAsync().ConfigureAwait(false);
+
+            Boolean last;
+
+            try
+            {
+
+                lock (sessions)
+                {
+
+                    last = --Session.Users == 0;
+
+                    if (last)
+                        sessions.Remove(Session.Key);
+
+                }
+
+            }
+            finally
+            {
+                sessionLock.Release();
+            }
+
+            if (last)
+            {
+                await Session.Push.     DisposeAsync().ConfigureAwait(false);
+                await Session.Transport.DisposeAsync().ConfigureAwait(false);
+            }
+
+        }
+
+        #endregion
+
+        #region (private) AddressOfAsync(Target, CancellationToken)
+
+        private async Task<IPAddress?> AddressOfAsync(DomainName         Target,
+                                                      CancellationToken  CancellationToken)
+        {
+
+            var response = await resolver.Query(Target,
+                                                [ DNSResourceRecordTypes.A, DNSResourceRecordTypes.AAAA ],
+                                                QueryTimeout,
+                                                CancellationToken: CancellationToken).
+                                          ConfigureAwait(false);
+
+            foreach (var a in response.Answers.OfType<A>())
+                return a.IPv4Address;
+
+            foreach (var aaaa in response.Answers.OfType<AAAA>())
+                return aaaa.IPv6Address;
+
+            return null;
+
+        }
+
+        #endregion
+
+        #region (private) Judge(Server, Certificate, Chain, PolicyErrors)
+
+        private TLSValidationResult Judge(DNSServerConfig    Server,
+                                          X509Certificate2?  Certificate,
+                                          X509Chain?         Chain,
+                                          SslPolicyErrors    PolicyErrors)
+
+            => (CertificateValidator ?? resolver.RemoteCertificateValidator) is DNSServerCertificateValidationHandler validator
+                   ? validator(Server, Certificate, Chain, PolicyErrors)
+                   : TLSValidationExtensions.AskTheOS(this, Certificate, Chain, Server, PolicyErrors);
+
+        #endregion
+
+        #region (private static) IsTurnedDown(Subscription)
+
+        /// <summary>
+        /// Whether the server answered the subscription with an error: not a session
+        /// that was lost, which its push client mends on its own.
+        /// </summary>
+        private static Boolean IsTurnedDown(DNSPushSubscription Subscription)
+
+            => Subscription.State        == DNSPushSubscriptionStates.Waiting &&
+               Subscription.ResponseCode is DNSResponseCodes responseCode    &&
+               responseCode              != DNSResponseCodes.NoError;
+
+        #endregion
+
+        #region (private) NotBefore(RetryAt)
+
+        private Int64 NotBefore(DateTimeOffset? RetryAt)
+        {
+
+            var delay = RetryAt.HasValue
+                            ? RetryAt.Value - Timestamp.Now
+                            : RetryDelay;
+
+            if (delay < TimeSpan.Zero)
+                delay = TimeSpan.Zero;
+
+            return Environment.TickCount64 + (Int64) delay.TotalMilliseconds;
+
+        }
+
+        #endregion
+
+        #region (private static) KeyOf(Server)
+
+        private static String KeyOf(DNSPushServer Server)
+
+            => $"{Server.Service}|{ZoneDenialOfExistence.Normalize(Server.Target.FullName)}|{Server.Port}";
+
+        #endregion
+
+
+        #region (internal) EndAsync(Watch)
+
+        internal async Task EndAsync(DNSPushWatch Watch)
+        {
+
+            lock (watches)
+            {
+                if (watches.TryGetValue(Watch.Key, out var known) && ReferenceEquals(known, Watch))
+                    watches.Remove(Watch.Key);
+            }
+
+            await Watch.lifetime.CancelAsync().ConfigureAwait(false);
+
+            try
+            {
+                await Watch.loop.ConfigureAwait(false);
+            }
+            catch (Exception e)
+            {
+                logger.LogDebug(e, "The task of DNS Push watch {Watch} ended with an exception", Watch);
+            }
+
+            if (Watch.subscription is not null)
+                await DropSubscriptionAsync(Watch, null).ConfigureAwait(false);
+
+            lock (Watch.Sync)
+                Watch.mode = DNSPushWatchModes.Ended;
+
+            Watch.started.TrySetResult();
+
+        }
+
+        #endregion
+
+        #region (IDNSPushAnswers) TryAnswer(Name, Type, RecursionDesired, Timeout, Runtime, out Answer)
+
+        Boolean IDNSPushAnswers.TryAnswer(DNSServiceName                    Name,
+                                          DNSResourceRecordTypes            Type,
+                                          Boolean                           RecursionDesired,
+                                          TimeSpan                          Timeout,
+                                          TimeSpan                          Runtime,
+                                          [NotNullWhen(true)] out DNSInfo?  Answer)
+        {
+
+            Answer = null;
+
+            if (!AnswerQueries || Type == DNSResourceRecordTypes.Any)
+                return false;
+
+            DNSPushWatch? watch;
+
+            lock (watches)
+            {
+                if (!watches.TryGetValue(DNSPushWatch.KeyOf(Name, Type, DNSQueryClasses.IN),  out watch) &&
+                    !watches.TryGetValue(DNSPushWatch.KeyOf(Name, Type, DNSQueryClasses.ANY), out watch))
+                {
+                    return false;
+                }
+            }
+
+            IDNSResourceRecord[] records;
+            DNSPushServer?       server;
+
+            lock (watch.Sync)
+            {
+
+                // Not what was polled before the first PUSH either.
+                if (watch.mode != DNSPushWatchModes.Pushed || !watch.pushedYet)
+                    return false;
+
+                records = [ .. watch.records.Values.
+                                   Select(entry => entry.Record).
+                                   Where (record => record.Class == DNSQueryClasses.IN) ];
+
+                server  = watch.subscribedAt;
+
+            }
+
+            // An alias is the resolver's to follow, and a name without records may as
+            // well not exist: neither is told from here.
+            if (records.Length == 0 || server is null || records.Any(record => record.Type == DNSResourceRecordTypes.CNAME))
+                return false;
+
+            Answer = new DNSInfo(
+                         Origin:                 new DNSServerConfig(server.Target,
+                                                                     server.Port,
+                                                                     server.Service == DNSPushServices.SSH ? DNSTransport.SSH : DNSTransport.TLS),
+                         QueryId:                0,
+                         IsAuthoritativeAnswer:  false,
+                         IsTruncated:            false,
+                         RecursionDesired:       RecursionDesired,
+                         RecursionAvailable:     false,
+                         ResponseCode:           DNSResponseCodes.NoError,
+                         Answers:                records,
+                         Authorities:            [],
+                         AdditionalRecords:      [],
+                         IsValid:                true,
+                         IsTimeout:              false,
+                         Timeout:                Timeout,
+                         Runtime:                Runtime
+                     );
+
+            return true;
+
+        }
+
+        #endregion
+
+
+        #region DisposeAsync()
+
+        /// <summary>
+        /// End every watch, and every session with a push server. The DNS client is
+        /// answered by its servers and its cache again.
+        /// </summary>
+        public async ValueTask DisposeAsync()
+        {
+
+            DNSPushWatch[] all;
+
+            lock (watches)
+            {
+
+                if (disposed)
+                    return;
+
+                disposed = true;
+                all      = [ .. watches.Values ];
+
+            }
+
+            resolver.DetachPush(this);
+
+            foreach (var watch in all)
+                await EndAsync(watch).ConfigureAwait(false);
+
+            Session[] left;
+
+            lock (sessions)
+            {
+                left = [ .. sessions.Values ];
+                sessions.Clear();
+            }
+
+            foreach (var session in left)
+            {
+                await session.Push.     DisposeAsync().ConfigureAwait(false);
+                await session.Transport.DisposeAsync().ConfigureAwait(false);
+            }
+
+        }
+
+        #endregion
+
+        #region (override) ToString()
+
+        /// <inheritdoc/>
+        public override String ToString()
+            => $"DNS Push watcher: {Watches.Count} watch(es), {Sessions} session(s)";
+
+        #endregion
+
+    }
+
+}

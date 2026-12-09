@@ -536,9 +536,70 @@ var subscription = await push.SubscribeAsync(
 await subscription.DisposeAsync();      // UNSUBSCRIBE
 ```
 
-Not yet: discovery of the push server through `_dns-push-tls._tcp` and
-`_dns-push-ssh._tcp` SRV records, and feeding pushed records into the
-`DNSClient` cache.
+### DNS Push Notifications — discovery, polling and the cache
+
+`DNSPushWatcher` keeps records up to date the way RFC 8765 has a client do
+it, on a `DNSClient`: pushed where a push server of their zone takes the
+subscription, asked for again at the end of their TTL where none does. A DNS
+client has one watcher at a time.
+
+- **Discovery** (`DNSPushDiscovery`, §6.1). The zone apex is the owner of an
+  SOA record of the name, in the answer or with a negative answer in the
+  authority section; without one, the parent is asked, down to two labels.
+  Only an SOA of the name or an ancestor counts: a resolver that followed a
+  CNAME answers with the SOA of another zone. The push servers are the SRV
+  records of `_dns-push-tls._tcp.<zone>` and `_dns-push-ssh._tcp.<zone>`, in
+  RFC 2782 order (priority, then weight); a target of `.` means none.
+- **Services** gives the order: TLS only by default. TLS or SSH is the
+  client's choice, never the SRV priorities' (DNS Push for OCPP, §4.4).
+- **TLS** servers must show a certificate valid for the SRV target, judged by
+  `CertificateValidator`, else the `DNSClient`'s `RemoteCertificateValidator`,
+  else the machine.
+- **SSH** servers are only used where `SSHOptions` gives a login and a host
+  key check for the target: an SRV record names no account.
+- A server that turns the subscription down, cannot be reached or fails its
+  authentication is not tried again for that watch before its Retry Delay or
+  `RetryDelay` (1 min). Watches on one server share one session.
+- **Polling** (§6.8). Without a push server, the records are asked for at the
+  end of their TTL plus 2 s, at most every `MaximumPollInterval` (1 h), and
+  the push servers are tried again before every query. While a lost session
+  is mended by its push client, the records are asked for; where nobody
+  answers, they age from when they stopped being pushed.
+- **The first PUSH** comes after the server's NOERROR (§6.2), maybe after
+  `WatchAsync` returned: the records then come as the watch's first change.
+  When a push server takes over from polling, the polled records stay until
+  it; a server that pushes nothing within a query's time holds none.
+- **The cache.** While a watch is pushed, the `DNSClient` answers queries for
+  its name and type from the pushed records, ahead of its cache, and drops
+  the cached answers of the name whenever a push changes it. Not for a client
+  with `DnssecOK` (a PUSH carries no signatures), not for a name that is a
+  CNAME (the resolver follows it), not for a name without records, and not
+  with `AnswerQueries = false`.
+- **Changes** come per watch as `DNSPushChanges`, from push or from polling
+  alike; records are compared without their TTL.
+
+```csharp
+var resolver = new DNSClient(...);
+
+await using var watcher = new DNSPushWatcher(resolver) {
+                              Services    = [ DNSPushServices.SSH, DNSPushServices.TLS ],
+                              SSHOptions  = server => new SSHClientOptions {
+                                                Username       = User_Id.Parse("lc-0815"),
+                                                VerifyHostKey  = hostKeyPolicy.ForHost(server.Target.FullName, server.Port),
+                                                Credentials    = [ key ]
+                                            }
+                          };
+
+var watch = await watcher.WatchAsync(DNSServiceName.Parse("csms.example.org."),
+                                     DNSResourceRecordTypes.HTTPS,
+                                     OnChanges: (watch, changes) => ...);
+
+// watch.Mode: Pushed or Polling; watch.Server: where it is subscribed
+```
+
+Not yet: subscribing at the configured resolver's own DNS-over-TLS connection
+before discovery (§6.1, DNS Push for OCPP decision Q3), and DANE (TLSA) for
+the push server's certificate (§7.2).
 
 | TLV                   | DSO-TYPE | Class                     |
 |-----------------------|----------|---------------------------|
