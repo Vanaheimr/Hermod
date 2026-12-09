@@ -189,7 +189,27 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         }
 
-        internal DNSPushSubscriptionStates   state          = DNSPushSubscriptionStates.Subscribing;
+        private  DNSPushSubscriptionStates   currentState   = DNSPushSubscriptionStates.Subscribing;
+
+        internal DNSPushSubscriptionStates   state
+        {
+            get
+            {
+                return currentState;
+            }
+            set
+            {
+                currentState = value;
+                StateChanged?.Invoke();
+            }
+        }
+
+        /// <summary>
+        /// Called under the client's lock whenever <see cref="state"/> is set: it must
+        /// not block, nor call back into the client.
+        /// </summary>
+        internal Action?                     StateChanged;
+
         internal DNSResponseCodes?           responseCode;
         internal DateTimeOffset?             retryAt;
         internal Int64                       retryAtTick;

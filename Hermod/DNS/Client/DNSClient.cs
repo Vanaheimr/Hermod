@@ -98,6 +98,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// </summary>
         private const           Int32                                           MaxStaleAnswers = 10000;
 
+        /// <summary>
+        /// The <see cref="DNSPushWatcher"/> on this client, which answers the names it has
+        /// subscriptions for.
+        /// </summary>
+        private volatile        IDNSPushAnswers?                                pushAnswers;
+
         private                 Boolean disposedValue;
 
 
@@ -598,6 +604,25 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         #endregion
 
+        #region (internal) AttachPush(Answers) / DetachPush(Answers)
+
+        /// <summary>
+        /// Let a <see cref="DNSPushWatcher"/> answer the names it has subscriptions for;
+        /// false where another one already does.
+        /// </summary>
+        internal Boolean AttachPush(IDNSPushAnswers Answers)
+
+            => Interlocked.CompareExchange(ref pushAnswers, Answers, null) is null;
+
+        /// <summary>
+        /// The <see cref="DNSPushWatcher"/> no longer answers.
+        /// </summary>
+        internal void DetachPush(IDNSPushAnswers Answers)
+
+            => Interlocked.CompareExchange(ref pushAnswers, null, Answers);
+
+        #endregion
+
         #region RemoveFromCache(DomainName)
 
         /// <summary>
@@ -833,6 +858,29 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             //    resourceRecordTypes.AggregateWith(", "),
             //    Math.Round(effectiveTimeout.TotalMilliseconds, 2)
             //);
+
+            #region Try to get answers from a DNS Push subscription
+
+            // A name a push server keeps this client up to date about (RFC 8765 §6.3.1:
+            // its records do not age while subscribed) is answered with what was pushed,
+            // ahead of the cache. Not to a client that wants DNSSEC records: a PUSH
+            // carries no signatures, and is only an invalidation to a validating client.
+            if (UseCache && !(ForceUpdate ?? false) && !DnssecOK &&
+                pushAnswers is IDNSPushAnswers push &&
+                push.TryAnswer(DNSServiceName, resourceRecordTypes[0], recursionAsked, effectiveTimeout, stopWatch.Elapsed, out var pushedAnswer))
+            {
+
+                logger.LogDebug(
+                    "DNS Push subscription answers '{DNSServiceName}' with {AnswerCount} record(s)",
+                    DNSServiceName,
+                    pushedAnswer.Answers.Count()
+                );
+
+                return pushedAnswer;
+
+            }
+
+            #endregion
 
             #region Try to get answers from the DNS cache
 
