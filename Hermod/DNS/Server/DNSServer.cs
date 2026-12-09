@@ -1472,20 +1472,32 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         #region (private) PushSourceFor(Secure)
 
         /// <summary>
-        /// The zone a stream may subscribe to (RFC 8765), or null when every
+        /// What a stream may subscribe to (RFC 8765): the server's own zone - that
+        /// of its authoritative request handler, or of the local handler of its
+        /// forwarding one -, and the names of its push proxy. Null when every
         /// SUBSCRIBE on it is to be refused: on plain TCP unless
         /// <see cref="DNSServerOptions.DNSPushOverTCP"/> (§5: "TLS is REQUIRED"),
-        /// and for a zone that cannot say what changes in it.
+        /// and without a zone that can say what changes in it or a push proxy.
         /// </summary>
         private DNSPushSource? PushSourceFor(Boolean Secure)
+        {
 
-            => Options.EnableDSO                    &&
-               Options.EnableDNSPush                &&
-               (Secure || Options.DNSPushOverTCP)  &&
-               pipeline.RequestHandler is AuthoritativeDNSRequestHandler { ZoneStore: IDNSZoneChangeNotifier notifier } handler
+            if (!Options.EnableDSO || !Options.EnableDNSPush || !(Secure || Options.DNSPushOverTCP))
+                return null;
 
-                   ? new DNSPushSource(handler.ZoneStore, notifier)
-                   : null;
+            var zone = pipeline.RequestHandler switch {
+                           AuthoritativeDNSRequestHandler                                       authoritative  => authoritative.ZoneStore,
+                           ForwardingDNSRequestHandler { Local: AuthoritativeDNSRequestHandler  authoritative } => authoritative.ZoneStore,
+                           _                                                                                    => null
+                       };
+
+            var notifier = zone as IDNSZoneChangeNotifier;
+
+            return notifier is not null || Options.DNSPushProxy is not null
+                       ? new DNSPushSource(zone, notifier, Options.DNSPushProxy)
+                       : null;
+
+        }
 
         #endregion
 

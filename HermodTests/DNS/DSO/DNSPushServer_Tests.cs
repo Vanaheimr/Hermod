@@ -909,7 +909,18 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
                 using var _ = client;
 
                 await Subscribed (stream, 0x1101, Fresh, DNSResourceRecordTypes.A);
-                await ExpectAnswer(stream, 0x1102);
+
+                // The reset may overtake the answer: a reset connection loses what
+                // was not read yet (Windows does so under load). Either way it is a
+                // reset, and no graceful close.
+                try
+                {
+                    await ExpectAnswer(stream, 0x1102);
+                }
+                catch (IOException e) when (IsReset(e))
+                {
+                    return;
+                }
 
                 await ExpectReset(stream, "a session aborted between two messages");
 

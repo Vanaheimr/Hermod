@@ -174,7 +174,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
             this.pushSource    = Push;
             this.push          = Push is not null
-                                     ? new DNSPushSession(this, Push.Notifier, Options.DNSPushMaxQueuedChanges, Logger, RemoteSocket)
+                                     ? new DNSPushSession(this, Options.DNSPushMaxQueuedChanges, Logger, RemoteSocket)
                                      : null;
 
         }
@@ -726,10 +726,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             if (push.IsActive(subscribe))
                 throw Abort($"a second SUBSCRIBE of {subscribe.Name} {subscribe.RRType} {subscribe.Class} (RFC 8765 §6.2.1)");
 
-            // A name not in the zone is NOTAUTH; a name in the zone without records
-            // is no error at all: "The server MUST NOT return NXDOMAIN" (§6.2.1).
-            DNSZoneLookupStatus status;
+            // A name not in the zone is NOTAUTH, or the push proxy's; a name in the
+            // zone without records is no error at all: "The server MUST NOT return
+            // NXDOMAIN" (§6.2.1).
+            DNSZoneLookupStatus? status = null;
 
+            if (pushSource.Store is not null)
             try
             {
 
@@ -750,15 +752,44 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 return;
             }
 
-            if (status is DNSZoneLookupStatus.NotAuthoritative or DNSZoneLookupStatus.Referral)
+            IDNSZoneChangeNotifier notifier;
+
+            if (status is null or DNSZoneLookupStatus.NotAuthoritative or DNSZoneLookupStatus.Referral)
             {
-                await FailAsync(MessageId, DNSResponseCodes.NotAuthorized, DNSPushSession.NotAuthoritativeRetryDelay, IsPadded).ConfigureAwait(false);
+
+                if (pushSource.Proxy is null)
+                {
+                    await FailAsync(MessageId, DNSResponseCodes.NotAuthorized, DNSPushSession.NotAuthoritativeRetryDelay, IsPadded).ConfigureAwait(false);
+                    return;
+                }
+
+                // DNS Push for OCPP §5.2: "Type ANY is refused for names outside the
+                // node's own zone" - it would follow every type of a name upstream -,
+                // and so is every class but the Internet's, which upstream answers.
+                if (subscribe.RRType == DNSResourceRecordTypes.Any ||
+                    subscribe.Class is not (DNSQueryClasses.IN or DNSQueryClasses.ANY))
+                {
+                    await FailAsync(MessageId, DNSResponseCodes.Refused, DNSPushSession.RefusedRetryDelay, IsPadded).ConfigureAwait(false);
+                    return;
+                }
+
+                notifier = pushSource.Proxy.FeedOf(subscribe.Name, subscribe.RRType);
+
+            }
+
+            else if (pushSource.Notifier is not null)
+                notifier = pushSource.Notifier;
+
+            // A zone of its own that cannot say what changes in it.
+            else
+            {
+                await FailAsync(MessageId, DNSResponseCodes.Refused, DNSPushSession.RefusedRetryDelay, IsPadded).ConfigureAwait(false);
                 return;
             }
 
             try
             {
-                push.Begin(MessageId, subscribe);
+                push.Begin(MessageId, subscribe, notifier);
             }
             catch (Exception e)
             {

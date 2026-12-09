@@ -25,13 +25,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 {
 
     /// <summary>
-    /// The zone a server pushes the changes of (RFC 8765): the store it answers
-    /// from, and what tells it what changes there.
+    /// What a server pushes the changes of (RFC 8765): its own zone - the store it
+    /// answers from, and what tells it what changes there -, and a push proxy for
+    /// the names outside it.
     /// </summary>
-    /// <param name="Store">Answers whether a name is in the zone at all.</param>
-    /// <param name="Notifier">Tells what changes.</param>
-    internal sealed record DNSPushSource(IDNSZoneStore           Store,
-                                         IDNSZoneChangeNotifier  Notifier);
+    /// <param name="Store">Answers whether a name is in the zone at all; null without a zone of its own.</param>
+    /// <param name="Notifier">Tells what changes in the zone; null for a zone that cannot.</param>
+    /// <param name="Proxy">Keeps the names outside the zone up to date; null to answer them NOTAUTH.</param>
+    internal sealed record DNSPushSource(IDNSZoneStore?           Store,
+                                         IDNSZoneChangeNotifier?  Notifier,
+                                         DNSPushProxy?            Proxy);
 
 
     /// <summary>
@@ -122,7 +125,6 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                                     IReadOnlyList<IDNSResourceRecord>  Removed);
 
         private readonly DNSStreamSession        session;
-        private readonly IDNSZoneChangeNotifier  notifier;
         private readonly Int32                   maxQueuedChanges;
         private readonly ILogger                 logger;
         private readonly IPSocket                remoteSocket;
@@ -158,14 +160,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         #region Constructor(s)
 
         public DNSPushSession(DNSStreamSession        Session,
-                              IDNSZoneChangeNotifier  Notifier,
                               Int32                   MaxQueuedChanges,
                               ILogger                 Logger,
                               IPSocket                RemoteSocket)
         {
 
             this.session           = Session;
-            this.notifier          = Notifier;
             this.maxQueuedChanges  = MaxQueuedChanges;
             this.logger            = Logger;
             this.remoteSocket      = RemoteSocket;
@@ -232,18 +232,20 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         #region Begin(MessageId, Subscribe)
 
         /// <summary>
-        /// Subscribe to the zone, and hold back what it delivers until
-        /// <see cref="Open"/>.
+        /// Subscribe to the zone or the push proxy, and hold back what it delivers
+        /// until <see cref="Open"/>.
         /// </summary>
         /// <param name="MessageId">The MESSAGE ID of the SUBSCRIBE.</param>
         /// <param name="Subscribe">Its TLV.</param>
-        public void Begin(UInt16           MessageId,
-                          DSOSubscribeTLV  Subscribe)
+        /// <param name="Notifier">The zone, or the push proxy's feed of the name.</param>
+        public void Begin(UInt16                  MessageId,
+                          DSOSubscribeTLV         Subscribe,
+                          IDNSZoneChangeNotifier  Notifier)
         {
 
             var subscription = new Subscription(MessageId, KeyOf(Subscribe));
 
-            subscription.Zone = notifier.Subscribe(changeSet => OnChange(subscription, changeSet),
+            subscription.Zone = Notifier.Subscribe(changeSet => OnChange(subscription, changeSet),
                                                    Filter(Subscribe));
 
             byMessageId[MessageId] = subscription;
