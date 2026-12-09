@@ -632,12 +632,23 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
             var product         = ReportingUAProduct.IsNotNullOrEmpty() ? ReportingUAProduct! : "Hermod";
             var boundary        = "=_mdn_" + UUIDv7.Generate().ToString("N");
 
+            // The Subject is the decoded text of the message's, and an encoded word may hold any
+            // text - a CR LF, which written as it is would end the field and begin one the sender
+            // chose (RFC 5322 §2.2: "A field body MUST NOT include CR and LF except when used in
+            // "folding" and "unfolding""). A line break in it is a space here, and the text goes
+            // back into encoded words where it is not ASCII (RFC 2047 §5 (1)): the header of the
+            // receipt is US-ASCII, as RFC 5322 §2.2 has a field body.
+            var subject         = MimeEncoding.UnstructuredHeader("Subject",
+                                                                  ("Read receipt: " + System.Text.RegularExpressions.Regex.Replace(Subject, @"[ \t]*[\r\n\0]+[ \t]*", " ")).Trim());
+
             var lines = new List<String>
             {
                 $"From: {ReportingAgent}",
                 $"To: {notifyTo}",
-                $"Subject: Read receipt: {Subject}",
-                $"Date: {Timestamp.Now:R}",
+                subject,
+                // RFC 5322 §3.3: zone = (FWS ( "+" / "-" ) 4DIGIT) / obs-zone - not the "GMT" of
+                // the RFC 1123 pattern, an obs-zone (§4.3), which §4 says "MUST NOT be generated".
+                $"Date: {MimeEncoding.Date(Timestamp.Now)}",
                 $"Message-ID: <mdn.{UUIDv7.Generate():N}@{reporterDomain}>",
                 "MIME-Version: 1.0",
                 "Auto-Submitted: auto-replied",   // RFC 3834 — this is an automatic reply; do not reply to it
