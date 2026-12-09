@@ -17,6 +17,8 @@
 
 #region Usings
 
+using System.Text;
+using System.Buffers;
 using System.Collections.Concurrent;
 
 using NUnit.Framework;
@@ -197,6 +199,81 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
             Assert.Multiple(() => {
                 Assert.That(result.StandardOutput,  Is.EqualTo("station ran: whoami\n"));
                 Assert.That(asked.ToArray(),        Is.EqualTo(new[] { $"operator@127.0.0.1:{station.LocalEndPoint.Port}" }));
+            });
+
+        }
+
+        #endregion
+
+        #region AnAnswerAfterTheEndOfTheQuestion_StillArrives
+
+        /// <summary>
+        /// The client half-closes: it sends its question and its EOF, and the destination - a reader of whole
+        /// questions - answers only once it has seen that end. The answer still comes back on the channel,
+        /// and after it the destination's end as a channel EOF. It is what <c>ssh -W</c> does with nothing on
+        /// its stdin: its EOF comes at once, and the station's identification string must still arrive.
+        /// </summary>
+        [Test]
+        [CancelAfter(30000)]
+        public async Task AnAnswerAfterTheEndOfTheQuestion_StillArrives(CancellationToken CancellationToken)
+        {
+
+            var heard = new TaskCompletionSource<String>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            await using var jumpHost = new SshServer(new SshServerOptions {
+                                           HostKeys          = [ jumpHostKey ],
+                                           Authenticator     = SshUserAuthenticator.ForAuthorizedKeys(operatorKey.PublicKeyBlob),
+                                           ForwardingPolicy  = ForwardingPolicy.None,
+                                           Destinations      = (session, host, port, ct) => ValueTask.FromResult<SshDestinationHandler?>(
+                                                                   async (context, token) => {
+
+                                                                       var (here, there)  = DuplexPipe.CreateConnectedPair();
+
+                                                                       var reader         = Task.Run(async () => {
+                                                                                                using var question  = new MemoryStream();
+                                                                                                await there.Input.AsStream().CopyToAsync(question, token);
+                                                                                                var text            = Encoding.UTF8.GetString(question.ToArray());
+                                                                                                heard.TrySetResult(text);
+                                                                                                await there.Output.WriteAsync(Encoding.UTF8.GetBytes($"heard: {text}"), token);
+                                                                                                await there.Output.CompleteAsync();
+                                                                                            }, token);
+
+                                                                       await context.RelayAsync(here, token);
+
+                                                                       await reader.WaitAsync(TimeSpan.FromSeconds(5), CancellationToken.None).ContinueWith(_ => { });
+
+                                                                   })
+                                       });
+
+            await jumpHost.StartAsync(new IPSocket(IPv4Address.Localhost, IPPort.Auto), CancellationToken);
+
+            await using var client   = await SSHClient.Connect("127.0.0.1",
+                                                               jumpHost.LocalEndPoint.Port,
+                                                               new SSHClientOptions {
+                                                                   Username       = User_Id.Parse("operator"),
+                                                                   VerifyHostKey  = blob => blob.AsSpan().SequenceEqual(jumpHostKey.PublicKeyBlob),
+                                                                   Credentials    = [ operatorKey ]
+                                                               },
+                                                               CancellationToken);
+
+            var request  = new ArrayBufferWriter<Byte>();
+            var writer   = new SshPacketWriter(request);
+            writer.WriteString("READER");
+            writer.WriteUInt32(22);
+            writer.WriteString("127.0.0.1");
+            writer.WriteUInt32(0);
+
+            var channel  = await client.Multiplexer.OpenChannelAsync("direct-tcpip", request.WrittenSpan.ToArray(), CancellationToken);
+
+            await channel.SendDataAsync(Encoding.UTF8.GetBytes("question"), CancellationToken);
+            await channel.SendEofAsync(CancellationToken);
+
+            using var answer = new MemoryStream();
+            await channel.Input.CopyToAsync(answer, CancellationToken);
+
+            Assert.Multiple(() => {
+                Assert.That(heard.Task.IsCompletedSuccessfully ? heard.Task.Result : null,  Is.EqualTo("question"),         "the destination saw the question, and its end");
+                Assert.That(Encoding.UTF8.GetString(answer.ToArray()),                       Is.EqualTo("heard: question"),  "the answer came back before the channel ended");
             });
 
         }

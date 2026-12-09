@@ -80,44 +80,85 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
         /// <summary>
         /// Relay the bytes of the channel to the given pipe and those of the pipe to the channel, until
-        /// either way ends or the token fires; then the pipe is completed both ways.
+        /// both ways have ended; then the pipe is completed both ways.
         /// </summary>
+        /// <remarks>
+        /// Either side may half-close, as over <c>direct-tcpip</c> to a TCP connection. A way that ends passes
+        /// its end on and leaves the other running: the client's EOF completes the pipe's output, and the end
+        /// of the pipe's input is a channel EOF. So an answer that comes after the end of the question still
+        /// arrives - and so does the identification string of an SSH server behind the pipe, when
+        /// <c>ssh -W</c> with nothing on its stdin sends its EOF at once. A way that breaks ends both, and so
+        /// do the token and the client closing the channel.
+        /// </remarks>
         /// <param name="Pipe">Where the destination is: the pipe of a tunnel, say.</param>
         /// <param name="CancellationToken">Ends the relay.</param>
         public async Task RelayAsync(System.IO.Pipelines.IDuplexPipe  Pipe,
                                      CancellationToken                CancellationToken   = default)
         {
 
-            using var ending   = CancellationTokenSource.CreateLinkedTokenSource(CancellationToken, Closed);
+            using var ending    = CancellationTokenSource.CreateLinkedTokenSource(CancellationToken, Closed);
 
-            var       channel  = Channel.AsStream();
-            var       toPipe   = CopyAsync(channel,                  Pipe.Output.AsStream(), ending.Token);
-            var       fromPipe = CopyAsync(Pipe.Input.AsStream(),    channel,                ending.Token);
+            var       toPipe    = ChannelToPipeAsync(Channel,    Pipe.Output, ending.Token);
+            var       fromPipe  = PipeToChannelAsync(Pipe.Input, Channel,     ending.Token);
 
-            await Task.WhenAny(toPipe, fromPipe).ConfigureAwait(false);
+            var       first     = await Task.WhenAny(toPipe, fromPipe).ConfigureAwait(false);
 
-            try { ending.Cancel(); } catch (ObjectDisposedException) { }
+            if (!await first.ConfigureAwait(false))
+                try { ending.Cancel(); } catch (ObjectDisposedException) { }
 
-            try { await Task.WhenAll(toPipe, fromPipe).ConfigureAwait(false); } catch { }
+            await Task.WhenAll(toPipe, fromPipe).ConfigureAwait(false);
 
             await Pipe.Output.CompleteAsync().ConfigureAwait(false);
             await Pipe.Input. CompleteAsync().ConfigureAwait(false);
 
         }
 
-        private static async Task CopyAsync(Stream From, Stream To, CancellationToken CancellationToken)
+        // The client's bytes, then its EOF as the end of the pipe's output: true when the way ended so.
+        private static async Task<Boolean> ChannelToPipeAsync(SshMuxChannel                    From,
+                                                               System.IO.Pipelines.PipeWriter  To,
+                                                               CancellationToken               CancellationToken)
         {
             try
             {
-                await From.CopyToAsync(To, CancellationToken).ConfigureAwait(false);
-                await To.FlushAsync(CancellationToken).ConfigureAwait(false);
+                await System.IO.Pipelines.StreamPipeExtensions.CopyToAsync(From.Input, To, CancellationToken).ConfigureAwait(false);
+                await To.CompleteAsync().ConfigureAwait(false);
+                return true;
             }
-            catch (Exception) when (CancellationToken.IsCancellationRequested)
-            { }
-            catch (IOException)
-            { }
-            catch (ObjectDisposedException)
-            { }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        // The destination's bytes, then the end of its pipe as a channel EOF: true when the way ended so.
+        private static async Task<Boolean> PipeToChannelAsync(System.IO.Pipelines.PipeReader  From,
+                                                              SshMuxChannel                   To,
+                                                              CancellationToken               CancellationToken)
+        {
+            try
+            {
+                while (true)
+                {
+
+                    var result = await From.ReadAsync(CancellationToken).ConfigureAwait(false);
+
+                    foreach (var segment in result.Buffer)
+                        await To.SendDataAsync(segment, CancellationToken).ConfigureAwait(false);
+
+                    From.AdvanceTo(result.Buffer.End);
+
+                    if (result.IsCompleted || result.IsCanceled)
+                        break;
+
+                }
+
+                await To.SendEofAsync(CancellationToken).ConfigureAwait(false);
+                return true;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
         }
 
         #endregion
