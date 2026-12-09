@@ -176,9 +176,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// Notifications (RFC 8765). Without it, or without <see cref="EnableDSO"/>,
         /// a SUBSCRIBE is answered DSOTYPENI, as any DSO type the server does not
         /// know. The zone must say what changes in it - an
-        /// <see cref="AuthoritativeDNSRequestHandler"/> whose store is an
-        /// <see cref="IDNSZoneChangeNotifier"/> -, or a SUBSCRIBE is answered
-        /// REFUSED.
+        /// <see cref="AuthoritativeDNSRequestHandler"/>, or the local handler of a
+        /// <see cref="ForwardingDNSRequestHandler"/>, whose store is an
+        /// <see cref="IDNSZoneChangeNotifier"/> -, or a SUBSCRIBE of one of its
+        /// names is answered REFUSED. Names outside it are the
+        /// <see cref="DNSPushProxy"/>'s.
         /// </summary>
         public Boolean   EnableDNSPush          { get; init; } = true;
 
@@ -196,6 +198,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// further, and the server would hold its backlog.
         /// </summary>
         public Int32     DNSPushMaxQueuedChanges { get; init; } = 10_000;
+
+        /// <summary>
+        /// Keeps the subscribers of names outside the server's own zone up to date,
+        /// by one subscription or one cache entry upstream per name and type for all
+        /// of them (DNS Push for OCPP, section 5.3). Null: such a SUBSCRIBE is
+        /// answered NOTAUTH, as RFC 8765 §6.2.2 has it. The proxy is the caller's
+        /// to dispose of, after the server is stopped.
+        /// </summary>
+        public DNSPushProxy?  DNSPushProxy      { get; init; }
 
         public X509Certificate2?  TLSServerCertificate  { get; init; }
 

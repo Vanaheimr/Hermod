@@ -1,0 +1,529 @@
+/*
+ * Copyright (c) 2010-2026 GraphDefined GmbH <achim.friedland@graphdefined.com>
+ * This file is part of Vanaheimr Hermod <https://www.github.com/Vanaheimr/Hermod>
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+#region Usings
+
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+
+#endregion
+
+namespace org.GraphDefined.Vanaheimr.Hermod.DNS
+{
+
+    /// <summary>
+    /// Keeps the subscribers of a DNS server up to date about names outside its own
+    /// zone (DNS Push for OCPP, section 5.3): one watch upstream per name and type,
+    /// for all of them together - pushed where a push server of the name's zone
+    /// takes the subscription, asked for again at the end of the TTL where none
+    /// does -, and every change it brings pushed on to each of them.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// This goes beyond RFC 8765, which has a client subscribe at the zone's own
+    /// push server. It lets a client that cannot reach that server - a charging
+    /// station in a private network - have push at all, and makes the polling of
+    /// many clients the polling of one proxy.
+    /// </para>
+    /// <para>
+    /// <b>What a new subscriber gets</b> is what the proxy has at once: the
+    /// server answers the SUBSCRIBE without waiting for upstream, and a name the
+    /// proxy has not watched before gets its records in a PUSH as soon as upstream
+    /// answers. Records the proxy asked for have their TTL counted down from
+    /// when it got them, so that a subscriber that loses its session keeps them
+    /// as long as it may; pushed records keep theirs (RFC 8765 §6.3.1).
+    /// </para>
+    /// <para>
+    /// <b>When upstream does not answer</b> the proxy pushes nothing: no news is
+    /// no change. Its subscribers keep their records while their subscription
+    /// lasts.
+    /// </para>
+    /// <para>
+    /// <b>Its watches</b> are the watcher's like any other: the name and type the
+    /// proxy watches cannot be watched by anyone else on the same watcher. The
+    /// last subscriber of a name ends its watch.
+    /// </para>
+    /// </remarks>
+    public sealed class DNSPushProxy : IAsyncDisposable
+    {
+
+        #region (private) class Upstream
+
+        /// <summary>
+        /// One name and type watched upstream, and its subscribers.
+        /// </summary>
+        private sealed class Upstream(String                  Key,
+                                      DNSServiceName          Name,
+                                      DNSResourceRecordTypes  Type)
+        {
+
+            public String                  Key    { get; } = Key;
+            public DNSServiceName          Name   { get; } = Name;
+            public DNSResourceRecordTypes  Type   { get; } = Type;
+
+            public readonly Lock           Sync   = new ();
+
+            // Under Sync: the records as they came, with when they did, and who
+            // is told of their changes.
+            public readonly Dictionary<String, (IDNSResourceRecord Record, Int64 ReceivedAt)>  Records  = [];
+            public readonly List<Subscriber>                                                    Feeds    = [];
+            public          Boolean                                                             Pushed;
+
+            // Under the proxy's lock.
+            public Int32          Users;
+            public Task           Started  = Task.CompletedTask;
+            public Task?          Ended;
+
+            // Set once Started is done.
+            public DNSPushWatch?  Watch;
+
+        }
+
+        private sealed record Subscriber(Action<DNSZoneChangeSet>            OnChange,
+                                         Func<IDNSResourceRecord, Boolean>?  Filter);
+
+        #endregion
+
+        #region (private) class NameFeed
+
+        /// <summary>
+        /// What a push session subscribes to for one name and type.
+        /// </summary>
+        private sealed class NameFeed(DNSPushProxy            Proxy,
+                                      DNSServiceName          Name,
+                                      DNSResourceRecordTypes  Type) : IDNSZoneChangeNotifier
+        {
+
+            public Int64 Revision
+                => Proxy.Revision;
+
+            public DNSZoneSubscription Subscribe(Action<DNSZoneChangeSet>            OnChange,
+                                                 Func<IDNSResourceRecord, Boolean>?  Filter = null)
+
+                => Proxy.Subscribe(Name, Type, OnChange, Filter);
+
+        }
+
+        #endregion
+
+        #region Data
+
+        private readonly Lock                            sync       = new ();
+        private readonly Dictionary<String, Upstream>    upstreams  = [];
+        private readonly Dictionary<String, Upstream>    ending     = [];
+        private readonly CancellationTokenSource         lifetime   = new ();
+        private readonly ILogger                         logger;
+        private          Int64                           revision;
+        private          Boolean                         disposed;
+
+        #endregion
+
+        #region Properties
+
+        /// <summary>
+        /// What watches the names upstream: its discovery, its services and their
+        /// authentication, and its polling are the proxy's.
+        /// </summary>
+        public DNSPushWatcher  Watcher    { get; }
+
+        /// <summary>
+        /// How many names and types are watched upstream for subscribers now.
+        /// </summary>
+        public Int32           Names
+        {
+            get
+            {
+                lock (sync)
+                    return upstreams.Count;
+            }
+        }
+
+        /// <summary>
+        /// How many subscribers a name and type has now.
+        /// </summary>
+        internal Int32 SubscribersOf(DNSServiceName          Name,
+                                     DNSResourceRecordTypes  Type)
+        {
+
+            Upstream? upstream;
+
+            lock (sync)
+                upstreams.TryGetValue(DNSPushWatch.KeyOf(Name, Type, DNSQueryClasses.IN), out upstream);
+
+            if (upstream is null)
+                return 0;
+
+            lock (upstream.Sync)
+                return upstream.Feeds.Count;
+
+        }
+
+        /// <summary>
+        /// Counts the changes the proxy passed on.
+        /// </summary>
+        public Int64           Revision
+            => Interlocked.Read(ref revision);
+
+        #endregion
+
+        #region Constructor(s)
+
+        /// <summary>
+        /// Create a push proxy that watches names upstream with the given watcher.
+        /// </summary>
+        /// <param name="Watcher">Watches the names upstream; the caller's to dispose of, after the proxy.</param>
+        /// <param name="Logger">An optional logger.</param>
+        public DNSPushProxy(DNSPushWatcher          Watcher,
+                            ILogger<DNSPushProxy>?  Logger   = null)
+        {
+
+            ArgumentNullException.ThrowIfNull(Watcher);
+
+            this.Watcher  = Watcher;
+            this.logger   = (ILogger?) Logger ?? NullLogger.Instance;
+
+        }
+
+        #endregion
+
+
+        #region (internal) FeedOf(Name, Type)
+
+        /// <summary>
+        /// What a push session subscribes to for a name and type (of the Internet
+        /// class): the records the proxy has of it, and their changes.
+        /// </summary>
+        internal IDNSZoneChangeNotifier FeedOf(DNSServiceName          Name,
+                                               DNSResourceRecordTypes  Type)
+
+            => new NameFeed(this, Name, Type);
+
+        #endregion
+
+        #region (private) Subscribe(Name, Type, OnChange, Filter)
+
+        private DNSZoneSubscription Subscribe(DNSServiceName                      Name,
+                                              DNSResourceRecordTypes              Type,
+                                              Action<DNSZoneChangeSet>            OnChange,
+                                              Func<IDNSResourceRecord, Boolean>?  Filter)
+        {
+
+            var key = DNSPushWatch.KeyOf(Name, Type, DNSQueryClasses.IN);
+
+            Upstream upstream;
+
+            lock (sync)
+            {
+
+                ObjectDisposedException.ThrowIf(disposed, this);
+
+                if (!upstreams.TryGetValue(key, out var known))
+                {
+
+                    known           = new Upstream(key, Name, Type);
+                    upstreams[key]  = known;
+
+                    // The watch of the last subscriber may still be ending: the
+                    // watcher takes a name once at a time.
+                    var previous    = ending.TryGetValue(key, out var gone) ? gone.Ended : null;
+                    var fresh       = known;
+
+                    known.Started   = Task.Run(() => StartAsync(fresh, previous));
+
+                }
+
+                upstream = known;
+                upstream.Users++;
+
+            }
+
+            var subscriber = new Subscriber(OnChange, Filter);
+
+            IDNSResourceRecord[] snapshot;
+            Int64                at;
+
+            lock (upstream.Sync)
+            {
+
+                upstream.Feeds.Add(subscriber);
+
+                var now   = Environment.TickCount64;
+
+                snapshot  = [ .. upstream.Records.Values.
+                                  Select(entry => upstream.Pushed
+                                                      ? entry.Record
+                                                      : CountedDown(entry.Record, now - entry.ReceivedAt)).
+                                  Where (record => Filter is null || Filter(record)) ];
+
+                at        = Revision;
+
+            }
+
+            return new DNSZoneSubscription(at,
+                                           snapshot,
+                                           _ => {
+
+                                               lock (upstream.Sync)
+                                                   upstream.Feeds.Remove(subscriber);
+
+                                               Release(upstream);
+
+                                           });
+
+        }
+
+        #endregion
+
+        #region (private) StartAsync(Upstream, Previous)
+
+        private async Task StartAsync(Upstream  Upstream,
+                                      Task?     Previous)
+        {
+
+            try
+            {
+
+                if (Previous is not null)
+                    await Previous.ConfigureAwait(false);
+
+                Upstream.Watch = await Watcher.WatchAsync(
+                                           Upstream.Name,
+                                           Upstream.Type,
+                                           DNSQueryClasses.IN,
+                                           OnChanges:           (watch, changes) => {
+                                                                    PassOn(Upstream, watch, changes);
+                                                                    return Task.CompletedTask;
+                                                                },
+                                           AgesWhenUnanswered:  false,
+                                           CancellationToken:   lifetime.Token
+                                       ).ConfigureAwait(false);
+
+                logger.LogInformation("DNS Push proxy watches {Name} {Type} upstream: {Mode}", Upstream.Name, Upstream.Type, Upstream.Watch.Mode);
+
+            }
+            catch (OperationCanceledException) when (lifetime.IsCancellationRequested)
+            { }
+            catch (Exception e)
+            {
+                logger.LogError(e, "DNS Push proxy could not watch {Name} {Type} upstream", Upstream.Name, Upstream.Type);
+            }
+
+        }
+
+        #endregion
+
+        #region (private) PassOn(Upstream, Watch, Changes)
+
+        /// <summary>
+        /// On the watch's task: keep the records, and tell every subscriber of what
+        /// concerns it. The push sessions only queue what they are told.
+        /// </summary>
+        private void PassOn(Upstream        Upstream,
+                            DNSPushWatch    Watch,
+                            DNSPushChanges  Changes)
+        {
+
+            Int32 reached = 0;
+
+            lock (Upstream.Sync)
+            {
+
+                var now = Environment.TickCount64;
+
+                Upstream.Pushed = Watch.Mode == DNSPushWatchModes.Pushed;
+
+                foreach (var record in Changes.Removed)
+                    Upstream.Records.Remove(DNSZoneRecordIdentity.Of(record));
+
+                foreach (var record in Changes.Added)
+                    Upstream.Records[DNSZoneRecordIdentity.Of(record)] = (record, now);
+
+                var changeSet = new DNSZoneChangeSet(Interlocked.Increment(ref revision), Changes.Added, Changes.Removed);
+
+                foreach (var subscriber in Upstream.Feeds)
+                {
+
+                    var theirs = subscriber.Filter is null
+                                     ? changeSet
+                                     : changeSet.Where(subscriber.Filter);
+
+                    if (theirs.IsEmpty)
+                        continue;
+
+                    subscriber.OnChange(theirs);
+                    reached++;
+
+                }
+
+            }
+
+            logger.LogInformation("DNS Push proxy: {Name} {Type} changed upstream ({Added} added, {Removed} removed), pushed to {Subscribers} subscriber(s)",
+                                  Upstream.Name, Upstream.Type, Changes.Added.Count, Changes.Removed.Count, reached);
+
+        }
+
+        #endregion
+
+        #region (private) Release(Upstream)
+
+        /// <summary>
+        /// A subscriber is gone; the last one ends the watch.
+        /// </summary>
+        private void Release(Upstream Upstream)
+        {
+
+            lock (sync)
+            {
+
+                if (--Upstream.Users > 0)
+                    return;
+
+                if (upstreams.TryGetValue(Upstream.Key, out var current) && current == Upstream)
+                    upstreams.Remove(Upstream.Key);
+
+                // A disposed proxy ends its watches itself.
+                if (disposed)
+                    return;
+
+                ending[Upstream.Key] = Upstream;
+                Upstream.Ended       = Task.Run(() => EndAsync(Upstream));
+
+            }
+
+        }
+
+        #endregion
+
+        #region (private) EndAsync(Upstream)
+
+        private async Task EndAsync(Upstream Upstream)
+        {
+
+            try
+            {
+
+                await Upstream.Started.ConfigureAwait(false);
+
+                if (Upstream.Watch is DNSPushWatch watch)
+                {
+                    await watch.DisposeAsync().ConfigureAwait(false);
+                    logger.LogInformation("DNS Push proxy no longer watches {Name} {Type}: no subscriber left", Upstream.Name, Upstream.Type);
+                }
+
+            }
+            catch (Exception e)
+            {
+                logger.LogWarning(e, "DNS Push proxy could not end its watch of {Name} {Type}", Upstream.Name, Upstream.Type);
+            }
+            finally
+            {
+                lock (sync)
+                {
+                    if (ending.TryGetValue(Upstream.Key, out var current) && current == Upstream)
+                        ending.Remove(Upstream.Key);
+                }
+            }
+
+        }
+
+        #endregion
+
+        #region (private static) CountedDown(Record, Elapsed)
+
+        /// <summary>
+        /// A record with what is left of its TTL after the given milliseconds.
+        /// </summary>
+        private static IDNSResourceRecord CountedDown(IDNSResourceRecord  Record,
+                                                      Int64               Elapsed)
+        {
+
+            var left = Math.Max(0, (Int64) Record.TimeToLive.TotalSeconds - Elapsed / 1000);
+
+            return ADNSResourceRecord.WithTimeToLive(Record, TimeSpan.FromSeconds(left));
+
+        }
+
+        #endregion
+
+
+        #region DisposeAsync()
+
+        /// <summary>
+        /// End every watch upstream. Subscribers are told nothing more; the server
+        /// should be stopped first.
+        /// </summary>
+        public async ValueTask DisposeAsync()
+        {
+
+            Upstream[] all;
+
+            lock (sync)
+            {
+
+                if (disposed)
+                    return;
+
+                disposed  = true;
+                all       = [ .. upstreams.Values, .. ending.Values ];
+
+                upstreams.Clear();
+
+            }
+
+            await lifetime.CancelAsync().ConfigureAwait(false);
+
+            foreach (var upstream in all)
+            {
+
+                try
+                {
+
+                    await upstream.Started.ConfigureAwait(false);
+
+                    if (upstream.Ended is not null)
+                        await upstream.Ended.ConfigureAwait(false);
+
+                    else if (upstream.Watch is DNSPushWatch watch)
+                        await watch.DisposeAsync().ConfigureAwait(false);
+
+                }
+                catch (Exception e)
+                {
+                    logger.LogWarning(e, "DNS Push proxy could not end its watch of {Name} {Type}", upstream.Name, upstream.Type);
+                }
+
+            }
+
+            lifetime.Dispose();
+
+        }
+
+        #endregion
+
+
+        #region (override) ToString()
+
+        /// <inheritdoc/>
+        public override String ToString()
+
+            => $"DNS Push proxy, {Names} name(s) watched upstream";
+
+        #endregion
+
+    }
+
+}

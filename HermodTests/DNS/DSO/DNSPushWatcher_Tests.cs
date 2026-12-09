@@ -55,11 +55,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
 
         #region Helpers
 
-        private static readonly DNSServiceName Api  = DNSServiceName.Parse("api.example.test.");
+        internal static readonly DNSServiceName Api  = DNSServiceName.Parse("api.example.test.");
 
-        private static readonly TimeSpan       Wait = TimeSpan.FromSeconds(10);
+        internal static readonly TimeSpan       Wait = TimeSpan.FromSeconds(10);
 
-        private static InMemoryDNSZone NewZone(Int32 ApiTTL = 300)
+        internal static InMemoryDNSZone NewZone(Int32 ApiTTL = 300)
 
             => new InMemoryDNSZone().
                    Add(new SOA(
@@ -76,17 +76,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
                        )).
                    Add(AnA(Api, "127.0.0.42", ApiTTL));
 
-        private static A AnA(DNSServiceName Name, String Address, Int32 TTLSeconds = 300)
+        internal static A AnA(DNSServiceName Name, String Address, Int32 TTLSeconds = 300)
 
             => new (Name,
                     DNSQueryClasses.IN,
                     TimeSpan.FromSeconds(TTLSeconds),
                     IPv4Address.Parse(Address));
 
-        private static A AnA(String Name, String Address)
+        internal static A AnA(String Name, String Address)
             => AnA(DNSServiceName.Parse(Name), Address);
 
-        private static SRV AnSRV(DNSPushServices Service, UInt16 Priority, IPPort Port, String Target)
+        internal static SRV AnSRV(DNSPushServices Service, UInt16 Priority, IPPort Port, String Target)
 
             => new (DNSServiceName.Parse($"{DNSPushDiscovery.ServiceLabel(Service)}.example.test."),
                     DNSQueryClasses.IN,
@@ -96,7 +96,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
                     Port,
                     DomainName.Parse(Target));
 
-        private static X509Certificate2 CertificateFor(String Name)
+        internal static X509Certificate2 CertificateFor(String Name)
         {
 
             using var rsa    = RSA.Create(2048);
@@ -120,7 +120,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
         /// <summary>
         /// The resolver's name server: plain TCP, no push.
         /// </summary>
-        private static async Task<DNSServer> NameServer(IDNSZoneStore Zone)
+        internal static async Task<DNSServer> NameServer(IDNSZoneStore Zone)
         {
 
             var server = new DNSServer(
@@ -141,7 +141,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
         /// <summary>
         /// A push server over TLS.
         /// </summary>
-        private static async Task<DNSServer> PushServer(IDNSZoneStore     Zone,
+        internal static async Task<DNSServer> PushServer(IDNSZoneStore     Zone,
                                                         X509Certificate2  Certificate,
                                                         Boolean           EnablePush   = true)
         {
@@ -165,10 +165,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
 
         }
 
-        private static IPPort TLSPort(DNSServer Server)
+        internal static IPPort TLSPort(DNSServer Server)
             => Server.ActiveTLSUnicastSocket!.Value.Port;
 
-        private static DNSClient Resolver(DNSServer NameServer)
+        internal static DNSClient Resolver(DNSServer NameServer)
 
             => new (ManualDNSServers:  [ new DNSServerConfig(IPv4Address.Localhost, NameServer.ActiveTCPUnicastSocket!.Value.Port, DNSTransport.TCP) ],
                     QueryTimeout:      TimeSpan.FromSeconds(5),
@@ -177,7 +177,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
         /// <summary>
         /// Self-signed test certificates have no trusted root: only the name counts.
         /// </summary>
-        private static TLSValidationResult NameOnly(DNSServerConfig    Server,
+        internal static TLSValidationResult NameOnly(DNSServerConfig    Server,
                                                     X509Certificate2?  Certificate,
                                                     X509Chain?         Chain,
                                                     SslPolicyErrors    PolicyErrors)
@@ -187,7 +187,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
                    ? TLSValidationResult.Failed($"not {Server.DomainName}")
                    : TLSValidationResult.Success();
 
-        private static String[] Addresses(IEnumerable<IDNSResourceRecord> Records)
+        internal static String[] Addresses(IEnumerable<IDNSResourceRecord> Records)
             => [ .. Records.OfType<A>().Select(record => record.IPv4Address.ToString()).Order() ];
 
         /// <summary>
@@ -222,7 +222,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
 
         }
 
-        private static async Task Eventually(Func<Boolean> Condition, String Because, TimeSpan? Within = null)
+        internal static async Task Eventually(Func<Boolean> Condition, String Because, TimeSpan? Within = null)
         {
 
             var until = DateTime.UtcNow + (Within ?? Wait);
@@ -239,14 +239,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
 
         }
 
-        private static async Task<String[]> Asked(DNSClient Resolver)
+        internal static async Task<String[]> Asked(DNSClient Resolver)
             => Addresses((await Resolver.Query(Api, [ DNSResourceRecordTypes.A ])).Answers);
 
         /// <summary>
         /// A name server, a push server over TLS for push.example.test, and the zones
         /// of both.
         /// </summary>
-        private sealed class Setup : IAsyncDisposable
+        internal sealed class Setup : IAsyncDisposable
         {
 
             public required InMemoryDNSZone  NameZone  { get; init; }
@@ -266,7 +266,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
 
         }
 
-        private static async Task<Setup> Start(String CertificateName = "push.example.test", Boolean PublishSRV = true)
+        internal static async Task<Setup> Start(String CertificateName = "push.example.test", Boolean PublishSRV = true)
         {
 
             var certificate = CertificateFor(CertificateName);
@@ -514,9 +514,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
             setup.NameZone.Set(AnA(Api, "127.0.0.42", TTLSeconds: 1));
             setup.PushZone.Remove(Api);
 
+            // The query time is also what discovery and the TLS handshake may take:
+            // not too short for a loaded machine. A failed attempt is tried again soon.
             await using var watcher = new DNSPushWatcher(setup.Resolver) {
                                           CertificateValidator  = NameOnly,
-                                          QueryTimeout          = TimeSpan.FromSeconds(1)
+                                          QueryTimeout          = TimeSpan.FromSeconds(3),
+                                          RetryDelay            = TimeSpan.FromMilliseconds(300)
                                       };
 
             var told  = new Told();
@@ -778,7 +781,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
         /// <summary>
         /// A zone whose lookups fail when told to: its server answers a SUBSCRIBE with SERVFAIL.
         /// </summary>
-        private sealed class FailingZone(InMemoryDNSZone Zone) : IDNSZoneStore, IDNSZoneChangeNotifier
+        internal sealed class FailingZone(InMemoryDNSZone Zone) : IDNSZoneStore, IDNSZoneChangeNotifier
         {
 
             public volatile Boolean Failing;

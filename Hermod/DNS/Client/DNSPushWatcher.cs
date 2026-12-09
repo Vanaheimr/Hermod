@@ -189,6 +189,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// the records come after the NOERROR (RFC 8765 §6.2).
         /// </summary>
         internal volatile Boolean                  pushedYet;
+
+        /// <summary>
+        /// Whether the records age by their TTL when nobody answers for them; or
+        /// stay as they are until someone does: no news is no change (DNS Push for
+        /// OCPP, section 5.3).
+        /// </summary>
+        public Boolean                             AgesWhenUnanswered { get; }
         internal          Int64                    firstPushDue;
 
         /// <summary>
@@ -211,14 +218,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                               DNSServiceName                  Name,
                               DNSResourceRecordTypes          Type,
                               DNSQueryClasses                 Class,
-                              OnDNSPushWatchChangesDelegate?  OnChanges)
+                              OnDNSPushWatchChangesDelegate?  OnChanges,
+                              Boolean                         AgesWhenUnanswered   = true)
         {
 
-            this.watcher  = Watcher;
-            this.Name     = Name;
-            this.Type     = Type;
-            this.Class    = Class;
-            this.Key      = KeyOf(Name, Type, Class);
+            this.watcher             = Watcher;
+            this.Name                = Name;
+            this.Type                = Type;
+            this.Class               = Class;
+            this.Key                 = KeyOf(Name, Type, Class);
+            this.AgesWhenUnanswered  = AgesWhenUnanswered;
 
             if (OnChanges is not null)
                 this.OnChanges += OnChanges;
@@ -317,13 +326,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// pushed (RFC 8765 §6.3.1), and the expired ones go.
         /// </summary>
         internal DNSPushChanges? Age(Int64              Now,
-                                     DNSPushWatchModes  Mode)
+                                     DNSPushWatchModes  Mode,
+                                     Boolean            Expire   = true)
         {
             lock (Sync)
             {
 
                 mode          = Mode;
                 subscribedAt  = null;
+
+                if (!Expire)
+                    return null;
 
                 foreach (var key in records.Keys.ToArray())
                     if (records[key].ExpiresAt is null)
@@ -566,18 +579,20 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// <param name="Type">The record type; <see cref="DNSResourceRecordTypes.Any"/> for all.</param>
         /// <param name="Class">The class; <see cref="DNSQueryClasses.ANY"/> for all.</param>
         /// <param name="OnChanges">Told of every change.</param>
+        /// <param name="AgesWhenUnanswered">Whether the records age by their TTL when nobody answers for them (RFC 8765 §6.3.1), or stay as they are until someone does.</param>
         /// <param name="CancellationToken">Gives up waiting for the first outcome, and ends the watch.</param>
         /// <exception cref="InvalidOperationException">The name, type and class are watched already.</exception>
         public async Task<DNSPushWatch> WatchAsync(DNSServiceName                  Name,
                                                    DNSResourceRecordTypes          Type,
                                                    DNSQueryClasses                 Class               = DNSQueryClasses.IN,
                                                    OnDNSPushWatchChangesDelegate?  OnChanges           = null,
+                                                   Boolean                         AgesWhenUnanswered  = true,
                                                    CancellationToken               CancellationToken   = default)
         {
 
             ArgumentNullException.ThrowIfNull(Name);
 
-            var watch = new DNSPushWatch(this, Name, Type, Class, OnChanges);
+            var watch = new DNSPushWatch(this, Name, Type, Class, OnChanges, AgesWhenUnanswered);
 
             lock (watches)
             {
@@ -689,7 +704,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
                         var polled = answer is not null
                                          ? Watch.Apply(answer, record => now + (Int64) record.TimeToLive.TotalMilliseconds, DNSPushWatchModes.Polling, null)
-                                         : Watch.Age  (now, DNSPushWatchModes.Polling);
+                                         : Watch.Age  (now, DNSPushWatchModes.Polling, Watch.AgesWhenUnanswered);
 
                         if (polled is not null)
                             await Watch.RaiseAsync(polled, logger).ConfigureAwait(false);

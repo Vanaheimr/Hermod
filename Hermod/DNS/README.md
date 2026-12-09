@@ -380,8 +380,10 @@ DNS-over-SSH channels (`DNSServerOptions.EnableDSO`, on by default):
 On a DSO session a client subscribes to the records of one name, type and
 class, and the server pushes every change to them until the client
 unsubscribes or the connection ends (`DNSServerOptions.EnableDNSPush`, on by
-default). The zone is the store of the `AuthoritativeDNSRequestHandler`; it
-must implement `IDNSZoneChangeNotifier`, as `InMemoryDNSZone` does.
+default). The zone is the store of the `AuthoritativeDNSRequestHandler`, or
+of the local handler of a `ForwardingDNSRequestHandler`; it must implement
+`IDNSZoneChangeNotifier`, as `InMemoryDNSZone` does. Names outside it are the
+push proxy's, if the server has one (below).
 
 - **Where.** On TLS and on DNS-over-SSH channels. On plain TCP only with
   `DNSPushOverTCP` (RFC 8765 §5 requires TLS; the option is for tests and
@@ -395,7 +397,8 @@ must implement `IDNSZoneChangeNotifier`, as `InMemoryDNSZone` does.
 - **Errors** come with the Retry Delay that §6.2.2 recommends: FORMERR for an
   unreadable SUBSCRIBE (5 min), REFUSED on plain TCP without the option or for
   a zone that cannot say what changes (5 min), NOTAUTH for a name outside the
-  zone or below a delegation (5 min), SERVFAIL when the zone fails (1 min).
+  zone or below a delegation without a push proxy (5 min), SERVFAIL when the
+  zone fails (1 min).
   None of them establishes a session or ends the connection. With
   `EnableDNSPush` off, a SUBSCRIBE is DSOTYPENI.
 - **PUSH** messages carry every change of a zone call (`Add`, `Set`, `Remove`,
@@ -477,6 +480,42 @@ var session = await client.EstablishDSOAsync(InactivityTimeout: TimeSpan.FromMin
 if (session.IsEstablished)
     Console.WriteLine($"granted: {session.InactivityTimeout} / {session.KeepaliveInterval}");
 ```
+
+### DNS Push proxy — a Local Controller for its stations
+
+`DNSPushProxy` (`DNSServerOptions.DNSPushProxy`) serves subscriptions to names
+outside the server's own zone (DNS Push for OCPP, section 5.3; beyond RFC
+8765, which has a client subscribe at the zone's own push server). It watches
+each name and type once upstream with a `DNSPushWatcher`, for all subscribers
+together, and pushes every change on:
+
+- **Upstream** is the watcher's: subscribed at a push server of the name's
+  zone where one takes it (discovery, TLS or SSH), asked for again at the end
+  of the TTL where none does. Many stations are one watch and one query per
+  TTL.
+- **A SUBSCRIBE** is answered at once with what the proxy has; a name it does
+  not watch yet gets its records in a PUSH as soon as upstream answers.
+  Type ANY and classes other than IN are REFUSED outside the zone: they would
+  follow every type upstream.
+- **TTLs.** Records the proxy asked for reach a later subscriber with their
+  TTL counted down from when the proxy got them; pushed records keep theirs
+  (RFC 8765 §6.3.1).
+- **Upstream silent.** Nothing is pushed: no news is no change. The watch
+  keeps its records instead of letting them age.
+- **The last subscriber** of a name ends its watch upstream.
+
+```csharp
+await using var watcher = new DNSPushWatcher(upstreamResolver) { Services = [ DNSPushServices.TLS ] };
+await using var proxy   = new DNSPushProxy(watcher);
+
+var server = new DNSServer(
+                 new ForwardingDNSRequestHandler(upstreamResolver, new AuthoritativeDNSRequestHandler(ownZone)),
+                 new DNSServerOptions { EnableTLSUnicast = true, TLSServerCertificate = certificate, DNSPushProxy = proxy }
+             );
+```
+
+Not yet: limits per subscriber identity (DNS Push for OCPP, section 5.2) and a
+grace period that keeps a watch for a moment after its last subscriber.
 
 ### DNS Push Notifications (RFC 8765) — client
 
@@ -564,7 +603,8 @@ client has one watcher at a time.
   end of their TTL plus 2 s, at most every `MaximumPollInterval` (1 h), and
   the push servers are tried again before every query. While a lost session
   is mended by its push client, the records are asked for; where nobody
-  answers, they age from when they stopped being pushed.
+  answers, they age from when they stopped being pushed - or, for a watch
+  with `AgesWhenUnanswered: false`, stay as they are.
 - **The first PUSH** comes after the server's NOERROR (§6.2), maybe after
   `WatchAsync` returned: the records then come as the watch's first change.
   When a push server takes over from polling, the polled records stay until
