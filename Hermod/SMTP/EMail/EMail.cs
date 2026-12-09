@@ -17,7 +17,6 @@
 
 #region Usings
 
-using System.Collections.Concurrent;
 
 using Org.BouncyCastle.Bcpg.OpenPgp;
 
@@ -80,9 +79,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
 
         #region Properties
 
-        // As the order of the headers is important,
-        // do not replace this list by a dictionary!
-        private readonly ConcurrentDictionary<String, String> headers = [];
+        // The header fields in the order they were read or built - every one, a field of a name
+        // that is there already too: RFC 5322 §3.6 lets trace, comments, keywords and optional
+        // fields occur "unlimited" times, and "header fields SHOULD NOT be reordered when a
+        // message is transported or transformed". A field asked for by name is the first of it.
+        private readonly List<KeyValuePair<String, String>> headers = [];
 
         // The header section of a parsed e-mail as it was written - every field, repeated ones
         // too, folded as they were - which the dictionary above does not keep; null when built.
@@ -123,7 +124,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
             foreach (var kvp in MailHeaders)
             {
 
-                headers.TryAdd(kvp.Key, kvp.Value);
+                headers.Add(kvp);
 
                 if (!ParseHeaders)
                     continue;
@@ -641,10 +642,21 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
             var subject         = MimeEncoding.UnstructuredHeader("Subject",
                                                                   ("Read receipt: " + System.Text.RegularExpressions.Regex.Replace(Subject, @"[ \t]*[\r\n\0]+[ \t]*", " ")).Trim());
 
+            // RFC 8098 §3: "The MDN MUST be addressed (in both the message header field and the
+            // transport envelope) to the address(es) from the Disposition-Notification-To header
+            // field" - written on the lines the request was folded onto. Unfolded it is one line,
+            // which a display name folded onto 30 lines makes one of 1500 characters, where RFC
+            // 5322 §2.1.1 has "Each line of characters MUST be no more than 998 characters". A
+            // CR, LF or NUL left inside a line is a space.
+            var requestLines    = FieldLines("Disposition-Notification-To");
+            var to              = requestLines.Length > 0
+                                      ? requestLines.Select((line, index) => index == 0 ? "To:" + line[(line.IndexOf(':') + 1)..] : line).
+                                                     Select(line => System.Text.RegularExpressions.Regex.Replace(line, "[\r\n\0]", " "))
+                                      : [ $"To: {notifyTo}" ];
+
             var lines = new List<String>
             {
                 $"From: {ReportingAgent}",
-                $"To: {notifyTo}",
                 subject,
                 // RFC 5322 §3.3: zone = (FWS ( "+" / "-" ) 4DIGIT) / obs-zone - not the "GMT" of
                 // the RFC 1123 pattern, an obs-zone (§4.3), which §4 says "MUST NOT be generated".
@@ -691,6 +703,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
             lines.Add($"Disposition: {disposition}");
             lines.Add("");
 
+            lines.InsertRange(1, to);
+
             // Part 3 — original headers (optional). RFC 6522 §4: "The text/rfc822-headers body part
             // SHOULD contain all the mail header fields from the message that caused the report" -
             // the header section as it was written, every Received field and each folded field
@@ -720,11 +734,71 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
         /// <param name="IncludeBcc">Whether a Bcc: header is written: for the copy the sender keeps, not for what is sent - the blind copies are recipients of the envelope.</param>
         public IEnumerable<String> ToText(Boolean IncludeBcc = true)
 
-            => headers.
-                   Where (kvp => IncludeBcc || !kvp.Key.Equals("Bcc", StringComparison.OrdinalIgnoreCase)).
-                   Select(kvp => kvp.Key + ": " + kvp.Value).
+            => (headerLines is not null
+                    ? WrittenLines(headerLines, IncludeBcc)
+                    : headers.Where (kvp => IncludeBcc || !IsBcc(kvp.Key)).
+                              Select(kvp => kvp.Key + ": " + kvp.Value)).
                    Concat([ "" ]).
                    Concat(Body.ToText(false));
+
+        /// <summary>
+        /// The header section of a parsed e-mail as it was written: every field, in its order,
+        /// on the lines it was folded onto - without the lines of a Bcc field, where it is not
+        /// to be written. Unfolding (RFC 5322 §2.2.3) is for reading the fields; written back
+        /// unfolded, a field read on short lines would be one line of any length, where §2.1.1
+        /// has "Each line of characters MUST be no more than 998 characters".
+        /// </summary>
+        private static IEnumerable<String> WrittenLines(IEnumerable<String> HeaderLines, Boolean IncludeBcc)
+        {
+
+            var inBcc = false;
+
+            foreach (var line in HeaderLines)
+            {
+
+                // A line that begins with white space continues the field before it.
+                if (line.Length == 0 || line[0] is not (' ' or '\t'))
+                    inBcc = !IncludeBcc && line.IndexOf(':') is var colon and > 0 && IsBcc(line[..colon].Trim());
+
+                if (!inBcc)
+                    yield return line;
+
+            }
+
+        }
+
+        private static Boolean IsBcc(String Name)
+            => Name.Equals("Bcc", StringComparison.OrdinalIgnoreCase);
+
+        /// <summary>
+        /// The lines of the first field of the given name, as it was written - for a parsed
+        /// e-mail the lines it was folded onto, for a built one its value split at its folds.
+        /// None when there is no such field.
+        /// </summary>
+        private String[] FieldLines(String Name)
+        {
+
+            if (headerLines is null)
+                return headers.Where (kvp => kvp.Key.Equals(Name, StringComparison.OrdinalIgnoreCase)).
+                               Select(kvp => (kvp.Key + ": " + kvp.Value).Split("\r\n")).
+                               FirstOrDefault() ?? [];
+
+            var start = Array.FindIndex(headerLines, line => line.Length > 0 &&
+                                                             line[0] is not (' ' or '\t') &&
+                                                             line.IndexOf(':') is var colon and > 0 &&
+                                                             line[..colon].Trim().Equals(Name, StringComparison.OrdinalIgnoreCase));
+
+            if (start < 0)
+                return [];
+
+            var end = start + 1;
+
+            while (end < headerLines.Length && headerLines[end].Length > 0 && headerLines[end][0] is ' ' or '\t')
+                end++;
+
+            return headerLines[start..end];
+
+        }
 
 
         public override String ToString()
