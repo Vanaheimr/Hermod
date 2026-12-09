@@ -206,6 +206,11 @@ Destinations = (session, host, port, ct) => ValueTask.FromResult<SshDestinationH
                        : null)
 ```
 
+`RelayAsync` passes a half-close on, as the relay to a TCP connection does. The client's EOF
+completes the pipe's output, and what the destination writes after it still comes back on the
+channel; the end of the pipe is a channel EOF. `ssh -W` with nothing on its stdin sends its EOF
+at once, and the station's identification string must still arrive.
+
 ### Subsystems of your own, and messages over them
 
 `SshServerOptions.Subsystems` serves subsystems besides SFTP, session by session. The factory is
