@@ -1443,6 +1443,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
                 }
 
+                // An abort that came after the last message was done with ends the
+                // loop above without an exception, and would close the connection
+                // gracefully: it still has to be forcible (RFC 8490 §5.3).
+                session.ThrowIfAborted();
+
             }
             catch (OperationCanceledException)
             {
