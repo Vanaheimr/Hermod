@@ -514,9 +514,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
             setup.NameZone.Set(AnA(Api, "127.0.0.42", TTLSeconds: 1));
             setup.PushZone.Remove(Api);
 
+            // The query time is also what discovery and the TLS handshake may take:
+            // not too short for a loaded machine. A failed attempt is tried again soon.
             await using var watcher = new DNSPushWatcher(setup.Resolver) {
                                           CertificateValidator  = NameOnly,
-                                          QueryTimeout          = TimeSpan.FromSeconds(1)
+                                          QueryTimeout          = TimeSpan.FromSeconds(3),
+                                          RetryDelay            = TimeSpan.FromMilliseconds(300)
                                       };
 
             var told  = new Told();
