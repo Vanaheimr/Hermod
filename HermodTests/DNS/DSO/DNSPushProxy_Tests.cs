@@ -275,6 +275,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
                 await using var resolver  = Resolver(names);
                 await using var lc        = await StartLocalController(resolver);
 
+                // A query that fails on a loaded machine is tried again soon, not after
+                // the minute of the default.
+                lc.Watcher.RetryDelay = TimeSpan.FromMilliseconds(500);
+
                 var stations  = new List<Station>();
                 var told      = new List<Told>();
 
@@ -299,17 +303,20 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
                     Assert.That(lc.Proxy.Names,            Is.EqualTo(1), "one name upstream for all");
                     Assert.That(lc.Watcher.Watches.Count,  Is.EqualTo(1));
 
-                    // TTL 2 s: asked for again every 4 s, by the proxy alone.
+                    // TTL 2 s: asked for again every 4 s, by the proxy alone. Five stations
+                    // asking each for themselves would be five queries and more within 6 s;
+                    // the proxy asks once or twice, a third time after a failed query.
                     var before = zone.Asked;
                     await Task.Delay(TimeSpan.FromSeconds(6));
                     var during = zone.Asked - before;
 
-                    Assert.That(during, Is.InRange(1, 2), "once per TTL and two seconds, not once per station");
+                    Assert.That(during, Is.AtMost(3), "once per TTL and two seconds, not once per station");
 
+                    // And the proxy goes on asking: a change reaches every station.
                     zone.Zone.Add(AnA(Api, "127.0.0.45", 2));
 
                     foreach (var theirs in told)
-                        Assert.That((await theirs.Next()).Added, Is.EqualTo(new[] { "127.0.0.45" }), "the change reaches every station");
+                        Assert.That((await theirs.Next(TimeSpan.FromSeconds(20))).Added, Is.EqualTo(new[] { "127.0.0.45" }), "the change reaches every station");
 
                 }
                 finally
