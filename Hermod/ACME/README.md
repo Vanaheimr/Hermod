@@ -134,12 +134,32 @@ asks for a name without an open challenge. On Linux, port 443 needs
 `CAP_NET_BIND_SERVICE` or a lower `net.ipv4.ip_unprivileged_port_start`.
 
 Where an HTTPS server holds port 443 already, it answers the challenge
-itself:
+itself. Hermod's own are given a responder made by
+`TLSALPN01ChallengeResponder.WithoutListener()` as their `TLSALPN01Responder`:
+`HTTPServer` and every other TCP server (`ATCPServer`), and `HTTP2Server`.
+Such a server reads the ClientHello first. A handshake that offers
+`acme-tls/1` is the responder's, and the connection is closed after it; every
+other client is served as before.
+
+```csharp
+var tlsALPN01 = TLSALPN01ChallengeResponder.WithoutListener();
+
+httpsServer.TLSALPN01Responder = tlsALPN01;
+
+var certificate = await client.ObtainCertificateAsync(["www.example.org"], [ tlsALPN01 ]);
+```
+
+The server has to speak TLS already, with a certificate of some kind. A
+connection without one is plain HTTP, and has no handshake to answer in.
+
+Any other TLS server does the same by hand:
 1. Make the responder with `TLSALPN01ChallengeResponder.WithoutListener()`.
 2. Read the ClientHello first with `TLSClientHelloPeek`, which gives
    `ServerName` and `ApplicationProtocols`.
-3. For a handshake that offers `acme-tls/1`, present the certificate from
-   `TryGetCertificate(serverName, out var certificate)` and negotiate
+3. Hand a ClientHello for which `TLSALPN01ChallengeResponder.IsValidation`
+   is true to `AnswerAsync(clientHello, connection)`, and close the
+   connection after it. Or present the certificate from
+   `TryGetCertificate(serverName, out var certificate)` itself and negotiate
    `acme-tls/1`.
 
 ## When a certificate is renewed
@@ -224,9 +244,8 @@ refuses a key that is not the certificate's before anything is sent.
 
 ## Not here (yet)
 
-Hermod's own HTTPS servers (`HTTPServer`, `HTTP2Server`) do not answer
-tls-alpn-01 on their port yet. Next to one of them, the responder needs a
-port 443 of its own, or a server that hands it the `acme-tls/1` handshakes.
+Hermod's WebSocket servers do not take a `TLSALPN01Responder` yet; their
+listener is a TCP server of their own, which they do not expose.
 
 ## Tests
 
@@ -264,6 +283,10 @@ The tests cover:
   of an order, and refused cleanly where the port is taken), handshakes
   without `acme-tls/1` or for other names left unanswered, a responder without
   a listener, and the server name and protocols read from a real ClientHello;
+- tls-alpn-01 on the port of an `HTTPServer` and of an `HTTP2Server`: names
+  and addresses proven there, and every other client served as before (HTTPS,
+  HTTP/2, no ALPN), an `acme-tls/1` for another name closed, and a server
+  without a responder that knows no `acme-tls/1`;
 - deactivated authorizations, revocation by the account and by the
   certificate's key (ECDSA P-256, P-384 and RSA), and alternate chains: the
   preferred one, none matching, one refused, one of another certificate;

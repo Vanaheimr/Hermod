@@ -55,11 +55,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
     /// <para>
     /// <b>A TLS server that is there already</b> - the HTTPS server of the
     /// name, say - cannot share its port. It takes a responder made by
-    /// <see cref="WithoutListener"/>, reads the ClientHello first
-    /// (<see cref="TLSClientHelloPeek"/> says the server name and the
-    /// application protocols), and for a handshake that offers
-    /// <see cref="ApplicationProtocol"/> shows the certificate of
-    /// <see cref="TryGetCertificate"/>, negotiating "acme-tls/1".
+    /// <see cref="WithoutListener"/>. Hermod's own (<c>HTTPServer</c> and every
+    /// other TCP server, <c>HTTP2Server</c>) are given it as their
+    /// <c>TLSALPN01Responder</c>, and do the rest. Any other reads the
+    /// ClientHello first (<see cref="TLSClientHelloPeek"/> says the server
+    /// name and the application protocols), and hands a handshake that
+    /// offers <see cref="ApplicationProtocol"/> to <see cref="AnswerAsync"/> -
+    /// or shows the certificate of <see cref="TryGetCertificate"/> itself,
+    /// negotiating "acme-tls/1".
     /// </para>
     /// <para>
     /// <b>Names and addresses, no wildcards.</b> A DNS name is asked for by
@@ -301,6 +304,93 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
 
         #endregion
 
+
+        #region (static) IsValidation(ClientHello)
+
+        /// <summary>
+        /// Whether a ClientHello is that of a tls-alpn-01 validation: it offers
+        /// <see cref="ApplicationProtocol"/>. Nobody else does (RFC 8737,
+        /// section 4) - and such a connection is for <see cref="AnswerAsync"/>,
+        /// not for the server's own protocol.
+        /// </summary>
+        /// <param name="ClientHello">The ClientHello, as it was read.</param>
+        public static Boolean IsValidation(TLSClientHelloPeek ClientHello)
+
+            => ClientHello.ApplicationProtocols?.Contains(ApplicationProtocol) == true;
+
+        #endregion
+
+        #region AnswerAsync(ClientHello, Connection, CancellationToken = default)
+
+        /// <summary>
+        /// Answer the validation handshake of a connection whose ClientHello
+        /// was read already - by a TLS server that holds the port, and found
+        /// <see cref="IsValidation"/>: the validation certificate is shown, and
+        /// "acme-tls/1" negotiated, where the server name has an open
+        /// challenge. Nothing follows the handshake (RFC 8737, section 4); the
+        /// caller closes the connection, answered or not.
+        /// </summary>
+        /// <param name="ClientHello">The ClientHello, as it was read.</param>
+        /// <param name="Connection">The connection it was read from: what follows the ClientHello. It is left open.</param>
+        /// <param name="CancellationToken">A cancellation token; <see cref="HandshakeTimeout"/> bounds the handshake besides.</param>
+        /// <returns>Whether the certificate was shown: false for another protocol, a name without an open challenge, and a handshake that did not complete.</returns>
+        public async Task<Boolean> AnswerAsync(TLSClientHelloPeek  ClientHello,
+                                               Stream              Connection,
+                                               CancellationToken   CancellationToken   = default)
+        {
+
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(CancellationToken);
+
+            deadline.CancelAfter(HandshakeTimeout);
+
+            try
+            {
+
+                if (!IsValidation(ClientHello)                                 ||
+                    ClientHello.ServerName is not String serverName           ||
+                    !byServerName.TryGetValue(serverName, out var answer))
+                {
+                    Interlocked.Increment(ref refused);
+                    return false;
+                }
+
+                await using var tls = new SslStream(new PrefixedStream(ClientHello.Bytes, Connection, LeaveOpen: true), leaveInnerStreamOpen: false);
+
+                await tls.AuthenticateAsServerAsync(
+                          new SslServerAuthenticationOptions {
+                              ServerCertificateContext        = answer.Context,
+                              ApplicationProtocols            = [ new SslApplicationProtocol(ApplicationProtocol) ],
+                              EnabledSslProtocols             = SslProtocols.Tls12 | SslProtocols.Tls13,
+                              ClientCertificateRequired       = false,
+                              CertificateRevocationCheckMode  = X509RevocationMode.NoCheck,
+                              EncryptionPolicy                = EncryptionPolicy.RequireEncryption
+                          },
+                          deadline.Token
+                      ).ConfigureAwait(false);
+
+                if (tls.NegotiatedApplicationProtocol.ToString() != ApplicationProtocol)
+                {
+                    Interlocked.Increment(ref refused);
+                    return false;
+                }
+
+                Interlocked.Increment(ref answered);
+                answer.Given.TrySetResult();
+
+                return true;
+
+            }
+            catch (Exception)
+            {
+                // A connection from anywhere may end in any way: it is not
+                // answered, and nobody waits for it.
+                Interlocked.Increment(ref refused);
+                return false;
+            }
+
+        }
+
+        #endregion
 
         #region TryGetCertificate(ServerName, out Certificate)
 
@@ -558,45 +648,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
                 var network      = client.GetStream();
                 var clientHello  = await TLSClientHelloPeek.ReadAsync(network, deadline.Token).ConfigureAwait(false);
 
-                if (clientHello.ServerName           is not String serverName           ||
-                    clientHello.ApplicationProtocols?.Contains(ApplicationProtocol) != true ||
-                    !byServerName.TryGetValue(serverName, out var answer))
-                {
-                    Interlocked.Increment(ref refused);
-                    return;
-                }
-
-                await using var tls = new SslStream(new PrefixedStream(clientHello.Bytes, network, LeaveOpen: true), leaveInnerStreamOpen: false);
-
-                await tls.AuthenticateAsServerAsync(
-                          new SslServerAuthenticationOptions {
-                              ServerCertificateContext        = answer.Context,
-                              ApplicationProtocols            = [ new SslApplicationProtocol(ApplicationProtocol) ],
-                              EnabledSslProtocols             = SslProtocols.Tls12 | SslProtocols.Tls13,
-                              ClientCertificateRequired       = false,
-                              CertificateRevocationCheckMode  = X509RevocationMode.NoCheck,
-                              EncryptionPolicy                = EncryptionPolicy.RequireEncryption
-                          },
-                          deadline.Token
-                      ).ConfigureAwait(false);
-
-                if (tls.NegotiatedApplicationProtocol.ToString() != ApplicationProtocol)
-                {
-                    Interlocked.Increment(ref refused);
-                    return;
-                }
-
-                Interlocked.Increment(ref answered);
-                answer.Given.TrySetResult();
-
                 // Nothing follows the handshake (RFC 8737, section 4): the
                 // certificate authority closes the connection, and so does this.
+                await AnswerAsync(clientHello, network, deadline.Token).ConfigureAwait(false);
 
             }
             catch (Exception)
             {
-                // A connection from anywhere may end in any way: it is not
-                // answered, and nobody waits for it.
+                // A ClientHello that never came, or was none.
                 Interlocked.Increment(ref refused);
             }
 

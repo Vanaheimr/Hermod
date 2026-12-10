@@ -33,6 +33,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Newtonsoft.Json.Linq;
 
 using org.GraphDefined.Vanaheimr.Illias;
+using org.GraphDefined.Vanaheimr.Hermod.ACME;
 using org.GraphDefined.Vanaheimr.Hermod.Sockets;
 
 #endregion
@@ -94,6 +95,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.TCP
         /// the TLS stack is chosen once the ClientHello was looked at.
         /// </summary>
         private readonly Boolean   rawPublicKeysPossible;
+
+        /// <summary>
+        /// Whether the ClientHello is read before a TLS stack takes the
+        /// connection: for raw public keys, or for the tls-alpn-01 validations
+        /// of an ACME certificate authority.
+        /// </summary>
+        private readonly Boolean   clientHelloFirst;
 
         // For method 'ReadLine(...)'...
         private            Boolean    SkipNextN   = false;
@@ -213,6 +221,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.TCP
         /// SslStream: see <see cref="TLSStream"/> for whichever it is.
         /// </summary>
         public SslStream?         SSLStream            { get; private set; }
+
+        /// <summary>
+        /// Whether this connection was an ACME certificate authority's
+        /// tls-alpn-01 validation (RFC 8737), which the server's
+        /// <see cref="ITCPServer.TLSALPN01Responder"/> took - answered or not.
+        /// Nothing follows its handshake: the connection is to be closed.
+        /// </summary>
+        public Boolean            IsTLSALPN01Validation    { get; private set; }
 
         /// <summary>
         /// The underlying TLS stream, whichever TLS stack it runs on:
@@ -451,9 +467,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.TCP
                                                (TCPServer.RawPublicKeys != RawPublicKeyMode.Off ||
                                                 (TCPServer.ClientRawPublicKeys != RawPublicKeyMode.Off && TCPServer.ClientKeyValidator is not null));
 
+            // So does a server that answers tls-alpn-01 validations on its
+            // port: a ClientHello that offers "acme-tls/1" is the responder's.
+            this.clientHelloFirst            = this.SSLStream         is null     &&
+                                               this.ServerCertificate is not null &&
+                                               (rawPublicKeysPossible || TCPServer.TLSALPN01Responder is not null);
+
             if (this.SSLStream         is null     &&
                 this.ServerCertificate is not null &&
-                !rawPublicKeysPossible)
+                !clientHelloFirst)
             {
                 this.SSLStream  = CreateSslStream(NetworkStream);
             }
@@ -550,6 +572,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.TCP
             this.SSLStream                   = Connection.SSLStream;
             this.rawPublicKeyTLSStream       = Connection.rawPublicKeyTLSStream;
             this.rawPublicKeysPossible       = Connection.rawPublicKeysPossible;
+            this.clientHelloFirst            = Connection.clientHelloFirst;
+            this.IsTLSALPN01Validation       = Connection.IsTLSALPN01Validation;
             this.TLSSession                  = Connection.TLSSession;
             this.ClientKey                   = Connection.ClientKey;
             this.TLSProtocols                = Connection.TLSProtocols;
@@ -890,15 +914,20 @@ namespace org.GraphDefined.Vanaheimr.Hermod.TCP
                                                CancellationToken  CancellationToken   = default)
         {
 
-            // A server that speaks raw public keys: the TLS stack that takes
-            // this connection is chosen now, by what its ClientHello offers.
-            if (rawPublicKeysPossible         &&
+            // A server that speaks raw public keys, or answers tls-alpn-01
+            // validations: who takes this connection is chosen now, by what
+            // its ClientHello offers.
+            if (clientHelloFirst              &&
                 SSLStream             is null &&
                 rawPublicKeyTLSStream is null &&
-                await AuthenticateWithRawPublicKeys(TCPServer, Timeout, CancellationToken).ConfigureAwait(false))
+                !IsTLSALPN01Validation        &&
+                await AuthenticateByClientHello(TCPServer, Timeout, CancellationToken).ConfigureAwait(false))
             {
                 return;
             }
+
+            if (IsTLSALPN01Validation)
+                return;
 
             if (SSLStream         is null ||
                 ServerCertificate is null ||
@@ -1036,20 +1065,26 @@ namespace org.GraphDefined.Vanaheimr.Hermod.TCP
 
         #endregion
 
-        #region (private) AuthenticateWithRawPublicKeys(TCPServer, Timeout, CancellationToken)
+        #region (private) AuthenticateByClientHello(TCPServer, Timeout, CancellationToken)
 
         /// <summary>
-        /// The TLS handshake of a server that speaks raw public keys
-        /// (RFC 7250). The ClientHello is read first, and says which TLS
-        /// stack takes the connection: a client that offers raw public keys
-        /// where this server speaks them is answered by the stack that
-        /// does, and so is every client of a server that shows its key raw
-        /// alone. Every other client is left to SslStream, as before - for
-        /// it this returns false, with the SslStream made over what was read.
+        /// The TLS handshake of a server that reads the ClientHello first, which
+        /// says who takes the connection:
+        /// <list type="bullet">
+        ///   <item>an ACME certificate authority's tls-alpn-01 validation - a
+        ///   ClientHello that offers "acme-tls/1" - is the server's
+        ///   <see cref="ITCPServer.TLSALPN01Responder"/>'s, and the connection is
+        ///   over after it (<see cref="IsTLSALPN01Validation"/>);</item>
+        ///   <item>a client that offers raw public keys (RFC 7250) where this
+        ///   server speaks them is answered by the stack that does, and so is
+        ///   every client of a server that shows its key raw alone.</item>
+        /// </list>
+        /// Every other client is left to SslStream, as before - for it this
+        /// returns false, with the SslStream made over what was read.
         /// </summary>
-        private async Task<Boolean> AuthenticateWithRawPublicKeys(ITCPServer         TCPServer,
-                                                                  TimeSpan?          Timeout,
-                                                                  CancellationToken  CancellationToken)
+        private async Task<Boolean> AuthenticateByClientHello(ITCPServer         TCPServer,
+                                                              TimeSpan?          Timeout,
+                                                              CancellationToken  CancellationToken)
         {
 
             var timeout = Timeout ?? ReadTimeout;
@@ -1063,6 +1098,18 @@ namespace org.GraphDefined.Vanaheimr.Hermod.TCP
             {
 
                 var clientHello       = await TLSClientHelloPeek.ReadAsync(NetworkStream, deadline.Token).ConfigureAwait(false);
+
+                // RFC 8737, section 4: nobody but the certificate authority
+                // offers "acme-tls/1", and its handshake is all there is. The
+                // responder bounds it by its own HandshakeTimeout.
+                if (TCPServer.TLSALPN01Responder is TLSALPN01ChallengeResponder tlsALPN01 &&
+                    TLSALPN01ChallengeResponder.IsValidation(clientHello))
+                {
+                    IsTLSALPN01Validation = true;
+                    await tlsALPN01.AnswerAsync(clientHello, NetworkStream, CancellationToken).ConfigureAwait(false);
+                    return true;
+                }
+
                 var transport         = new PrefixedStream(clientHello.Bytes, NetworkStream, LeaveOpen: true);
 
                 var keyValidator      = TCPServer.ClientKeyValidator;
@@ -1070,9 +1117,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.TCP
                                             ? TCPServer.ClientRawPublicKeys
                                             : RawPublicKeyMode.Off;
 
-                var rawPublicKeys     = TCPServer.RawPublicKeys == RawPublicKeyMode.Require ||
-                                        (TCPServer.RawPublicKeys != RawPublicKeyMode.Off && clientHello.TakesARawServerKey) ||
-                                        (clientKeysRaw           != RawPublicKeyMode.Off && clientHello.OffersARawClientKey);
+                var rawPublicKeys     = rawPublicKeysPossible &&
+                                        (TCPServer.RawPublicKeys == RawPublicKeyMode.Require ||
+                                         (TCPServer.RawPublicKeys != RawPublicKeyMode.Off && clientHello.TakesARawServerKey) ||
+                                         (clientKeysRaw           != RawPublicKeyMode.Off && clientHello.OffersARawClientKey));
 
                 if (!rawPublicKeys)
                 {
