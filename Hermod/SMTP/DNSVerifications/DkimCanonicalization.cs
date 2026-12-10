@@ -173,10 +173,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                 if (result.Length == 0)
                     return "\r\n";
 
-                while (result.EndsWith("\r\n\r\n"))
+                // §3.4.3: "ignores all empty lines at the end of the message body. An empty line is
+                // a line of zero length after removal of the line terminator" - compared ordinal.
+                // EndsWith(String) compares under the current culture, which leaves out what has
+                // no weight in its collation: a last line of a control character - a DOS
+                // end-of-file, an ESC, a DEL, text by RFC 5322 §3.5 - was taken for an empty one.
+                while (result.EndsWith("\r\n\r\n", StringComparison.Ordinal))
                     result = result[..^2];
 
-                if (!result.EndsWith("\r\n"))
+                if (!result.EndsWith("\r\n", StringComparison.Ordinal))
                     result += "\r\n";
 
                 return result;
