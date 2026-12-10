@@ -258,6 +258,71 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
 
         }
 
+        [Test]
+        public async Task AStationsWatcher_SubscribesAtItsLocalController_OnItsDNSOverTLSConnection()
+        {
+
+            await using var setup  = await Start();
+
+            var certificate  = CertificateFor("lc.test");
+            var lcWatcher    = new DNSPushWatcher(setup.Resolver) { CertificateValidator = NameOnly };
+            var proxy        = new DNSPushProxy(lcWatcher);
+
+            var lc           = new DNSServer(
+                                   new ForwardingDNSRequestHandler(setup.Resolver, new AuthoritativeDNSRequestHandler(OwnZone())),
+                                   new DNSServerOptions {
+                                       EnableUDPUnicast      = false,
+                                       EnableUDPMulticast    = false,
+                                       EnableTCPUnicast      = false,
+                                       EnableTLSUnicast      = true,
+                                       TLSUnicastSocket      = new IPSocket(IPv4Address.Localhost, IPPort.Zero),
+                                       TLSServerCertificate  = certificate,
+                                       EnableDNSPush         = true,
+                                       DNSPushProxy          = proxy
+                                   }
+                               );
+
+            await lc.Start();
+
+            // The station: DNS over TLS to its Local Controller, and no push servers of
+            // its own to look for (DNS Push for OCPP, section 3.3).
+            var (station, nameServer) = OverTLS(TLSPort(lc));
+
+            await using var _               = station;
+            await using var stationWatcher  = new DNSPushWatcher(station) { Services = [] };
+
+            try
+            {
+
+                var watch = await stationWatcher.WatchAsync(Api, DNSResourceRecordTypes.A);
+
+                Assert.That(watch.Mode,        Is.EqualTo(DNSPushWatchModes.Pushed));
+                Assert.That(watch.NameServer,  Is.EqualTo(nameServer), "at the Local Controller");
+
+                await Eventually(() => Addresses(watch.Records).SequenceEqual([ "127.0.0.42" ]), "what the proxy has, pushed");
+
+                // Changed where only push sees it: the zone's push server, the proxy, the station.
+                setup.PushZone.Add(AnA(Api, "127.0.0.45"));
+
+                await Eventually(() => Addresses(watch.Records).SequenceEqual([ "127.0.0.42", "127.0.0.45" ]), "pushed through to the station");
+
+                Assert.That(Addresses((await station.Query(Api, [ DNSResourceRecordTypes.A ])).Answers),
+                            Is.EqualTo(new[] { "127.0.0.42", "127.0.0.45" }),
+                            "the station's DNS client is answered from what was pushed");
+
+                Assert.That(lcWatcher.Watches.Single().Mode, Is.EqualTo(DNSPushWatchModes.Pushed), "the Local Controller is pushed upstream");
+
+            }
+            finally
+            {
+                await lc.Stop();
+                await proxy.    DisposeAsync();
+                await lcWatcher.DisposeAsync();
+                certificate.Dispose();
+            }
+
+        }
+
         #endregion
 
         #region Once for all stations

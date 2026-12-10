@@ -623,6 +623,36 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         #endregion
 
+        #region (internal) PushTransportFor(DNSServer) / IsPooled(DNSServer, Transport)
+
+        /// <summary>
+        /// The connection this client asks one of its name servers on, for a DNS Push
+        /// session to share with the queries (DNS Push for OCPP, decision Q3): over TLS or
+        /// SSH; null for another transport, or a server this client does not ask (any
+        /// more).
+        /// </summary>
+        internal IDNSClientWithEDNS? PushTransportFor(DNSServerConfig DNSServer)
+
+            => !disposedValue                                              &&
+               DNSServer.Transport is DNSTransport.TLS or DNSTransport.SSH &&
+               DNSServers.Contains(DNSServer)
+                   ? GetOrCreateTransportClient(DNSServer, DNSServer.QueryTimeout ?? QueryTimeout)
+                   : null;
+
+        /// <summary>
+        /// Whether the given connection is still the one this client asks the name server
+        /// on: not let go of by <see cref="SetDNSServers"/> or <see cref="CloseConnection"/>.
+        /// </summary>
+        internal Boolean IsPooled(DNSServerConfig  DNSServer,
+                                  Object           Transport)
+
+            => !disposedValue                                              &&
+               DNSServers.Contains(DNSServer)                              &&
+               transportClients.TryGetValue(DNSServer, out var pooled)     &&
+               ReferenceEquals(pooled, Transport);
+
+        #endregion
+
         #region RemoveFromCache(DomainName)
 
         /// <summary>
