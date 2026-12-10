@@ -18,6 +18,7 @@
 namespace org.GraphDefined.Vanaheimr.Hermod.HTTP2
 {
 
+    using org.GraphDefined.Vanaheimr.Hermod.ACME;
     using org.GraphDefined.Vanaheimr.Hermod.HTTP;
     using System.Collections.Concurrent;
     using System.Net;
@@ -146,6 +147,21 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP2
         /// told the key: there is no certificate subject to surface.
         /// </summary>
         public Func<TLSPeerKey, TLSValidationResult>? ClientKeyValidator { get; set; }
+
+        /// <summary>
+        /// Who answers the tls-alpn-01 validations of an ACME certificate
+        /// authority (RFC 8737) on this server's port: a responder made by
+        /// <see cref="TLSALPN01ChallengeResponder.WithoutListener"/>, which the
+        /// ACME client is given as well - or nobody.
+        /// </summary>
+        /// <remarks>
+        /// Where it is set, the ClientHello is read before SslStream takes the
+        /// connection: one that offers "acme-tls/1" is the responder's, and
+        /// the connection is closed after its handshake (RFC 8737, section 4);
+        /// every other goes on as before. Asked by every connection accepted
+        /// after it was set.
+        /// </remarks>
+        public TLSALPN01ChallengeResponder? TLSALPN01Responder { get; set; }
 
 
         /// <param name="RequireClientCertificate">
@@ -413,15 +429,20 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP2
                     // A server that speaks raw public keys (RFC 7250) reads the
                     // ClientHello first: a client that offers them is answered
                     // by the TLS stack that speaks them, every other client by
-                    // SslStream - which is then given what was read.
+                    // SslStream - which is then given what was read. So does a
+                    // server that answers tls-alpn-01 validations: a ClientHello
+                    // that offers "acme-tls/1" is the responder's.
                     Stream tlsTransport = networkStream;
 
                     var clientKeysRaw   = ClientKeyValidator is not null
                                               ? ClientRawPublicKeys
                                               : RawPublicKeyMode.Off;
 
+                    var tlsALPN01       = TLSALPN01Responder;
+
                     if (RawPublicKeys != RawPublicKeyMode.Off ||
-                        clientKeysRaw != RawPublicKeyMode.Off)
+                        clientKeysRaw != RawPublicKeyMode.Off ||
+                        tlsALPN01     is not null)
                     {
 
                         using var handshakeCts   = CancellationTokenSource.CreateLinkedTokenSource(Token);
@@ -435,6 +456,25 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP2
                         {
 
                             var clientHello = await TLSClientHelloPeek.ReadAsync(networkStream, handshakeCts.Token);
+
+                            // RFC 8737, section 4: nobody but the certificate
+                            // authority offers "acme-tls/1", and its handshake is
+                            // all there is. The responder bounds it by its own
+                            // HandshakeTimeout.
+                            if (tlsALPN01 is not null &&
+                                TLSALPN01ChallengeResponder.IsValidation(clientHello))
+                            {
+
+                                var answered = await tlsALPN01.AnswerAsync(clientHello, networkStream, Token);
+
+                                HTTP2EventSource.Log.AlpnNegotiated(remoteEP?.ToString() ?? "?",
+                                                                    answered
+                                                                        ? TLSALPN01ChallengeResponder.ApplicationProtocol
+                                                                        : TLSALPN01ChallengeResponder.ApplicationProtocol + " (unanswered)");
+
+                                return;
+
+                            }
 
                             tlsTransport    = new org.GraphDefined.Vanaheimr.Hermod.Sockets.PrefixedStream(clientHello.Bytes, networkStream);
 

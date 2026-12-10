@@ -239,6 +239,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod
         /// Asked whether the raw public key of a client is believed.
         /// </summary>
         public RemoteTLSClientKeyValidationHandler<ITCPServer>?          ClientKeyValidator            { get; set; }
+
+        /// <summary>
+        /// Who answers the tls-alpn-01 validations of an ACME certificate
+        /// authority (RFC 8737) on this server's port: a responder made by
+        /// <see cref="ACME.TLSALPN01ChallengeResponder.WithoutListener"/>, which
+        /// the ACME client is given as well. Asked by every connection
+        /// accepted after it was set.
+        /// </summary>
+        public ACME.TLSALPN01ChallengeResponder?                         TLSALPN01Responder            { get; set; }
         public LocalCertificateSelectionHandler?                         LocalCertificateSelector      { get; }
         public SslProtocols?                                             AllowedTLSProtocols           { get; }
 
@@ -1389,6 +1398,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod
                           ReceiveTimeout,
                           cts.Token
                       );
+
+                // An ACME certificate authority's tls-alpn-01 validation: its
+                // handshake was all there is to it (RFC 8737, section 4), and
+                // nothing of this server's own protocol is for it.
+                if (Connection.IsTLSALPN01Validation)
+                    return;
 
                 #region Validate connection
 

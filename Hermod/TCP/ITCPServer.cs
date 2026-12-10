@@ -21,6 +21,7 @@ using System.Net.Security;
 using System.Security.Authentication;
 
 using org.GraphDefined.Vanaheimr.Illias;
+using org.GraphDefined.Vanaheimr.Hermod.ACME;
 using org.GraphDefined.Vanaheimr.Hermod.DNS;
 using org.GraphDefined.Vanaheimr.Hermod.Sockets;
 
@@ -91,6 +92,22 @@ namespace org.GraphDefined.Vanaheimr.Hermod.TCP
         /// Asked whether the raw public key of a client is believed.
         /// </summary>
         public RemoteTLSClientKeyValidationHandler<ITCPServer>?  ClientKeyValidator
+            => null;
+
+        /// <summary>
+        /// Who answers the tls-alpn-01 validations of an ACME certificate
+        /// authority (RFC 8737) on this server's port, or nobody.
+        /// </summary>
+        /// <remarks>
+        /// A default implementation, as TLSApplicationProtocols is, and the
+        /// default is nobody: the ClientHello of a TLS connection is then not
+        /// looked at before SslStream takes it, as before. Where it is set,
+        /// a ClientHello that offers "acme-tls/1" is answered by the responder
+        /// and the connection closed after the handshake; every other goes on
+        /// as it would. Only a connection with a server certificate speaks
+        /// TLS at all.
+        /// </remarks>
+        public TLSALPN01ChallengeResponder?  TLSALPN01Responder
             => null;
 
         /// <summary>
