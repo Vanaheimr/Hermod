@@ -609,6 +609,19 @@ TTL where none does. A DNS client has one watcher at a time.
   else the machine.
 - **SSH** servers are only used where `SSHOptions` gives a login and a host
   key check for the target: an SRV record names no account.
+- **DANE** (RFC 8765 §7.2, RFC 7673), with `DANE` set to a `DaneResolver`
+  on a DNS client of its own (it asks with the DNSSEC OK bit, and a client
+  that does is not answered from pushes). Where the SRV RRset of
+  `_dns-push-tls._tcp` is DNSSEC-secure, a target that is in it and whose
+  address and TLSA records (`_port._tcp.target`) are secure must show a
+  certificate one of its DANE-EE or DANE-TA records names - DANE-TA with a
+  name of the target or the zone - and `CertificateValidator` is not asked.
+  A target whose address or TLSA records do not validate, or that the secure
+  SRV RRset does not name, is skipped; an SRV RRset that does not validate
+  leaves the service unused. Unsigned zones and targets without (usable)
+  TLSA records are judged by `CertificateValidator`, as without DANE.
+  PKIX-TA and PKIX-EE records count as unusable, as for SMTP (RFC 7672
+  §3.1.3).
 - A server that turns the subscription down, cannot be reached or fails its
   authentication is not tried again for that watch before its Retry Delay or
   `RetryDelay` (1 min). Watches on one server share one session.
@@ -660,7 +673,10 @@ var resolver = new DNSClient(ManualDNSServers: [ new DNSServerConfig(lcAddress, 
 await using var watcher = new DNSPushWatcher(resolver) { Services = [] };
 ```
 
-Not yet: DANE (TLSA) for the push server's certificate (§7.2).
+```csharp
+var daneClient = new DNSClient(...);       // the same servers, its own client
+watcher.DANE   = new DaneResolver(daneClient, smtpLogger);   // IANA root anchor
+```
 
 | TLV                   | DSO-TYPE | Class                     |
 |-----------------------|----------|---------------------------|
