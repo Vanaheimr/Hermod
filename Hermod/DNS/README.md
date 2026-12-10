@@ -502,7 +502,10 @@ together, and pushes every change on:
   (RFC 8765 §6.3.1).
 - **Upstream silent.** Nothing is pushed: no news is no change. The watch
   keeps its records instead of letting them age.
-- **The last subscriber** of a name ends its watch upstream.
+- **The last subscriber** of a name ends its watch upstream once `Linger`
+  (30 s by default, zero for at once) has passed without a new one: a
+  station that lost its session and subscribes again gets the records at
+  once, and the proxy does not subscribe upstream anew.
 
 ```csharp
 await using var watcher = new DNSPushWatcher(upstreamResolver) { Services = [ DNSPushServices.TLS ] };
@@ -514,8 +517,7 @@ var server = new DNSServer(
              );
 ```
 
-Not yet: limits per subscriber identity (DNS Push for OCPP, section 5.2) and a
-grace period that keeps a watch for a moment after its last subscriber.
+Not yet: limits per subscriber identity (DNS Push for OCPP, section 5.2).
 
 ### DNS Push Notifications (RFC 8765) — client
 

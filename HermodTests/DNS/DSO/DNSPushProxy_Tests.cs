@@ -1,4 +1,4 @@
-/*
+﻿/*
  * Copyright (c) 2010-2026 GraphDefined GmbH <achim.friedland@graphdefined.com>
  * This file is part of Vanaheimr Hermod <https://www.github.com/Vanaheimr/Hermod>
  *
@@ -17,6 +17,7 @@
 
 #region Usings
 
+using System.Diagnostics;
 using System.Threading.Channels;
 
 using NUnit.Framework;
@@ -95,12 +96,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
         }
 
         private static async Task<LocalController> StartLocalController(DNSClient  Upstream,
-                                                                        Boolean    WithProxy   = true)
+                                                                        Boolean    WithProxy   = true,
+                                                                        TimeSpan?  Linger      = null)
         {
 
             var zone     = OwnZone();
             var watcher  = new DNSPushWatcher(Upstream) { CertificateValidator = NameOnly };
-            var proxy    = new DNSPushProxy(watcher);
+            var proxy    = new DNSPushProxy(watcher, Linger);
 
             var server   = new DNSServer(
                                new ForwardingDNSRequestHandler(Upstream, new AuthoritativeDNSRequestHandler(zone)),
@@ -405,7 +407,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
             // Pushed upstream: a watch that ends closes its TLS session, which takes
             // a moment - long enough for the next subscriber to come before.
             await using var setup  = await Start();
-            await using var lc     = await StartLocalController(setup.Resolver);
+            await using var lc     = await StartLocalController(setup.Resolver, Linger: TimeSpan.Zero);
 
             await using var first  = new Station(lc.Station());
             await using var second = new Station(lc.Station());
@@ -432,6 +434,152 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
 
             Assert.That(lc.Proxy.Names,            Is.EqualTo(1));
             Assert.That(lc.Watcher.Watches.Count,  Is.EqualTo(1));
+
+        }
+
+        #endregion
+
+        #region The linger after the last station
+
+        [Test]
+        public async Task AStationBackWithinTheLinger_FindsTheRecords_OnTheSameWatchUpstream()
+        {
+
+            await using var setup    = await Start();
+            await using var lc       = await StartLocalController(setup.Resolver);
+            await using var station  = new Station(lc.Station());
+
+            var one   = await station.Push.SubscribeAsync(Api, DNSResourceRecordTypes.A);
+
+            await Eventually(() => one.Records.Count == 1, "told");
+
+            var watch = lc.Watcher.Watches.Single();
+
+            await one.DisposeAsync();
+            await Eventually(() => lc.Proxy.SubscribersOf(Api, DNSResourceRecordTypes.A) == 0, "unsubscribed");
+            await Task.Delay(TimeSpan.FromMilliseconds(300));
+
+            Assert.That(lc.Proxy.Names,                    Is.EqualTo(1),  "watched on for the linger, 30 s by default");
+            Assert.That(lc.Watcher.Watches.Single(),       Is.SameAs(watch));
+
+            var told  = new Told();
+            var two   = await station.Push.SubscribeAsync(Api, DNSResourceRecordTypes.A, OnChanges: told.Handler);
+
+            Assert.That((await told.Next()).Added,         Is.EqualTo(new[] { "127.0.0.42" }), "what the proxy kept");
+            Assert.That(lc.Watcher.Watches.Single(),       Is.SameAs(watch), "not watched upstream anew");
+            Assert.That(watch.Mode,                        Is.EqualTo(DNSPushWatchModes.Pushed));
+
+        }
+
+        [Test]
+        public async Task AStationBackWithinTheLinger_KeepsTheWatch_PastIt()
+        {
+
+            await using var setup    = await Start();
+            await using var lc       = await StartLocalController(setup.Resolver, Linger: TimeSpan.FromSeconds(1));
+            await using var station  = new Station(lc.Station());
+
+            var one   = await station.Push.SubscribeAsync(Api, DNSResourceRecordTypes.A);
+
+            await Eventually(() => one.Records.Count == 1, "told");
+
+            var watch = lc.Watcher.Watches.Single();
+
+            await one.DisposeAsync();
+            await Eventually(() => lc.Proxy.SubscribersOf(Api, DNSResourceRecordTypes.A) == 0, "unsubscribed");
+
+            var told  = new Told();
+            var two   = await station.Push.SubscribeAsync(Api, DNSResourceRecordTypes.A, OnChanges: told.Handler);
+
+            Assert.That((await told.Next()).Added, Is.EqualTo(new[] { "127.0.0.42" }));
+
+            await Task.Delay(TimeSpan.FromSeconds(2));
+
+            Assert.That(lc.Proxy.Names,               Is.EqualTo(1), "the linger ends nothing while a station is subscribed");
+            Assert.That(lc.Watcher.Watches.Single(),  Is.SameAs(watch));
+
+            setup.PushZone.Add(AnA(Api, "127.0.0.43"));
+
+            Assert.That((await told.Next()).Added,    Is.EqualTo(new[] { "127.0.0.43" }), "still pushed on");
+
+        }
+
+        [Test]
+        public async Task NoStationForTheLinger_EndsTheWatchUpstream()
+        {
+
+            await using var setup    = await Start();
+            await using var lc       = await StartLocalController(setup.Resolver, Linger: TimeSpan.FromSeconds(2));
+            await using var station  = new Station(lc.Station());
+
+            var one = await station.Push.SubscribeAsync(Api, DNSResourceRecordTypes.A);
+
+            await Eventually(() => one.Records.Count == 1, "told");
+
+            await one.DisposeAsync();
+            await Eventually(() => lc.Proxy.SubscribersOf(Api, DNSResourceRecordTypes.A) == 0, "unsubscribed");
+
+            var left = Stopwatch.StartNew();
+
+            Assert.That(lc.Proxy.Names, Is.EqualTo(1), "not at once");
+
+            await Eventually(() => lc.Proxy.Names == 0 && lc.Watcher.Watches.Count == 0, "the linger is over");
+
+            Assert.That(left.Elapsed, Is.GreaterThan(TimeSpan.FromSeconds(1.5)), "not before the linger is over");
+
+        }
+
+        [Test]
+        public async Task AStationThatCameAndWentAgain_StartsTheLingerAnew()
+        {
+
+            var linger = TimeSpan.FromSeconds(3);
+
+            await using var setup    = await Start();
+            await using var lc       = await StartLocalController(setup.Resolver, Linger: linger);
+            await using var station  = new Station(lc.Station());
+
+            var one    = await station.Push.SubscribeAsync(Api, DNSResourceRecordTypes.A);
+
+            await Eventually(() => one.Records.Count == 1, "told");
+
+            await one.DisposeAsync();
+            await Eventually(() => lc.Proxy.SubscribersOf(Api, DNSResourceRecordTypes.A) == 0, "unsubscribed");
+
+            var first  = Stopwatch.StartNew();
+
+            await Task.Delay(TimeSpan.FromSeconds(1.5));
+
+            var two    = await station.Push.SubscribeAsync(Api, DNSResourceRecordTypes.A);
+            await Eventually(() => lc.Proxy.SubscribersOf(Api, DNSResourceRecordTypes.A) == 1, "back");
+            await two.DisposeAsync();
+            await Eventually(() => lc.Proxy.SubscribersOf(Api, DNSResourceRecordTypes.A) == 0, "gone again");
+
+            var second = Stopwatch.StartNew();
+
+            // The first linger is over, the second is not.
+            await Task.Delay(linger + TimeSpan.FromSeconds(0.7) - first.Elapsed);
+
+            if (second.Elapsed >= linger - TimeSpan.FromSeconds(0.3))
+                Assert.Inconclusive("too slow to tell the two lingers apart");
+
+            Assert.That(lc.Proxy.Names, Is.EqualTo(1), "the linger of the first station ends nothing: another came since");
+
+            await Eventually(() => lc.Proxy.Names == 0, "the second linger is over");
+
+        }
+
+        [Test]
+        public async Task ANegativeLinger_IsRefused()
+        {
+
+            await using var setup    = await Start(PublishSRV: false);
+            await using var watcher  = new DNSPushWatcher(setup.Resolver);
+            await using var proxy    = new DNSPushProxy(watcher);
+
+            Assert.That(proxy.Linger,                                                  Is.EqualTo(DNSPushProxy.DefaultLinger));
+            Assert.That(() => proxy.Linger = TimeSpan.FromSeconds(-1),                 Throws.InstanceOf<ArgumentOutOfRangeException>());
+            Assert.That(() => new DNSPushProxy(watcher, TimeSpan.FromSeconds(-1)),     Throws.InstanceOf<ArgumentOutOfRangeException>());
 
         }
 

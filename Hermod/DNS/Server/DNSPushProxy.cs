@@ -54,8 +54,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
     /// </para>
     /// <para>
     /// <b>Its watches</b> are the watcher's like any other: the name and type the
-    /// proxy watches cannot be watched by anyone else on the same watcher. The
-    /// last subscriber of a name ends its watch.
+    /// proxy watches cannot be watched by anyone else on the same watcher. A
+    /// watch ends when its name has had no subscriber for <see cref="Linger"/>:
+    /// a station that lost its session and subscribes again finds the records
+    /// still there, and the proxy does not subscribe upstream anew.
     /// </para>
     /// </remarks>
     public sealed class DNSPushProxy : IAsyncDisposable
@@ -85,6 +87,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
             // Under the proxy's lock.
             public Int32          Users;
+            public Int64          Idle;      // counts the times Users fell to 0
             public Task           Started  = Task.CompletedTask;
             public Task?          Ended;
 
@@ -127,6 +130,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         private readonly Dictionary<String, Upstream>    ending     = [];
         private readonly CancellationTokenSource         lifetime   = new ();
         private readonly ILogger                         logger;
+        private          TimeSpan                        linger;
         private          Int64                           revision;
         private          Boolean                         disposed;
 
@@ -141,7 +145,33 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         public DNSPushWatcher  Watcher    { get; }
 
         /// <summary>
-        /// How many names and types are watched upstream for subscribers now.
+        /// How long a name is still watched upstream after its last subscriber
+        /// left; zero ends its watch at once. 30 seconds by default. A change
+        /// applies to the names that lose their last subscriber afterwards.
+        /// </summary>
+        public TimeSpan        Linger
+        {
+            get
+            {
+                lock (sync)
+                    return linger;
+            }
+            set
+            {
+                ArgumentOutOfRangeException.ThrowIfLessThan(value, TimeSpan.Zero);
+                lock (sync)
+                    linger = value;
+            }
+        }
+
+        /// <summary>
+        /// The default of <see cref="Linger"/>.
+        /// </summary>
+        public static readonly TimeSpan DefaultLinger = TimeSpan.FromSeconds(30);
+
+        /// <summary>
+        /// How many names and types are watched upstream now: for subscribers,
+        /// or for <see cref="Linger"/> after their last one left.
         /// </summary>
         public Int32           Names
         {
@@ -186,14 +216,20 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// Create a push proxy that watches names upstream with the given watcher.
         /// </summary>
         /// <param name="Watcher">Watches the names upstream; the caller's to dispose of, after the proxy.</param>
+        /// <param name="Linger">How long a name is still watched after its last subscriber left; <see cref="DefaultLinger"/> when none is given.</param>
         /// <param name="Logger">An optional logger.</param>
         public DNSPushProxy(DNSPushWatcher          Watcher,
+                            TimeSpan?               Linger   = null,
                             ILogger<DNSPushProxy>?  Logger   = null)
         {
 
             ArgumentNullException.ThrowIfNull(Watcher);
 
+            if (Linger is TimeSpan given)
+                ArgumentOutOfRangeException.ThrowIfLessThan(given, TimeSpan.Zero, nameof(Linger));
+
             this.Watcher  = Watcher;
+            this.linger   = Linger ?? DefaultLinger;
             this.logger   = (ILogger?) Logger ?? NullLogger.Instance;
 
         }
@@ -381,7 +417,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         #region (private) Release(Upstream)
 
         /// <summary>
-        /// A subscriber is gone; the last one ends the watch.
+        /// A subscriber is gone; the last one ends the watch - at once, or when
+        /// no new one came for <see cref="Linger"/>.
         /// </summary>
         private void Release(Upstream Upstream)
         {
@@ -392,17 +429,80 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 if (--Upstream.Users > 0)
                     return;
 
-                if (upstreams.TryGetValue(Upstream.Key, out var current) && current == Upstream)
-                    upstreams.Remove(Upstream.Key);
+                if (!disposed && linger > TimeSpan.Zero)
+                {
 
-                // A disposed proxy ends its watches itself.
-                if (disposed)
+                    var idle   = ++Upstream.Idle;
+                    var delay  = linger;
+                    var token  = lifetime.Token;
+
+                    _ = Task.Run(() => LingerAsync(Upstream, idle, delay, token));
+
                     return;
 
-                ending[Upstream.Key] = Upstream;
-                Upstream.Ended       = Task.Run(() => EndAsync(Upstream));
+                }
+
+                End(Upstream);
 
             }
+
+        }
+
+        #endregion
+
+        #region (private) LingerAsync(Upstream, Idle, Delay, CancellationToken)
+
+        /// <summary>
+        /// End the watch unless a subscriber came within the delay.
+        /// </summary>
+        private async Task LingerAsync(Upstream           Upstream,
+                                       Int64              Idle,
+                                       TimeSpan           Delay,
+                                       CancellationToken  CancellationToken)
+        {
+
+            try
+            {
+                await Task.Delay(Delay, CancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                // The proxy is disposed: it ends its watches itself.
+                return;
+            }
+
+            lock (sync)
+            {
+
+                // A subscriber came - and maybe left again, then a later delay decides.
+                if (disposed || Upstream.Users > 0 || Upstream.Idle != Idle)
+                    return;
+
+                End(Upstream);
+
+            }
+
+        }
+
+        #endregion
+
+        #region (private) End(Upstream)
+
+        /// <summary>
+        /// Under the proxy's lock: forget the name, and end its watch.
+        /// </summary>
+        private void End(Upstream Upstream)
+        {
+
+            if (upstreams.TryGetValue(Upstream.Key, out var current) && current == Upstream)
+                upstreams.Remove(Upstream.Key);
+
+            // A disposed proxy ends its watches itself.
+            if (disposed)
+                return;
+
+            ending[Upstream.Key] = Upstream;
+            Upstream.Ended       = Task.Run(() => EndAsync(Upstream));
 
         }
 
