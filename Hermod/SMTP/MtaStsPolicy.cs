@@ -79,7 +79,7 @@ public sealed partial record MtaStsPolicy
 
             var pattern = rawPattern.TrimEnd('.');
 
-            if (pattern.StartsWith("*."))
+            if (pattern.StartsWith("*.", StringComparison.Ordinal))
             {
                 var suffix = pattern[1..];          // ".example.com"
                 if (host.Length > suffix.Length &&

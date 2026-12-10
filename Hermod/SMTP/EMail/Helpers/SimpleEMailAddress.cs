@@ -269,7 +269,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
         public static Boolean operator < (SimpleEMailAddress SimpleEMailAddress1,
                                           SimpleEMailAddress SimpleEMailAddress2)
 
-            => SimpleEMailAddress1.Value.CompareTo(SimpleEMailAddress2.Value) < 0;
+            => SimpleEMailAddress1.CompareTo(SimpleEMailAddress2) < 0;
 
         #endregion
 
@@ -284,7 +284,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
         public static Boolean operator <= (SimpleEMailAddress SimpleEMailAddress1,
                                            SimpleEMailAddress SimpleEMailAddress2)
 
-            => SimpleEMailAddress1.Value.CompareTo(SimpleEMailAddress2.Value) <= 0;
+            => SimpleEMailAddress1.CompareTo(SimpleEMailAddress2) <= 0;
 
         #endregion
 
@@ -299,7 +299,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
         public static Boolean operator > (SimpleEMailAddress SimpleEMailAddress1,
                                           SimpleEMailAddress SimpleEMailAddress2)
 
-            => SimpleEMailAddress1.Value.CompareTo(SimpleEMailAddress2.Value) > 0;
+            => SimpleEMailAddress1.CompareTo(SimpleEMailAddress2) > 0;
 
         #endregion
 
@@ -314,7 +314,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
         public static Boolean operator >= (SimpleEMailAddress SimpleEMailAddress1,
                                            SimpleEMailAddress SimpleEMailAddress2)
 
-            => SimpleEMailAddress1.Value.CompareTo(SimpleEMailAddress2.Value) >= 0;
+            => SimpleEMailAddress1.CompareTo(SimpleEMailAddress2) >= 0;
 
         #endregion
 

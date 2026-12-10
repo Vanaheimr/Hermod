@@ -214,7 +214,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
         /// <returns>true|false</returns>
         public static Boolean operator < (ListId ListId1, ListId ListId2)
         {
-            return ListId1.Value.CompareTo(ListId2.Value) < 0;
+            return ListId1.CompareTo(ListId2) < 0;
         }
 
         #endregion
@@ -244,7 +244,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
         /// <returns>true|false</returns>
         public static Boolean operator >(ListId ListId1, ListId ListId2)
         {
-            return ListId1.Value.CompareTo(ListId2.Value) > 0;
+            return ListId1.CompareTo(ListId2) > 0;
         }
 
         #endregion
@@ -295,7 +295,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
             if (ListId is null)
                 throw new ArgumentNullException(nameof(ListId), "The given mailing list identification must not be null!");
 
-            return Value.CompareTo(ListId.Value);
+            // RFC 2919 §6: only the identifier in the angle brackets, in any case - zero exactly
+            // when the two are one list (Equals).
+            return String.Compare(Identification, ListId.Identification, StringComparison.OrdinalIgnoreCase);
 
         }
 
@@ -328,9 +330,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
 
             => ListId is not null &&
 
-               String.Equals(Value,
-                             ListId.Value,
-                             StringComparison.Ordinal);
+               // RFC 2919 §6: "There is only one operation defined for list identifiers, that of
+               // case insensitive equality", and "The comparison operation MUST ignore any part of
+               // the List-Id header outside of the angle brackets" - the name is not compared.
+               String.Equals(Identification,
+                             ListId.Identification,
+                             StringComparison.OrdinalIgnoreCase);
 
         #endregion
 
@@ -343,7 +348,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
         /// </summary>
         public override Int32 GetHashCode()
 
-            => Value.GetHashCode();
+            => StringComparer.OrdinalIgnoreCase.GetHashCode(Identification);
 
         #endregion
 

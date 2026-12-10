@@ -1445,7 +1445,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                 var keyword  = (space < 0 ? text : text[..space]).ToUpperInvariant();
                 var values   = space < 0 ? "" : text[(space + 1)..].Trim();
 
-                if (keyword.StartsWith("AUTH="))
+                if (keyword.StartsWith("AUTH=", StringComparison.Ordinal))
                 {
                     values  = (keyword[5..] + " " + values).Trim();
                     keyword = "AUTH";

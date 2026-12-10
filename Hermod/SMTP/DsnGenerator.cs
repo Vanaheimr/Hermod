@@ -243,7 +243,7 @@ public sealed partial class DsnGenerator
         // returned as message/global, its header as message/global-headers (RFC 6533 §4).
         var message      = CrLf(OriginalMessage);
         var headerEnd    = message.IndexOf("\r\n\r\n", StringComparison.Ordinal);
-        var header       = headerEnd >= 0 ? message[..(headerEnd + 2)] : message.EndsWith("\r\n") ? message : message + "\r\n";
+        var header       = headerEnd >= 0 ? message[..(headerEnd + 2)] : message.EndsWith("\r\n", StringComparison.Ordinal) ? message : message + "\r\n";
         var wholeMessage = failed && Ret != DsnRet.Hdrs && message.Length <= MaxReturnedMessageSize;
         var utf8Header   = header.Any(c => c > '\x7F');
 
@@ -263,7 +263,11 @@ public sealed partial class DsnGenerator
 
         dsn.Clear();
 
-        if (wholeMessage && !message.EndsWith("\r\n"))
+        // RFC 2046 §5.1.1: "The boundary delimiter MUST occur at the beginning of a line, i.e.,
+        // following a CRLF" - looked for ordinally: under a culture a control character, a ZERO
+        // WIDTH SPACE or a SOFT HYPHEN on the last line has no weight, and "...\r\n\x1A" would
+        // seem to end in CR LF.
+        if (wholeMessage && !message.EndsWith("\r\n", StringComparison.Ordinal))
             Line();
 
         Line($"--{boundary}--");
