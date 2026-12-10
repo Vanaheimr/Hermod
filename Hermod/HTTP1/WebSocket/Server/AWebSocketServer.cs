@@ -268,6 +268,29 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
         private RemoteTLSClientKeyValidationHandler<ITCPServer>? clientKeyValidator;
 
         /// <summary>
+        /// Who answers the tls-alpn-01 validations of an ACME certificate
+        /// authority (RFC 8737) on this server's port: a responder made by
+        /// <see cref="ACME.TLSALPN01ChallengeResponder.WithoutListener"/>, which
+        /// the ACME client is given as well. Its listener's, and so asked by
+        /// every connection it accepts after it was set, over TLS on TCP.
+        /// </summary>
+        /// <remarks>
+        /// A ClientHello that offers "acme-tls/1" is the responder's, and the
+        /// connection is over after its handshake: the server neither
+        /// validates it nor sees a request on it. Every other client is
+        /// served as before, over HTTP/1.1 and, where the server takes them,
+        /// HTTP/2 alike. HTTP/3 has no part in it: a certificate authority
+        /// validates over TCP alone (RFC 8737, section 3). A server routed to
+        /// by another (<see cref="RouteBySubprotocol"/>) has no listener that
+        /// runs: its port, and so its responder, is the other's.
+        /// </remarks>
+        public ACME.TLSALPN01ChallengeResponder?                        TLSALPN01Responder
+        {
+            get => listener.TLSALPN01Responder;
+            set => listener.TLSALPN01Responder = value;
+        }
+
+        /// <summary>
         /// Selects the local TLS certificate.
         /// </summary>
         public LocalCertificateSelectionHandler?                        LocalCertificateSelector

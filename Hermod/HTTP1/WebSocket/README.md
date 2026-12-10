@@ -162,6 +162,26 @@ server.OnTextMessageReceived += async (timestamp, srv, connection, frame, eventT
 };
 ```
 
+### A certificate by tls-alpn-01
+
+A server with TLS answers the tls-alpn-01 validations of an ACME certificate
+authority (RFC 8737) on its own port, where it is given a responder: the
+handshake that offers `acme-tls/1` is the responder's, and every other client
+is served as before, over HTTP/1.1 and HTTP/2 alike. See
+[the ACME client](../../ACME/README.md).
+
+```csharp
+var tlsALPN01 = TLSALPN01ChallengeResponder.WithoutListener();
+
+server.TLSALPN01Responder = tlsALPN01;
+
+var certificate = await acmeClient.ObtainCertificateAsync(["ws.example.org"], [ tlsALPN01 ]);
+```
+
+What listens decides: a server routed to by another (`RouteBySubprotocol`) is
+answered for by the other's responder, and an endpoint on an HTTP path by the
+HTTP server's.
+
 ### On an HTTP path
 
 A WebSocket no longer needs a TCP server of its own. `AWebSocketEndpoint` is

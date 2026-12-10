@@ -136,10 +136,13 @@ asks for a name without an open challenge. On Linux, port 443 needs
 Where an HTTPS server holds port 443 already, it answers the challenge
 itself. Hermod's own are given a responder made by
 `TLSALPN01ChallengeResponder.WithoutListener()` as their `TLSALPN01Responder`:
-`HTTPServer` and every other TCP server (`ATCPServer`), and `HTTP2Server`.
-Such a server reads the ClientHello first. A handshake that offers
-`acme-tls/1` is the responder's, and the connection is closed after it; every
-other client is served as before.
+`HTTPServer` and every other TCP server (`ATCPServer`), `HTTP2Server`, and the
+WebSocket servers (`AWebSocketServer`: `WebSocketServer`, `SshWebSocketServer`
+and the others). Such a server reads the ClientHello first. A handshake that
+offers `acme-tls/1` is the responder's, and the connection is closed after it;
+every other client is served as before. A WebSocket server routed to by
+another (`RouteBySubprotocol`) has the other's port, and so the other's
+responder.
 
 ```csharp
 var tlsALPN01 = TLSALPN01ChallengeResponder.WithoutListener();
@@ -242,11 +245,6 @@ await client.DeactivateAuthorizationAsync(authorizationURL);              // sec
 the key apart from the certificate as well, the one from `privkey.pem`, and
 refuses a key that is not the certificate's before anything is sent.
 
-## Not here (yet)
-
-Hermod's WebSocket servers do not take a `TLSALPN01Responder` yet; their
-listener is a TCP server of their own, which they do not expose.
-
 ## Tests
 
 `HermodTests/ACME` runs against `TestACMEServer`, a small ACME CA running in the
@@ -283,10 +281,11 @@ The tests cover:
   of an order, and refused cleanly where the port is taken), handshakes
   without `acme-tls/1` or for other names left unanswered, a responder without
   a listener, and the server name and protocols read from a real ClientHello;
-- tls-alpn-01 on the port of an `HTTPServer` and of an `HTTP2Server`: names
-  and addresses proven there, and every other client served as before (HTTPS,
-  HTTP/2, no ALPN), an `acme-tls/1` for another name closed, and a server
-  without a responder that knows no `acme-tls/1`;
+- tls-alpn-01 on the port of an `HTTPServer`, of an `HTTP2Server` and of a
+  `WebSocketServer`: names and addresses proven there, and every other client
+  served as before (HTTPS, HTTP/2, no ALPN, WebSockets over HTTP/1.1 and over
+  HTTP/2), an `acme-tls/1` for another name closed, and a server without a
+  responder that knows no `acme-tls/1`;
 - deactivated authorizations, revocation by the account and by the
   certificate's key (ECDSA P-256, P-384 and RSA), and alternate chains: the
   preferred one, none matching, one refused, one of another certificate;

@@ -20,6 +20,7 @@
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
+using System.Net.WebSockets;
 using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
@@ -29,6 +30,8 @@ using NUnit.Framework;
 using org.GraphDefined.Vanaheimr.Hermod.ACME;
 using org.GraphDefined.Vanaheimr.Hermod.HTTP;
 using org.GraphDefined.Vanaheimr.Hermod.HTTP2;
+using org.GraphDefined.Vanaheimr.Hermod.TCP;
+using org.GraphDefined.Vanaheimr.Hermod.WebSocket;
 
 #endregion
 
@@ -39,8 +42,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
 
     /// <summary>
     /// tls-alpn-01 (RFC 8737) answered on the port of Hermod's own HTTPS
-    /// servers - an HTTPServer, and so every TCP server, and an HTTP2Server -
-    /// by a responder without a listener of its own, given to the server as
+    /// servers - an HTTPServer, and so every TCP server, an HTTP2Server and
+    /// a WebSocket server - by a responder without a listener of its own,
+    /// given to the server as
     /// its TLSALPN01Responder: the certificate authority's handshake is the
     /// responder's, and every other client is served as before.
     /// </summary>
@@ -184,6 +188,46 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
             var port     = (UInt16) (await server.BoundEndPoint.WaitAsync(TimeSpan.FromSeconds(5))).Port;
 
             return (server, port, running);
+
+        }
+
+        #endregion
+
+        #region (private) StartWebSocketServer(AcceptHTTP2 = false)
+
+        private WebSocketServer StartWebSocketServer(Boolean AcceptHTTP2 = false)
+
+            => new (HTTPPort:                   IPPort.Zero,
+                    RequireAuthentication:      false,
+                    ServerCertificateSelector:  (tcpServer, tcpClient) => serverCertificate,
+                    AutoStart:                  true) {
+                   AcceptHTTP2         = AcceptHTTP2,
+                   TLSALPN01Responder  = tlsALPN01
+               };
+
+        #endregion
+
+        #region (private) WebSocketClient(HTTPVersion)
+
+        /// <summary>
+        /// A WebSocket client over TLS, believing every server certificate,
+        /// over the given HTTP version and no other.
+        /// </summary>
+        private static (ClientWebSocket WebSocket, HttpMessageInvoker Invoker) WebSocketClient(Version HTTPVersion)
+        {
+
+            var webSocket = new ClientWebSocket();
+
+            webSocket.Options.HttpVersion        = HTTPVersion;
+            webSocket.Options.HttpVersionPolicy  = HttpVersionPolicy.RequestVersionExact;
+            webSocket.Options.CollectHttpResponseDetails = true;
+
+            return (webSocket,
+                    new HttpMessageInvoker(new SocketsHttpHandler {
+                                               SslOptions = new SslClientAuthenticationOptions {
+                                                                RemoteCertificateValidationCallback = (sender, certificate, chain, errors) => true
+                                                            }
+                                           }));
 
         }
 
@@ -394,6 +438,131 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
             {
                 await server.StopAsync();
                 try { await running; } catch { }
+            }
+
+        }
+
+        #endregion
+
+
+        #region AWebSocketServer_ProvesItsNameOnItsOwnPort()
+
+        [Test]
+        public async Task AWebSocketServer_ProvesItsNameOnItsOwnPort()
+        {
+
+            await using var server = StartWebSocketServer();
+
+            ca!.TLSALPN01EndPoint = () => new IPEndPoint(IPAddress.Loopback, server.IPPort.ToUInt16());
+
+            using var client  = await ClientWithAccountAsync();
+            var certificate   = await client.ObtainCertificateAsync(["www.example.org", "192.0.2.7"], [ tlsALPN01! ]);
+
+            Assert.That(certificate.Certificate.GetNameInfo(X509NameType.DnsName, false),  Is.EqualTo("www.example.org"));
+            Assert.That(ca.TLSALPN01ServerNames,                                           Does.Contain("www.example.org"));
+            Assert.That(ca.TLSALPN01ServerNames,                                           Does.Contain("7.2.0.192.in-addr.arpa"));
+            Assert.That(tlsALPN01!.Answered,                                               Is.EqualTo(2));
+            Assert.That(server.TCPListener.TLSALPN01Responder,                             Is.SameAs(tlsALPN01), "its listener's");
+            Assert.That(((ITCPServer) server).TLSALPN01Responder,                          Is.SameAs(tlsALPN01), "the server's own, as a TCP server");
+
+        }
+
+        #endregion
+
+        #region AWebSocketServer_ServesEveryoneElseAsBefore()
+
+        [Test]
+        public async Task AWebSocketServer_ServesEveryoneElseAsBefore()
+        {
+
+            await using var server = StartWebSocketServer();
+
+            var port        = server.IPPort.ToUInt16();
+
+            // A challenge is open for www.example.org.
+            var challenge   = new ACMEChallengeTask(ACMEIdentifier.From("www.example.org"), false, "tls-alpn-01", "token-1", "token-1.thumbprint");
+
+            await tlsALPN01!.PrepareAsync(challenge, CancellationToken.None);
+
+            var plain       = await HandshakeAsync(port, "www.example.org");
+            var otherName   = await HandshakeAsync(port, "mail.example.org", "acme-tls/1");
+            var validation  = await HandshakeAsync(port, "www.example.org",  "acme-tls/1");
+
+            // The client is done with a TLS 1.3 handshake before the server
+            // is: what the responder counts, it counts a moment later.
+            await tlsALPN01.AwaitValidationAsync(challenge, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+
+            Assert.That(plain?.Certificate.Thumbprint,          Is.EqualTo(serverCertificate.Thumbprint), "the server's own certificate, though the name has a challenge open");
+            Assert.That(plain?.Protocol,                        Is.Empty,                                 "the server offers no ALPN of its own, as before");
+            Assert.That(otherName,                              Is.Null,                                  "acme-tls/1 for a name without a challenge: closed, nothing shown");
+            Assert.That(validation?.Protocol,                   Is.EqualTo("acme-tls/1"));
+            Assert.That(validation?.Certificate.Thumbprint,     Is.Not.EqualTo(serverCertificate.Thumbprint));
+            Assert.That(validation?.Certificate.Extensions[TLSALPN01ChallengeResponder.ACMEIdentifierOID], Is.Not.Null);
+            Assert.That(tlsALPN01.Answered,                     Is.EqualTo(1));
+            Assert.That(tlsALPN01.Refused,                      Is.EqualTo(1));
+
+            // And WebSockets go on over the server's own handshake.
+            var (webSocket, invoker) = WebSocketClient(HttpVersion.Version11);
+
+            using (webSocket)
+            using (invoker)
+            {
+
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+
+                await webSocket.ConnectAsync(new Uri($"wss://localhost:{port}/"), invoker, timeout.Token);
+
+                Assert.That(webSocket.State,                    Is.EqualTo(WebSocketState.Open));
+
+                await webSocket.CloseAsync(WebSocketCloseStatus.NormalClosure, null, timeout.Token);
+
+            }
+
+        }
+
+        #endregion
+
+        #region AWebSocketServerOverHTTP2_ServesH2AndProvesItsName()
+
+        [Test]
+        public async Task AWebSocketServerOverHTTP2_ServesH2AndProvesItsName()
+        {
+
+            await using var server = StartWebSocketServer(AcceptHTTP2: true);
+
+            var port        = server.IPPort.ToUInt16();
+
+            var challenge   = new ACMEChallengeTask(ACMEIdentifier.From("www.example.org"), false, "tls-alpn-01", "token-1", "token-1.thumbprint");
+
+            await tlsALPN01!.PrepareAsync(challenge, CancellationToken.None);
+
+            var h2          = await HandshakeAsync(port, "www.example.org", "h2", "http/1.1");
+            var validation  = await HandshakeAsync(port, "www.example.org", "acme-tls/1");
+
+            await tlsALPN01.AwaitValidationAsync(challenge, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+
+            Assert.That(h2?.Protocol,                           Is.EqualTo("h2"));
+            Assert.That(h2?.Certificate.Thumbprint,             Is.EqualTo(serverCertificate.Thumbprint));
+            Assert.That(validation?.Protocol,                   Is.EqualTo("acme-tls/1"));
+            Assert.That(validation?.Certificate.Thumbprint,     Is.Not.EqualTo(serverCertificate.Thumbprint));
+            Assert.That(tlsALPN01.Answered,                     Is.EqualTo(1));
+
+            // And a WebSocket over HTTP/2 (RFC 8441) goes on as before.
+            var (webSocket, invoker) = WebSocketClient(HttpVersion.Version20);
+
+            using (webSocket)
+            using (invoker)
+            {
+
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+
+                await webSocket.ConnectAsync(new Uri($"wss://localhost:{port}/"), invoker, timeout.Token);
+
+                Assert.That(webSocket.State,                    Is.EqualTo(WebSocketState.Open));
+                Assert.That(webSocket.HttpStatusCode,           Is.EqualTo(HttpStatusCode.OK), "the answer to an extended CONNECT over HTTP/2");
+
+                await webSocket.CloseAsync(WebSocketCloseStatus.NormalClosure, null, timeout.Token);
+
             }
 
         }
