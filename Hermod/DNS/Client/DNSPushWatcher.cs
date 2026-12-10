@@ -25,6 +25,9 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
 using org.GraphDefined.Vanaheimr.Illias;
+using DaneAuthenticator = org.GraphDefined.Vanaheimr.Hermod.SMTP.DaneAuthenticator;
+using DaneResolver      = org.GraphDefined.Vanaheimr.Hermod.SMTP.DaneResolver;
+using DaneResult        = org.GraphDefined.Vanaheimr.Hermod.SMTP.DaneResult;
 using org.GraphDefined.Vanaheimr.Hermod.SSH.Client;
 
 #endregion
@@ -522,6 +525,21 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         public DNSServerCertificateValidationHandler?     CertificateValidator   { get; set; }
 
         /// <summary>
+        /// DANE for the TLS push servers that were looked for (RFC 8765 §7.2, RFC 7673): where
+        /// the zone's SRV RRset is DNSSEC-secure, a target whose address and TLSA records are
+        /// secure too must show a certificate that one of its usable TLSA records names, and
+        /// nothing else is asked; a target whose records do not validate is skipped, and a
+        /// service whose SRV RRset does not validate is not used at all. Without secure TLSA
+        /// records the <see cref="CertificateValidator"/> judges, as without DANE. Null, by
+        /// default: no DANE.
+        /// </summary>
+        /// <remarks>
+        /// The resolver needs a DNS client of its own: it asks with the DNSSEC OK bit, and a DNS
+        /// client that does is not answered from what is pushed.
+        /// </remarks>
+        public DaneResolver?                              DANE                   { get; set; }
+
+        /// <summary>
         /// The login and the host key check for an SSH push server: an SRV record names no
         /// account, and its SSHFP records are only as good as the DNSSEC validation they
         /// passed (Internet-Draft "DNS over SSH", section 3.8). Null - or no delegate -
@@ -858,6 +876,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
                 var servers = await DNSPushDiscovery.FindServersAsync(resolver, zone, service, QueryTimeout, Random, CancellationToken).ConfigureAwait(false);
 
+                // RFC 7673 §3.1: DANE applies to the targets of a secure SRV RRset; §3.4: one
+                // that does not validate, or cannot be asked for, ends the attempt.
+                var dane    = DANE is DaneResolver daneResolver && service == DNSPushServices.TLS && servers.Count > 0
+                                  ? await SecureSRVAsync(daneResolver, zone, service, CancellationToken).ConfigureAwait(false)
+                                  : (Usable: true, Records: null);
+
+                if (!dane.Usable)
+                    continue;
+
                 foreach (var server in servers)
                 {
 
@@ -866,7 +893,24 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                     if (Watch.notBefore.TryGetValue(key, out var notBefore) && Environment.TickCount64 < notBefore)
                         continue;
 
-                    var session = await AcquireAsync(server, CancellationToken).ConfigureAwait(false);
+                    IReadOnlyList<TLSA>? tlsa = null;
+
+                    if (dane.Records is not null)
+                    {
+
+                        var (usable, records) = await TLSAOfAsync(DANE!, dane.Records, server, CancellationToken).ConfigureAwait(false);
+
+                        if (!usable)
+                        {
+                            Watch.notBefore[key] = Environment.TickCount64 + (Int64) RetryDelay.TotalMilliseconds;
+                            continue;
+                        }
+
+                        tlsa = records;
+
+                    }
+
+                    var session = await AcquireAsync(server, tlsa, CancellationToken).ConfigureAwait(false);
 
                     if (session is null)
                     {
@@ -1122,14 +1166,91 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         #endregion
 
-        #region (private) AcquireAsync(Server, CancellationToken)
+        #region (private) SecureSRVAsync(DANE, Zone, Service, CancellationToken)
+
+        /// <summary>
+        /// The SRV RRset of a push service as DANE sees it (RFC 7673 §3.1, §3.4): not usable
+        /// where it does not validate or cannot be asked for; its records where it is secure;
+        /// no records - no DANE - where it is not signed.
+        /// </summary>
+        private async Task<(Boolean Usable, IReadOnlyList<SRV>? Records)> SecureSRVAsync(DaneResolver       DANE,
+                                                                                          DNSServiceName     Zone,
+                                                                                          DNSPushServices    Service,
+                                                                                          CancellationToken  CancellationToken)
+        {
+
+            var serviceName = DNSServiceName.FromLabels([ .. DNSPushDiscovery.ServiceLabel(Service).Split('.'), .. Zone.Labels ]);
+
+            var (records, status, failure) = await DANE.ResolveValidatedAsync(serviceName, DNSResourceRecordTypes.SRV, CancellationToken).ConfigureAwait(false);
+
+            switch (status)
+            {
+
+                case DNSSECValidationResult.Secure:
+                    return (true, [ .. records.OfType<SRV>() ]);
+
+                case DNSSECValidationResult.Bogus or DNSSECValidationResult.Indeterminate:
+                    logger.LogWarning("DANE: the SRV records of {Service} are {Status}{Failure}: its push servers are not used",
+                                      serviceName, status, failure is null ? "" : $" ({failure})");
+                    return (false, null);
+
+                default:
+                    return (true, null);
+
+            }
+
+        }
+
+        #endregion
+
+        #region (private) TLSAOfAsync(DANE, SecureSRV, Server, CancellationToken)
+
+        /// <summary>
+        /// The usable TLSA records of a push server whose SRV RRset is secure (RFC 7673 §3.2 to
+        /// §3.4): not usable where the server is no target of that RRset, or its address or TLSA
+        /// records do not validate or cannot be asked for; its usable records where there are
+        /// any secure ones; null - its certificate judged as without DANE - where not.
+        /// </summary>
+        private async Task<(Boolean Usable, IReadOnlyList<TLSA>? Records)> TLSAOfAsync(DaneResolver         DANE,
+                                                                                        IReadOnlyList<SRV>   SecureSRV,
+                                                                                        DNSPushServer        Server,
+                                                                                        CancellationToken    CancellationToken)
+        {
+
+            // What the DNS client found must be what DNSSEC vouches for: else whoever forged the
+            // client's answer picked the target.
+            if (!SecureSRV.Any(record => record.Port == Server.Port &&
+                                         ZoneDenialOfExistence.Normalize(record.Target.FullName) == ZoneDenialOfExistence.Normalize(Server.Target.FullName)))
+            {
+                logger.LogWarning("DANE: {Server} is no target of the secure SRV records: it is not used", Server);
+                return (false, null);
+            }
+
+            var result = await DANE.ResolveTlsaAsync(Server.Target.FullName, Server.Port, ExpandCNAME: false, CancellationToken).ConfigureAwait(false);
+
+            if (result.MustDefer)
+            {
+                logger.LogWarning("DANE: the TLSA records of {Server} cannot be trusted ({Status}: {Detail}): it is not used", Server, result.Status, result.Detail);
+                return (false, null);
+            }
+
+            return result.IsUsable
+                       ? (true, [ .. result.Records.Where(DaneResult.IsUsableRecord) ])
+                       : (true, null);
+
+        }
+
+        #endregion
+
+        #region (private) AcquireAsync(Server, TLSA, CancellationToken)
 
         /// <summary>
         /// The session with a push server: the one there is, or a new one; null where the
         /// server cannot be used.
         /// </summary>
-        private async Task<Session?> AcquireAsync(DNSPushServer      Server,
-                                                  CancellationToken  CancellationToken)
+        private async Task<Session?> AcquireAsync(DNSPushServer         Server,
+                                                  IReadOnlyList<TLSA>?  TLSA,
+                                                  CancellationToken     CancellationToken)
         {
 
             var key = KeyOf(Server);
@@ -1195,7 +1316,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                     var tls     = new DNSTLSClient(address.Value,
                                                    Server.Port,
                                                    TLSHostname:                 Server.Target.FullName.TrimEnd('.'),
-                                                   RemoteCertificateValidator:  (sender, certificate, chain, client, policyErrors) => Judge(asKnown, certificate, chain, policyErrors),
+                                                   RemoteCertificateValidator:  (sender, certificate, chain, client, policyErrors) => TLSA is not null
+                                                                                                                                           ? JudgeByDANE(TLSA, Server, certificate, chain)
+                                                                                                                                           : Judge(asKnown, certificate, chain, policyErrors),
                                                    LoggerFactory:               loggerFactory);
 
                     session     = new Session(key, tls, new DNSPushClient(tls, LoggerFactory: loggerFactory));
@@ -1293,6 +1416,54 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             => (CertificateValidator ?? resolver.RemoteCertificateValidator) is DNSServerCertificateValidationHandler validator
                    ? validator(Server, Certificate, Chain, PolicyErrors)
                    : TLSValidationExtensions.AskTheOS(this, Certificate, Chain, Server, PolicyErrors);
+
+        #endregion
+
+        #region (private) JudgeByDANE(TLSA, Server, Certificate, Chain)
+
+        /// <summary>
+        /// A certificate one of the secure, usable TLSA records names (RFC 7673 §4.2): DANE-EE
+        /// as it is, DANE-TA with a name of the SRV target or the zone (§4.1); neither PKIX nor
+        /// the <see cref="CertificateValidator"/> is asked.
+        /// </summary>
+        private TLSValidationResult JudgeByDANE(IReadOnlyList<TLSA>  TLSA,
+                                                DNSPushServer        Server,
+                                                X509Certificate2?    Certificate,
+                                                X509Chain?           Chain)
+        {
+
+            if (Certificate is null)
+                return TLSValidationResult.Failed("DANE: no certificate");
+
+            return DaneAuthenticator.Matches(TLSA,
+                                             Certificate,
+                                             Chain,
+                                             [ Server.Target.FullName, Server.Zone.FullName ],
+                                             new DANELog(logger))
+                       ? TLSValidationResult.Success()
+                       : TLSValidationResult.Failed($"DANE: the certificate of {Server} matches none of its TLSA records");
+
+        }
+
+        #endregion
+
+        #region (private class) DANELog
+
+        /// <summary>
+        /// The DANE code's log, written to the watcher's.
+        /// </summary>
+        private sealed class DANELog(ILogger Logger) : SMTP.ILogger
+        {
+            public void Log(SMTP.LogLevel level, String message)
+                => Logger.Log(level switch {
+                                  SMTP.LogLevel.Debug    => LogLevel.Debug,
+                                  SMTP.LogLevel.Info     => LogLevel.Information,
+                                  SMTP.LogLevel.Warning  => LogLevel.Warning,
+                                  _                      => LogLevel.Error
+                              },
+                              "{Message}",
+                              message);
+        }
 
         #endregion
 

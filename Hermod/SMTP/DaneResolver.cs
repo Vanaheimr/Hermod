@@ -291,6 +291,51 @@ public sealed class DaneResolver
 
     }
 
+    /// <summary>
+    /// Look up and DNSSEC-validate the records of a name and type: for a protocol that finds its
+    /// servers by SRV records, DANE applies only where that RRset is "secure" (RFC 7673 §3.1).
+    /// </summary>
+    /// <returns>
+    /// The records, how they validated - with none, how the proof that there are none validated -
+    /// and why the lookup failed where it did. A lookup that failed is
+    /// <see cref="DNSSECValidationResult.Indeterminate"/>: whether the records are secure cannot be
+    /// known.
+    /// </returns>
+    /// <param name="Name">The name.</param>
+    /// <param name="Type">The record type.</param>
+    /// <param name="CancellationToken">An optional cancellation token.</param>
+    public async Task<(IReadOnlyList<IDNSResourceRecord> Records, DNSSECValidationResult Status, String? Failure)>
+
+        ResolveValidatedAsync(DNSServiceName          Name,
+                              DNSResourceRecordTypes  Type,
+                              CancellationToken       CancellationToken   = default)
+
+    {
+
+        DNSInfo response;
+
+        try
+        {
+            response = await dnsClient.Query(Name, [ Type ], CancellationToken: CancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !CancellationToken.IsCancellationRequested)
+        {
+            return ([], DNSSECValidationResult.Indeterminate, $"{Type} lookup for {Name}: {ex.Message}");
+        }
+
+        if (Failed(response))
+            return ([], DNSSECValidationResult.Indeterminate, $"{Type} lookup for {Name}: {(response.IsTimeout ? "timeout" : response.ResponseCode)}");
+
+        var records = response.Answers.Where(record => record.Type == Type).ToList();
+
+        var status  = records.Count == 0
+                          ? await dnssecValidator.ValidateAsync(response, (DomainName.ParseLenient(Name.FullName), Type), CancellationToken: CancellationToken).ConfigureAwait(false)
+                          : await dnssecValidator.ValidateAsync(response,                                                    CancellationToken: CancellationToken).ConfigureAwait(false);
+
+        return (records, status, null);
+
+    }
+
     // RFC 7672 §2.1.1: an answer is NOERROR or NXDOMAIN; SERVFAIL, a timeout, anything else is a
     // lookup error.
     private static Boolean Failed(DNSInfo Response)
