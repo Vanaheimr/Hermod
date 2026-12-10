@@ -578,10 +578,23 @@ await subscription.DisposeAsync();      // UNSUBSCRIBE
 ### DNS Push Notifications — discovery, polling and the cache
 
 `DNSPushWatcher` keeps records up to date the way RFC 8765 has a client do
-it, on a `DNSClient`: pushed where a push server of their zone takes the
-subscription, asked for again at the end of their TTL where none does. A DNS
-client has one watcher at a time.
+it, on a `DNSClient`: pushed where one of its name servers or a push server
+of their zone takes the subscription, asked for again at the end of their
+TTL where none does. A DNS client has one watcher at a time.
 
+- **The DNS client's own name servers first** (DNS Push for OCPP, decision
+  Q3). Those it asks over TLS or SSH are tried in its order, on the very
+  connection it asks them on: RFC 8490 lets DSO share a DNS-over-TLS
+  connection with queries, and DNS over SSH carries DSO in its channel. One
+  connection fewer, and no discovery. A name server that does not do DNS
+  Push answers NOTIMP or DSOTYPENI (or NOTAUTH, a Local Controller without a
+  push proxy) and is not asked again before its Retry Delay; queries go on as
+  before. When the `DNSClient` lets go of the connection (`SetDNSServers`,
+  `CloseConnection`), the subscription moves to its new one.
+  `SubscribeAtNameServers = false` turns this off; plain TCP and UDP name
+  servers are never subscribed at.
+- **A station** subscribes at its name servers only (DNS Push for OCPP,
+  §3.3): `Services = []` looks for no push servers.
 - **Discovery** (`DNSPushDiscovery`, §6.1). The zone apex is the owner of an
   SOA record of the name, in the answer or with a negative answer in the
   authority section; without one, the parent is asked, down to two labels.
@@ -634,12 +647,20 @@ var watch = await watcher.WatchAsync(DNSServiceName.Parse("csms.example.org."),
                                      DNSResourceRecordTypes.HTTPS,
                                      OnChanges: (watch, changes) => ...);
 
-// watch.Mode: Pushed or Polling; watch.Server: where it is subscribed
+// watch.Mode: Pushed or Polling; watch.NameServer or watch.Server: where it is subscribed
 ```
 
-Not yet: subscribing at the configured resolver's own DNS-over-TLS connection
-before discovery (§6.1, DNS Push for OCPP decision Q3), and DANE (TLSA) for
-the push server's certificate (§7.2).
+A station behind a Local Controller:
+
+```csharp
+var resolver = new DNSClient(ManualDNSServers: [ new DNSServerConfig(lcAddress, IPPort.Parse(853), DNSTransport.TLS) ]) {
+                   RemoteCertificateValidator = ...
+               };
+
+await using var watcher = new DNSPushWatcher(resolver) { Services = [] };
+```
+
+Not yet: DANE (TLSA) for the push server's certificate (§7.2).
 
 | TLV                   | DSO-TYPE | Class                     |
 |-----------------------|----------|---------------------------|

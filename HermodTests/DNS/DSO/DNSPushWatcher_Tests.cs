@@ -778,6 +778,55 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
 
         }
 
+        [Test]
+        public async Task ALostSession_MendedByThePushClient_AnswersTheDNSClientAgain()
+        {
+
+            var certificate = CertificateFor("push.example.test");
+            var nameZone    = NewZone();
+            var pushZone    = NewZone();
+            var names       = await NameServer(nameZone);
+            var push        = await PushServer(pushZone, certificate);
+
+            using var proxy = new Proxy(TLSPort(push));
+
+            nameZone.Add(AnA("push.example.test.", "127.0.0.1"));
+            nameZone.Add(AnSRV(DNSPushServices.TLS, 0, proxy.Port, "push.example.test."));
+
+            await using var resolver = Resolver(names);
+            await using var watcher  = new DNSPushWatcher(resolver) { CertificateValidator = NameOnly };
+
+            try
+            {
+
+                var told  = new Told();
+                var watch = await watcher.WatchAsync(Api, DNSResourceRecordTypes.A, OnChanges: told.Handler);
+
+                Assert.That((await told.Next()).Added, Is.EqualTo(new[] { "127.0.0.42" }));
+
+                // The connection breaks; the records are asked for meanwhile, and the
+                // push client subscribes again on a new one.
+                proxy.Cut();
+
+                await Eventually(() => proxy.Accepted == 2, "a new connection to the push server");
+
+                pushZone.Add(AnA(Api, "127.0.0.45"));
+
+                Assert.That((await told.Next()).Added,    Is.EqualTo(new[] { "127.0.0.45" }), "pushed again");
+                Assert.That(watch.Mode,                   Is.EqualTo(DNSPushWatchModes.Pushed));
+                Assert.That(watch.Server?.Port,           Is.EqualTo(proxy.Port), "the server that pushes again");
+                Assert.That(await Asked(resolver),        Is.EqualTo(new[] { "127.0.0.42", "127.0.0.45" }), "the DNS client is answered from what was pushed, not by its name server");
+
+            }
+            finally
+            {
+                await push. Stop();
+                await names.Stop();
+                certificate.Dispose();
+            }
+
+        }
+
         /// <summary>
         /// A zone whose lookups fail when told to: its server answers a SUBSCRIBE with SERVFAIL.
         /// </summary>
@@ -885,6 +934,222 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
             {
                 listener.Stop();
                 Cut();
+            }
+
+        }
+
+        #endregion
+
+        #region At the DNS client's own name servers (DNS Push for OCPP, decision Q3)
+
+        /// <summary>
+        /// A DNS client that asks one name server over TLS, at the given port.
+        /// </summary>
+        internal static (DNSClient Resolver, DNSServerConfig NameServer) OverTLS(IPPort Port)
+        {
+
+            var nameServer = new DNSServerConfig(IPv4Address.Localhost, Port, DNSTransport.TLS);
+
+            return (new DNSClient(ManualDNSServers:  [ nameServer ],
+                                  QueryTimeout:      TimeSpan.FromSeconds(5),
+                                  UseQueryCache:     true) {
+                        RemoteCertificateValidator = (server, certificate, chain, policyErrors) => TLSValidationResult.Success()
+                    },
+                    nameServer);
+
+        }
+
+        [Test]
+        public async Task AWatch_IsPushedByTheNameServer_OnTheConnectionTheDNSClientAsksItOn()
+        {
+
+            var certificate = CertificateFor("ns.example.test");
+            var zone        = NewZone();
+            var server      = await PushServer(zone, certificate);
+
+            using var proxy = new Proxy(TLSPort(server));
+
+            var (resolver, nameServer) = OverTLS(proxy.Port);
+
+            await using var _        = resolver;
+            await using var watcher  = new DNSPushWatcher(resolver);
+
+            try
+            {
+
+                Assert.That(await Asked(resolver), Is.EqualTo(new[] { "127.0.0.42" }), "asked over TLS");
+
+                var told  = new Told();
+                var watch = await watcher.WatchAsync(Api, DNSResourceRecordTypes.A, OnChanges: told.Handler);
+
+                Assert.That((await told.Next()).Added,  Is.EqualTo(new[] { "127.0.0.42" }));
+                Assert.That(watch.Mode,                 Is.EqualTo(DNSPushWatchModes.Pushed));
+                Assert.That(watch.NameServer,           Is.EqualTo(nameServer), "the DNS client's own name server");
+                Assert.That(watch.Server,               Is.Null,                "no push server looked for: the zone publishes none");
+                Assert.That(watcher.Sessions,           Is.EqualTo(1));
+
+                zone.Add(AnA(Api, "127.0.0.45"));
+
+                Assert.That((await told.Next()).Added,  Is.EqualTo(new[] { "127.0.0.45" }));
+                Assert.That(await Asked(resolver),      Is.EqualTo(new[] { "127.0.0.42", "127.0.0.45" }));
+                Assert.That(proxy.Accepted,             Is.EqualTo(1), "one connection for the queries and the push");
+
+            }
+            finally
+            {
+                await server.Stop();
+                certificate.Dispose();
+            }
+
+        }
+
+        [Test]
+        public async Task ANameServerWithoutDNSPush_LeavesTheWatchToThePushServersOfTheZone()
+        {
+
+            var nameCertificate  = CertificateFor("ns.example.test");
+            var pushCertificate  = CertificateFor("push.example.test");
+            var nameZone         = NewZone();
+            var pushZone         = NewZone();
+            var names            = await PushServer(nameZone, nameCertificate, EnablePush: false);
+            var push             = await PushServer(pushZone, pushCertificate);
+
+            nameZone.Add(AnA("push.example.test.", "127.0.0.1"));
+            nameZone.Add(AnSRV(DNSPushServices.TLS, 0, TLSPort(push), "push.example.test."));
+
+            var (resolver, _) = OverTLS(TLSPort(names));
+
+            await using var __       = resolver;
+            await using var watcher  = new DNSPushWatcher(resolver) { CertificateValidator = NameOnly };
+
+            try
+            {
+
+                var watch = await watcher.WatchAsync(Api, DNSResourceRecordTypes.A);
+
+                Assert.That(watch.Mode,          Is.EqualTo(DNSPushWatchModes.Pushed));
+                Assert.That(watch.Server?.Port,  Is.EqualTo(TLSPort(push)), "the push server of the zone");
+                Assert.That(watch.NameServer,    Is.Null);
+                Assert.That(watcher.Sessions,    Is.EqualTo(1),             "the name server's session was let go of");
+
+                var answer = await resolver.Query(DNSServiceName.Parse("push.example.test."), [ DNSResourceRecordTypes.A ]);
+
+                Assert.That(Addresses(answer.Answers), Is.EqualTo(new[] { "127.0.0.1" }), "the name server is asked as before");
+
+            }
+            finally
+            {
+                await push. Stop();
+                await names.Stop();
+                nameCertificate.Dispose();
+                pushCertificate.Dispose();
+            }
+
+        }
+
+        [Test]
+        public async Task TheDNSClientLettingGoOfItsConnection_TakesTheSubscriptionToTheNextOne()
+        {
+
+            var certificate = CertificateFor("ns.example.test");
+            var www         = DNSServiceName.Parse("www.example.test.");
+            var zone        = NewZone().Add(AnA(www, "127.0.0.7"));
+            var server      = await PushServer(zone, certificate);
+
+            using var proxy = new Proxy(TLSPort(server));
+
+            var (resolver, nameServer) = OverTLS(proxy.Port);
+
+            await using var _        = resolver;
+            await using var watcher  = new DNSPushWatcher(resolver);
+
+            try
+            {
+
+                // Two watches in one session: the first to notice leaves the old session
+                // to the second, and both end up in the one new session.
+                var told      = new Told();
+                var watch     = await watcher.WatchAsync(Api, DNSResourceRecordTypes.A, OnChanges: told.Handler);
+                var toldWWW   = new Told();
+                var watchWWW  = await watcher.WatchAsync(www, DNSResourceRecordTypes.A, OnChanges: toldWWW.Handler);
+
+                Assert.That((await told.   Next()).Added, Is.EqualTo(new[] { "127.0.0.42" }));
+                Assert.That((await toldWWW.Next()).Added, Is.EqualTo(new[] { "127.0.0.7"  }));
+                Assert.That(watcher.Sessions,             Is.EqualTo(1));
+                Assert.That(proxy.Accepted,               Is.EqualTo(1));
+
+                // A connection closed to be judged anew, as after a new certificate pin.
+                Assert.That(resolver.CloseConnection(nameServer), Is.True);
+
+                await Eventually(() => proxy.Accepted == 2 &&
+                                       watch.   Mode == DNSPushWatchModes.Pushed && watch.   NameServer is not null &&
+                                       watchWWW.Mode == DNSPushWatchModes.Pushed && watchWWW.NameServer is not null,
+                                 "both subscribed again, on the DNS client's new connection");
+
+                zone.Add(AnA(Api, "127.0.0.45"));
+                zone.Add(AnA(www, "127.0.0.8"));
+
+                Assert.That((await told.   Next()).Added, Is.EqualTo(new[] { "127.0.0.45" }), "nothing went and came back on the way");
+                Assert.That((await toldWWW.Next()).Added, Is.EqualTo(new[] { "127.0.0.8"  }), "nothing went and came back on the way");
+                Assert.That(watcher.Sessions,             Is.EqualTo(1), "one session again");
+
+                // A query of the DNS client's goes over the connection the push is on.
+                await resolver.Query(DNSServiceName.Parse("other.example.test."), [ DNSResourceRecordTypes.A ]);
+
+                Assert.That(proxy.Accepted,            Is.EqualTo(2), "the push on the DNS client's new connection, not on the one it let go of");
+
+            }
+            finally
+            {
+                await server.Stop();
+                certificate.Dispose();
+            }
+
+        }
+
+        [Test]
+        public async Task WithoutServices_NoPushServersAreLookedFor()
+        {
+
+            await using var setup   = await Start();
+            await using var watcher = new DNSPushWatcher(setup.Resolver) {
+                                          CertificateValidator  = NameOnly,
+                                          Services              = []
+                                      };
+
+            var watch = await watcher.WatchAsync(Api, DNSResourceRecordTypes.A);
+
+            Assert.That(watch.Mode,        Is.EqualTo(DNSPushWatchModes.Polling), "a station subscribes at its name servers only");
+            Assert.That(watcher.Sessions,  Is.EqualTo(0));
+
+        }
+
+        [Test]
+        public async Task WithoutSubscribeAtNameServers_TheNameServerIsOnlyAsked()
+        {
+
+            var certificate = CertificateFor("ns.example.test");
+            var server      = await PushServer(NewZone(), certificate);
+
+            var (resolver, _) = OverTLS(TLSPort(server));
+
+            await using var __       = resolver;
+            await using var watcher  = new DNSPushWatcher(resolver) { SubscribeAtNameServers = false };
+
+            try
+            {
+
+                var watch = await watcher.WatchAsync(Api, DNSResourceRecordTypes.A);
+
+                Assert.That(watch.Mode,                Is.EqualTo(DNSPushWatchModes.Polling));
+                Assert.That(watcher.Sessions,          Is.EqualTo(0));
+                Assert.That(Addresses(watch.Records),  Is.EqualTo(new[] { "127.0.0.42" }));
+
+            }
+            finally
+            {
+                await server.Stop();
+                certificate.Dispose();
             }
 
         }
