@@ -88,7 +88,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
         {
 
             // Only copy all e-mail headers starting with "content"...
-            foreach (var kvp in EMailBuilder.MailHeaders.Where(header => header.Key.StartsWith("content", StringComparison.CurrentCultureIgnoreCase)))
+            foreach (var kvp in EMailBuilder.MailHeaders.Where(header => header.Key.StartsWith("content", StringComparison.OrdinalIgnoreCase)))
                 base.MailHeaders.TryAdd(kvp.Key, kvp.Value);
 
             if (Content is not null && Content.Any())
@@ -160,7 +160,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
         public EMailBodypart(IEnumerable<String> MailText)
 
             : base(MailText,
-                   header => header.StartsWith("content", StringComparison.CurrentCultureIgnoreCase))
+                   header => header.StartsWith("content", StringComparison.OrdinalIgnoreCase))
 
         {
 
