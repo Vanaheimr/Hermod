@@ -15,6 +15,12 @@
  * limitations under the License.
  */
 
+#region Usings
+
+using System.Globalization;
+
+#endregion
+
 namespace org.GraphDefined.Vanaheimr.Hermod.SMTP;
 
 /// <summary>
@@ -55,8 +61,20 @@ public static class MtPriority
     /// <summary>
     /// Parse a single MT-PRIORITY value; returns <see cref="Default"/> if absent or invalid.
     /// </summary>
+    /// <remarks>
+    /// RFC 6710 §7: priority-value = (["-"] NZDIGIT) / "0" - the ASCII hyphen-minus, read under
+    /// the invariant culture: the current one may have another minus sign (U+2212 under sv-SE,
+    /// a mark of direction before it under he-IL, fa-IR or ar-SA), and would not read "-3".
+    /// </remarks>
     public static SByte Parse(String? value)
-        => SByte.TryParse(value, out var p) ? Clamp(p) : Default;
+        => SByte.TryParse(value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var p) ? Clamp(p) : Default;
+
+    /// <summary>
+    /// A priority as RFC 6710 §7 writes it, priority-value = (["-"] NZDIGIT) / "0": with the
+    /// ASCII hyphen-minus, whatever the current culture's minus sign - for MAIL and Received.
+    /// </summary>
+    public static String Format(SByte priority)
+        => priority.ToString(CultureInfo.InvariantCulture);
 
     /// <summary>
     /// Extract the MT-PRIORITY value from a MAIL FROM parameter string (0 if not present).
@@ -78,7 +96,7 @@ public static class MtPriority
     /// </summary>
     public static String AppendMailFromParam(String mailFromCommand, SByte priority, Boolean remoteSupportsMtPriority)
         => remoteSupportsMtPriority && priority != Default
-               ? $"{mailFromCommand} MT-PRIORITY={priority}"
+               ? $"{mailFromCommand} MT-PRIORITY={Format(priority)}"
                : mailFromCommand;
 
 }

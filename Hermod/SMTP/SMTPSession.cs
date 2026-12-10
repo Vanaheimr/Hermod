@@ -863,7 +863,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                 if (priority > MtPriority.Default && !_authManager.IsAuthenticated)
                 {
                     priority  = MtPriority.Default;
-                    mailReply = $"2.3.6 {priority} Priority lowered: only a client that signed in may raise it";
+                    mailReply = $"2.3.6 {MtPriority.Format(priority)} Priority lowered: only a client that signed in may raise it";
                 }
 
                 _mtPriority = priority;
@@ -1978,7 +1978,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
             // FWS priority-value (§7), one of the Additional-Registered-Clauses after For (RFC 5321
             // §4.4). It records the MT-PRIORITY of MAIL (§10), so only when MAIL had one - as this
             // server determined it, which is the priority it relays with (§4.2).
-            var priorityClause = _mtPriority is { } priority ? $"\r\n\tPRIORITY {priority}" : "";
+            var priorityClause = _mtPriority is { } priority ? $"\r\n\tPRIORITY {MtPriority.Format(priority)}" : "";
 
             return $"Received: {fromClause}\r\n" +
                    $"\tby {TraceName} (AchimSMTP) with {protocol} id {id}{forClause}{priorityClause};\r\n" +
