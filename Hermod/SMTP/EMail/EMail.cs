@@ -129,7 +129,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
                 if (!ParseHeaders)
                     continue;
 
-                switch (kvp.Key.ToLower())
+                // A field name is US-ASCII and the same name in any case (RFC 5234 §2.3, RFC 5322
+                // §3.6.8) - lowered invariantly, as "MESSAGE-ID" is "message-id" under tr-TR too.
+                switch (kvp.Key.ToLowerInvariant())
                 {
 
                     case "from":       this.From       = Mailboxes(kvp.Value).FirstOrDefault() ?? EMailAddress.Parse(kvp.Value); break;
@@ -292,7 +294,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
             : this(MailBuilder.
                        EncodeBodyparts().
                        // Copy only everything which is not related to the e-mail body!
-                       MailHeaders.Where(header => !header.Key.StartsWith("content", StringComparison.CurrentCultureIgnoreCase)).
+                       MailHeaders.Where(header => !header.Key.StartsWith("content", StringComparison.OrdinalIgnoreCase)).
                        Concat(MailBuilder.Body?.MailHeaders ?? []),
                    //ToDo: Do a real deep-copy here!
                    MailBuilder.Body ?? throw new ArgumentException("The e-mail body must not be null!", nameof(MailBuilder)),
@@ -341,11 +343,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
         /// Get the e-mail header value for the given key.
         /// </summary>
         /// <param name="Key">An e-mail header key.</param>
+        /// <remarks>
+        /// A field name is US-ASCII and the same name in any case (RFC 5234 §2.3), under every
+        /// culture - "DISPOSITION-NOTIFICATION-TO" is "Disposition-Notification-To" under the
+        /// Turkish culture as well, where the lower case of "I" is "ı".
+        /// </remarks>
         public String GetEMailHeader(String Key)
         {
 
             var Property = headers.
-                               Where(kvp => kvp.Key.Equals(Key, StringComparison.CurrentCultureIgnoreCase)).
+                               Where(kvp => kvp.Key.Equals(Key, StringComparison.OrdinalIgnoreCase)).
                                FirstOrDefault();
 
             if (Property.Key.IsNotNullOrEmpty())

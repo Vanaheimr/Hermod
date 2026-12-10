@@ -340,14 +340,25 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
         #region CompareTo(SimpleEMailAddress)
 
         /// <summary>
-        /// Compares two simple e-mail addresses.
+        /// Compares two simple e-mail addresses: by their local-parts - alphabetically, and a
+        /// local-part differing only in case after - then by their domains in any case. Zero
+        /// exactly when they are equal (<see cref="Equals(SimpleEMailAddress)"/>).
         /// </summary>
         /// <param name="SimpleEMailAddress">A simple e-mail address to compare with.</param>
         public Int32 CompareTo(SimpleEMailAddress SimpleEMailAddress)
+        {
 
-            => String.Compare(Value,
-                              SimpleEMailAddress.Value,
-                              StringComparison.OrdinalIgnoreCase);
+            var compared = String.Compare(User ?? "", SimpleEMailAddress.User ?? "", StringComparison.OrdinalIgnoreCase);
+
+            if (compared == 0)
+                compared = String.Compare(User ?? "", SimpleEMailAddress.User ?? "", StringComparison.Ordinal);
+
+            if (compared == 0)
+                compared = String.Compare(Domain ?? "", SimpleEMailAddress.Domain ?? "", StringComparison.OrdinalIgnoreCase);
+
+            return compared;
+
+        }
 
         #endregion
 
@@ -371,12 +382,20 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
         #region Equals(SimpleEMailAddress)
 
         /// <summary>
-        /// Compares two simple e-mail addresses for equality.
+        /// Compares two simple e-mail addresses for equality: one mailbox, when their
+        /// local-parts are the same in the same case and their domains in any case.
         /// </summary>
+        /// <remarks>
+        /// RFC 5321 §2.4: "The local-part of a mailbox MUST BE treated as case sensitive.
+        /// [...] for some hosts, the user "smith" is different from the user "Smith"", and
+        /// "Mailbox domains follow normal DNS rules and are hence not case sensitive" - under
+        /// every culture, the Turkish one included, where the lower case of "I" is "ı".
+        /// </remarks>
         /// <param name="SimpleEMailAddress">A simple e-mail address to compare with.</param>
         public Boolean Equals(SimpleEMailAddress SimpleEMailAddress)
 
-            => Value?.ToLower().Equals(SimpleEMailAddress.Value?.ToLower() ?? "") ?? false;
+            => String.Equals(User   ?? "", SimpleEMailAddress.User   ?? "", StringComparison.Ordinal) &&
+               String.Equals(Domain ?? "", SimpleEMailAddress.Domain ?? "", StringComparison.OrdinalIgnoreCase);
 
         #endregion
 
@@ -385,11 +404,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
         #region (override) GetHashCode()
 
         /// <summary>
-        /// Return the HashCode of this object.
+        /// Return the HashCode of this object - the same for every address equal to it
+        /// (<see cref="Equals(SimpleEMailAddress)"/>): of the local-part as it is, and of
+        /// the domain in any case.
         /// </summary>
         public override Int32 GetHashCode()
 
-            => Value?.GetHashCode() ?? 0;
+            => HashCode.Combine(StringComparer.Ordinal.          GetHashCode(User   ?? ""),
+                                StringComparer.OrdinalIgnoreCase.GetHashCode(Domain ?? ""));
 
         #endregion
 

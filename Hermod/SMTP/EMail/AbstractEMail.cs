@@ -222,7 +222,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
 
             if (MailTextFilter is not null)
                 MailHeaders = new ConcurrentDictionary<String, String>(
-                                  MailHeaders.Where(header => MailTextFilter(header.Key.ToLower()))
+                                  MailHeaders.Where(header => MailTextFilter(header.Key.ToLowerInvariant()))
                               );
 
         }
@@ -256,7 +256,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
 
             if (MailTextFilter is not null)
                 MailHeaders = new ConcurrentDictionary<String, String>(
-                                  MailHeaders.Where(header => MailTextFilter(header.Key.ToLower()))
+                                  MailHeaders.Where(header => MailTextFilter(header.Key.ToLowerInvariant()))
                               );
 
         }
@@ -295,7 +295,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
         public AbstractEMail AddEMailHeader(String Key, String Value)
         {
 
-            switch (Key.ToLower())
+            switch (Key.ToLowerInvariant())
             {
 
                 case "from":
@@ -330,11 +330,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
         /// Get the E-Mail header value for the given key.
         /// </summary>
         /// <param name="Key">An E-Mail header key.</param>
+        /// <remarks>
+        /// A field name is US-ASCII and the same name in any case (RFC 5234 §2.3), under every
+        /// culture - "CONTENT-TRANSFER-ENCODING" is "Content-Transfer-Encoding" under the
+        /// Turkish culture as well, where the lower case of "I" is "ı".
+        /// </remarks>
         public String GetEMailHeader(String Key)
         {
 
             var kvp = MailHeaders.
-                          Where(kvp => kvp.Key.Equals(Key, StringComparison.CurrentCultureIgnoreCase)).
+                          Where(kvp => kvp.Key.Equals(Key, StringComparison.OrdinalIgnoreCase)).
                           FirstOrDefault();
 
             if (kvp.Key.IsNotNullOrEmpty())
