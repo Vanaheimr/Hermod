@@ -1213,7 +1213,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
                                         #region SIZE
 
-                                        else if (ehloLine.StartsWith("SIZE"))
+                                        else if (ehloLine.StartsWith("SIZE", StringComparison.Ordinal))
                                         {
 
                                             Capabilities |= SmtpCapabilities.Size;
@@ -1229,7 +1229,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
                                         #region MT-PRIORITY (RFC 6710) / REQUIRETLS (RFC 8689)
 
-                                        if (ehloLine == "MT-PRIORITY" || ehloLine.StartsWith("MT-PRIORITY "))
+                                        if (ehloLine == "MT-PRIORITY" || ehloLine.StartsWith("MT-PRIORITY ", StringComparison.Ordinal))
                                             supportsMtPriority = true;
 
                                         if (ehloLine == "REQUIRETLS")
@@ -1252,7 +1252,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
                                         #region AUTH
 
-                                        else if (ehloLine.StartsWith("AUTH "))
+                                        else if (ehloLine.StartsWith("AUTH ", StringComparison.Ordinal))
                                         {
 
                                             Capabilities |= SmtpCapabilities.Authentication;
