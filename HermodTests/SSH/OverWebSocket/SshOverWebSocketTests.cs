@@ -48,7 +48,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
 
         #region Data
 
-        private static readonly TimeSpan  Patience  = TimeSpan.FromSeconds(10);
+        private static readonly TimeSpan  Patience    = TimeSpan.FromSeconds(10);
+
+        /// <summary>
+        /// How long a client may take to connect to the test's endpoint. Even on
+        /// loopback a connect took more than the default five seconds on a loaded
+        /// machine ("Connection timeout!"); twenty stay below the thirty after
+        /// which a test is cancelled.
+        /// </summary>
+        private static readonly TimeSpan  Connecting  = TimeSpan.FromSeconds(20);
 
         private HTTPServer?            httpServer;
         private SshWebSocketEndpoint?  endpoint;
@@ -160,7 +168,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
             await using var server     = AnSshServer();
             var             url        = await AnEndpoint((connection, ct) => server.ServeAsync(connection.Pipe, CancellationToken: ct));
 
-            using var       webSocket  = new SshWebSocketClient(url);
+            using var       webSocket  = new SshWebSocketClient(url, ConnectTimeout: Connecting);
             await using var client     = await SSHClient.Connect(webSocket, AnSshClient(), CancellationToken);
 
             var result = await client.Execute("whoami", CancellationToken);
@@ -204,7 +212,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
                       });
 
             await using var station    = AnSshServer();
-            using var       webSocket  = new SshWebSocketClient(url);
+            using var       webSocket  = new SshWebSocketClient(url, ConnectTimeout: Connecting);
 
             var serving = station.ConnectOut(webSocket, CancellationToken);
 
@@ -238,7 +246,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
             var             url        = await AnEndpoint((connection, ct) => server.ServeAsync(connection.Pipe, CancellationToken: ct),
                                                           MessageSize: 1);
 
-            using var       webSocket  = new SshWebSocketClient(url) { MessageSize = 7 };
+            using var       webSocket  = new SshWebSocketClient(url, ConnectTimeout: Connecting) { MessageSize = 7 };
             await using var client     = await SSHClient.Connect(webSocket, AnSshClient(), CancellationToken);
 
             var result = await client.Execute("uname", CancellationToken);
@@ -266,7 +274,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
             await using var server     = AnSshServer();
             var             url        = await AnEndpoint((connection, ct) => server.ServeAsync(connection.Pipe, CancellationToken: ct));
 
-            using var       webSocket  = new SshWebSocketClient(url);
+            using var       webSocket  = new SshWebSocketClient(url, ConnectTimeout: Connecting);
             await using var client     = await SSHClient.Connect(webSocket, AnSshClient(), CancellationToken);
 
             var result = await client.Execute($"repeat {size}", CancellationToken);
@@ -368,7 +376,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
 
             endpoint!.AddOrUpdateHTTPBasicAuth("CP001", "the station's password");
 
-            using var anonymous = new SshWebSocketClient(url);
+            using var anonymous = new SshWebSocketClient(url, ConnectTimeout: Connecting);
 
             var refused = await Assert.ThrowsAsync<SshWebSocketException>(async () => await SSHClient.Connect(anonymous, AnSshClient(), CancellationToken));
 
@@ -377,7 +385,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
                 Assert.That(refused.FromProxy,       Is.False);
             });
 
-            using var       station  = new SshWebSocketClient(url, HTTPAuthentication: HTTPBasicAuthentication.Create("CP001", "the station's password"));
+            using var       station  = new SshWebSocketClient(url, ConnectTimeout: Connecting, HTTPAuthentication: HTTPBasicAuthentication.Create("CP001", "the station's password"));
             await using var client   = await SSHClient.Connect(station, AnSshClient(), CancellationToken);
 
             var result = await client.Execute("whoami", CancellationToken);
@@ -405,7 +413,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
             await using var server     = AnSshServer();
             var             url        = await AnEndpoint((connection, ct) => server.ServeAsync(connection.Pipe, CancellationToken: ct));
 
-            using var       webSocket  = new SshWebSocketClient(url);
+            using var       webSocket  = new SshWebSocketClient(url, ConnectTimeout: Connecting);
             await using var client     = await SSHClient.Connect(webSocket, AnSshClient(), CancellationToken);
 
             Assert.That(endpoint!.SshConnections, Is.EqualTo(1));
@@ -433,7 +441,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
             await using var server     = AnSshServer();
             var             url        = await AnEndpoint((connection, ct) => server.ServeAsync(connection.Pipe, CancellationToken: ct));
 
-            using var       webSocket  = new SshWebSocketClient(url);
+            using var       webSocket  = new SshWebSocketClient(url, ConnectTimeout: Connecting);
             var             client     = await SSHClient.Connect(webSocket, AnSshClient(), CancellationToken);
 
             Assert.That(endpoint!.SshConnections, Is.EqualTo(1));

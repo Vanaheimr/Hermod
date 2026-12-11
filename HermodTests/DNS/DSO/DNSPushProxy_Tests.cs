@@ -733,6 +733,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
             await using var early   = new Station(lc.Station());
             await using var late    = new Station(lc.Station());
 
+            // The proxy's clock starts at its answer to the first station at the latest,
+            // and what the second station is told is read at the end of its subscription
+            // at the earliest: the TTL is counted down by at least the 2.2 s between the
+            // two, and by at most the time from before the first subscription until the
+            // second station was told - a fixed 290 s took a loaded machine more than
+            // twenty seconds to fall below.
+            var elapsed = System.Diagnostics.Stopwatch.StartNew();
+
             var first   = await early.Push.SubscribeAsync(Api, DNSResourceRecordTypes.A);
             await Eventually(() => first.Records.Count == 1, "told");
 
@@ -743,7 +751,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
             var second  = await late.Push.SubscribeAsync(Api, DNSResourceRecordTypes.A);
             await Eventually(() => second.Records.Count == 1, "told");
 
-            Assert.That(second.Records.Single().TimeToLive, Is.InRange(TimeSpan.FromSeconds(290), TimeSpan.FromSeconds(298)), "§5.3: counted down");
+            var atMost  = Math.Ceiling(elapsed.Elapsed.TotalSeconds) + 1;
+
+            Assert.That(second.Records.Single().TimeToLive, Is.InRange(TimeSpan.FromSeconds(300 - atMost), TimeSpan.FromSeconds(298)), "§5.3: counted down");
 
         }
 

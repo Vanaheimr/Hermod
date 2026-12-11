@@ -704,7 +704,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
                 var told  = new Told();
                 var watch = await watcher.WatchAsync(Api, DNSResourceRecordTypes.A, OnChanges: told.Handler);
 
-                Assert.That((await told.Next()).Added, Is.EqualTo(new[] { "127.0.0.42" }));
+                // Alone, the records are pushed at once and expire some 2.7 s after the
+                // loss. On a loaded machine one of the two waits ran out after the ten
+                // seconds of Wait - discovery and the TLS handshake of the push session,
+                // or the queries after the loss. What is checked is what is told, and
+                // that the expiry is not earlier than the records' TTL: both waits are
+                // given thirty seconds.
+                var patience = TimeSpan.FromSeconds(30);
+
+                Assert.That((await told.Next(patience)).Added, Is.EqualTo(new[] { "127.0.0.42" }));
 
                 await Task.Delay(TimeSpan.FromSeconds(2.5));
                 Assert.That(Addresses(watch.Records), Is.EqualTo(new[] { "127.0.0.42" }), "§6.3.1: no aging while pushed");
@@ -716,7 +724,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
                 var lost = System.Diagnostics.Stopwatch.StartNew();
                 await push.Stop();
 
-                Assert.That((await told.Next(TimeSpan.FromSeconds(10))).Removed, Is.EqualTo(new[] { "127.0.0.42" }), "expired");
+                Assert.That((await told.Next(patience)).Removed, Is.EqualTo(new[] { "127.0.0.42" }), "expired");
                 Assert.That(lost.Elapsed,  Is.GreaterThan(TimeSpan.FromSeconds(1.5)), "two seconds after the session was lost, not at the first failed query");
                 Assert.That(watch.Mode,    Is.EqualTo(DNSPushWatchModes.Polling));
 
