@@ -640,6 +640,40 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
         }
 
         [Test]
+        public async Task AKeepaliveLeftUnanswered_IsFollowedByTheNextOne()
+        {
+
+            using var server        = new ScriptedServer();
+            await using var client  = NewClient(server);
+            using var peer          = await Establish(client, server, Timeout.InfiniteTimeSpan, TimeSpan.FromMilliseconds(600));
+
+            var first   = await peer.ReceiveDSOAsync();
+
+            Assert.That(first.PrimaryTLV, Is.TypeOf<DSOKeepaliveTLV>());
+
+            // §6.5.1: the interval passes again "without any DNS messages being
+            // sent or received" - the unanswered Keepalive was the last one.
+            var silence = Stopwatch.StartNew();
+            var second  = await peer.ReceiveDSOAsync();
+
+            Assert.That(second.Kind,       Is.EqualTo(DSOMessageKind.Request));
+            Assert.That(second.PrimaryTLV, Is.TypeOf<DSOKeepaliveTLV>());
+            Assert.That(second.MessageId,  Is.Not.EqualTo(first.MessageId), "a MESSAGE ID of its own while the first is outstanding (§5.4.1)");
+            Assert.That(silence.Elapsed,   Is.GreaterThan(TimeSpan.FromMilliseconds(450)), "an interval after the first, not at once");
+
+            foreach (var keepalive in new[] { second, first })
+                await peer.SendAsync(DSOMessage.Response(keepalive.MessageId,
+                                                         DNSResponseCodes.NoError,
+                                                         new DSOKeepaliveTLV(Timeout.InfiniteTimeSpan, TimeSpan.FromMilliseconds(600))));
+
+            var third   = await peer.ReceiveDSOAsync();
+
+            Assert.That(third.PrimaryTLV,       Is.TypeOf<DSOKeepaliveTLV>(), "and with both answered, out of order, the session goes on");
+            Assert.That(client.DSOSessionState, Is.EqualTo(DSOSessionStates.Established));
+
+        }
+
+        [Test]
         public async Task AnIdleSession_IsClosedGracefully_OnceItsInactivityTimeoutHasPassed()
         {
 
@@ -715,11 +749,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
 
             const UInt32 Infinity = DSOKeepaliveTLV.Infinity;
 
-            static (Int64 At, DNSStreamDSO.Due Action)? Next(Boolean Busy = false, Boolean KeepaliveOutstanding = false,
+            static (Int64 At, DNSStreamDSO.Due Action)? Next(Boolean Busy = false,
                                                              Int64 LastActivity = 1000, Int64 LastMessage = 1000,
                                                              UInt32 Inactivity = 15_000, UInt32 Keepalive = 3_600_000)
 
-                => DNSStreamDSO.Next(Busy, KeepaliveOutstanding, LastActivity, LastMessage, Inactivity, Keepalive, 5000);
+                => DNSStreamDSO.Next(Busy, LastActivity, LastMessage, Inactivity, Keepalive, 5000);
 
             Assert.That(Next(),                                         Is.EqualTo((16_000L, DNSStreamDSO.Due.Close)),     "idle: closed after the inactivity timeout (§6.4.1)");
             Assert.That(Next(Inactivity: Infinity, Keepalive: Infinity), Is.Null,                                          "infinity is no timer");
@@ -733,8 +767,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
             Assert.That(Next(Busy: true, Keepalive: Infinity),           Is.EqualTo((20_000L, DNSStreamDSO.Due.Check)));
             Assert.That(Next(Busy: true, Inactivity: 0, Keepalive: Infinity), Is.EqualTo((5_100L, DNSStreamDSO.Due.Check)), "no busy loop for a timeout of 0");
 
-            // No second Keepalive while the first waits for its response.
-            Assert.That(Next(KeepaliveOutstanding: true, Inactivity: Infinity, Keepalive: 10_000), Is.Null);
+            // A Keepalive waiting for its response is a message sent: the next
+            // one is due an interval after it (§6.5.1).
+            Assert.That(Next(LastMessage: 4000, Inactivity: Infinity, Keepalive: 10_000), Is.EqualTo((14_000L, DNSStreamDSO.Due.Keepalive)));
 
         }
 

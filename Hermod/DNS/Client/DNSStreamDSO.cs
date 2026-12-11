@@ -1652,12 +1652,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// <summary>
         /// §6.5.1: the keepalive interval passed "without any DNS messages being
         /// sent or received", so the client sends a Keepalive, asking again for
-        /// what it asked for at first (§7.1).
+        /// what it asked for at first (§7.1). One still waiting for its response
+        /// is no reason not to: it is a message sent, the next interval runs
+        /// from it, and when that passes in silence too, §6.5.1 asks again.
         /// </summary>
         private async Task SendKeepaliveAsync(Session Session)
         {
 
             UInt16 id;
+            Int64  before;
+            Int64  committed;
 
             lock (sync)
             {
@@ -1668,6 +1672,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 id = NewMessageId(Session);
 
                 Session.Pending[id] = true;
+
+                // From here on the Keepalive counts as sent: a reschedule while
+                // it is being written finds the next one an interval away, and
+                // not due at once.
+                before               = Session.LastMessage;
+                committed            = Environment.TickCount64;
+                Session.LastMessage  = committed;
 
             }
 
@@ -1701,6 +1712,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
                     // The connection is going: its reader ends the session.
                     Session.Pending.Remove(id);
+
+                    // Nothing went out, unless something else did meanwhile.
+                    if (Session.LastMessage == committed)
+                        Session.LastMessage = before;
 
                     if (session == Session)
                         Arm(Session, 100);
@@ -1815,14 +1830,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// for nothing at all.
         /// </summary>
         /// <param name="Busy">Whether an operation is active: a query or a DSO request other than a Keepalive waits for its response (§6.3).</param>
-        /// <param name="KeepaliveOutstanding">Whether a Keepalive waits for its response: no second one is sent meanwhile.</param>
         /// <param name="LastActivity">When the last message other than a Keepalive was sent or received.</param>
-        /// <param name="LastMessage">When the last message of any kind was sent or received.</param>
+        /// <param name="LastMessage">When the last message of any kind was sent or received; a Keepalive still waiting for its response is one sent (§6.5.1).</param>
         /// <param name="InactivityTimeout">The inactivity timeout in milliseconds; 0xFFFFFFFF for infinity.</param>
         /// <param name="KeepaliveInterval">The keepalive interval in milliseconds; 0xFFFFFFFF for infinity.</param>
         /// <param name="Now">The time now.</param>
         internal static (Int64 At, Due Action)? Next(Boolean  Busy,
-                                                     Boolean  KeepaliveOutstanding,
                                                      Int64    LastActivity,
                                                      Int64    LastMessage,
                                                      UInt32   InactivityTimeout,
@@ -1839,7 +1852,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                            ? (Now + Math.Max(InactivityTimeout, 100), Due.Check)
                            : (LastActivity + InactivityTimeout,       Due.Close);
 
-            if (KeepaliveInterval != DSOKeepaliveTLV.Infinity && !KeepaliveOutstanding)
+            if (KeepaliveInterval != DSOKeepaliveTLV.Infinity)
             {
 
                 var at = LastMessage + KeepaliveInterval;
@@ -1859,7 +1872,6 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                                              Int64    Now)
 
             => Next(Pipeline.Outstanding > 0 || Session.Pending.ContainsValue(false) || Session.LongLived > 0,
-                    Session.Pending.ContainsValue(true),
                     Session.LastActivity,
                     Session.LastMessage,
                     Session.InactivityTimeout,
