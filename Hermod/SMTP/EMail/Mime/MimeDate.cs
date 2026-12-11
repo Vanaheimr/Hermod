@@ -17,6 +17,7 @@
 
 #region Usings
 
+using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
 
@@ -43,8 +44,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
 
         #region Data
 
-        private static readonly Regex Time     = new (@"^(\d{1,2}):(\d{2})(?::(\d{2}))?$", RegexOptions.CultureInvariant);
-        private static readonly Regex Offset   = new (@"^([+-])(\d{2}):?(\d{2})$", RegexOptions.CultureInvariant);
+        // RFC 5322 §3.3 writes the time and the zone of DIGIT, RFC 5234 Appendix B.1: DIGIT =
+        // %x30-39 - "[0-9]", for "\d" is every decimal digit of Unicode, the Arabic-Indic and
+        // the fullwidth ones too, which Int32.Parse does not read.
+        private static readonly Regex Time     = new (@"^([0-9]{1,2}):([0-9]{2})(?::([0-9]{2}))?$", RegexOptions.CultureInvariant);
+        private static readonly Regex Offset   = new (@"^([+-])([0-9]{2}):?([0-9]{2})$", RegexOptions.CultureInvariant);
 
         private static readonly String[] Months = [ "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec" ];
 
@@ -75,6 +79,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
 
             var text   = WithoutCFWSInTheTime(WithoutComments(Text));
 
+            // A digit of another script - Arabic-Indic, Devanagari, fullwidth - is no DIGIT
+            // (RFC 5234 Appendix B.1: %x30-39), and a date-time with one is none: no token of it
+            // read as a number of the date, and a time or a zone of it not passed over as noise.
+            if (text.Any(c => Char.IsDigit(c) && !Char.IsAsciiDigit(c)))
+                return false;
+
             var tokens = text.Replace(",", " ").
                               Split([ ' ', '\t', '\r', '\n' ], StringSplitOptions.RemoveEmptyEntries).
                               ToList();
@@ -91,9 +101,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
 
                 if (time is null && Time.Match(token) is { Success: true } t)
                 {
-                    var hours   = Int32.Parse(t.Groups[1].Value);
-                    var minutes = Int32.Parse(t.Groups[2].Value);
-                    var seconds = t.Groups[3].Success ? Int32.Parse(t.Groups[3].Value) : 0;
+                    var hours   = Int32.Parse(t.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture);
+                    var minutes = Int32.Parse(t.Groups[2].Value, NumberStyles.None, CultureInfo.InvariantCulture);
+                    var seconds = t.Groups[3].Success ? Int32.Parse(t.Groups[3].Value, NumberStyles.None, CultureInfo.InvariantCulture) : 0;
                     if (hours > 23 || minutes > 59 || seconds > 60)
                         return false;
                     time = new TimeSpan(hours, minutes, Math.Min(seconds, 59));
@@ -101,7 +111,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
 
                 else if (Offset.Match(token) is { Success: true } o)
                 {
-                    var span = new TimeSpan(Int32.Parse(o.Groups[2].Value), Int32.Parse(o.Groups[3].Value), 0);
+                    var span = new TimeSpan(Int32.Parse(o.Groups[2].Value, NumberStyles.None, CultureInfo.InvariantCulture),
+                                            Int32.Parse(o.Groups[3].Value, NumberStyles.None, CultureInfo.InvariantCulture), 0);
                     offset   = o.Groups[1].Value == "-" ? -span : span;
                 }
 

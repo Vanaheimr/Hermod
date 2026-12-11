@@ -236,6 +236,33 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
         }
 
 
+        [TestCase(550, "550 5.1١.1 Arabic-Indic digit in the subject",  "5.0.0")]
+        [TestCase(550, "550 5.1.1٠ Arabic-Indic digit in the detail",   "5.0.0")]
+        [TestCase(550, "550 5.7.2१ Devanagari digit in the detail",     "5.0.0")]
+        [TestCase(450, "450 4.2２.1 fullwidth digit in the subject",     "4.0.0")]
+        [TestCase(550, "٥٥٠ 5.1.1 a reply code of other digits", "5.0.0")]
+        [TestCase(550, "550 5.10.100 ASCII digits throughout",               "5.10.100")]
+        [Description("I-8 - RFC 3463 §2: subject = 1*3digit, detail = 1*3digit; RFC 3464 §2.3.4: status-code = DIGIT \".\" 1*3DIGIT \".\" 1*3DIGIT, and DIGIT = %x30-39 - a code with a digit of another script is no status code, and the DSN carries X.0.0 of the reply's class")]
+        public void A_status_code_in_digits_other_than_ASCII_is_none(Int32 Code, String Text, String Status)
+        {
+            Assert.That(DsnGenerator.StatusOf(Code, Text, Permanent: Code >= 500), Is.EqualTo(Status));
+        }
+
+
+        [Test(Description = "I-8 - RFC 3464 §2.1: \"7bit\" encoding \"MUST be used\" for a message/delivery-status, and §2.3.4 takes the Status from RFC 3463 - a next hop's 5.1١.1 does not go into the bounce as it is")]
+        public async Task A_status_code_in_digits_other_than_ASCII_does_not_go_into_a_bounce()
+        {
+
+            var bounce = (await Bounce(Relayed(), Refused("550 5.1١.1 No such user"))).Single().MessageContent;
+
+            Assert.Multiple(() => {
+                Assert.That(bounce, Does.Contain("\r\nStatus: 5.0.0\r\n"));
+                Assert.That(bounce, Does.Not.Contain("5.1١.1\r\n"));
+            });
+
+        }
+
+
         [Test(Description = "D-6 - a refusal at the end of data, whose text starts with its code, is quoted once")]
         public async Task A_reply_is_quoted_once()
         {
