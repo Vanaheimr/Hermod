@@ -140,6 +140,77 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
         #endregion
 
+
+        #region Whom an answer goes to: local-parts that differ in case (RFC 5321 §2.4)
+
+        private static MimeMessage Original(String Header)
+            => MimeMessage.Parse(Encoding.UTF8.GetBytes($"{Header}Subject: A question\r\n\r\nText.\r\n"));
+
+        private static String[] Addresses(IEnumerable<MailboxAddress> Mailboxes)
+            => [.. Mailboxes.Select(mailbox => mailbox.Address)];
+
+
+        [Test]
+        public void A_reply_to_all_goes_to_both_of_two_mailboxes_whose_local_parts_differ_in_case()
+        {
+
+            var inTo = MailReplies.Addressing(Original("From: carol@example.org\r\nTo: Smith@example.org, smith@example.org\r\n"),
+                                              ReplyKind.All, [ "me@example.net" ]);
+
+            var inCc = MailReplies.Addressing(Original("From: carol@example.org\r\nTo: me@example.net\r\nCc: Smith@example.org, smith@example.org\r\n"),
+                                              ReplyKind.All, [ "me@example.net" ]);
+
+            Assert.Multiple(() => {
+                Assert.That(Addresses(inTo.To), Is.EqualTo(new[] { "carol@example.org", "Smith@example.org", "smith@example.org" }));
+                Assert.That(Addresses(inTo.Cc), Is.Empty);
+                Assert.That(Addresses(inCc.To), Is.EqualTo(new[] { "carol@example.org" }));
+                Assert.That(Addresses(inCc.Cc), Is.EqualTo(new[] { "Smith@example.org", "smith@example.org" }));
+            });
+
+        }
+
+
+        [Test]
+        public void A_message_from_a_mailbox_whose_local_part_differs_in_case_from_ones_own_is_not_ones_own()
+        {
+
+            var sender = MailReplies.Addressing(Original("From: Alice@example.org\r\nTo: bob@example.org\r\n"),
+                                                ReplyKind.Sender, [ "alice@example.org" ]);
+
+            var all    = MailReplies.Addressing(Original("From: carol@example.org\r\nTo: Alice@example.org, bob@example.org\r\n"),
+                                                ReplyKind.All, [ "alice@example.org" ]);
+
+            Assert.Multiple(() => {
+                Assert.That(Addresses(sender.To), Is.EqualTo(new[] { "Alice@example.org" }), "the reply goes to the author");
+                Assert.That(Addresses(all.To),    Is.EqualTo(new[] { "carol@example.org", "Alice@example.org", "bob@example.org" }));
+            });
+
+        }
+
+
+        [Test]
+        public void Domains_that_differ_in_case_alone_are_one()
+        {
+
+            var twice = MailReplies.Addressing(Original("From: carol@example.org\r\nTo: smith@EXAMPLE.org, smith@example.org\r\n"),
+                                               ReplyKind.All, [ "me@example.net" ]);
+
+            var own   = MailReplies.Addressing(Original("From: carol@example.org\r\nTo: me@example.net, bob@example.org\r\n"),
+                                               ReplyKind.All, [ "me@EXAMPLE.net" ]);
+
+            var mine  = MailReplies.Addressing(Original("From: me@EXAMPLE.net\r\nTo: bob@example.org\r\n"),
+                                               ReplyKind.Sender, [ "me@example.net" ]);
+
+            Assert.Multiple(() => {
+                Assert.That(Addresses(twice.To), Is.EqualTo(new[] { "carol@example.org", "smith@EXAMPLE.org" }));
+                Assert.That(Addresses(own.To),   Is.EqualTo(new[] { "carol@example.org", "bob@example.org" }));
+                Assert.That(Addresses(mine.To),  Is.EqualTo(new[] { "bob@example.org" }), "one's own message is answered where it went");
+            });
+
+        }
+
+        #endregion
+
     }
 
 }
