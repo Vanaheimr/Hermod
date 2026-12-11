@@ -53,7 +53,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
     /// the protocol is not asked again for an hour (§5.1.1, §6.6.3.1, §6.6.3.3).
     /// </para>
     /// </remarks>
-    internal sealed class DNSStreamDSO : IDisposable
+    internal sealed class DNSStreamDSO : IDNSDSOChannel, IDisposable
     {
 
         #region (enum) Due

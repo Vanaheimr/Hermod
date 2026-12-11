@@ -359,7 +359,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// </summary>
         private const Int32 PushDataOffset      = DSOMessage.HeaderLength + DSOTLV.HeaderLength;
 
-        private readonly DNSStreamDSO                                                               dso;
+        private readonly IDNSDSOChannel                                                             dso;
         private readonly Func<TimeSpan?, TimeSpan?, CancellationToken, Task<DSOEstablishment>>      establish;
         private readonly ILogger                                                                    logger;
         private readonly String                                                                     serverLabel;
@@ -373,6 +373,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         private readonly Func<Int32, DSOMessage, Byte[], String?>                                   onUnidirectional;
 
         private          TaskCompletionSource                                                       wakeup         = new (TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly DNSDelegatedDSO?                                                           delegated;
         private          Boolean                                                                    disposed;
 
         #endregion
@@ -490,7 +491,29 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         { }
 
-        private DNSPushClient(DNSStreamDSO                                                           DSO,
+        /// <summary>
+        /// A DNS Push client in a DSO session that a protocol of its own carries: OCPP's
+        /// SubscribeDNS and PushDNS (white paper "DNS Push for OCPP", section 4.3).
+        /// </summary>
+        /// <param name="DSO">The session, carried through a delegate.</param>
+        /// <param name="Logger">Where to say what happened to a subscription.</param>
+        /// <param name="LoggerFactory">Makes the logger, when none is given.</param>
+        public DNSPushClient(DNSDelegatedDSO          DSO,
+                             ILogger<DNSPushClient>?  Logger          = null,
+                             ILoggerFactory?          LoggerFactory   = null)
+
+            : this(DSO,
+                   (inactivity, keepalive, cancellationToken) => DSO.EstablishAsync(),
+                   DSO.Name,
+                   Logger,
+                   LoggerFactory)
+
+        {
+            this.delegated          = DSO;
+            DSO.Reconnected        += TryNow;
+        }
+
+        private DNSPushClient(IDNSDSOChannel                                                         DSO,
                               Func<TimeSpan?, TimeSpan?, CancellationToken, Task<DSOEstablishment>>  Establish,
                               String                                                                 ServerLabel,
                               ILogger<DNSPushClient>?                                                Logger,
@@ -1413,6 +1436,28 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 wakeup.TrySetResult();
         }
 
+        /// <summary>
+        /// The connection that carries a delegated session is there again: every subscription
+        /// that waits for its next attempt is tried at once, rather than at the end of its backoff.
+        /// </summary>
+        private void TryNow()
+        {
+
+            var now = Environment.TickCount64;
+
+            lock (Sync)
+            {
+
+                foreach (var subscription in subscriptions)
+                    if (subscription.state == DNSPushSubscriptionStates.Waiting && subscription.retryAtTick > now)
+                        subscription.retryAtTick = now;
+
+                wakeup.TrySetResult();
+
+            }
+
+        }
+
         private Task Track(Task Attempt)
         {
 
@@ -1498,6 +1543,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             }
 
             dso.SessionEnded -= OnSessionEnded;
+
+            if (delegated is not null)
+                delegated.Reconnected -= TryNow;
 
             lock (dso)
                 if (dso.OnUnidirectional == onUnidirectional)

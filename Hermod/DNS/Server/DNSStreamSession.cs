@@ -79,6 +79,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         private readonly DNSPushSource?           pushSource;
         private readonly DNSPushSession?          push;
         private readonly String?                  clientIdentity;
+        private readonly Boolean                  carried;
+        private readonly DNSQuestionAdmission?    admitSubscription;
 
         private readonly SemaphoreSlim            writeLock  = new (1, 1);
         private readonly CancellationTokenSource  abort;
@@ -155,16 +157,22 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         /// <param name="Push">The zone to push the changes of (RFC 8765); null to refuse every SUBSCRIBE.</param>
         /// <param name="ClientIdentity">Who the transport knows the client as - the login of a DNS-over-SSH channel -, where it does: what its subscriptions are counted by.</param>
-        public DNSStreamSession(Stream             Stream,
-                                IPSocket           RemoteSocket,
-                                DNSServerOptions   Options,
-                                ILogger            Logger,
-                                CancellationToken  CancellationToken,
-                                DNSPushSource?     Push             = null,
-                                String?            ClientIdentity   = null)
+        /// <param name="Carried">Whether a protocol of its own carries the session, message by message - OCPP's SubscribeDNS and PushDNS -, and keeps it: no read timeout, and a session without an inactivity timeout and a keepalive interval (white paper "DNS Push for OCPP", section 4.3).</param>
+        /// <param name="AdmitSubscription">Whether the client may subscribe to a name and type: a SUBSCRIBE of one it may not is REFUSED. Every one where null.</param>
+        public DNSStreamSession(Stream                 Stream,
+                                IPSocket               RemoteSocket,
+                                DNSServerOptions       Options,
+                                ILogger                Logger,
+                                CancellationToken      CancellationToken,
+                                DNSPushSource?         Push                = null,
+                                String?                ClientIdentity      = null,
+                                Boolean                Carried             = false,
+                                DNSQuestionAdmission?  AdmitSubscription   = null)
         {
 
-            this.clientIdentity = ClientIdentity;
+            this.clientIdentity     = ClientIdentity;
+            this.carried            = Carried;
+            this.admitSubscription  = AdmitSubscription;
 
             this.stream        = Stream;
             this.remoteSocket  = RemoteSocket;
@@ -202,7 +210,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
                 lock (stateLock)
                 {
-                    if (established || retryDelaySentAt.HasValue)
+                    if (carried || established || retryDelaySentAt.HasValue)
                         return null;
                 }
 
@@ -570,8 +578,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
                     // The server is the authority: what it answers is what the
                     // client "MUST respect" (§7.1), whatever the client asked for.
-                    var granted = new DSOKeepaliveTLV(options.DSOInactivityTimeout,
-                                                      options.DSOKeepaliveInterval);
+                    var granted = carried
+                                      ? new DSOKeepaliveTLV(DSOKeepaliveTLV.Infinity,
+                                                            DSOKeepaliveTLV.Infinity)
+                                      : new DSOKeepaliveTLV(options.DSOInactivityTimeout,
+                                                            options.DSOKeepaliveInterval);
 
                     // Established as the response goes out, under the write lock:
                     // a client that has its response may stop the server at once,
@@ -733,6 +744,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             if (push.IsActive(subscribe))
                 throw Abort($"a second SUBSCRIBE of {subscribe.Name} {subscribe.RRType} {subscribe.Class} (RFC 8765 §6.2.1)");
 
+            // DNS Push for OCPP §4.3: "A name that may not be resolved may not be
+            // subscribed to."
+            if (admitSubscription?.Invoke(new DNSQuestion(subscribe.Name, subscribe.RRType, subscribe.Class)) is ExtendedDNSErrorCode notAdmitted)
+            {
+                await RefuseAsync(MessageId, info, DNSResponseCodes.Refused, DNSPushSession.RefusedRetryDelay, IsPadded,
+                                  $"the client may not resolve the name ({notAdmitted})").ConfigureAwait(false);
+                return;
+            }
+
             // A name not in the zone is NOTAUTH, or the push proxy's; a name in the
             // zone without records is no error at all: "The server MUST NOT return
             // NXDOMAIN" (§6.2.1).
@@ -832,8 +852,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                                          if (!established)
                                          {
                                              established        = true;
-                                             inactivityTimeout  = DefaultTimeoutMilliseconds;
-                                             keepaliveInterval  = DefaultTimeoutMilliseconds;
+                                             inactivityTimeout  = carried ? DSOKeepaliveTLV.Infinity : DefaultTimeoutMilliseconds;
+                                             keepaliveInterval  = carried ? DSOKeepaliveTLV.Infinity : DefaultTimeoutMilliseconds;
                                          }
                                      }
                                  }).ConfigureAwait(false);
