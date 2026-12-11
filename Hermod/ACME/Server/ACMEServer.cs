@@ -339,9 +339,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME.Server
             var base_    = ACMEBase(Request);
 
             var meta     = new JObject(
-                               new JProperty("website",                  Website),
                                new JProperty("externalAccountRequired",  settings.ExternalAccountRequired)
                            );
+
+            // RFC 8555, section 7.1.1: "website" is a string - or not there,
+            // never null.
+            if (Website is String website)
+                meta.AddFirst(new JProperty("website", website));
 
             // RFC 8555, section 7.1.1: the names CAA records give this CA.
             if (settings.ChecksCAA)

@@ -357,6 +357,34 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME.Server
 
         #endregion
 
+        #region TheWebsiteOfTheMeta_IsAStringOrNotThere()
+
+        /// <summary>
+        /// RFC 8555, section 7.1.1: "website" of the directory's "meta" is a
+        /// string, and optional - not there where the server has none, never
+        /// null.
+        /// </summary>
+        [Test]
+        public async Task TheWebsiteOfTheMeta_IsAStringOrNotThere()
+        {
+
+            using var http   = new HttpClient();
+
+            var without      = JObject.Parse(await http.GetStringAsync(DirectoryURL))["meta"] as JObject;
+
+            server!.Website  = "https://ca.example.org/";
+
+            var with         = JObject.Parse(await http.GetStringAsync(DirectoryURL))["meta"] as JObject;
+
+            Assert.That(without,                               Is.Not.Null);
+            Assert.That(without!.ContainsKey("website"),      Is.False, without.ToString());
+            Assert.That(with?["website"]?.Type,               Is.EqualTo(JTokenType.String));
+            Assert.That(with!["website"]!.Value<String>(),    Is.EqualTo("https://ca.example.org/"));
+
+        }
+
+        #endregion
+
         #region WithoutAnythingToSign_TheDirectoryIsNotFound()
 
         [Test]
