@@ -50,7 +50,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
         // The QueuedMail constructor is internal; build one the supported way (through MailSender)
         // and capture what it enqueued.
-        private static async Task<QueuedMail> QueueOneAsync(DsnNotify notify)
+        private static async Task<QueuedMail> QueueOneAsync(DsnNotify notify, SByte priority = MtPriority.Default)
         {
 
             var queue  = new CapturingQueue();
@@ -61,7 +61,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
             mail.To      = (EMailAddress) SimpleEMailAddress.Parse("you@example.org");
             mail.Subject = "hi";
 
-            await sender.SendAsync(new EMailEnvelop((EMail) mail) { Dsn = new DsnParameters(notify) });
+            await sender.SendAsync(new EMailEnvelop((EMail) mail) { Dsn = new DsnParameters(notify), Priority = priority });
 
             return queue.Enqueued[0];
 
@@ -325,6 +325,71 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
             Assert.That(dsn.MessageOctets, Is.Not.Null);
             Assert.That(dsn.MessageOctets!.AsSpan().IndexOf(header), Is.GreaterThan(0), "the header as it arrived, octet for octet");
             Assert.That(dsn.MessageContent, Does.Contain("Action: delivered"));
+
+        }
+
+        #endregion
+
+        #region The priority of a report (RFC 6710 §4.6)
+
+        // RFC 6710 §4.6: "An MTA that needs to generate a delivery report (whether for successful
+        // delivery or delayed/failed delivery) for a message it is processing SHOULD use the
+        // priority value of the message as the priority of the generated delivery report."
+
+        [TestCase("bounce",  -3)]
+        [TestCase("bounce",   4)]
+        [TestCase("bounce",   0)]
+        [TestCase("relayed", -2)]
+        [TestCase("delayed", -5)]
+        public async Task A_report_is_queued_with_the_priority_of_its_message(String Kind, Int32 Priority)
+        {
+
+            var queue   = new CapturingQueue();
+            var handler = new BounceHandler(Config, queue, Logger);
+            var mail    = await QueueOneAsync(DsnNotify.Success | DsnNotify.Failure | DsnNotify.Delay, (SByte) Priority);
+
+            Assume.That((Int32) mail.Priority, Is.EqualTo(Priority), "the message is queued with its priority");
+
+            switch (Kind)
+            {
+                case "bounce":  await handler.SendBounceAsync          (mail, SendResult.PermFail(550, "5.1.1 No such user"));   break;
+                case "relayed": await handler.SendRelayNotificationAsync(mail, remoteSupportsDsn: false);                         break;
+                default:        await handler.SendDelayNotificationAsync(mail, SendResult.TempFail(451, "4.3.0 Try again later")); break;
+            }
+
+            Assert.That(queue.Enqueued,                          Has.Count.EqualTo(1), $"one {Kind} report");
+            Assert.That((Int32) queue.Enqueued[0].Priority,      Is.EqualTo(Priority));
+
+        }
+
+        [TestCase(-9)]
+        [TestCase( 3)]
+        public async Task A_delivered_DSN_is_queued_with_the_priority_it_is_given(Int32 Priority)
+        {
+
+            var queue   = new CapturingQueue();
+            var handler = new BounceHandler(Config, queue, Logger);
+
+            await handler.SendLocalDeliveryNotificationAsync(
+                "sender@remote.org", [ new RecipientDsn { Recipient = "you@example.com", Notify = DsnNotify.Success } ],
+                "Subject: hi\r\n\r\nbody", envId: null, ret: null, priority: (SByte) Priority);
+
+            Assert.That((Int32) queue.Enqueued.Single().Priority, Is.EqualTo(Priority));
+
+        }
+
+        [Test]
+        public async Task A_delivered_DSN_given_no_priority_is_queued_with_priority_0()
+        {
+
+            var queue   = new CapturingQueue();
+            var handler = new BounceHandler(Config, queue, Logger);
+
+            await handler.SendLocalDeliveryNotificationAsync(
+                "sender@remote.org", [ new RecipientDsn { Recipient = "you@example.com", Notify = DsnNotify.Success } ],
+                System.Text.Encoding.ASCII.GetBytes("Subject: hi\r\n\r\nbody"), envId: null, ret: null);
+
+            Assert.That((Int32) queue.Enqueued.Single().Priority, Is.Zero);
 
         }
 

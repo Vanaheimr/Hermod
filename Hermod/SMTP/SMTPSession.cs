@@ -1694,13 +1694,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
 
                 // Positive delivery DSN (RFC 3461): the message reached a local mailbox, so issue an
                 // Action: delivered notification for every local recipient that requested NOTIFY=SUCCESS.
-                // (Needs the outbound queue to send the report back to the sender.)
+                // (Needs the outbound queue to send the report back to the sender.) RFC 6710 §4.6: the
+                // report goes with "the priority value of the message" - the one this server determined.
                 if (mailQueue is not null)
                 {
                     var localDsns = _recipientDsns.Where(r => _localRcptTo.Contains(r.Recipient)).ToList();
                     if (localDsns.Any(r => r.ReportsSuccess))
                         await new BounceHandler(config, mailQueue, logger).SendLocalDeliveryNotificationAsync(
-                            _mailFrom ?? "", localDsns, stampedBytes, _dsnEnvId, _dsnRet, ct);
+                            _mailFrom ?? "", localDsns, stampedBytes, _dsnEnvId, _dsnRet, ct, _mtPriority ?? MtPriority.Default);
                 }
             }
 
