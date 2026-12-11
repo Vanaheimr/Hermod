@@ -999,9 +999,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                     if (tlsRequired && !extensions.ContainsKey("REQUIRETLS"))
                         return SendResult.PermFail(550, $"5.7.30 REQUIRETLS support required, and {mxHost} does not offer it", mxHost) with { UnsuitableHost = true };
 
-                    // MAIL FROM (with RET/ENVID and MT-PRIORITY when requested and supported)
+                    // MAIL FROM (with RET/ENVID and MT-PRIORITY when requested and supported). RFC 6710
+                    // §4.2: the priority of a relayed message "MUST appear in the MAIL FROM command"
+                    // to a next hop that supports MT-PRIORITY - 0 as well, or the next hop sets its own.
                     var mailFromCommand = DsnCommands.MailFrom(envelopeFrom, dsn, supportsDsn);
-                    mailFromCommand     = MtPriority.AppendMailFromParam(mailFromCommand, priority, supportsMtPriority);
+                    mailFromCommand     = MtPriority.AppendMailFromParam(mailFromCommand, priority, supportsMtPriority, relayed: true);
 
                     if (isBinary)
                         mailFromCommand += " BODY=BINARYMIME";      // RFC 3030 §3

@@ -92,10 +92,27 @@ public static class MtPriority
 
     /// <summary>
     /// Append "MT-PRIORITY=&lt;n&gt;" to a MAIL FROM command, but only when the remote advertised the
-    /// extension and a non-default priority was set.
+    /// extension - and, unless the message is relayed, a non-default priority was set.
     /// </summary>
-    public static String AppendMailFromParam(String mailFromCommand, SByte priority, Boolean remoteSupportsMtPriority)
-        => remoteSupportsMtPriority && priority != Default
+    /// <remarks>
+    /// <para>
+    /// RFC 6710 §4.2: "An MT-PRIORITY parameter with the value determined by the procedure from
+    /// Section 4.1 MUST appear in the MAIL FROM command issued when the message is relayed to an
+    /// MTA/MDA (Mail Delivery Agent) that also supports the MT-PRIORITY extension" - priority 0
+    /// included, §4.1: "By default, each message has priority 0". Without the parameter, the next
+    /// hop sets the priority by its own policy, and may raise one this server lowered.
+    /// </para>
+    /// <para>
+    /// A client that submits a message gives no priority it was not asked for: without the
+    /// parameter, the MSA "may use its normal policies to set the message's priority" (§4.1).
+    /// </para>
+    /// </remarks>
+    /// <param name="mailFromCommand">The MAIL FROM command so far.</param>
+    /// <param name="priority">The priority of the message.</param>
+    /// <param name="remoteSupportsMtPriority">Whether the remote advertised MT-PRIORITY.</param>
+    /// <param name="relayed">Whether the message is relayed (RFC 6710 §4.2): then the priority goes even when it is 0.</param>
+    public static String AppendMailFromParam(String mailFromCommand, SByte priority, Boolean remoteSupportsMtPriority, Boolean relayed = false)
+        => remoteSupportsMtPriority && (relayed || priority != Default)
                ? $"{mailFromCommand} MT-PRIORITY={Format(priority)}"
                : mailFromCommand;
 

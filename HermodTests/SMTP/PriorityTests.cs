@@ -157,6 +157,21 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
                         Is.EqualTo("MAIL FROM:<a@b.c>"));
         }
 
+        /// <summary>
+        /// RFC 6710 §4.2: the priority of a relayed message "MUST appear in the MAIL FROM command"
+        /// to a next hop that supports MT-PRIORITY - 0 as well; to one that does not, none (§4.3).
+        /// </summary>
+        [Test]
+        public void MtPriority_appends_to_the_MAIL_FROM_of_a_relayed_message_even_priority_0()
+        {
+            Assert.That(MtPriority.AppendMailFromParam("MAIL FROM:<a@b.c>", 0, remoteSupportsMtPriority: true,  relayed: true),
+                        Is.EqualTo("MAIL FROM:<a@b.c> MT-PRIORITY=0"));
+            Assert.That(MtPriority.AppendMailFromParam("MAIL FROM:<a@b.c>", -3, remoteSupportsMtPriority: true, relayed: true),
+                        Is.EqualTo("MAIL FROM:<a@b.c> MT-PRIORITY=-3"));
+            Assert.That(MtPriority.AppendMailFromParam("MAIL FROM:<a@b.c>", 0, remoteSupportsMtPriority: false, relayed: true),
+                        Is.EqualTo("MAIL FROM:<a@b.c>"));
+        }
+
         [Test]
         public async Task Queue_returns_higher_priority_mail_first()
         {
