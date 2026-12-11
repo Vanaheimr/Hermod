@@ -288,7 +288,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
         /// server-final-message of RFC 5802 §5 - the proof is not checked -, the empty response
         /// to it with 235, a "*" with 501.
         /// </summary>
-        private static Func<String, String> ScramServer(String Prefix = "", String Suffix = "", String? Nonce = null)
+        private static Func<String, String> ScramServer(String Prefix = "", String Suffix = "", String? Nonce = null, String Iterations = "4096", String? Salt = null)
         {
 
             var salt        = RandomNumberGenerator.GetBytes(16);
@@ -306,7 +306,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
                     var clientFirst = Encoding.UTF8.GetString(Convert.FromBase64String(line.Split(' ')[2]));
                     bare            = clientFirst[(clientFirst.IndexOf(',', clientFirst.IndexOf(',') + 1) + 1)..];
                     var clientNonce = bare.Split(',').First(attribute => attribute.StartsWith("r=", StringComparison.Ordinal))[2..];
-                    serverFirst     = $"{Prefix}r={Nonce ?? clientNonce + "c2VydmVy"},s={Convert.ToBase64String(salt)},i=4096{Suffix}";
+                    serverFirst     = $"{Prefix}r={Nonce ?? clientNonce + "c2VydmVy"},s={Salt ?? Convert.ToBase64String(salt)},i={Iterations}{Suffix}";
                     return "334 " + Base64(serverFirst);
                 }
 
@@ -316,7 +316,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
                 var clientFinal = Encoding.UTF8.GetString(Convert.FromBase64String(line));
                 authMessage     = $"{bare},{serverFirst},{clientFinal[..clientFinal.LastIndexOf(",p=", StringComparison.Ordinal)]}";
 
-                return "334 " + Base64("v=" + Convert.ToBase64String(ScramSha256Client.ServerSignature(ScramSha256Client.SaltedPassword("secret", salt, 4096), authMessage)));
+                return "334 " + Base64("v=" + Convert.ToBase64String(ScramSha256Client.ServerSignature(ScramSha256Client.SaltedPassword("secret", salt, Int32.Parse(Iterations)), authMessage)));
 
             };
 
@@ -342,6 +342,56 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
                 Assert.That(lines,                               Has.None.StartsWith("MAIL FROM"));
                 Assert.That(result,                              Is.EqualTo(MailSentStatus.InvalidLogin));
                 Assert.That(server.MessageStored,                Is.False);
+            });
+
+        }
+
+
+        [TestCase("+4096",        null,     TestName = "SCRAM-SHA-256: a server-first-message is cancelled: i=+4096")]
+        [TestCase(" 4096",        null,     TestName = "SCRAM-SHA-256: a server-first-message is cancelled: i= 4096")]
+        [TestCase("04096",        null,     TestName = "SCRAM-SHA-256: a server-first-message is cancelled: i=04096")]
+        [TestCase("0",            null,     TestName = "SCRAM-SHA-256: a server-first-message is cancelled: i=0")]
+        [TestCase("-1",           null,     TestName = "SCRAM-SHA-256: a server-first-message is cancelled: i=-1")]
+        [TestCase("",             null,     TestName = "SCRAM-SHA-256: a server-first-message is cancelled: i= without a value")]
+        [TestCase("2147483648",   null,     TestName = "SCRAM-SHA-256: a server-first-message is cancelled: i= beyond an Int32")]
+        [TestCase("4096",         "!!!!",   TestName = "SCRAM-SHA-256: a server-first-message is cancelled: s= that is no base64")]
+        [Description("RFC 5802 §7: salt = \"s=\" base64, iteration-count = \"i=\" posit-number, posit-number = %x31-39 *DIGIT, \"A positive number\" - a server-first-message with another i= or s= is answered with \"*\" (RFC 4954 §4), not with a proof and not with another command, and no message goes. The finding C-31 of SMTPConformanceTests")]
+        public async Task A_server_first_message_with_an_iteration_count_or_salt_outside_the_grammar_is_cancelled(String Iterations, String? Salt)
+        {
+
+            using var server = new TlsAuthServer([ "SCRAM-SHA-256" ], ScramServer(Iterations: Iterations, Salt: Salt));
+            using var client = ClientFor(server, "secret");
+
+            var result = await client.Send(Message(), NumberOfRetries: 0);
+            var lines  = server.Lines.ToList();
+            var auth   = lines.FindIndex(line => line.StartsWith("AUTH", StringComparison.OrdinalIgnoreCase));
+
+            Assert.Multiple(() => {
+                Assert.That(auth,                                Is.Not.Negative);
+                Assert.That(lines.ElementAtOrDefault(auth + 1),  Is.EqualTo("*"), "the answer to the server-first-message");
+                Assert.That(lines,                               Has.None.StartsWith("MAIL FROM"));
+                Assert.That(result,                              Is.EqualTo(MailSentStatus.InvalidLogin));
+                Assert.That(server.MessageStored,                Is.False);
+            });
+
+        }
+
+
+        [TestCase("1",      TestName = "SCRAM-SHA-256: a server-first-message signs in: i=1")]
+        [TestCase("4097",   TestName = "SCRAM-SHA-256: a server-first-message signs in: i=4097")]
+        [TestCase("10000",  TestName = "SCRAM-SHA-256: a server-first-message signs in: i=10000")]
+        [Description("RFC 5802 §7: iteration-count = \"i=\" posit-number - the client derives its proof with the count the server names")]
+        public async Task A_server_first_message_with_a_positive_iteration_count_signs_in(String Iterations)
+        {
+
+            using var server = new TlsAuthServer([ "SCRAM-SHA-256" ], ScramServer(Iterations: Iterations));
+            using var client = ClientFor(server, "secret");
+
+            var result = await client.Send(Message(), NumberOfRetries: 0);
+
+            Assert.Multiple(() => {
+                Assert.That(result,               Is.EqualTo(MailSentStatus.ok), String.Join(" | ", server.Lines));
+                Assert.That(server.MessageStored, Is.True);
             });
 
         }

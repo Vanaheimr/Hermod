@@ -18,6 +18,7 @@
 #region Usings
 
 using System.Text;
+using System.Globalization;
 
 #endregion
 
@@ -93,7 +94,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
                     if (encoded)
                         index = index[..^1];
 
-                    if (Int32.TryParse(index, out var number) && number is >= 0 and < 1000)
+                    // RFC 2231 §3: initial-section := "*0", other-sections := "*" ("1" / ... /
+                    // "9") *DIGIT - "Decimal values are used and neither leading zeroes nor gaps
+                    // in the sequence are allowed". "*00", "*01", "*+1" or "*-0" name no section.
+                    if (SectionNumber(index) is { } number && number < 1000)
                     {
                         if (!sections.TryGetValue(baseName, out var parts))
                             sections[baseName] = parts = [];
@@ -125,6 +129,25 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
             return head;
 
         }
+
+        #endregion
+
+
+        #region (private) SectionNumber(Index)
+
+        /// <summary>
+        /// The number of an RFC 2231 §3 section - initial-section := "*0", other-sections := "*"
+        /// ("1" / ... / "9") *DIGIT - or null when the text after the asterisk is none: empty,
+        /// with a sign, white space, a leading zero or another character.
+        /// </summary>
+        private static Int32? SectionNumber(String Index)
+
+            => Index == "0"
+                   ? 0
+                   : Index.Length > 0 && Index[0] is >= '1' and <= '9' && Index.All(Char.IsAsciiDigit) &&
+                     Int32.TryParse(Index, NumberStyles.None, CultureInfo.InvariantCulture, out var number)
+                         ? number
+                         : null;
 
         #endregion
 
