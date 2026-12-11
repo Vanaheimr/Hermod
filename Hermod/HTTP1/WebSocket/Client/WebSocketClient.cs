@@ -154,6 +154,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
         internal WebSocketClientConnection? CurrentConnection
             => webSocketClientConnection;
 
+        /// <summary>
+        /// The address of the far end of the connection this client speaks over now, whichever version of
+        /// HTTP carries it: its TCP peer, or QUIC's over HTTP/3, which has no TCP connection - and so no
+        /// <see cref="ATCPClient.CurrentRemoteIPAddress"/>. Null while it is not connected.
+        /// </summary>
+        public IPAddress? RemoteIPAddressInUse
+            => webSocketClientConnection is { IsClosed: false } connection && connection.RemoteSocket != IPSocket.Zero
+                   ? connection.RemoteSocket.IPAddress
+                   : CurrentRemoteIPAddress;
+
         #endregion
 
         #region Properties
@@ -364,6 +374,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
         public WebSocketClientReconnectPolicy?      ReconnectPolicy                      { get; set; }
 
         /// <summary>
+        /// The continuity token of this client's last connection to its server (white paper "EVQI Transport",
+        /// section 12.5), presented on the next upgrade as OCPP-Previous-Connection, over TLS only: a server
+        /// that still holds that connection open replaces it at once, without probing it and refusing this
+        /// client meanwhile. Set from every 101; set it before the first Connect from where it was kept, so
+        /// that a restart does not lose it. Null: none to present.
+        /// </summary>
+        public String?                              ContinuityToken                      { get; set; }
+
+        /// <summary>
         /// The number of consecutive reconnect attempts since the last successfully
         /// (re)established connection. Reset to zero whenever a connection is
         /// established, incremented before each reconnect attempt.
@@ -532,6 +551,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
         /// before it tries again (white paper "EVQI Transport", section 12.6).
         /// </summary>
         public event OnWebSocketClientDuplicateSignalDelegate?        OnDuplicateSignal;
+
+        /// <summary>
+        /// An event sent whenever a 101 gave this client's connection a continuity token, or gave none: what
+        /// <see cref="ContinuityToken"/> became, to be kept where it survives a restart (white paper "EVQI
+        /// Transport", section 12.5).
+        /// </summary>
+        public event OnWebSocketClientContinuityTokenDelegate?        OnContinuityToken;
 
         /// <summary>
         /// An event sent whenever the server has accepted the upgrade - before the
@@ -1601,6 +1627,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
             if (EnablePerMessageDeflate)
                 httpRequestBuilder.SetHeaderField("Sec-WebSocket-Extensions", WebSocketPerMessageDeflate.ClientOfferHeader);
 
+            // The token of the last connection, over TLS only: nobody who never saw that TLS session has it,
+            // and nobody is to see it on the way.
+            if (WebSocketContinuity.IsWellFormed(ContinuityToken) &&
+                (RemoteURL.Scheme == URIScheme.wss || RemoteURL.Scheme == URIScheme.https))
+            {
+                httpRequestBuilder.SetHeaderField(WebSocketContinuity.PreviousConnectionHeader, ContinuityToken!);
+            }
+
             HTTPRequestBuilder?.Invoke(httpRequestBuilder);
 
             var httpRequest = httpRequestBuilder.AsImmutable;
@@ -2044,6 +2078,24 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
                                 webSocketClientConnection.PerMessageDeflate = WebSocketPerMessageDeflate.ServerAcceptedDeflate(
                                                                                   httpResponse.GetHeaderField("Sec-WebSocket-Extensions")
                                                                               );
+
+                            // The token of this connection, for the next one; a token presented is
+                            // used up either way, so a 101 without one leaves none.
+                            var continuityToken = httpResponse.GetHeaderField(WebSocketContinuity.TokenHeader)?.Trim();
+
+                            ContinuityToken = WebSocketContinuity.IsWellFormed(continuityToken)
+                                                  ? continuityToken
+                                                  : null;
+
+                            await LogEvent(
+                                      OnContinuityToken,
+                                      loggingDelegate => loggingDelegate.Invoke(
+                                          Timestamp.Now,
+                                          this,
+                                          ContinuityToken,
+                                          networkingCancellationToken
+                                      )
+                                  );
 
                             // Before the first frame is read, and before whoever called Connect
                             // learns that the connection is open: a server may send the moment

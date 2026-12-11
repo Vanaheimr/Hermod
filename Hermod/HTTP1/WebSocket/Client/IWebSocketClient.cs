@@ -61,6 +61,20 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
                                                                           CancellationToken                  CancellationToken);
 
     /// <summary>
+    /// The server gave the client's new connection a continuity token with its 101 - or none, where it gives
+    /// none (white paper "EVQI Transport", section 12.5): the one to present on the next connection, to be
+    /// kept where it survives a restart.
+    /// </summary>
+    /// <param name="Timestamp">The timestamp of the event.</param>
+    /// <param name="Client">The WebSocket client.</param>
+    /// <param name="Token">The token of the new connection, or null where the server gave none.</param>
+    /// <param name="CancellationToken">A cancellation token.</param>
+    public delegate Task  OnWebSocketClientContinuityTokenDelegate       (DateTimeOffset                     Timestamp,
+                                                                          WebSocketClient                    Client,
+                                                                          String?                            Token,
+                                                                          CancellationToken                  CancellationToken);
+
+    /// <summary>
     /// An event sent whenever the server has accepted the upgrade: its 101
     /// Switching Protocols has been validated, the connection is open, and
     /// nothing the server sent after the 101 has been read yet.

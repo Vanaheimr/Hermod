@@ -1495,7 +1495,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
                     ) {
                         HTTPVersion              = HTTPVersion.HTTP_3_0,
                         TOTPTLSExporterMaterial  = totpExporterMaterial,
-                        ClientKey                = Connection.ClientAuthentication.Key
+                        ClientKey                = Connection.ClientAuthentication.Key,
+                        IsOverTLS                = true
                     },
                     ServerToken
                 ).ContinueWith(task => {
@@ -1793,7 +1794,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
 
                                                   ) {
                                                       HTTPVersion = HTTPVersion.HTTP_2_0,
-                                                      ClientKey   = Connection.ClientKey
+                                                      ClientKey   = Connection.ClientKey,
+                                                      IsOverTLS   = Connection.TLSStream is not null
                                                   },
                                                   CancellationToken
                                               ).ContinueWith(task => {
