@@ -18,6 +18,7 @@
 #region Usings
 
 using System.Text;
+using System.Globalization;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 
@@ -690,16 +691,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             // optional extensions after i= "MUST be ignored upon receipt", and are. A
             // server-first-message the client does not answer with a proof is answered with "*"
             // (RFC 4954 §4), so that the server is not left waiting for its response.
+            // §7: salt = "s=" base64, iteration-count = "i=" posit-number - a salt that is no
+            // base64, or a count with a sign, white space, a leading zero or no value above 0, is
+            // no server-first-message either.
             if ( attrs.ContainsKey('m')                                                          ||
                 !attrs.TryGetValue('r', out var serverNonce) || !serverNonce.StartsWith(clientNonce, StringComparison.Ordinal) ||
-                !attrs.TryGetValue('s', out var saltB64)     ||
-                !attrs.TryGetValue('i', out var iterStr)     || !Int32.TryParse(iterStr, out var iterations))
+                !attrs.TryGetValue('s', out var saltB64)     || DecodeSalt(saltB64)       is not { } salt ||
+                !attrs.TryGetValue('i', out var iterStr)     || PositNumber(iterStr)      is not { } iterations)
             {
                 await SendCommandAndWaitForResponseAsync("*", CancellationToken).ConfigureAwait(false);
                 return false;
             }
-
-            var salt                    = Convert.FromBase64String(saltB64);
             var saltedPassword          = ScramSha256Client.SaltedPassword(Password, salt, iterations);
 
             var channelBinding          = B64(gs2Header.ToUTF8Bytes());   // "biws"
@@ -750,6 +752,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         // the alphabet and nothing else.
         private static String? DecodeBase64(String value)
             => SaslBase64.Decode(value)?.ToUTF8String();
+
+        // The salt of a server-first-message (RFC 5802 §7: salt = "s=" base64), or null when it
+        // is no base64.
+        private static Byte[]? DecodeSalt(String value)
+            => SaslBase64.Decode(value);
+
+        // RFC 5802 §7: posit-number = %x31-39 *DIGIT, "A positive number" - no sign, no white
+        // space, no leading zero; null when it is none, or more than an Int32 holds.
+        private static Int32? PositNumber(String value)
+            => value.Length > 0 && value[0] is >= '1' and <= '9' && value.All(Char.IsAsciiDigit) &&
+               Int32.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var number)
+                   ? number
+                   : null;
 
         #endregion
 

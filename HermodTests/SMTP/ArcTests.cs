@@ -135,7 +135,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
                                 String[]?              SignedFields         = null,
                                 RSA?                   Key                  = null,
                                 String                 Domain               = "forwarder.example",
-                                String                 Selector             = "arc")
+                                String                 Selector             = "arc",
+                                String?                InstanceText         = null)
         {
 
             Key          ??= key;
@@ -147,7 +148,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
             var hash         = Algorithm.Contains("sha256") ? HashAlgorithmName.SHA256 : HashAlgorithmName.SHA1;
 
             // §4.1.1
-            var aar          = $"i={Instance}; forwarder.example; spf=pass smtp.mailfrom=origin.example";
+            var written      = InstanceText ?? Instance.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            var aar          = $"i={written}; forwarder.example; spf=pass smtp.mailfrom=origin.example";
 
             // §4.1.2: a DKIM signature over From, To and Subject, or the fields given - no c= is
             // simple/simple, one name is that name for the header and simple for the body (RFC
@@ -158,7 +160,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
             var bodyOctets   = Encoding.UTF8.GetBytes(DkimCanonicalization.CanonicalizeBody(body, bodyMethod));
             var bh           = Convert.ToBase64String(hash == HashAlgorithmName.SHA1 ? SHA1.HashData(bodyOctets) : SHA256.HashData(bodyOctets));
-            var amsTags      = (AmsTags ?? (tags => tags))($"i={Instance}; a={Algorithm}; " +
+            var amsTags      = (AmsTags ?? (tags => tags))($"i={written}; a={Algorithm}; " +
                                                            (AmsCanonicalization is null ? "" : $"c={AmsCanonicalization}; ") +
                                                            $"d={Domain}; s={Selector}; t=1763546400; h={String.Join(':', SignedFields)}; bh={bh}");
             var amsInput     = new StringBuilder();
@@ -173,7 +175,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
             // §4.1.3, §5.1.1: the sets 1..i, each AAR, AMS, AS - the new AS with b= empty and
             // without its final CRLF.
-            var asTags       = (SealTags ?? (tags => tags))($"i={Instance}; a={Algorithm}; cv={Cv}; d={Domain}; s={Selector}; t=1763546400" +
+            var asTags       = (SealTags ?? (tags => tags))($"i={written}; a={Algorithm}; cv={Cv}; d={Domain}; s={Selector}; t=1763546400" +
                                                             (ExtraSealTags is null ? "" : "; " + ExtraSealTags));
             var asInput      = new StringBuilder();
 

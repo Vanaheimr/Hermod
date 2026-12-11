@@ -18,6 +18,7 @@
 #region Usings
 
 using System.Text;
+using System.Globalization;
 
 #endregion
 
@@ -177,11 +178,22 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         /// The i= instance number of an ARC header value, or 0 if absent/invalid - also when
         /// the tag-list itself is invalid.
         /// </summary>
+        /// <remarks>
+        /// RFC 8617 §3.9: position = 1*2DIGIT, instance = [CFWS] %s"i" [CFWS] "=" [CFWS]
+        /// position - digits, no sign: "+1" and "-1" are no instance (0), "01" is 1. More than
+        /// two digits are an instance beyond any a chain can have (§4.2.1: "Instance tag values
+        /// can range from 1-50"), <see cref="Int32.MaxValue"/>: its chain fails, and is sealed
+        /// no more.
+        /// </remarks>
         public static Int32 InstanceOf(String value)
         {
             try
             {
-                return ParseTags(value).TryGetValue("i", out var s) && Int32.TryParse(s, out var i) ? i : 0;
+                return ParseTags(value).TryGetValue("i", out var s) && s.Length > 0 && s.All(Char.IsAsciiDigit)
+                           ? s.Length <= 2
+                                 ? Int32.Parse(s, NumberStyles.None, CultureInfo.InvariantCulture)
+                                 : Int32.MaxValue
+                           : 0;
             }
             catch (FormatException)
             {
