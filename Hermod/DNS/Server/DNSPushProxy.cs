@@ -267,13 +267,20 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         #endregion
 
 
-        #region (internal) FeedOf(Name, Type)
+        #region FeedOf(Name, Type)
 
         /// <summary>
         /// What a push session subscribes to for a name and type (of the Internet
         /// class): the records the proxy has of it, and their changes.
         /// </summary>
-        internal IDNSZoneChangeNotifier FeedOf(DNSServiceName          Name,
+        /// <remarks>
+        /// Also for whoever runs the proxy and wants a name of its own watched: its
+        /// <see cref="DNSPushWatcher"/> holds one watch per name and type, and a second
+        /// one beside the proxy's would be refused. A subscription to the feed keeps the
+        /// name watched upstream, and the DNS client answered from what is pushed, as
+        /// one of a push session does.
+        /// </remarks>
+        public IDNSZoneChangeNotifier FeedOf(DNSServiceName          Name,
                                                DNSResourceRecordTypes  Type)
 
             => new NameFeed(this, Name, Type);

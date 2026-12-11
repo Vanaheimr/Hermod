@@ -92,6 +92,60 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
 
     /// <summary>
+    /// What became of an attempt to subscribe at one of a DNS client's own name servers.
+    /// </summary>
+    public enum DNSPushAttemptResults
+    {
+
+        /// <summary>
+        /// It took the subscription.
+        /// </summary>
+        Subscribed,
+
+        /// <summary>
+        /// It does not know DSO or DNS Push (NOTIMP, DSOTYPENI): the name is asked for
+        /// at the end of its TTL, as before.
+        /// </summary>
+        NotSupported,
+
+        /// <summary>
+        /// It refused the subscription (REFUSED, NOTAUTH).
+        /// </summary>
+        Refused,
+
+        /// <summary>
+        /// It answered with another error, or asked to be tried again later.
+        /// </summary>
+        RetryLater,
+
+        /// <summary>
+        /// No connection to it could carry a DSO session.
+        /// </summary>
+        NotConnected
+
+    }
+
+
+    /// <summary>
+    /// One of a DNS client's own name servers was asked to take a subscription.
+    /// </summary>
+    /// <param name="Timestamp">When it answered.</param>
+    /// <param name="Watcher">The watcher that asked.</param>
+    /// <param name="NameServer">The name server.</param>
+    /// <param name="Name">The name of the subscription.</param>
+    /// <param name="Type">Its record type.</param>
+    /// <param name="Result">What became of it.</param>
+    /// <param name="ResponseCode">The response code of the answer, where there was one.</param>
+    public delegate Task OnDNSPushNameServerAnsweredDelegate(DateTimeOffset          Timestamp,
+                                                             DNSPushWatcher          Watcher,
+                                                             DNSServerConfig         NameServer,
+                                                             DNSServiceName          Name,
+                                                             DNSResourceRecordTypes  Type,
+                                                             DNSPushAttemptResults   Result,
+                                                             DNSResponseCodes?       ResponseCode);
+
+
+    /// <summary>
     /// The records of one name, type and class, kept up to date by a push server where
     /// one can be found and has the subscription, and by asking again at the end of
     /// their TTL where not.
@@ -212,6 +266,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// the records come after the NOERROR (RFC 8765 §6.2).
         /// </summary>
         internal volatile Boolean                  pushedYet;
+
+        /// <summary>
+        /// Where it subscribes is to be looked at again: the name servers, or which of them
+        /// take subscriptions, changed (<see cref="DNSPushWatcher.Reconsider"/>).
+        /// </summary>
+        internal volatile Boolean                  reconsider;
 
         /// <summary>
         /// Whether the records age by their TTL when nobody answers for them; or
@@ -510,6 +570,20 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         public Boolean                                    SubscribeAtNameServers { get; set; } = true;
 
         /// <summary>
+        /// Which of the DNS client's name servers over TLS or SSH are asked to take
+        /// subscriptions, where <see cref="SubscribeAtNameServers"/> is set: all of them,
+        /// where null. Call <see cref="Reconsider"/> when what it says changes.
+        /// </summary>
+        public Func<DNSServerConfig, Boolean>?            SubscribeAt            { get; set; }
+
+        /// <summary>
+        /// The port of DNS Push of a name server over TLS (RFC 8765 §6.1: 5352), or null
+        /// where it has none. Dialled only where the connection the DNS client asks it on
+        /// answered a subscription with NOTIMP or DSOTYPENI.
+        /// </summary>
+        public Func<DNSServerConfig, IPPort?>?            PushPortOf             { get; set; }
+
+        /// <summary>
         /// The push services looked up, in the order they are tried. TLS only, by default.
         /// None, and no push servers are looked for: a station subscribes at its name
         /// servers only (DNS Push for OCPP, section 3.3).
@@ -612,6 +686,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         #endregion
 
+        #region Events
+
+        /// <summary>
+        /// One of the DNS client's own name servers was asked to take a subscription:
+        /// what became of it.
+        /// </summary>
+        public event OnDNSPushNameServerAnsweredDelegate?  OnNameServerAnswered;
+
+        #endregion
+
         #region Constructor(s)
 
         /// <summary>
@@ -636,6 +720,39 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             if (!Resolver.AttachPush(this))
                 throw new InvalidOperationException("The DNS client has a DNS Push watcher already.");
 
+        }
+
+        #endregion
+
+
+        #region SubscriptionsAt(NameServer)
+
+        /// <summary>
+        /// How many of the watches are pushed by the given one of the DNS client's own name
+        /// servers now.
+        /// </summary>
+        /// <param name="NameServer">The name server.</param>
+        public Int32 SubscriptionsAt(DNSServerConfig NameServer)
+
+            => Watches.Count(watch => NameServer.Equals(watch.NameServer));
+
+        #endregion
+
+        #region Reconsider()
+
+        /// <summary>
+        /// The DNS client's name servers, or <see cref="SubscribeAt"/> or <see cref="PushPortOf"/>,
+        /// changed: every watch lets go of a subscription at a name server that is no longer
+        /// to have it, and one that is not pushed tries to subscribe again at once, rather
+        /// than at the end of its TTL.
+        /// </summary>
+        public void Reconsider()
+        {
+            foreach (var watch in Watches)
+            {
+                watch.reconsider = true;
+                watch.Wake();
+            }
         }
 
         #endregion
@@ -722,6 +839,25 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                         !resolver.IsPooled(nameServer, shared.Transport))
                     {
                         await DropSubscriptionAsync(Watch, Timestamp.Now).ConfigureAwait(false);
+                    }
+
+                    if (Watch.reconsider)
+                    {
+
+                        Watch.reconsider = false;
+
+                        // A name server the DNS client no longer asks, or that is no longer
+                        // to take subscriptions - also on a connection to its port of DNS
+                        // Push, which is the watcher's own.
+                        if (Watch.subscribedAtNameServer is DNSServerConfig subscribedAt &&
+                            (!resolver.DNSServers.Contains(subscribedAt) || !TakesSubscriptions(subscribedAt)))
+                        {
+                            await DropSubscriptionAsync(Watch, Timestamp.Now).ConfigureAwait(false);
+                        }
+
+                        Watch.notBefore.Clear();
+                        nextPoll = null;
+
                     }
 
                     // A server that turns the subscription down when its push client
@@ -846,7 +982,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 foreach (var nameServer in resolver.DNSServers)
                 {
 
-                    if (nameServer.Transport is not (DNSTransport.TLS or DNSTransport.SSH))
+                    if (!TakesSubscriptions(nameServer))
                         continue;
 
                     var key = KeyOf(nameServer);
@@ -859,11 +995,41 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                     if (session is null)
                     {
                         Watch.notBefore[key] = Environment.TickCount64 + (Int64) RetryDelay.TotalMilliseconds;
+                        await TellAsync(nameServer, Watch, DNSPushAttemptResults.NotConnected, null).ConfigureAwait(false);
                         continue;
                     }
 
-                    if (await TrySubscribeAtAsync(Watch, session, key, null, nameServer, CancellationToken).ConfigureAwait(false))
+                    var (taken, responseCode) = await TrySubscribeAtAsync(Watch, session, key, null, nameServer, CancellationToken).ConfigureAwait(false);
+
+                    if (taken)
                         return true;
+
+                    // Its connection for queries does not take a DSO session: its port of
+                    // DNS Push, where it has one (RFC 8765 §6.1).
+                    if (nameServer.Transport == DNSTransport.TLS                                                        &&
+                        responseCode is DNSResponseCodes.NotImplemented or DNSResponseCodes.DSOTypeNotImplemented      &&
+                        PushPortOf?.Invoke(nameServer) is IPPort pushPort                                               &&
+                        pushPort != nameServer.Port)
+                    {
+
+                        var pushKey = KeyOf(nameServer, pushPort);
+
+                        if (Watch.notBefore.TryGetValue(pushKey, out var pushNotBefore) && Environment.TickCount64 < pushNotBefore)
+                            continue;
+
+                        var dedicated = await AcquireAsync(nameServer, pushPort, CancellationToken).ConfigureAwait(false);
+
+                        if (dedicated is null)
+                        {
+                            Watch.notBefore[pushKey] = Environment.TickCount64 + (Int64) RetryDelay.TotalMilliseconds;
+                            await TellAsync(nameServer, Watch, DNSPushAttemptResults.NotConnected, null).ConfigureAwait(false);
+                            continue;
+                        }
+
+                        if ((await TrySubscribeAtAsync(Watch, dedicated, pushKey, null, nameServer, CancellationToken).ConfigureAwait(false)).Taken)
+                            return true;
+
+                    }
 
                 }
             }
@@ -926,7 +1092,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                         continue;
                     }
 
-                    if (await TrySubscribeAtAsync(Watch, session, key, server, null, CancellationToken).ConfigureAwait(false))
+                    if ((await TrySubscribeAtAsync(Watch, session, key, server, null, CancellationToken).ConfigureAwait(false)).Taken)
                         return true;
 
                 }
@@ -942,10 +1108,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         #region (private) TrySubscribeAtAsync(Watch, Session, Key, Server, NameServer, CancellationToken)
 
         /// <summary>
-        /// Subscribe in the given session; whether the server took the subscription. The
-        /// session is released where not.
+        /// Subscribe in the given session; whether the server took the subscription, and
+        /// its response code. The session is released where not. One of the DNS client's
+        /// own name servers is told of in <see cref="OnNameServerAnswered"/>.
         /// </summary>
-        private async Task<Boolean> TrySubscribeAtAsync(DNSPushWatch       Watch,
+        private async Task<(Boolean Taken, DNSResponseCodes? ResponseCode)> TrySubscribeAtAsync(DNSPushWatch       Watch,
                                                         Session            Session,
                                                         String             Key,
                                                         DNSPushServer?     Server,
@@ -966,7 +1133,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 logger.LogDebug(e, "Could not subscribe to {Name} at {Server}", Watch.Name, where);
                 Watch.notBefore[Key] = Environment.TickCount64 + (Int64) RetryDelay.TotalMilliseconds;
                 await ReleaseAsync(Session).ConfigureAwait(false);
-                return false;
+
+                if (NameServer is not null)
+                    await TellAsync(NameServer, Watch, DNSPushAttemptResults.NotConnected, null).ConfigureAwait(false);
+
+                return (false, null);
             }
             catch
             {
@@ -995,7 +1166,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
                 logger.LogDebug("{Name} {Type} is pushed by {Server}", Watch.Name, Watch.Type, where);
 
-                return true;
+                if (NameServer is not null)
+                    await TellAsync(NameServer, Watch, DNSPushAttemptResults.Subscribed, DNSResponseCodes.NoError).ConfigureAwait(false);
+
+                return (true, DNSResponseCodes.NoError);
 
             }
 
@@ -1003,10 +1177,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
             Watch.notBefore[Key] = NotBefore(subscription.RetryAt);
 
+            var refusedWith = subscription.ResponseCode;
+
             await subscription.DisposeAsync().ConfigureAwait(false);
             await ReleaseAsync(Session).ConfigureAwait(false);
 
-            return false;
+            if (NameServer is not null)
+                await TellAsync(NameServer, Watch, ResultOf(refusedWith), refusedWith).ConfigureAwait(false);
+
+            return (false, refusedWith);
 
         }
 
@@ -1171,6 +1350,113 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             }
 
         }
+
+        #endregion
+
+        #region (private) AcquireAsync(NameServer, PushPort, CancellationToken)
+
+        /// <summary>
+        /// A session on a connection of the watcher's own to the port of DNS Push of one of
+        /// the DNS client's name servers over TLS: the one there is, or a new one, with the
+        /// name server's certificate checked as the DNS client checks it; null where it
+        /// cannot be made.
+        /// </summary>
+        private async Task<Session?> AcquireAsync(DNSServerConfig    NameServer,
+                                                  IPPort             PushPort,
+                                                  CancellationToken  CancellationToken)
+        {
+
+            var key = KeyOf(NameServer, PushPort);
+
+            await sessionLock.WaitAsync(CancellationToken).ConfigureAwait(false);
+
+            try
+            {
+
+                lock (sessions)
+                {
+                    if (sessions.TryGetValue(key, out var existing))
+                    {
+                        existing.Users++;
+                        return existing;
+                    }
+                }
+
+                DNSTLSClient? transport;
+
+                try
+                {
+                    transport = resolver.PushTransportOnPort(NameServer, PushPort);
+                }
+                catch (Exception e)
+                {
+                    logger.LogDebug(e, "No connection to the port {PushPort} of {NameServer}", PushPort, NameServer);
+                    return null;
+                }
+
+                if (transport is null)
+                    return null;
+
+                // No name server of the session: the connection is the watcher's to close.
+                var session = new Session(key, transport, new DNSPushClient(transport, LoggerFactory: loggerFactory)) {
+                                  Users = 1
+                              };
+
+                lock (sessions)
+                    sessions[key] = session;
+
+                return session;
+
+            }
+            finally
+            {
+                sessionLock.Release();
+            }
+
+        }
+
+        #endregion
+
+        #region (private) TakesSubscriptions(NameServer)
+
+        /// <summary>
+        /// Whether one of the DNS client's name servers is asked to take subscriptions.
+        /// </summary>
+        private Boolean TakesSubscriptions(DNSServerConfig NameServer)
+
+            => SubscribeAtNameServers                                              &&
+               NameServer.Transport is DNSTransport.TLS or DNSTransport.SSH        &&
+               (SubscribeAt is null || SubscribeAt(NameServer));
+
+        #endregion
+
+        #region (private) TellAsync(NameServer, Watch, Result, ResponseCode) / ResultOf(ResponseCode)
+
+        private Task TellAsync(DNSServerConfig        NameServer,
+                               DNSPushWatch           Watch,
+                               DNSPushAttemptResults  Result,
+                               DNSResponseCodes?      ResponseCode)
+
+            => OnNameServerAnswered.InvokeAllAsync(handler => handler(Timestamp.Now,
+                                                                       this,
+                                                                       NameServer,
+                                                                       Watch.Name,
+                                                                       Watch.Type,
+                                                                       Result,
+                                                                       ResponseCode),
+                                                    logger);
+
+        /// <summary>
+        /// What an answer other than NOERROR means for a subscription.
+        /// </summary>
+        private static DNSPushAttemptResults ResultOf(DNSResponseCodes? ResponseCode)
+
+            => ResponseCode switch {
+                   DNSResponseCodes.NotImplemented or DNSResponseCodes.DSOTypeNotImplemented  => DNSPushAttemptResults.NotSupported,
+                   DNSResponseCodes.Refused        or DNSResponseCodes.NotAuthorized          => DNSPushAttemptResults.Refused,
+                   null                                                                       => DNSPushAttemptResults.NotConnected,
+                   _                                                                          => DNSPushAttemptResults.RetryLater
+               };
 
         #endregion
 
@@ -1529,6 +1815,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         private static String KeyOf(DNSServerConfig NameServer)
 
             => $"NameServer|{NameServer}";
+
+        private static String KeyOf(DNSServerConfig  NameServer,
+                                    IPPort           PushPort)
+
+            => $"PushPort|{NameServer}|{PushPort}";
 
         #endregion
 

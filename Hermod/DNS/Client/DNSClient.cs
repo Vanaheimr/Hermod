@@ -640,6 +640,26 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                    : null;
 
         /// <summary>
+        /// A connection of its own to the port of DNS Push of one of this client's name
+        /// servers over TLS, whose certificate is checked as on the connection for queries;
+        /// null for another transport, or a server this client does not ask (any more).
+        /// </summary>
+        internal DNSTLSClient? PushTransportOnPort(DNSServerConfig  DNSServer,
+                                                   IPPort           Port)
+
+            => !disposedValue                              &&
+               DNSServer.Transport == DNSTransport.TLS     &&
+               DNSServers.Contains(DNSServer)
+                   ? new DNSTLSClient(
+                         AddressOf(DNSServer),
+                         Port,
+                         QueryTimeout:                DNSServer.QueryTimeout ?? QueryTimeout,
+                         RemoteCertificateValidator:  (sender, certificate, chain, client, policyErrors) => ValidateServerCertificate(DNSServer, certificate, chain, policyErrors),
+                         LoggerFactory:               loggerFactory
+                     )
+                   : null;
+
+        /// <summary>
         /// Whether the given connection is still the one this client asks the name server
         /// on: not let go of by <see cref="SetDNSServers"/> or <see cref="CloseConnection"/>.
         /// </summary>
