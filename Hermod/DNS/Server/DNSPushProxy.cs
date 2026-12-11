@@ -20,10 +20,29 @@
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
+using org.GraphDefined.Vanaheimr.Illias;
+
 #endregion
 
 namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 {
+
+    /// <summary>
+    /// A push proxy passed a change of a name upstream on to its subscribers.
+    /// </summary>
+    /// <param name="Timestamp">When.</param>
+    /// <param name="Proxy">The proxy.</param>
+    /// <param name="Name">The name.</param>
+    /// <param name="Type">The record type.</param>
+    /// <param name="Changes">What changed.</param>
+    /// <param name="Subscribers">How many subscribers the change concerned, and was pushed to.</param>
+    public delegate Task OnDNSPushProxyPassedOnDelegate(DateTimeOffset          Timestamp,
+                                                        DNSPushProxy            Proxy,
+                                                        DNSServiceName          Name,
+                                                        DNSResourceRecordTypes  Type,
+                                                        DNSPushChanges          Changes,
+                                                        Int32                   Subscribers);
+
 
     /// <summary>
     /// Keeps the subscribers of a DNS server up to date about names outside its own
@@ -62,6 +81,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
     /// </remarks>
     public sealed class DNSPushProxy : IAsyncDisposable
     {
+
+        #region Events
+
+        /// <summary>
+        /// A change of a name upstream was passed on: told after the subscribers
+        /// were, with how many of them it concerned (DNS Push for OCPP, section 5.4).
+        /// Not waited for.
+        /// </summary>
+        public event OnDNSPushProxyPassedOnDelegate?  OnPassedOn;
+
+        #endregion
 
         #region (private) class Upstream
 
@@ -410,6 +440,33 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             logger.LogInformation("DNS Push proxy: {Name} {Type} changed upstream ({Added} added, {Removed} removed), pushed to {Subscribers} subscriber(s)",
                                   Upstream.Name, Upstream.Type, Changes.Added.Count, Changes.Removed.Count, reached);
 
+            if (OnPassedOn is OnDNSPushProxyPassedOnDelegate handlers)
+            {
+
+                var at = Timestamp.Now;
+
+                foreach (var handler in handlers.GetInvocationList().Cast<OnDNSPushProxyPassedOnDelegate>())
+                    _ = TellAsync(handler, at, Upstream.Name, Upstream.Type, Changes, reached);
+
+            }
+
+        }
+
+        private async Task TellAsync(OnDNSPushProxyPassedOnDelegate  Handler,
+                                     DateTimeOffset                  Timestamp,
+                                     DNSServiceName                  Name,
+                                     DNSResourceRecordTypes          Type,
+                                     DNSPushChanges                  Changes,
+                                     Int32                           Subscribers)
+        {
+            try
+            {
+                await Handler(Timestamp, this, Name, Type, Changes, Subscribers).ConfigureAwait(false);
+            }
+            catch (Exception e)
+            {
+                logger.LogError(e, "DNS Push proxy: {Handler} failed on a change of {Name} {Type}", nameof(OnPassedOn), Name, Type);
+            }
         }
 
         #endregion

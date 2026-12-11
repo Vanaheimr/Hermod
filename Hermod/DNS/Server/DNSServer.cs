@@ -143,6 +143,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         public event OnDNSRequestReceivedDelegate?              OnDNSRequestReceived;
         public event OnDNSResponseSentDelegate?                 OnDNSResponseSent;
 
+        /// <summary>
+        /// A SUBSCRIBE of DNS Push Notifications was answered: NOERROR, or the error it
+        /// was refused with, and why.
+        /// </summary>
+        public event OnDNSPushSubscribeDelegate?                OnDNSPushSubscribe;
+
+        /// <summary>
+        /// A subscription to DNS Push Notifications that was answered NOERROR ended.
+        /// </summary>
+        public event OnDNSPushSubscriptionEndedDelegate?        OnDNSPushSubscriptionEnded;
+
         #endregion
 
         #region Properties
@@ -1274,7 +1285,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             // of a DSO session once the client establishes one (RFC 8490). It ends
             // before the caller closes the stream, and waits for the write that
             // still runs on it, so that the stream never goes under a write.
-            var session = new DNSStreamSession(Stream, RemoteSocket, Options, logger, CancellationToken, PushSourceFor(Secure));
+            var session = new DNSStreamSession(Stream, RemoteSocket, Options, logger, CancellationToken, PushSourceFor(Secure), ClientIdentity);
             await using var sessionScope = session.ConfigureAwait(false);
 
             streamSessions.TryAdd(session, 0);
@@ -1494,10 +1505,65 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             var notifier = zone as IDNSZoneChangeNotifier;
 
             return notifier is not null || Options.DNSPushProxy is not null
-                       ? new DNSPushSource(zone, notifier, Options.DNSPushProxy)
+                       ? new DNSPushSource(zone, notifier, Options.DNSPushProxy, PushClients)
                        : null;
 
         }
+
+        #endregion
+
+        #region DNS Push: the subscriptions of the clients
+
+        private DNSPushClients? pushClients;
+
+        /// <summary>
+        /// Counts the subscriptions of the clients of this server, over all their sessions.
+        /// </summary>
+        private DNSPushClients PushClients
+
+            => LazyInitializer.EnsureInitialized(ref pushClients,
+                                                 () => new DNSPushClients(this, Options.DNSPushMaxSubscriptionsPerClient));
+
+        /// <summary>
+        /// How many DNS Push subscriptions a client known by its identity - the login of
+        /// a DNS-over-SSH channel - holds at this server now, over all its sessions.
+        /// </summary>
+        /// <param name="ClientIdentity">Its identity.</param>
+        public Int32 DNSPushSubscriptionsOf(String ClientIdentity)
+
+            => pushClients?.CountOf(ClientIdentity) ?? 0;
+
+        internal Task PushSubscribeAnswered(DNSPushSubscriptionInfo  Subscription,
+                                            DNSResponseCodes         ResponseCode,
+                                            String?                  Refusal)
+
+            => LogEvent(
+                   OnDNSPushSubscribe,
+                   loggingDelegate => loggingDelegate.Invoke(
+                                          Timestamp.Now,
+                                          this,
+                                          Subscription,
+                                          ResponseCode,
+                                          Refusal,
+                                          CancellationToken.None
+                                      ),
+                   nameof(OnDNSPushSubscribe)
+               );
+
+        internal Task PushSubscriptionEnded(DNSPushSubscriptionInfo        Subscription,
+                                            DNSPushSubscriptionEndReasons  Reason)
+
+            => LogEvent(
+                   OnDNSPushSubscriptionEnded,
+                   loggingDelegate => loggingDelegate.Invoke(
+                                          Timestamp.Now,
+                                          this,
+                                          Subscription,
+                                          Reason,
+                                          CancellationToken.None
+                                      ),
+                   nameof(OnDNSPushSubscriptionEnded)
+               );
 
         #endregion
 
@@ -1948,7 +2014,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
 
 
-        #region (private) EndDSOSessionsAsync()
+        #region EndDSOSessionsAsync()
 
         /// <summary>
         /// Before the connections go: send every established DSO session a Retry
@@ -1957,10 +2023,18 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// to close them gracefully (§6.6.1). One that does not is aborted.
         /// </summary>
         /// <remarks>
+        /// <para>
         /// Waits only when there are DSO sessions: a server whose clients never
         /// established one stops as fast as before.
+        /// </para>
+        /// <para>
+        /// <see cref="Stop"/> does it. A server that serves SSH channels alone, and
+        /// is never started, calls it when it is replaced by another one: its
+        /// clients open their channel again, and subscribe at the new one, rather
+        /// than keep subscriptions that nobody serves any more.
+        /// </para>
         /// </remarks>
-        private async Task EndDSOSessionsAsync()
+        public async Task EndDSOSessionsAsync()
         {
 
             var dsoSessions = streamSessions.Keys.Where(session => session.IsEstablished).ToArray();

@@ -78,6 +78,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         private readonly IPSocket                 remoteSocket;
         private readonly DNSPushSource?           pushSource;
         private readonly DNSPushSession?          push;
+        private readonly String?                  clientIdentity;
 
         private readonly SemaphoreSlim            writeLock  = new (1, 1);
         private readonly CancellationTokenSource  abort;
@@ -153,13 +154,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         #region Constructor(s)
 
         /// <param name="Push">The zone to push the changes of (RFC 8765); null to refuse every SUBSCRIBE.</param>
+        /// <param name="ClientIdentity">Who the transport knows the client as - the login of a DNS-over-SSH channel -, where it does: what its subscriptions are counted by.</param>
         public DNSStreamSession(Stream             Stream,
                                 IPSocket           RemoteSocket,
                                 DNSServerOptions   Options,
                                 ILogger            Logger,
                                 CancellationToken  CancellationToken,
-                                DNSPushSource?     Push   = null)
+                                DNSPushSource?     Push             = null,
+                                String?            ClientIdentity   = null)
         {
+
+            this.clientIdentity = ClientIdentity;
 
             this.stream        = Stream;
             this.remoteSocket  = RemoteSocket;
@@ -174,7 +179,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
             this.pushSource    = Push;
             this.push          = Push is not null
-                                     ? new DNSPushSession(this, Options.DNSPushMaxQueuedChanges, Logger, RemoteSocket)
+                                     ? new DNSPushSession(this, Options.DNSPushMaxQueuedChanges, Logger, RemoteSocket, Push.Clients, ClientIdentity)
                                      : null;
 
         }
@@ -721,6 +726,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 return;
             }
 
+            var info = push.InfoOf(subscribe);
+
             // §6.2.1: "If a server receives such a duplicate SUBSCRIBE message, this
             // is a fatal error".
             if (push.IsActive(subscribe))
@@ -748,7 +755,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             catch (Exception e) when (e is not OperationCanceledException)
             {
                 logger.LogError(e, "Could not look up {Name} for a SUBSCRIBE of {RemoteSocket}", subscribe.Name, remoteSocket);
-                await FailAsync(MessageId, DNSResponseCodes.ServerFailure, DNSPushSession.ServerFailureRetryDelay, IsPadded).ConfigureAwait(false);
+                await RefuseAsync(MessageId, info, DNSResponseCodes.ServerFailure, DNSPushSession.ServerFailureRetryDelay, IsPadded,
+                                  "the zone could not be looked up").ConfigureAwait(false);
                 return;
             }
 
@@ -759,7 +767,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
                 if (pushSource.Proxy is null)
                 {
-                    await FailAsync(MessageId, DNSResponseCodes.NotAuthorized, DNSPushSession.NotAuthoritativeRetryDelay, IsPadded).ConfigureAwait(false);
+                    await RefuseAsync(MessageId, info, DNSResponseCodes.NotAuthorized, DNSPushSession.NotAuthoritativeRetryDelay, IsPadded,
+                                      "the name is not in the zone of this server, which passes on no other").ConfigureAwait(false);
                     return;
                 }
 
@@ -769,7 +778,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 if (subscribe.RRType == DNSResourceRecordTypes.Any ||
                     subscribe.Class is not (DNSQueryClasses.IN or DNSQueryClasses.ANY))
                 {
-                    await FailAsync(MessageId, DNSResponseCodes.Refused, DNSPushSession.RefusedRetryDelay, IsPadded).ConfigureAwait(false);
+                    await RefuseAsync(MessageId, info, DNSResponseCodes.Refused, DNSPushSession.RefusedRetryDelay, IsPadded,
+                                      "type ANY, or a class other than IN, is not followed outside the zone of this server").ConfigureAwait(false);
                     return;
                 }
 
@@ -783,7 +793,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             // A zone of its own that cannot say what changes in it.
             else
             {
-                await FailAsync(MessageId, DNSResponseCodes.Refused, DNSPushSession.RefusedRetryDelay, IsPadded).ConfigureAwait(false);
+                await RefuseAsync(MessageId, info, DNSResponseCodes.Refused, DNSPushSession.RefusedRetryDelay, IsPadded,
+                                  "the zone of this server cannot say what changes in it").ConfigureAwait(false);
+                return;
+            }
+
+            // DNS Push for OCPP §5.2: at most so many subscriptions per client, over
+            // all its sessions where it is known; the ones it has stay.
+            if (!pushSource.Clients.TryReserve(clientIdentity, push.Count))
+            {
+                await RefuseAsync(MessageId, info, DNSResponseCodes.Refused, DNSPushSession.RefusedRetryDelay, IsPadded,
+                                  $"it holds {pushSource.Clients.MaxPerClient} subscription(s){(clientIdentity is null ? " on this session" : "")}, as many as it may").ConfigureAwait(false);
                 return;
             }
 
@@ -793,8 +813,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             }
             catch (Exception e)
             {
+                pushSource.Clients.Release(clientIdentity);
                 logger.LogError(e, "Could not subscribe {RemoteSocket} to {Name}", remoteSocket, subscribe.Name);
-                await FailAsync(MessageId, DNSResponseCodes.ServerFailure, DNSPushSession.ServerFailureRetryDelay, IsPadded).ConfigureAwait(false);
+                await RefuseAsync(MessageId, info, DNSResponseCodes.ServerFailure, DNSPushSession.ServerFailureRetryDelay, IsPadded,
+                                  e.Message).ConfigureAwait(false);
                 return;
             }
 
@@ -824,7 +846,26 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 throw;
             }
 
+            pushSource.Clients.Answered(info, DNSResponseCodes.NoError);
+
             push.Open(MessageId);
+
+        }
+
+        /// <summary>
+        /// Refuse a SUBSCRIBE, and tell why.
+        /// </summary>
+        private Task RefuseAsync(UInt16                   MessageId,
+                                 DNSPushSubscriptionInfo  Info,
+                                 DNSResponseCodes         ResponseCode,
+                                 TimeSpan                 RetryDelay,
+                                 Boolean                  IsPadded,
+                                 String                   Why)
+        {
+
+            pushSource?.Clients.Answered(Info, ResponseCode, Why);
+
+            return FailAsync(MessageId, ResponseCode, RetryDelay, IsPadded);
 
         }
 

@@ -238,6 +238,46 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
         }
 
         [Test]
+        public async Task EveryChangePassedOn_IsTold_WithTheStationsItReached()
+        {
+
+            await using var setup  = await Start(PublishSRV: false);
+
+            setup.NameZone.Set(AnA(Api, "127.0.0.42", TTLSeconds: 1));
+
+            await using var lc     = await StartLocalController(setup.Resolver);
+
+            var passed = new System.Collections.Concurrent.ConcurrentQueue<(String Name, DNSResourceRecordTypes Type, Int32 Added, Int32 Removed, Int32 Subscribers)>();
+
+            lc.Proxy.OnPassedOn += (_, proxy, name, type, changes, subscribers) => {
+                                       Assert.That(proxy, Is.SameAs(lc.Proxy));
+                                       passed.Enqueue((name.FullName, type, changes.Added.Count, changes.Removed.Count, subscribers));
+                                       return Task.CompletedTask;
+                                   };
+
+            await using var first   = new Station(lc.Station());
+            await using var second  = new Station(lc.Station());
+
+            var toldFirst   = new Told();
+            var toldSecond  = new Told();
+
+            await first. Push.SubscribeAsync(Api, DNSResourceRecordTypes.A, OnChanges: toldFirst. Handler);
+            await second.Push.SubscribeAsync(Api, DNSResourceRecordTypes.A, OnChanges: toldSecond.Handler);
+
+            await toldFirst. Next();
+            await toldSecond.Next();
+
+            setup.NameZone.Add(AnA(Api, "127.0.0.45", TTLSeconds: 1));
+
+            Assert.That((await toldFirst. Next()).Added, Is.EqualTo(new[] { "127.0.0.45" }));
+            Assert.That((await toldSecond.Next()).Added, Is.EqualTo(new[] { "127.0.0.45" }));
+
+            await Eventually(() => passed.Contains(("api.example.test.", DNSResourceRecordTypes.A, 1, 0, 2)),
+                             "the change was not told with the two stations it reached: " + String.Join("; ", passed));
+
+        }
+
+        [Test]
         public async Task AStation_IsPushed_WhatThePushServerOfTheZonePushes()
         {
 
