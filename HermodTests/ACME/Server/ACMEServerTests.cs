@@ -326,6 +326,37 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME.Server
 
         #endregion
 
+        #region AnAccountTheOperatorDeactivated_SignsNothingMore_AndStaysSo()
+
+        /// <summary>
+        /// The operator's deactivation (ACMEState.TryDeactivate) is RFC 8555,
+        /// section 7.3.6's: the account is refused from then on, also after a
+        /// restart, and is not deactivated twice.
+        /// </summary>
+        [Test]
+        public async Task AnAccountTheOperatorDeactivated_SignsNothingMore_AndStaysSo()
+        {
+
+            using var client  = NewClient();
+            await client.CreateAccountAsync();
+
+            var account       = state!.Accounts().Single();
+
+            Assert.That(state.TryDeactivate(account, out var error),   Is.True, error);
+            Assert.That(account.Status,                                Is.EqualTo("deactivated"));
+            Assert.That(state.TryDeactivate(account, out error),       Is.False);
+            Assert.That(error,                                         Does.Contain("deactivated already"));
+
+            var e = await Assert.ThrowsAsync<ACMEException>(() => client.NewOrderAsync([ Hermod.ACME.ACMEIdentifier.From("127.0.0.1") ]));
+            Assert.That(e!.Problem?.ShortType,                         Is.EqualTo("unauthorized"));
+
+            var again = new ACMEState(state.File);
+            Assert.That(again.Account(account.Id)?.Status,             Is.EqualTo("deactivated"), "kept in the file");
+
+        }
+
+        #endregion
+
         #region WithoutAnythingToSign_TheDirectoryIsNotFound()
 
         [Test]

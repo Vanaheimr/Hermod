@@ -664,6 +664,31 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME.Server
 
         }
 
+        /// <summary>
+        /// An account deactivated by the operator of the server, as its client
+        /// would by RFC 8555, section 7.3.6: it signs nothing more, and is not
+        /// opened again by its key. False where it is deactivated already, or
+        /// the file could not be written.
+        /// </summary>
+        public Boolean TryDeactivate(ACMEAccount                       Account,
+                                     [NotNullWhen(false)] out String?  Error)
+        {
+
+            lock (Gate)
+            {
+
+                if (Account.Status != "valid")
+                {
+                    Error = $"The account '{Account.Id}' is {Account.Status} already.";
+                    return false;
+                }
+
+                return TryChange(Account, account => account.Status = "deactivated", out Error);
+
+            }
+
+        }
+
         #endregion
 
         #region External account keys
