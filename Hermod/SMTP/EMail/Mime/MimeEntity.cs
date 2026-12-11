@@ -254,8 +254,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
         internal override String? ContentIdOfPart
             => ContentId ?? base.ContentIdOfPart;
 
-        // RFC 5322 §3.6.4: id-left = dot-atom-text, id-right = dot-atom-text / no-fold-literal.
-        private static readonly Regex MsgIdText = new(@"^[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*@([A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*|\[[\x21-\x5A\x5E-\x7E]*\])$");
+        // RFC 5322 §3.6.4: id-left = dot-atom-text, id-right = dot-atom-text / no-fold-literal -
+        // from \A to \z: "$" would match before a final line feed too, and a Content-ID that ends
+        // in one put a bare LF into the header (RFC 5322 §2.2).
+        private static readonly Regex MsgIdText = new(@"\A[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*@([A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*|\[[\x21-\x5A\x5E-\x7E]*\])\z");
 
         /// <summary>
         /// A Content-ID, without its angle brackets: RFC 2045 §7: id := "Content-ID" ":"

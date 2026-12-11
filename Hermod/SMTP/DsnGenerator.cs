@@ -375,7 +375,9 @@ public sealed partial class DsnGenerator
         var text = Text ?? "";
         var code = Code.ToString(CultureInfo.InvariantCulture);
 
-        return text.StartsWith(code + " ") || text.StartsWith(code + "-") || text == code
+        // Ordinal: by the culture a zero width space or a soft hyphen weighs nothing, and
+        // "5\u200B50 ..." would begin with "550 " (RFC 3461 §9.2: 3*DIGIT SPACE *text).
+        return text.StartsWith(code + " ", StringComparison.Ordinal) || text.StartsWith(code + "-", StringComparison.Ordinal) || text == code
                    ? text
                    : $"{code} {text}".TrimEnd();
 
