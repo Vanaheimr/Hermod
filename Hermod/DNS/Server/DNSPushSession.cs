@@ -32,9 +32,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
     /// <param name="Store">Answers whether a name is in the zone at all; null without a zone of its own.</param>
     /// <param name="Notifier">Tells what changes in the zone; null for a zone that cannot.</param>
     /// <param name="Proxy">Keeps the names outside the zone up to date; null to answer them NOTAUTH.</param>
+    /// <param name="Clients">Counts the subscriptions of the server's clients, and tells of them.</param>
     internal sealed record DNSPushSource(IDNSZoneStore?           Store,
                                          IDNSZoneChangeNotifier?  Notifier,
-                                         DNSPushProxy?            Proxy);
+                                         DNSPushProxy?            Proxy,
+                                         DNSPushClients           Clients);
 
 
     /// <summary>
@@ -97,12 +99,18 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// </summary>
         private const Int32 DataOffset = DSOMessage.HeaderLength + DSOTLV.HeaderLength;
 
-        private sealed class Subscription(UInt16 MessageId,
-                                          String Key)
+        private sealed class Subscription(UInt16                   MessageId,
+                                          String                   Key,
+                                          DNSPushSubscriptionInfo  Info)
         {
 
-            public UInt16                  MessageId  { get; } = MessageId;
-            public String                  Key        { get; } = Key;
+            public UInt16                   MessageId  { get; } = MessageId;
+            public String                   Key        { get; } = Key;
+            public DNSPushSubscriptionInfo  Info       { get; } = Info;
+
+            // The reader's: whether its SUBSCRIBE was answered NOERROR, and so its
+            // end is told of.
+            public  Boolean                 Opened;
 
             public  readonly Lock          Gate       = new ();
 
@@ -128,6 +136,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         private readonly Int32                   maxQueuedChanges;
         private readonly ILogger                 logger;
         private readonly IPSocket                remoteSocket;
+        private readonly DNSPushClients?         clients;
+        private readonly String?                 clientIdentity;
 
         // The reader's alone.
         private readonly Dictionary<UInt16, Subscription>  byMessageId  = [];
@@ -159,16 +169,26 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         #region Constructor(s)
 
+        /// <param name="Session">The DSO session.</param>
+        /// <param name="MaxQueuedChanges">How many record changes may wait for the client.</param>
+        /// <param name="Logger">The logger.</param>
+        /// <param name="RemoteSocket">Where the client is.</param>
+        /// <param name="Clients">Counts the subscriptions of the server's clients, and tells of them; null for neither.</param>
+        /// <param name="ClientIdentity">Who the transport knows the client as, where it does.</param>
         public DNSPushSession(DNSStreamSession        Session,
                               Int32                   MaxQueuedChanges,
                               ILogger                 Logger,
-                              IPSocket                RemoteSocket)
+                              IPSocket                RemoteSocket,
+                              DNSPushClients?         Clients          = null,
+                              String?                 ClientIdentity   = null)
         {
 
             this.session           = Session;
             this.maxQueuedChanges  = MaxQueuedChanges;
             this.logger            = Logger;
             this.remoteSocket      = RemoteSocket;
+            this.clients           = Clients;
+            this.clientIdentity    = ClientIdentity;
 
         }
 
@@ -243,7 +263,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                           IDNSZoneChangeNotifier  Notifier)
         {
 
-            var subscription = new Subscription(MessageId, KeyOf(Subscribe));
+            var subscription = new Subscription(MessageId, KeyOf(Subscribe), InfoOf(Subscribe));
 
             subscription.Zone = Notifier.Subscribe(changeSet => OnChange(subscription, changeSet),
                                                    Filter(Subscribe));
@@ -267,6 +287,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
             if (!byMessageId.TryGetValue(MessageId, out var subscription))
                 return;
+
+            subscription.Opened = true;
 
             lock (subscription.Gate)
             {
@@ -307,13 +329,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
             byKey.Remove(subscription.Key);
 
-            End(subscription);
+            End(subscription, DNSPushSubscriptionEndReasons.Unsubscribed);
 
             return true;
 
         }
 
-        private static void End(Subscription Subscription)
+        private void End(Subscription                   Subscription,
+                         DNSPushSubscriptionEndReasons  Reason)
         {
 
             lock (Subscription.Gate)
@@ -322,7 +345,27 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             // Outside the gate: the zone may hold its lock and wait on the gate.
             Subscription.Zone?.Dispose();
 
+            clients?.Release(clientIdentity);
+
+            if (Subscription.Opened)
+                clients?.Ended(Subscription.Info, Reason);
+
         }
+
+        #endregion
+
+        #region InfoOf(Subscribe)
+
+        /// <summary>
+        /// A SUBSCRIBE of this session's client, as the server tells of it.
+        /// </summary>
+        public DNSPushSubscriptionInfo InfoOf(DSOSubscribeTLV Subscribe)
+
+            => new (clientIdentity,
+                    remoteSocket,
+                    Subscribe.Name,
+                    Subscribe.RRType,
+                    Subscribe.Class);
 
         #endregion
 
@@ -633,7 +676,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             }
 
             foreach (var subscription in byMessageId.Values)
-                End(subscription);
+                End(subscription, DNSPushSubscriptionEndReasons.SessionEnded);
 
             byMessageId.Clear();
             byKey.Clear();

@@ -200,6 +200,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         public Int32     DNSPushMaxQueuedChanges { get; init; } = 10_000;
 
         /// <summary>
+        /// How many DNS Push subscriptions one client may hold at once (DNS Push
+        /// for OCPP, section 5.2): a client its transport knows - the login of a
+        /// DNS-over-SSH channel - over all its sessions, one it does not per
+        /// session. A SUBSCRIBE beyond it is answered REFUSED with a Retry Delay,
+        /// and the subscriptions the client has stay. Null, by default: no limit.
+        /// </summary>
+        public Int32?    DNSPushMaxSubscriptionsPerClient { get; init; }
+
+        /// <summary>
         /// Keeps the subscribers of names outside the server's own zone up to date,
         /// by one subscription or one cache entry upstream per name and type for all
         /// of them (DNS Push for OCPP, section 5.3). Null: such a SUBSCRIBE is

@@ -1247,6 +1247,36 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
                 Assert.That(watch.Server?.Service, Is.EqualTo(DNSPushServices.TLS), "without a login, the SSH server is not used");
             }
 
+            // Looked up first - the SSHFP records of the target, say -, and asked
+            // instead of SSHOptions where it is given.
+            targets.Clear();
+
+            await using (var lookedUp = new DNSPushWatcher(setup.Resolver) {
+                                            CertificateValidator  = NameOnly,
+                                            Services              = [ DNSPushServices.SSH, DNSPushServices.TLS ],
+                                            SSHOptions            = _ => throw new InvalidOperationException("SSHOptions is asked where SSHOptionsAsync is given"),
+                                            SSHOptionsAsync       = async (server, cancellationToken) => {
+                                                                        await Task.Delay(10, cancellationToken);
+                                                                        return Login(server);
+                                                                    }
+                                        })
+            {
+                var watch = await lookedUp.WatchAsync(Api, DNSResourceRecordTypes.A, CancellationToken: cts.Token);
+                Assert.That(watch.Server?.Service,  Is.EqualTo(DNSPushServices.SSH));
+                Assert.That(targets,                Is.EqualTo(new[] { "lc.example.test." }));
+            }
+
+            // What fails to be looked up leaves the server out, as no login does.
+            await using (var failed = new DNSPushWatcher(setup.Resolver) {
+                                          CertificateValidator  = NameOnly,
+                                          Services              = [ DNSPushServices.SSH, DNSPushServices.TLS ],
+                                          SSHOptionsAsync       = (_, _) => throw new InvalidOperationException("no SSHFP records")
+                                      })
+            {
+                var watch = await failed.WatchAsync(Api, DNSResourceRecordTypes.A, CancellationToken: cts.Token);
+                Assert.That(watch.Server?.Service, Is.EqualTo(DNSPushServices.TLS), "an SSH server whose login failed to be looked up is not used");
+            }
+
         }
 
         #endregion

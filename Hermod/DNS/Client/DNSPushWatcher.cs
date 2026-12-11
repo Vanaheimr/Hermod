@@ -548,6 +548,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         public Func<DNSPushServer, SSHClientOptions?>?    SSHOptions             { get; set; }
 
         /// <summary>
+        /// As <see cref="SSHOptions"/>, for a caller that has to look something up first -
+        /// the SSHFP records of the target, validated with DNSSEC, before the key exchange
+        /// that cannot wait for them. Asked instead of <see cref="SSHOptions"/> where it is
+        /// given; an exception leaves the server out, as null does.
+        /// </summary>
+        public Func<DNSPushServer, CancellationToken, ValueTask<SSHClientOptions?>>?  SSHOptionsAsync  { get; set; }
+
+        /// <summary>
         /// How long a server is left alone that could not be reached, or turned a
         /// subscription down without a Retry Delay; and how soon a query that failed is
         /// asked again. One minute, by default.
@@ -1274,7 +1282,20 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 if (Server.Service == DNSPushServices.SSH)
                 {
 
-                    sshOptions = SSHOptions?.Invoke(Server);
+                    try
+                    {
+                        sshOptions = SSHOptionsAsync is not null
+                                         ? await SSHOptionsAsync(Server, CancellationToken).ConfigureAwait(false)
+                                         : SSHOptions?.Invoke(Server);
+                    }
+                    catch (OperationCanceledException) when (CancellationToken.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch (Exception e)
+                    {
+                        logger.LogWarning(e, "No SSH login for {Server}", Server);
+                    }
 
                     if (sshOptions is null)
                     {
