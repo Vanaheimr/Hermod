@@ -263,6 +263,33 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
         }
 
 
+        [TestCase("5\u200B50 No such user",          "550 5\u200B50 No such user")]
+        [TestCase("5\u00AD50 No such user",          "550 5\u00AD50 No such user")]
+        [TestCase("\u200B550 No such user",          "550 \u200B550 No such user")]
+        [TestCase("55\u200D0-No such user",          "550 55\u200D0-No such user")]
+        [TestCase("550 5.1.1 No such user",          "550 5.1.1 No such user")]
+        [TestCase("550-first line 550 last line",   "550-first line 550 last line")]
+        [TestCase("No such user",                    "550 No such user")]
+        [TestCase("550",                             "550")]
+        [Description("D-20 - RFC 3461 §9.2: \"An SMTP diagnostic-code is of the form *( 3*DIGIT \"-\" *text ) 3*DIGIT SPACE *text\" - a text begins with the reply code only when its first characters are those digits and a space or a hyphen, compared ordinally: a zero width space, a soft hyphen or a zero width joiner among them is no part of the code")]
+        public void The_reply_a_DSN_transcribes_begins_with_its_code(String Text, String Reply)
+        {
+            Assert.That(DsnGenerator.Reply(550, Text), Is.EqualTo(Reply));
+        }
+
+
+        [Test(Description = "D-20 - RFC 3461 §9.2: the Diagnostic-Code of a bounce for a text that does not begin with its reply code has the code in front")]
+        public async Task A_text_with_a_zero_width_space_among_the_digits_gets_its_code_in_the_bounce()
+        {
+
+            var bounce = (await Bounce(Relayed(), SendResult.PermFail(550, "5\u200B50 No such user", "mx.elsewhere.example"))).Single().MessageContent;
+
+            // Ordinal: NUnit's Does.Contain compares by the culture, and passes over the zero width space too.
+            Assert.That(bounce.Contains("\r\nDiagnostic-Code: smtp; 550 5​50 No such user\r\n", StringComparison.Ordinal), Is.True, bounce);
+
+        }
+
+
         [Test(Description = "D-6 - a refusal at the end of data, whose text starts with its code, is quoted once")]
         public async Task A_reply_is_quoted_once()
         {

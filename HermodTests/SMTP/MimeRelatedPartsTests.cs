@@ -222,6 +222,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
         [TestCase("a..b@example.org",            TestName = "No Content-ID: two dots")]
         [TestCase("a@b@example.org",             TestName = "No Content-ID: two @")]
         [TestCase("logo@example.org\r\nBcc: x",  TestName = "No Content-ID: a line break")]
+        [TestCase("<logo@example.org\n>",        TestName = "No Content-ID: E-40, a line feed before the closing angle bracket")]
+        [TestCase("<logo@[192.0.2.1]\n>",        TestName = "No Content-ID: E-40, a line feed after a no-fold-literal")]
+        [TestCase("logo@example.org\n>",         TestName = "No Content-ID: E-40, a line feed without the opening angle bracket")]
         public void A_Content_ID_that_is_no_msg_id_is_refused(String ContentId)
 
             => Assert.Throws<ArgumentException>(() => new MimeAttachment(Png, "image/png", "logo.png", Inline: true, ContentId: ContentId));
