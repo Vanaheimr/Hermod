@@ -150,28 +150,32 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         /// finally delivered to one or more local mailboxes, for each recipient that requested
         /// NOTIFY=SUCCESS. No-op otherwise.
         /// </summary>
+        /// <param name="priority">The MT-PRIORITY of the message (RFC 6710), which its report is sent with.</param>
         public Task SendLocalDeliveryNotificationAsync(
             String                     envelopeFrom,
             IEnumerable<RecipientDsn>  localRecipients,
             String                     originalMessage,
             String?                    envId,
             DsnRet?                    ret,
-            CancellationToken          ct = default)
+            CancellationToken          ct        = default,
+            SByte                      priority  = MtPriority.Default)
 
-            => SendLocalDeliveryNotificationAsync(envelopeFrom, localRecipients, originalMessage, null, envId, ret, ct);
+            => SendLocalDeliveryNotificationAsync(envelopeFrom, localRecipients, originalMessage, null, envId, ret, ct, priority);
 
         /// <summary>
         /// The same for a message given as the octets that arrived.
         /// </summary>
+        /// <param name="priority">The MT-PRIORITY of the message (RFC 6710), which its report is sent with.</param>
         public Task SendLocalDeliveryNotificationAsync(
             String                     envelopeFrom,
             IEnumerable<RecipientDsn>  localRecipients,
             Byte[]                     originalOctets,
             String?                    envId,
             DsnRet?                    ret,
-            CancellationToken          ct = default)
+            CancellationToken          ct        = default,
+            SByte                      priority  = MtPriority.Default)
 
-            => SendLocalDeliveryNotificationAsync(envelopeFrom, localRecipients, Encoding.UTF8.GetString(originalOctets), originalOctets, envId, ret, ct);
+            => SendLocalDeliveryNotificationAsync(envelopeFrom, localRecipients, Encoding.UTF8.GetString(originalOctets), originalOctets, envId, ret, ct, priority);
 
         private async Task SendLocalDeliveryNotificationAsync(
             String                     envelopeFrom,
@@ -180,7 +184,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             Byte[]?                    originalOctets,
             String?                    envId,
             DsnRet?                    ret,
-            CancellationToken          ct)
+            CancellationToken          ct,
+            SByte                      priority)
         {
 
             if (IsNullReversePath(envelopeFrom))
@@ -198,9 +203,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             var generator = new DsnGenerator(config);
 
             if (originalOctets is not null)
-                await EnqueueReportAsync(generator.GenerateOctets(envelopeFrom, envId, ret, Timestamp.Now, originalOctets, recipients), envelopeFrom, "dsn", ct);
+                await EnqueueReportAsync(generator.GenerateOctets(envelopeFrom, envId, ret, Timestamp.Now, originalOctets, recipients), envelopeFrom, "dsn", ct, priority: priority);
             else
-                await EnqueueReportAsync(generator.Generate(envelopeFrom, envId, ret, Timestamp.Now, originalMessage, recipients), envelopeFrom, "dsn", ct);
+                await EnqueueReportAsync(generator.Generate(envelopeFrom, envId, ret, Timestamp.Now, originalMessage, recipients), envelopeFrom, "dsn", ct, priority: priority);
 
             logger.Log(LogLevel.Info, $"Queued delivered DSN for {envelopeFrom} ({String.Join(", ", recipients.Select(recipient => recipient.Recipient))})");
 
@@ -257,6 +262,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         /// issue, MUST also specify the REQUIRETLS SMTP option" - and "If a REQUIRETLS message is
         /// bounced, the server MUST behave as if RET=HDRS was present ... If both RET=FULL and
         /// REQUIRETLS are present, the RET=FULL MUST be disregarded".
+        /// RFC 6710 §4.6: an MTA that generates a delivery report "SHOULD use the priority value
+        /// of the message as the priority of the generated delivery report".
         /// </remarks>
         private Task EnqueueReportAsync(QueuedMail mail, DateTimeOffset arrival, IReadOnlyList<DsnRecipient> recipients, String kind, CancellationToken ct)
         {
@@ -264,12 +271,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             var ret = mail.RequireTls ? DsnRet.Hdrs : mail.Ret;
 
             return mail.MessageOctets is { } octets
-                       ? EnqueueReportAsync(new DsnGenerator(config).GenerateOctets(mail.EnvelopeFrom, mail.EnvId, ret, arrival, octets, recipients), mail.EnvelopeFrom, kind, ct, mail.RequireTls)
-                       : EnqueueReportAsync(new DsnGenerator(config).Generate(mail.EnvelopeFrom, mail.EnvId, ret, arrival, mail.MessageContent, recipients), mail.EnvelopeFrom, kind, ct, mail.RequireTls);
+                       ? EnqueueReportAsync(new DsnGenerator(config).GenerateOctets(mail.EnvelopeFrom, mail.EnvId, ret, arrival, octets, recipients), mail.EnvelopeFrom, kind, ct, mail.RequireTls, mail.Priority)
+                       : EnqueueReportAsync(new DsnGenerator(config).Generate(mail.EnvelopeFrom, mail.EnvId, ret, arrival, mail.MessageContent, recipients), mail.EnvelopeFrom, kind, ct, mail.RequireTls, mail.Priority);
 
         }
 
-        private Task EnqueueReportAsync(Byte[] dsnOctets, String originalSender, String kind, CancellationToken ct, Boolean requireTls = false)
+        private Task EnqueueReportAsync(Byte[] dsnOctets, String originalSender, String kind, CancellationToken ct, Boolean requireTls = false, SByte priority = MtPriority.Default)
             => queue.EnqueueAsync(new QueuedMail
                {
                    Id              = $"{kind}-{UUIDv7.Generate():N}",
@@ -280,12 +287,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                    TargetDomain    = ExtractDomain(originalSender),
                    QueuedAt        = Timestamp.Now,
                    NextRetry       = Timestamp.Now,
-                   RequireTls      = requireTls
+                   RequireTls      = requireTls,
+                   Priority        = priority
                }, ct);
 
         // RFC 3461 §6.1: a report has a null reverse-path, and goes to the reverse-path of the
-        // message it reports on. No RET, and no NOTIFY but NEVER - none here.
-        private Task EnqueueReportAsync(String dsnMessage, String originalSender, String kind, CancellationToken ct, Boolean requireTls = false)
+        // message it reports on. No RET, and no NOTIFY but NEVER - none here. RFC 6710 §4.6: it
+        // goes with the priority of that message.
+        private Task EnqueueReportAsync(String dsnMessage, String originalSender, String kind, CancellationToken ct, Boolean requireTls = false, SByte priority = MtPriority.Default)
             => queue.EnqueueAsync(new QueuedMail
                {
                    Id              = $"{kind}-{UUIDv7.Generate():N}",
@@ -295,7 +304,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                    TargetDomain    = ExtractDomain(originalSender),
                    QueuedAt        = Timestamp.Now,
                    NextRetry       = Timestamp.Now,
-                   RequireTls      = requireTls
+                   RequireTls      = requireTls,
+                   Priority        = priority
                }, ct);
 
         /// <summary>
