@@ -290,6 +290,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
         /// <para>
         /// To the list: its List-Post address - or, when there is none, the sender.
         /// </para>
+        /// <para>
+        /// Two addresses are one mailbox when their local-parts are the same and their domains
+        /// the same but for case: RFC 5321 §2.4, "the local-part of a mailbox MUST BE treated as
+        /// case sensitive" - Smith@ and smith@ both get a reply to all, and a message from
+        /// Alice@example.org is not one's own for alice@example.org, but goes to its author
+        /// (RFC 5322 §3.6.3).
+        /// </para>
         /// </remarks>
         /// <param name="OwnAddresses">The addresses of whoever answers - left out of the recipients.</param>
         public static ReplyAddressing Addressing(MimeMessage          Original,
@@ -297,8 +304,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
                                                  IEnumerable<String>  OwnAddresses)
         {
 
-            var own    = new HashSet<String>(OwnAddresses.Select(address => address.ToLowerInvariant()));
-            var mine   = Original.From.Any(from => own.Contains(from.Address.ToLowerInvariant()));
+            var own    = new HashSet<String>(OwnAddresses.Select(Mailbox), StringComparer.Ordinal);
+            var mine   = Original.From.Any(from => own.Contains(Mailbox(from.Address)));
 
             if (Kind == ReplyKind.List && ListPost(Original) is { } list)
                 return new ReplyAddressing([ new MailboxAddress(null, list) ], []);
@@ -309,7 +316,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
 
             // One's own addresses are seen already - except, in an answer to one's own
             // message, those it went to: a note to oneself is answered to oneself.
-            var seen   = new HashSet<String>(mine ? [] : own);
+            var seen   = new HashSet<String>(mine ? [] : own, StringComparer.Ordinal);
             var to     = Distinct(sender, seen);
 
             seen.UnionWith(own);
@@ -330,7 +337,23 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
         private static List<MailboxAddress> Distinct(IEnumerable<MailboxAddress>  Mailboxes,
                                                      HashSet<String>              Seen)
 
-            => [ .. Mailboxes.Where(mailbox => Seen.Add(mailbox.Address.ToLowerInvariant())) ];
+            => [ .. Mailboxes.Where(mailbox => Seen.Add(Mailbox(mailbox.Address))) ];
+
+        /// <summary>
+        /// The mailbox an address names, as a key: the local-part as it is - RFC 5321 §2.4,
+        /// "the local-part of a mailbox MUST BE treated as case sensitive" - and the domain,
+        /// after the last "@", in lower case.
+        /// </summary>
+        private static String Mailbox(String Address)
+        {
+
+            var at = Address.LastIndexOf('@');
+
+            return at < 0
+                       ? Address
+                       : String.Concat(Address.AsSpan(0, at + 1), Address[(at + 1)..].ToLowerInvariant());
+
+        }
 
         #endregion
 
