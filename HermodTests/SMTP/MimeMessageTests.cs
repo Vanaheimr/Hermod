@@ -240,6 +240,25 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
             Assert.That(MimeDate.TryParse(Text, out _), Is.False);
         }
 
+        [TestCase("Thu, 10 Dec 2026 ١٠:٣٠:٠٠ +0000", TestName = "E-39: the time in Arabic-Indic digits")]
+        [TestCase("Thu, 10 Dec 2026 ۱۰:۳۰ +0000",               TestName = "E-39: the time in Extended Arabic-Indic digits")]
+        [TestCase("Thu, 10 Dec 2026 १०:३०:०० +0000", TestName = "E-39: the time in Devanagari digits")]
+        [TestCase("Thu, 10 Dec 2026 １０:３０:００ +0000", TestName = "E-39: the time in fullwidth digits")]
+        [TestCase("Thu, 10 Dec 2026 1٠:30:00 +0000",                          TestName = "E-39: one Arabic-Indic digit in the hour")]
+        [TestCase("Thu, 10 Dec 2026 10:30:00 +٠١٠٠",            TestName = "E-39: the zone in Arabic-Indic digits")]
+        [TestCase("Thu, 10 Dec 2026 10:30:00 -01００",                      TestName = "E-39: the zone in fullwidth digits")]
+        [Test(Description = "E-39 - RFC 5322 §3.3: hour = 2DIGIT / obs-hour, zone = (FWS ( \"+\" / \"-\" ) 4DIGIT) / obs-zone; RFC 5234 Appendix B.1: DIGIT = %x30-39 - a Date in the digits of another script is no date-time, and TryParse says so; the message is read, with no date")]
+        public void A_date_in_digits_other_than_ASCII_is_none_and_the_message_is_read(String Text)
+        {
+
+            Assert.Multiple(() => {
+                Assert.That(MimeDate.TryParse(Text, out _), Is.False);
+                Assert.That(Parse($"From: alice@example.org\nDate: {Text}\nSubject: digits\n\nBody.\n").Date, Is.Null);
+                Assert.That(EMail.Parse([ "From: alice@example.org", $"Date: {Text}", "Subject: digits", "", "Body." ]).Subject, Is.EqualTo("digits"));
+            });
+
+        }
+
         [TestCase("Fri, 21 Nov 1997 09(comment):   55  :  06 -0600",  TestName = "RFC 5322 A.6.3: a comment and white space inside the time")]
         [TestCase("Fri, 21 Nov 1997 09 : 55 : 06 -0600",             TestName = "RFC 5322 §4.3: white space around the colons")]
         [TestCase("Fri, 21 Nov 1997 09:55:06 -0600 (a (nested) one)", TestName = "A nested comment after the zone (guard)")]

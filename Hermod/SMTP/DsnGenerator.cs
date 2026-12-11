@@ -383,8 +383,10 @@ public sealed partial class DsnGenerator
 
 
     // RFC 3463 §2: subject and detail are 1*3digit, and "Each numeric sub-code within the
-    // status-code MUST be expressed without leading zero digits".
-    [GeneratedRegex(@"^(?:\d{3}[ -])?([245]\.(?:0|[1-9]\d{0,2})\.(?:0|[1-9]\d{0,2}))(?:\s|$)")]
+    // status-code MUST be expressed without leading zero digits"; RFC 3464 §2.3.4: status-code =
+    // DIGIT "." 1*3DIGIT "." 1*3DIGIT, and DIGIT = %x30-39 (RFC 5234 Appendix B.1) - "[0-9]",
+    // for "\d" is every decimal digit of Unicode, and a DSN is 7bit (RFC 3464 §2.1).
+    [GeneratedRegex(@"^(?:[0-9]{3}[ -])?([245]\.(?:0|[1-9][0-9]{0,2})\.(?:0|[1-9][0-9]{0,2}))(?:\s|$)")]
     private static partial Regex EnhancedStatusCode();
 
     // RFC 5322 §3.3 date-time, with a numeric zone (the obsolete "GMT" is not to be generated).
