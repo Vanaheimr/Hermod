@@ -1187,6 +1187,52 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         #endregion
 
+        #region OpenDelegatedDSOSession(Push, LocalSocket, RemoteSocket, Transport, ClientIdentity = null, MaxBatchSize = 16)
+
+        /// <summary>
+        /// The server half of a DSO session that a protocol of its own carries, message by message:
+        /// OCPP's SubscribeDNS and PushDNS of the white paper "DNS Push for OCPP" (section 4.3). One
+        /// per connection of that protocol; dispose of it when the connection ends.
+        /// </summary>
+        /// <remarks>
+        /// Its messages are served as those of a DNS-over-TLS connection are, with this server's
+        /// zones, push proxy, limits per client and events, and without the timers of a session: the
+        /// connection is kept by its own protocol.
+        /// </remarks>
+        /// <param name="Push">Sends what the server pushes to the client.</param>
+        /// <param name="LocalSocket">Where the client connected to, in the log and the events.</param>
+        /// <param name="RemoteSocket">Where it connected from.</param>
+        /// <param name="Transport">What the transport is called in the log and in the events of this server: "OCPP".</param>
+        /// <param name="ClientIdentity">Who the transport knows the client as: what its subscriptions are counted by.</param>
+        /// <param name="MaxBatchSize">The most messages in one batch of the push sender.</param>
+        /// <param name="AdmitSubscription">Whether the client may subscribe to a name and type - as it may resolve it -: a SUBSCRIBE of one it may not is REFUSED. Every one where null.</param>
+        public DNSDelegatedDSOSession OpenDelegatedDSOSession(DNSDSOPushSender       Push,
+                                                              IPSocket               LocalSocket,
+                                                              IPSocket               RemoteSocket,
+                                                              String                 Transport,
+                                                              String?                ClientIdentity      = null,
+                                                              Byte                   MaxBatchSize        = DNSDelegatedDSOSession.DefaultMaxBatchSize,
+                                                              DNSQuestionAdmission?  AdmitSubscription   = null)
+
+            => new (ClientIdentity ?? RemoteSocket.ToString(),
+                    (stream, cancellationToken) => HandleFramedDNSStreamAsync(
+                                                       stream,
+                                                       LocalSocket,
+                                                       RemoteSocket,
+                                                       Transport,
+                                                       cancellationToken,
+                                                       ClientIdentity,
+                                                       EndOnProtocolError:  true,
+                                                       Secure:              true,
+                                                       Carried:             true,
+                                                       AdmitSubscription:   AdmitSubscription
+                                                   ),
+                    Push,
+                    MaxBatchSize,
+                    logger);
+
+        #endregion
+
         #region ServeSSHSubsystemAsync(Context, CancellationToken)
 
         /// <summary>
@@ -1276,7 +1322,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                                                       CancellationToken  CancellationToken,
                                                       String?            ClientIdentity       = null,
                                                       Boolean            EndOnProtocolError   = false,
-                                                      Boolean            Secure               = false)
+                                                      Boolean            Secure               = false,
+                                                      Boolean            Carried              = false,
+                                                      DNSQuestionAdmission? AdmitSubscription = null)
         {
 
             var sharedBuffer = ArrayPool<Byte>.Shared.Rent(UInt16.MaxValue);
@@ -1285,7 +1333,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             // of a DSO session once the client establishes one (RFC 8490). It ends
             // before the caller closes the stream, and waits for the write that
             // still runs on it, so that the stream never goes under a write.
-            var session = new DNSStreamSession(Stream, RemoteSocket, Options, logger, CancellationToken, PushSourceFor(Secure), ClientIdentity);
+            var session = new DNSStreamSession(Stream, RemoteSocket, Options, logger, CancellationToken, PushSourceFor(Secure), ClientIdentity, Carried, AdmitSubscription);
             await using var sessionScope = session.ConfigureAwait(false);
 
             streamSessions.TryAdd(session, 0);

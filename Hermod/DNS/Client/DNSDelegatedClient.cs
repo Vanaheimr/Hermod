@@ -194,6 +194,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         #endregion
 
+        /// <summary>
+        /// The DSO session the same protocol carries, for DNS Push; null where it carries none.
+        /// </summary>
+        public DNSDelegatedDSO?  DSO
+            => serverDelegate.DSO;
+
         #region Constructor(s)
 
         /// <summary>

@@ -628,13 +628,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// <summary>
         /// The connection this client asks one of its name servers on, for a DNS Push
         /// session to share with the queries (DNS Push for OCPP, decision Q3): over TLS or
-        /// SSH; null for another transport, or a server this client does not ask (any
-        /// more).
+        /// SSH, or through a delegate whose protocol carries a DSO session as well (OCPP);
+        /// null for another transport, or a server this client does not ask (any more).
         /// </summary>
         internal IDNSClientWithEDNS? PushTransportFor(DNSServerConfig DNSServer)
 
             => !disposedValue                                              &&
-               DNSServer.Transport is DNSTransport.TLS or DNSTransport.SSH &&
+               CarriesDSO(DNSServer)                                       &&
                DNSServers.Contains(DNSServer)
                    ? GetOrCreateTransportClient(DNSServer, DNSServer.QueryTimeout ?? QueryTimeout)
                    : null;
@@ -663,6 +663,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// Whether the given connection is still the one this client asks the name server
         /// on: not let go of by <see cref="SetDNSServers"/> or <see cref="CloseConnection"/>.
         /// </summary>
+        /// <summary>
+        /// Whether a DNS Push session can be had with the given name server: over TLS or SSH, or
+        /// through a delegate that carries DSO.
+        /// </summary>
+        internal static Boolean CarriesDSO(DNSServerConfig DNSServer)
+
+            => DNSServer.Transport is DNSTransport.TLS or DNSTransport.SSH ||
+               (DNSServer.Transport == DNSTransport.Delegated && DNSServer.Delegate?.DSO is not null);
+
         internal Boolean IsPooled(DNSServerConfig  DNSServer,
                                   Object           Transport)
 

@@ -291,18 +291,21 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// <param name="QueryTimeout">An optional timeout of a query to this server.</param>
         /// <param name="MaxBatchSize">The most queries in one batch; 16 by default, as in DNS over OCPP.</param>
         /// <param name="BatchDelay">How long the first query after a quiet spell waits for the queries asked with it; 5 ms by default.</param>
-        public static DNSServerConfig Delegated(String          Name,
-                                                DNSBatchSender  Send,
-                                                TimeSpan?       QueryTimeout   = null,
-                                                Byte?           MaxBatchSize   = null,
-                                                TimeSpan?       BatchDelay     = null)
+        /// <param name="DSO">The DSO session the same protocol carries, for DNS Push; null where it carries none.</param>
+        public static DNSServerConfig Delegated(String            Name,
+                                                DNSBatchSender    Send,
+                                                TimeSpan?         QueryTimeout   = null,
+                                                Byte?             MaxBatchSize   = null,
+                                                TimeSpan?         BatchDelay     = null,
+                                                DNSDelegatedDSO?  DSO            = null)
 
             => Delegated(
                    new DNSServerDelegate(
                        Name,
                        Send,
                        MaxBatchSize ?? DNSServerDelegate.DefaultMaxBatchSize,
-                       BatchDelay
+                       BatchDelay,
+                       DSO
                    ),
                    QueryTimeout
                );
@@ -502,10 +505,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
     /// <param name="Send">Sends a batch of queries and hands back their answers.</param>
     /// <param name="MaxBatchSize">The most queries in one batch, at least one.</param>
     /// <param name="BatchDelay">How long the first query after a quiet spell waits for the queries asked with it; 5 ms where null.</param>
-    public sealed record DNSServerDelegate(String          Name,
-                                           DNSBatchSender  Send,
-                                           Byte            MaxBatchSize   = DNSServerDelegate.DefaultMaxBatchSize,
-                                           TimeSpan?       BatchDelay     = null)
+    /// <param name="DSO">The DSO session the same protocol carries, for DNS Push (OCPP's SubscribeDNS and PushDNS); null where it carries none.</param>
+    public sealed record DNSServerDelegate(String            Name,
+                                           DNSBatchSender    Send,
+                                           Byte              MaxBatchSize   = DNSServerDelegate.DefaultMaxBatchSize,
+                                           TimeSpan?         BatchDelay     = null,
+                                           DNSDelegatedDSO?  DSO            = null)
     {
 
         /// <summary>

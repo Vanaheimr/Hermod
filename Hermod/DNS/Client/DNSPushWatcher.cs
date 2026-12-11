@@ -553,6 +553,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         private readonly Dictionary<String, DNSPushWatch> watches    = [];
         private readonly Dictionary<String, Session>      sessions   = [];
         private readonly SemaphoreSlim                    sessionLock = new (1, 1);
+
+        /// <summary>
+        /// The DSO sessions carried by another protocol whose return this watcher follows.
+        /// </summary>
+        private readonly HashSet<DNSDelegatedDSO>         followed    = [];
         private readonly ILogger<DNSPushWatcher>          logger;
         private readonly ILoggerFactory                   loggerFactory;
         private          Boolean                          disposed;
@@ -1323,6 +1328,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                     session = resolver.PushTransportFor(NameServer) switch {
                                   DNSTLSClient tls  => new Session(key, tls, new DNSPushClient(tls, LoggerFactory: loggerFactory), NameServer),
                                   DNSSSHClient ssh  => new Session(key, ssh, new DNSPushClient(ssh, LoggerFactory: loggerFactory), NameServer),
+                                  DNSDelegatedClient { DSO: DNSDelegatedDSO dso } delegated
+                                                    => new Session(key, delegated, new DNSPushClient(Follow(dso), LoggerFactory: loggerFactory), NameServer),
                                   _                 => null
                               };
 
@@ -1417,6 +1424,28 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         #endregion
 
+        #region (private) Follow(DSO)
+
+        /// <summary>
+        /// Follow the return of a DSO session that another protocol carries - an OCPP
+        /// connection that is ready again: every watch that is not pushed tries to
+        /// subscribe again at once, rather than after its retry delay, which an attempt
+        /// while the connection was not ready - before its back end accepted the node -
+        /// has set.
+        /// </summary>
+        private DNSDelegatedDSO Follow(DNSDelegatedDSO DSO)
+        {
+
+            lock (followed)
+                if (followed.Add(DSO))
+                    DSO.Reconnected += Reconsider;
+
+            return DSO;
+
+        }
+
+        #endregion
+
         #region (private) TakesSubscriptions(NameServer)
 
         /// <summary>
@@ -1425,7 +1454,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         private Boolean TakesSubscriptions(DNSServerConfig NameServer)
 
             => SubscribeAtNameServers                                              &&
-               NameServer.Transport is DNSTransport.TLS or DNSTransport.SSH        &&
+               DNSClient.CarriesDSO(NameServer)                                    &&
                (SubscribeAt is null || SubscribeAt(NameServer));
 
         #endregion
@@ -1962,6 +1991,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             }
 
             resolver.DetachPush(this);
+
+            lock (followed)
+            {
+                foreach (var dso in followed)
+                    dso.Reconnected -= Reconsider;
+                followed.Clear();
+            }
 
             foreach (var watch in all)
                 await EndAsync(watch).ConfigureAwait(false);
