@@ -1156,6 +1156,231 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
 
         #endregion
 
+        #region Which name servers, their push port, and what they answered (DNS Push for OCPP, section 7.1)
+
+        /// <summary>
+        /// What the watcher was told of its name servers, in order.
+        /// </summary>
+        private static System.Collections.Concurrent.ConcurrentQueue<(DNSServerConfig NameServer, DNSServiceName Name, DNSPushAttemptResults Result, DNSResponseCodes? ResponseCode)> Answers(DNSPushWatcher Watcher)
+        {
+
+            var answers = new System.Collections.Concurrent.ConcurrentQueue<(DNSServerConfig, DNSServiceName, DNSPushAttemptResults, DNSResponseCodes?)>();
+
+            Watcher.OnNameServerAnswered += (timestamp, watcher, nameServer, name, type, result, responseCode) => {
+                answers.Enqueue((nameServer, name, result, responseCode));
+                return Task.CompletedTask;
+            };
+
+            return answers;
+
+        }
+
+        [Test]
+        public async Task SubscribeAt_LeavesANameServerOut_UntilItSaysOtherwise()
+        {
+
+            var certificate = CertificateFor("ns.example.test");
+            var zone        = NewZone();
+            var server      = await PushServer(zone, certificate);
+
+            var (resolver, nameServer) = OverTLS(TLSPort(server));
+
+            var allowed = false;
+
+            await using var _        = resolver;
+            await using var watcher  = new DNSPushWatcher(resolver) {
+                                           Services     = [],
+                                           SubscribeAt  = candidate => allowed && candidate.Equals(nameServer)
+                                       };
+
+            var answers = Answers(watcher);
+
+            try
+            {
+
+                var watch = await watcher.WatchAsync(Api, DNSResourceRecordTypes.A);
+
+                Assert.That(watch.Mode,                            Is.EqualTo(DNSPushWatchModes.Polling), "not to take subscriptions");
+                Assert.That(watcher.Sessions,                      Is.EqualTo(0));
+                Assert.That(answers,                               Is.Empty,                              "not asked, so nothing to tell");
+
+                // Now it is: at once, not at the end of the TTL.
+                allowed = true;
+                watcher.Reconsider();
+
+                await Eventually(() => watch.Mode == DNSPushWatchModes.Pushed, "not subscribed after Reconsider");
+
+                Assert.That(watch.NameServer,                      Is.EqualTo(nameServer));
+                Assert.That(watcher.SubscriptionsAt(nameServer),   Is.EqualTo(1));
+                Assert.That(answers.Select(answer => answer.Result), Is.EqualTo(new[] { DNSPushAttemptResults.Subscribed }));
+
+                // And no longer.
+                allowed = false;
+                watcher.Reconsider();
+
+                await Eventually(() => watch.Mode == DNSPushWatchModes.Polling && watcher.Sessions == 0, "the subscription outlived SubscribeAt");
+
+                Assert.That(watcher.SubscriptionsAt(nameServer),   Is.EqualTo(0));
+                Assert.That(Addresses(watch.Records),              Is.EqualTo(new[] { "127.0.0.42" }), "the records stay, asked for");
+
+            }
+            finally
+            {
+                await server.Stop();
+                certificate.Dispose();
+            }
+
+        }
+
+        [Test]
+        public async Task ANameServerWithoutDNSPush_IsToldOf_AsNotSupported()
+        {
+
+            var certificate = CertificateFor("ns.example.test");
+            var server      = await PushServer(NewZone(), certificate, EnablePush: false);
+
+            var (resolver, nameServer) = OverTLS(TLSPort(server));
+
+            await using var _        = resolver;
+            await using var watcher  = new DNSPushWatcher(resolver) { Services = [] };
+
+            var answers = Answers(watcher);
+
+            try
+            {
+
+                var watch = await watcher.WatchAsync(Api, DNSResourceRecordTypes.A);
+
+                Assert.That(watch.Mode,  Is.EqualTo(DNSPushWatchModes.Polling));
+                Assert.That(answers.Single().NameServer,  Is.EqualTo(nameServer));
+                Assert.That(answers.Single().Name,        Is.EqualTo(Api));
+                Assert.That(answers.Single().Result,      Is.EqualTo(DNSPushAttemptResults.NotSupported), $"{answers.Single().ResponseCode}");
+
+            }
+            finally
+            {
+                await server.Stop();
+                certificate.Dispose();
+            }
+
+        }
+
+        [Test]
+        public async Task ANameOutsideTheZone_IsToldOf_AsRefused()
+        {
+
+            var certificate = CertificateFor("ns.example.test");
+            var server      = await PushServer(NewZone(), certificate);
+
+            var (resolver, _) = OverTLS(TLSPort(server));
+
+            await using var __       = resolver;
+            await using var watcher  = new DNSPushWatcher(resolver) { Services = [] };
+
+            var answers = Answers(watcher);
+
+            try
+            {
+
+                await watcher.WatchAsync(DNSServiceName.Parse("api.example.org."), DNSResourceRecordTypes.A);
+
+                // NOTAUTH: an authoritative server is not one for the name (RFC 8765 §6.2.1).
+                Assert.That(answers.Single().Result,        Is.EqualTo(DNSPushAttemptResults.Refused));
+                Assert.That(answers.Single().ResponseCode,  Is.EqualTo(DNSResponseCodes.NotAuthorized));
+
+            }
+            finally
+            {
+                await server.Stop();
+                certificate.Dispose();
+            }
+
+        }
+
+        [Test]
+        public async Task ThePushPort_IsDialled_WhereTheConnectionForQueriesTakesNoSubscription()
+        {
+
+            var certificate  = CertificateFor("ns.example.test");
+            var zone         = NewZone();
+            var queries      = await PushServer(zone, certificate, EnablePush: false);
+            var push         = await PushServer(zone, certificate);
+
+            var (resolver, nameServer) = OverTLS(TLSPort(queries));
+
+            await using var _        = resolver;
+            await using var watcher  = new DNSPushWatcher(resolver) {
+                                           Services    = [],
+                                           PushPortOf  = candidate => candidate.Equals(nameServer) ? TLSPort(push) : null
+                                       };
+
+            var answers = Answers(watcher);
+
+            try
+            {
+
+                var told  = new Told();
+                var watch = await watcher.WatchAsync(Api, DNSResourceRecordTypes.A, OnChanges: told.Handler);
+
+                Assert.That((await told.Next()).Added,   Is.EqualTo(new[] { "127.0.0.42" }));
+                Assert.That(watch.Mode,                  Is.EqualTo(DNSPushWatchModes.Pushed));
+                Assert.That(watch.NameServer,            Is.EqualTo(nameServer), "pushed for the DNS client's own name server");
+                Assert.That(watcher.Sessions,            Is.EqualTo(1),          "only the session on the push port is kept");
+                Assert.That(answers.Select(answer => answer.Result),
+                            Is.EqualTo(new[] { DNSPushAttemptResults.NotSupported, DNSPushAttemptResults.Subscribed }));
+
+                zone.Add(AnA(Api, "127.0.0.45"));
+
+                Assert.That((await told.Next()).Added,   Is.EqualTo(new[] { "127.0.0.45" }), "pushed over the push port");
+
+            }
+            finally
+            {
+                await push.   Stop();
+                await queries.Stop();
+                certificate.Dispose();
+            }
+
+        }
+
+        [Test]
+        public async Task WithoutAPushPort_ANameServerWithoutDNSPush_IsNotDialledAgain()
+        {
+
+            var certificate  = CertificateFor("ns.example.test");
+            var server       = await PushServer(NewZone(), certificate, EnablePush: false);
+
+            var (resolver, nameServer) = OverTLS(TLSPort(server));
+
+            await using var _        = resolver;
+            await using var watcher  = new DNSPushWatcher(resolver) {
+                                           Services    = [],
+                                           // Its own port: nothing else to dial.
+                                           PushPortOf  = candidate => candidate.Port
+                                       };
+
+            var answers = Answers(watcher);
+
+            try
+            {
+
+                var watch = await watcher.WatchAsync(Api, DNSResourceRecordTypes.A);
+
+                Assert.That(watch.Mode,      Is.EqualTo(DNSPushWatchModes.Polling));
+                Assert.That(answers.Select(answer => answer.Result), Is.EqualTo(new[] { DNSPushAttemptResults.NotSupported }));
+                Assert.That(watcher.Sessions, Is.EqualTo(0));
+
+            }
+            finally
+            {
+                await server.Stop();
+                certificate.Dispose();
+            }
+
+        }
+
+        #endregion
+
         #region Services
 
         private readonly ISshHostKey  hostKey     = SshHostKey.GenerateEd25519();
