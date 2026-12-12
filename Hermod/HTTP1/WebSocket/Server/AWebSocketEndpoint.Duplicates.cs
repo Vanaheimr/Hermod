@@ -107,7 +107,21 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
         /// <summary>
         /// Refused: the identity has as many connections as <see cref="AWebSocketEndpoint.MaxPerIdentity"/> allows.
         /// </summary>
-        RefusedOverLimit
+        RefusedOverLimit,
+
+        /// <summary>
+        /// Served at once, without a probe: it presented the continuity token of the connection it replaces,
+        /// which was closed with <see cref="WebSocketFrame.ClosingStatusCode.Superseded"/> (white paper "EVQI
+        /// Transport", section 12.5) - its own client, coming back.
+        /// </summary>
+        ReplacedByContinuity,
+
+        /// <summary>
+        /// Served: it presented the token of the identity's previous holder, and
+        /// <see cref="AWebSocketEndpoint.PreferPreviousHolder"/> let it displace the client that held the
+        /// identity meanwhile, closed with <see cref="WebSocketFrame.ClosingStatusCode.Superseded"/>.
+        /// </summary>
+        ReplacedByPreviousHolder
 
     }
 
@@ -133,13 +147,26 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
     /// <param name="Newcomer">The newcomer's connection: who it authenticated as, and from where.</param>
     /// <param name="RetryAfter">What a refused newcomer was told about trying again.</param>
     /// <param name="Channel">The further channel of a channel session the connections are of (white paper "EVQI Transport", section 4.6), or null for the identity's control channel.</param>
+    /// <param name="Proof">What the continuity token the newcomer presented named (section 12.5).</param>
     public sealed record WebSocketDuplicateConnection(String                                    Identity,
                                                       WebSocketDuplicatePolicy                  Policy,
                                                       WebSocketDuplicateDecision                Decision,
                                                       IReadOnlyList<WebSocketServerConnection>  Existing,
                                                       WebSocketServerConnection                 Newcomer,
                                                       TimeSpan?                                 RetryAfter,
-                                                      String?                                   Channel   = null);
+                                                      String?                                   Channel   = null,
+                                                      WebSocketContinuityProof                  Proof     = WebSocketContinuityProof.None)
+    {
+
+        /// <summary>
+        /// Whether the identity changed hands while its holder was away: the newcomer presented the token of
+        /// a connection of the identity that ended, while another client holds it now (T3 of section 12.5) -
+        /// a high-severity alarm, whatever was decided.
+        /// </summary>
+        public Boolean ChangedHandsWhileAway
+            => Proof == WebSocketContinuityProof.PreviousHolder;
+
+    }
 
 
     /// <summary>
@@ -443,7 +470,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
                                ? whose
                                : $"The channel '{channel.Name}' of '{identity}'";
 
-            if (probing.ContainsKey(books))
+            // A token is looked at before anything touches the identity's books: one that names its current
+            // connection waits for the gate rather than being turned away while that connection is probed.
+            // Under Replace, the newest wins anyway, and a token has nothing to decide.
+            String? presented = null;
+            var proof    = policy == WebSocketDuplicatePolicy.Replace
+                               ? WebSocketContinuityProof.None
+                               : PresentedProof(Connection, Request, books, out presented);
+
+            if (probing.ContainsKey(books) && proof != WebSocketContinuityProof.CurrentConnection)
                 return await RefuseDuplicateAsync(Connection, Request, identity, channel?.Name, policy, WebSocketDuplicateDecision.RefusedWhileProbing, ConnectionsOf(books),
                                                   $"Another connection of {whose} is being checked.").ConfigureAwait(false);
 
@@ -466,10 +501,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
 
                 var existing = ConnectionsOf(books).Where(old => old.IsAlive && !old.IsClosed).ToArray();
 
+                // Asked again behind the gate: the connection the token named may have gone meanwhile.
+                if (presented is not null)
+                    proof = PresentedProof(Connection, Request, books, out presented);
+
                 if (existing.Length > 0)
                 {
 
-                    var (decision, replaced, code) = await DecideAsync(books, policy, existing, CancellationToken).ConfigureAwait(false);
+                    var (decision, replaced, code) = await DecideAsync(books, policy, existing, proof, presented, CancellationToken).ConfigureAwait(false);
 
                     if (decision is WebSocketDuplicateDecision.Refused or WebSocketDuplicateDecision.RefusedOverLimit)
                     {
@@ -482,7 +521,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
                                                          : $"{Whose} has a connection that is alive.",
                                                      retryAfter);
 
-                        duplicate = new WebSocketDuplicateConnection(identity, policy, decision, existing, Connection, retryAfter, channel?.Name);
+                        duplicate = new WebSocketDuplicateConnection(identity, policy, decision, existing, Connection, retryAfter, channel?.Name, proof);
 
                     }
 
@@ -502,7 +541,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
                             _ = EndReplacedAsync(old, code!.Value);
                         }
 
-                        duplicate = new WebSocketDuplicateConnection(identity, policy, decision, existing, Connection, null, channel?.Name);
+                        duplicate = new WebSocketDuplicateConnection(identity, policy, decision, existing, Connection, null, channel?.Name, proof);
 
                     }
 
@@ -521,6 +560,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
 
                     identities[Connection] = books;
                     Register(books, Connection);
+
+                    // The token presented has done its work, and the newcomer gets its own.
+                    UseToken(presented);
+                    GiveToken(books, Connection);
 
                 }
 
@@ -554,9 +597,26 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
             DecideAsync(String                       Identity,
                         WebSocketDuplicatePolicy     Policy,
                         WebSocketServerConnection[]  Existing,
+                        WebSocketContinuityProof     Proof,
+                        String?                      Token,
                         CancellationToken            CancellationToken)
 
         {
+
+            // Proof of continuity replaces at once, under every policy: the connection the token names, and
+            // no other - under Parallel, its siblings stay.
+            if (Proof == WebSocketContinuityProof.CurrentConnection &&
+                Token is not null &&
+                ConnectionOfToken(Token) is WebSocketServerConnection named &&
+                Existing.Contains(named))
+            {
+                return (WebSocketDuplicateDecision.ReplacedByContinuity, [ named ], WebSocketFrame.ClosingStatusCode.Superseded);
+            }
+
+            // The previous holder, back while another holds the identity: an alarm either way (raised with the
+            // decision), and its way only where the site prefers it.
+            if (Proof == WebSocketContinuityProof.PreviousHolder && PreferPreviousHolder)
+                return (WebSocketDuplicateDecision.ReplacedByPreviousHolder, Existing, WebSocketFrame.ClosingStatusCode.Superseded);
 
             switch (Policy)
             {
@@ -724,6 +784,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
             if (identities.TryRemove(Connection, out var identity))
                 Forget(identity, Connection);
 
+            TokenEnded(Connection);
+
         }
 
         #endregion
@@ -794,9 +856,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
         private async Task RaiseDuplicateConnection(WebSocketDuplicateConnection Duplicate)
         {
 
-            var level = Duplicate.Decision == WebSocketDuplicateDecision.ServedAlongside
-                            ? LogLevel.Information
-                            : LogLevel.Warning;
+            var level = Duplicate.ChangedHandsWhileAway
+                            ? LogLevel.Critical
+                            : Duplicate.Decision is WebSocketDuplicateDecision.ServedAlongside or WebSocketDuplicateDecision.ReplacedByContinuity
+                                  ? LogLevel.Information
+                                  : LogLevel.Warning;
+
+            if (Duplicate.ChangedHandsWhileAway)
+                Logger.LogCritical("The WebSocket identity {Identity} changed hands while its holder was away: its previous holder came back from {RemoteSocket} with its continuity token while {ExistingRemoteSockets} held it.",
+                                   Duplicate.Identity,
+                                   Duplicate.Newcomer.RemoteSocket,
+                                   String.Join(", ", Duplicate.Existing.Select(existing => existing.RemoteSocket.ToString())));
 
             Logger.Log(level,
                        "A second WebSocket connection of {Identity}{Channel} from {RemoteSocket}, authenticated as {Login}, while {Existing} connection(s) from {ExistingRemoteSockets}: {Decision} under {Policy}{RetryAfter}.",

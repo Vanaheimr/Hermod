@@ -1394,7 +1394,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
 
                           SlowNetworkSimulationDelay:   SlowNetworkSimulationDelay
 
-                      ),
+                      ) {
+                          // The HTTP server did the TLS, and its stream comes wrapped.
+                          IsOverTLS = TCPConnection?.TLSStream is not null || NetworkStream is SslStream
+                      },
                       CancellationToken
                   );
 
@@ -2125,6 +2128,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
                                                             await AdmitAsync(webSocketConnection, httpRequest, token2) is HTTPResponse refused)
                                                         {
                                                             httpResponse = SayingClose(refused);
+                                                        }
+
+                                                        // Let in: the token it was given goes with its 101 (white
+                                                        // paper "EVQI Transport", section 12.5).
+                                                        else if (httpResponse.HTTPStatusCode == HTTPStatusCode.SwitchingProtocols &&
+                                                                 ContinuityTokenOf(webSocketConnection) is String continuityToken)
+                                                        {
+                                                            httpResponse = WithContinuityToken(httpResponse, continuityToken);
                                                         }
 
                                                         #endregion

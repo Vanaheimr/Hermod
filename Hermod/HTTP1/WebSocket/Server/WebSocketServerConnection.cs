@@ -462,6 +462,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
             => TCPConnection?.TLSSession;
 
         /// <summary>
+        /// Whether this connection runs over TLS: an HTTP/1.1 upgrade on a TLS connection, a stream of an
+        /// HTTP/2 connection over TLS, or one of HTTP/3, which knows nothing else - whether or not its
+        /// <see cref="TLSSession"/> is known.
+        /// </summary>
+        public Boolean                  IsOverTLS
+        {
+            get  => overTLS ?? (tlsStream is not null || TLSSession is not null);
+            init => overTLS = value;
+        }
+
+        private readonly Boolean? overTLS;
+
+        /// <summary>
         /// The negotiated "permessage-deflate" (RFC 7692) extension, or null if
         /// message compression was not negotiated for this connection.
         /// </summary>
