@@ -279,6 +279,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// OCPP, section 5.3).
         /// </summary>
         public Boolean                             AgesWhenUnanswered { get; }
+
+        /// <summary>
+        /// Where it was asked, the DNS client's name servers it may subscribe at - those of
+        /// them that the watcher subscribes at, too -, and no push server it looks for: a
+        /// subscription tested at one name server alone ("DNS Push in Operation", TestDNSPush).
+        /// Null: wherever the watcher subscribes.
+        /// </summary>
+        public Func<DNSServerConfig, Boolean>?     SubscribeOnlyAt    { get; }
         internal          Int64                    firstPushDue;
 
         /// <summary>
@@ -302,7 +310,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                               DNSResourceRecordTypes          Type,
                               DNSQueryClasses                 Class,
                               OnDNSPushWatchChangesDelegate?  OnChanges,
-                              Boolean                         AgesWhenUnanswered   = true)
+                              Boolean                         AgesWhenUnanswered   = true,
+                              Func<DNSServerConfig, Boolean>? SubscribeOnlyAt      = null)
         {
 
             this.watcher             = Watcher;
@@ -311,6 +320,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             this.Class               = Class;
             this.Key                 = KeyOf(Name, Type, Class);
             this.AgesWhenUnanswered  = AgesWhenUnanswered;
+            this.SubscribeOnlyAt     = SubscribeOnlyAt;
 
             if (OnChanges is not null)
                 this.OnChanges += OnChanges;
@@ -774,6 +784,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// <param name="Class">The class; <see cref="DNSQueryClasses.ANY"/> for all.</param>
         /// <param name="OnChanges">Told of every change.</param>
         /// <param name="AgesWhenUnanswered">Whether the records age by their TTL when nobody answers for them (RFC 8765 §6.3.1), or stay as they are until someone does.</param>
+        /// <param name="SubscribeOnlyAt">Subscribe at those of the DNS client's name servers alone that this picks, and look for no push server; null: wherever the watcher subscribes.</param>
         /// <param name="CancellationToken">Gives up waiting for the first outcome, and ends the watch.</param>
         /// <exception cref="InvalidOperationException">The name, type and class are watched already.</exception>
         public async Task<DNSPushWatch> WatchAsync(DNSServiceName                  Name,
@@ -781,12 +792,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                                                    DNSQueryClasses                 Class               = DNSQueryClasses.IN,
                                                    OnDNSPushWatchChangesDelegate?  OnChanges           = null,
                                                    Boolean                         AgesWhenUnanswered  = true,
+                                                   Func<DNSServerConfig, Boolean>? SubscribeOnlyAt     = null,
                                                    CancellationToken               CancellationToken   = default)
         {
 
             ArgumentNullException.ThrowIfNull(Name);
 
-            var watch = new DNSPushWatch(this, Name, Type, Class, OnChanges, AgesWhenUnanswered);
+            var watch = new DNSPushWatch(this, Name, Type, Class, OnChanges, AgesWhenUnanswered, SubscribeOnlyAt);
 
             lock (watches)
             {
@@ -987,7 +999,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 foreach (var nameServer in resolver.DNSServers)
                 {
 
-                    if (!TakesSubscriptions(nameServer))
+                    if (!TakesSubscriptions(nameServer) || Watch.SubscribeOnlyAt?.Invoke(nameServer) == false)
                         continue;
 
                     var key = KeyOf(nameServer);
@@ -1039,7 +1051,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 }
             }
 
-            if (Services.Count == 0)
+            // Held to the name servers the caller picked: no push server of the zone.
+            if (Services.Count == 0 || Watch.SubscribeOnlyAt is not null)
                 return false;
 
             var zone = await DNSPushDiscovery.FindZoneAsync(resolver, Watch.Name, QueryTimeout, CancellationToken).ConfigureAwait(false);
