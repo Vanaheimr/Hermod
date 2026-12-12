@@ -1241,6 +1241,52 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
         }
 
         [Test]
+        public async Task SubscribeOnlyAt_HoldsOneWatchToTheNameServersItPicks()
+        {
+
+            var certificate = CertificateFor("ns.example.test");
+            var server      = await PushServer(NewZone(), certificate);
+
+            var (resolver, nameServer) = OverTLS(TLSPort(server));
+
+            // Push servers would be looked for, as by default: not for a watch held to
+            // name servers.
+            await using var _        = resolver;
+            await using var watcher  = new DNSPushWatcher(resolver) {
+                                           CertificateValidator  = NameOnly
+                                       };
+
+            var answers = Answers(watcher);
+
+            try
+            {
+
+                var elsewhere = await watcher.WatchAsync(Api, DNSResourceRecordTypes.A,    SubscribeOnlyAt: candidate => !candidate.Equals(nameServer));
+
+                Assert.That(elsewhere.Mode,                        Is.EqualTo(DNSPushWatchModes.Polling), "held to no name server there is");
+                Assert.That(elsewhere.SubscribeOnlyAt,             Is.Not.Null);
+                Assert.That(watcher.Sessions,                      Is.EqualTo(0),                         "nor to a push server of the zone");
+                Assert.That(answers,                               Is.Empty,                              "nothing asked, nothing to tell");
+                Assert.That(Addresses(elsewhere.Records),          Is.EqualTo(new[] { "127.0.0.42" }),    "asked for instead");
+
+                var there     = await watcher.WatchAsync(Api, DNSResourceRecordTypes.AAAA, SubscribeOnlyAt: candidate =>  candidate.Equals(nameServer));
+
+                await Eventually(() => there.Mode == DNSPushWatchModes.Pushed, "not subscribed at the name server it was held to");
+
+                Assert.That(there.NameServer,                      Is.EqualTo(nameServer));
+                Assert.That(watcher.SubscriptionsAt(nameServer),   Is.EqualTo(1));
+                Assert.That(elsewhere.Mode,                        Is.EqualTo(DNSPushWatchModes.Polling), "the other stays as it was");
+
+            }
+            finally
+            {
+                await server.Stop();
+                certificate.Dispose();
+            }
+
+        }
+
+        [Test]
         public async Task ANameServerWithoutDNSPush_IsToldOf_AsNotSupported()
         {
 
