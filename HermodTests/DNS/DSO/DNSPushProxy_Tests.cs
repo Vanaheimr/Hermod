@@ -370,6 +370,61 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
         #region Once for all stations
 
         [Test]
+        public async Task Upstreams_SayWhatIsWatched_ForHowManyStations()
+        {
+
+            await using var setup  = await Start(PublishSRV: false);
+
+            setup.NameZone.Set(AnA(Api, "127.0.0.42", TTLSeconds: 1));
+
+            await using var lc     = await StartLocalController(setup.Resolver);
+
+            Assert.That(lc.Proxy.Upstreams, Is.Empty, "nothing is watched before a station subscribes");
+
+            var first   = new Station(lc.Station());
+            var second  = new Station(lc.Station());
+            var firstGone = false;
+
+            try
+            {
+
+                var toldFirst   = new Told();
+                var toldSecond  = new Told();
+
+                await first. Push.SubscribeAsync(Api, DNSResourceRecordTypes.A, OnChanges: toldFirst. Handler);
+                await second.Push.SubscribeAsync(Api, DNSResourceRecordTypes.A, OnChanges: toldSecond.Handler);
+
+                await toldFirst. Next();
+                await toldSecond.Next();
+
+                var upstream = lc.Proxy.Upstreams.Single();
+
+                Assert.Multiple(() => {
+                    Assert.That(upstream.Name.FullName,  Is.EqualTo(Api.FullName));
+                    Assert.That(upstream.Type,           Is.EqualTo(DNSResourceRecordTypes.A));
+                    Assert.That(upstream.Subscribers,    Is.EqualTo(2));
+                    Assert.That(upstream.Mode,           Is.EqualTo(DNSPushWatchModes.Polling), "no push server of the zone: asked for at the end of the TTL");
+                    Assert.That(upstream.NameServer,     Is.Null);
+                    Assert.That(upstream.LastChange,     Is.Not.Null, "the first records are a change");
+                });
+
+                await first.DisposeAsync();
+                firstGone = true;
+
+                await Eventually(() => lc.Proxy.Upstreams.SingleOrDefault()?.Subscribers == 1,
+                                 "a station gone is a subscriber less: " + String.Join("; ", lc.Proxy.Upstreams));
+
+            }
+            finally
+            {
+                if (!firstGone)
+                    await first.DisposeAsync();
+                await second.DisposeAsync();
+            }
+
+        }
+
+        [Test]
         public async Task ManyStations_AreOneWatchUpstream_AskedForOncePerTTL()
         {
 
