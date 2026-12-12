@@ -191,7 +191,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
 
                 reported.Add(recipient);
 
-                var reporter = (EMailAddress) SimpleEMailAddress.Parse(recipient);
+                // RFC 8098 §3: "Multiple MDNs may be generated as a result of one message
+                // submission, one per recipient" - a recipient that cannot report goes without its
+                // MDN, and the recipients after it do not.
+                if (!SimpleEMailAddress.TryParse(recipient, out var reporterAddress))
+                {
+                    logger.Log(LogLevel.Info, $"No automatic MDN for <{recipient}>: not an address an MDN can be sent from");
+                    continue;
+                }
+
+                var reporter = (EMailAddress) reporterAddress;
                 var mdn      = mail.CreateReadReceipt(reporter, disposition, reportingUAProduct);
 
                 if (mdn is null)
