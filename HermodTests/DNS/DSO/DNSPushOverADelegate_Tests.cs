@@ -17,6 +17,7 @@
 
 #region Usings
 
+using System.Collections.Concurrent;
 using System.Threading.Channels;
 
 using NUnit.Framework;
@@ -491,6 +492,68 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
             await Eventually(() => watch.Mode == DNSPushWatchModes.Pushed, "subscribed once the connection is ready");
 
             Assert.That(watcher.SubscriptionsAt(nameServer),        Is.EqualTo(1));
+
+        }
+
+        #endregion
+
+        #region AWatchThatTakesAPushClient_WhileTheLastIsLetGoOf_IsNotNotConnected()
+
+        /// <summary>
+        /// A name server asked through a delegate whose protocol knows no SubscribeDNS (T5): a
+        /// watch is refused and, as the last one there, lets go of the push client on the
+        /// delegate's DSO session - which has room for one push client at a time. Another watch
+        /// that takes one right then is told NotSupported as well, and not NotConnected, which
+        /// it was while the push client let go of still held the session; NotConnected kept it
+        /// away for the retry delay of a minute (DNS Push for OCPP, T5, under load).
+        /// </summary>
+        [Test]
+        public async Task AWatchThatTakesAPushClient_WhileTheLastIsLetGoOf_IsNotNotConnected()
+        {
+
+            var zone       = NewZone();
+            var responder  = new DNSBatchResponder(new AuthoritativeDNSRequestHandler(zone));
+            var told       = new ConcurrentQueue<(String Name, DNSPushAttemptResults Result)>();
+
+            using var dso  = new DNSDelegatedDSO("csms", (messages, cancellationToken) => throw new NotSupportedException("NotImplemented"));
+
+            var nameServer = DNSServerConfig.Delegated("csms",
+                                                       (queries, timeout, context, cancellationToken) => responder.AnswerAsync(queries, timeout, CancellationToken: cancellationToken),
+                                                       DSO: dso);
+
+            await using var resolver = new DNSClient(ManualDNSServers:  [ nameServer ],
+                                                     QueryTimeout:      TimeSpan.FromSeconds(5),
+                                                     UseQueryCache:     false);
+
+            await using var watcher  = new DNSPushWatcher(resolver);
+
+            watcher.OnNameServerAnswered += (timestamp, sender, server, name, type, result, responseCode) => {
+                told.Enqueue((name.FullName.TrimEnd('.'), result));
+                return Task.CompletedTask;
+            };
+
+            // The second watch starts in the gap; it is given a second to take its push client
+            // there, and goes on waiting for the lock where it has to.
+            Task<DNSPushWatch>? second = null;
+
+            watcher.LettingGoOfAPushClient = async () => {
+                if (second is null)
+                {
+                    second = Task.Run(() => watcher.WatchAsync(DNSServiceName.Parse("host1.example.test."), DNSResourceRecordTypes.A));
+                    await Task.WhenAny(second, Task.Delay(TimeSpan.FromSeconds(1)));
+                }
+            };
+
+            await using var first = await watcher.WatchAsync(DNSServiceName.Parse("host0.example.test."), DNSResourceRecordTypes.A);
+
+            await Eventually(() => second is not null, "the push client let go of");
+            await using var then  = await second!.WaitAsync(Wait);
+
+            await Eventually(() => told.Count == 2, "both told");
+
+            Assert.That(told.OrderBy(answer => answer.Name),
+                        Is.EqualTo(new[] { ("host0.example.test", DNSPushAttemptResults.NotSupported),
+                                           ("host1.example.test", DNSPushAttemptResults.NotSupported) }));
 
         }
 

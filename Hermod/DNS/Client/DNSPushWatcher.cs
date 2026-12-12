@@ -582,6 +582,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         private readonly SemaphoreSlim                    sessionLock = new (1, 1);
 
         /// <summary>
+        /// For tests: awaited when a session has left the table, right before its push
+        /// client is let go of.
+        /// </summary>
+        internal Func<Task>?                              LettingGoOfAPushClient;
+
+        /// <summary>
         /// The DSO sessions carried by another protocol whose return this watcher follows.
         /// </summary>
         private readonly HashSet<DNSDelegatedDSO>         followed    = [];
@@ -1807,6 +1813,21 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
                 }
 
+                // The push client is let go of before the lock is: a watch that takes
+                // one on the same connection next - a DSO session carried by another
+                // protocol has room for one push client at a time - finds the old one
+                // gone, rather than the session still taken, which it was told as
+                // NotConnected, and kept away for the retry delay.
+                if (last)
+                {
+
+                    if (LettingGoOfAPushClient is Func<Task> lettingGo)
+                        await lettingGo().ConfigureAwait(false);
+
+                    await Session.Push.DisposeAsync().ConfigureAwait(false);
+
+                }
+
             }
             finally
             {
@@ -1814,10 +1835,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             }
 
             if (last)
-            {
-                await Session.Push.DisposeAsync().       ConfigureAwait(false);
-                await Session.CloseTransportAsync().     ConfigureAwait(false);
-            }
+                await Session.CloseTransportAsync().ConfigureAwait(false);
 
         }
 
