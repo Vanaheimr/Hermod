@@ -157,24 +157,30 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
         #region (private static) DisplayName(Phrase)
 
         /// <summary>
-        /// A phrase as a person reads it: quotes and their escapes gone, encoded
-        /// words decoded, comments out, white space collapsed - or null when nothing
-        /// is left.
+        /// A phrase as a person reads it: comments out, quotes and their escapes gone,
+        /// encoded words decoded, white space collapsed - or null when nothing is left.
         /// </summary>
+        /// <remarks>
+        /// The comments go first, while the quotes still say where they cannot be: RFC
+        /// 5322 §3.2.2, "Strings of characters enclosed in parentheses are considered
+        /// comments so long as they do not appear within a "quoted-string"" -
+        /// "Smith (Sales)" is Smith (Sales), and Smith (Sales) is Smith.
+        /// </remarks>
         private static String? DisplayName(String Phrase)
         {
 
-            var unquoted = new StringBuilder(Phrase.Length);
+            var phrase   = MailAddressParser.StripComments(Phrase);
+            var unquoted = new StringBuilder(phrase.Length);
             var inQuote  = false;
 
-            for (var i = 0; i < Phrase.Length; i++)
+            for (var i = 0; i < phrase.Length; i++)
             {
 
-                var c = Phrase[i];
+                var c = phrase[i];
 
                 // Inside quotes a backslash makes the next character itself.
-                if (inQuote && c == '\\' && i + 1 < Phrase.Length)
-                    unquoted.Append(Phrase[++i]);
+                if (inQuote && c == '\\' && i + 1 < phrase.Length)
+                    unquoted.Append(phrase[++i]);
 
                 else if (c == '"')
                     inQuote = !inQuote;
@@ -186,7 +192,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
 
             // Encoded words are decoded inside quotes too: RFC 2047 §5 forbids them
             // there, and mail programs write them there anyway.
-            var name = Whitespace.Replace(EncodedWords.Decode(MailAddressParser.StripComments(unquoted.ToString())), " ").Trim();
+            var name = Whitespace.Replace(EncodedWords.Decode(unquoted.ToString()), " ").Trim();
 
             return name.Length > 0
                        ? name
