@@ -30,6 +30,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
     /// transformers, a "/" as delimiter, the "p" macro. The findings V-36 to V-38 of
     /// SMTPConformanceTests. Each record names, by a macro, the name it looks up under
     /// "exists:", and that name is published: check_host() passes when the macro expands to it.
+    /// The "l" and "o" macros of a sender whose local-part in quotes holds an "@" are the finding
+    /// V-44.
     /// </summary>
     public partial class SpfEvaluationTests
     {
@@ -216,6 +218,45 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
         public void Uses_finds_a_macro_of_the_letter(String MacroString, Boolean Expected)
         {
             Assert.That(SpfMacros.Uses(MacroString, 'p'), Is.EqualTo(Expected));
+        }
+
+        #endregion
+
+        #region The sender of the "l" and "o" macros (V-44)
+
+        /// <summary>
+        /// check_host() for a message whose MAIL FROM is the given sender at x.example, as the
+        /// server asks for it.
+        /// </summary>
+        private static async Task<SPFResult> CheckMailFrom(ZoneDNS DNS, String MailFrom)
+            => (await new DNSVerifier(DNS, new QuietLogger()).
+                          VerifyAsync("x.example", System.Net.IPAddress.Parse(Client), MailFrom, $"[{Client}]",
+                                      EMailMessage.Parse("From: <someone@x.example>\r\nSubject: Hi\r\n\r\nBody.\r\n"),
+                                      checkDkim: false, checkDmarc: false)).Spf;
+
+        [TestCase("\"a@b\"@x.example",               "v=spf1 exists:%{o}.o.example -all",   "x.example.o.example")]
+        [TestCase("\"a@b\"@x.example",               "v=spf1 exists:%{or}.o.example -all",  "example.x.o.example")]
+        [TestCase("\"y@mx.other.example\"@x.example", "v=spf1 exists:%{o}.o.example -all",   "x.example.o.example")]
+        [TestCase("\"a@b\"@x.example",               "v=spf1 exists:%{l1r-}.l.example -all", "\"a@b\".l.example")]
+        [TestCase("strong-bad@x.example",            "v=spf1 exists:%{o}.o.example -all",   "x.example.o.example")]
+        [TestCase("\"a b\"@x.example",               "v=spf1 exists:%{o}.o.example -all",   "x.example.o.example")]
+        [TestCase("strong-bad@x.example",            "v=spf1 exists:%{l}.l.example -all",   "strong-bad.l.example")]
+        [Test(Description = "RFC 7208 §7.2: \"l = local-part of <sender>\", \"o = domain of <sender>\"; RFC 5321 §4.1.2: Local-part = Dot-string / Quoted-string, qtextSMTP = %d32-33 / %d35-91 / %d93-126 - an \"@\" in quotes belongs to the local-part, and the domain follows the last one. The finding V-44 of SMTPConformanceTests")]
+        public async Task The_l_and_o_macros_split_the_sender_at_its_last_at(String MailFrom, String Record, String Name)
+        {
+            var dns = new ZoneDNS().Txt("x.example", Record).
+                                    A  (Name, "127.0.0.2");
+
+            Assert.That(await CheckMailFrom(dns, MailFrom), Is.EqualTo(SPFResult.Pass));
+        }
+
+        [Test(Description = "RFC 7208 §7.2: \"o = domain of <sender>\" - the a mechanism with %{o} looks up the domain of a sender whose local-part in quotes holds an \"@\"")]
+        public async Task The_o_macro_of_a_quoted_local_part_with_an_at_names_the_domain_for_a()
+        {
+            var dns = new ZoneDNS().Txt("x.example", "v=spf1 a:%{o} -all").
+                                    A  ("x.example", Client);
+
+            Assert.That(await CheckMailFrom(dns, "\"a@b\"@x.example"), Is.EqualTo(SPFResult.Pass));
         }
 
         #endregion

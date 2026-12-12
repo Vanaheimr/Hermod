@@ -257,10 +257,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                 }
                 else
                 {
-                    var at    = mailFrom.IndexOf('@');
-                    local     = at > 0 ? mailFrom[..at]       : "postmaster";
-                    senderDom = at > 0 ? mailFrom[(at + 1)..] : mailFrom;
-                    sender    = mailFrom;
+                    // RFC 7208 §7.2: "l = local-part of <sender>", "o = domain of <sender>" - and
+                    // the local-part ends where SmtpPath says: one in quotes may hold an "@" of
+                    // its own (RFC 5321 §4.1.2, qtextSMTP = %d32-33 / %d35-91 / %d93-126), so
+                    // "a@b"@example.org is the local-part "a@b" at example.org.
+                    var localPart = SmtpPath.LocalPartOf(mailFrom);
+                    var hasDomain = localPart.Length < mailFrom.Length;
+                    local         = hasDomain ? localPart                              : "postmaster";
+                    senderDom     = hasDomain ? mailFrom[(localPart.Length + 1)..]     : mailFrom;
+                    sender        = mailFrom;
                 }
                 var ctx = new SpfMacroContext(sender, local, senderDom, heloHostname);
 
