@@ -169,18 +169,44 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
         private static String? DisplayName(String Phrase)
         {
 
-            var phrase   = MailAddressParser.StripComments(Phrase);
-            var unquoted = new StringBuilder(phrase.Length);
+            // Encoded words are decoded inside quotes too: RFC 2047 §5 forbids them
+            // there, and mail programs write them there anyway.
+            var name = Whitespace.Replace(EncodedWords.Decode(Unquote(MailAddressParser.StripComments(Phrase))), " ").Trim();
+
+            return name.Length > 0
+                       ? name
+                       : null;
+
+        }
+
+        #endregion
+
+        #region (internal static) Unquote(Phrase)
+
+        /// <summary>
+        /// A phrase with the quotes of its words gone: RFC 5322 §3.2.5, phrase = 1*word,
+        /// word = atom / quoted-string - every word may be quoted, not only a phrase
+        /// that is one quoted string, and its quotes are no part of it (§3.2.4:
+        /// "nor the quote characters themselves are part of the quoted-string").
+        /// "Sales" "EU" is Sales EU, and so is Sales "EU".
+        /// </summary>
+        /// <remarks>
+        /// Inside quotes a backslash makes the next character itself (§3.2.1,
+        /// quoted-pair): "Sales \"EU\"" is Sales "EU".
+        /// </remarks>
+        internal static String Unquote(String Phrase)
+        {
+
+            var unquoted = new StringBuilder(Phrase.Length);
             var inQuote  = false;
 
-            for (var i = 0; i < phrase.Length; i++)
+            for (var i = 0; i < Phrase.Length; i++)
             {
 
-                var c = phrase[i];
+                var c = Phrase[i];
 
-                // Inside quotes a backslash makes the next character itself.
-                if (inQuote && c == '\\' && i + 1 < phrase.Length)
-                    unquoted.Append(phrase[++i]);
+                if (inQuote && c == '\\' && i + 1 < Phrase.Length)
+                    unquoted.Append(Phrase[++i]);
 
                 else if (c == '"')
                     inQuote = !inQuote;
@@ -190,13 +216,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
 
             }
 
-            // Encoded words are decoded inside quotes too: RFC 2047 §5 forbids them
-            // there, and mail programs write them there anyway.
-            var name = Whitespace.Replace(EncodedWords.Decode(unquoted.ToString()), " ").Trim();
-
-            return name.Length > 0
-                       ? name
-                       : null;
+            return unquoted.ToString();
 
         }
 
