@@ -888,6 +888,48 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
             Assert.That(ListId.TryParse(Header, out _), Is.False);
         }
 
+        #region The description of a List-Id, a phrase of several words (E-43)
+
+        [TestCase("Sales \"EU\" <sales.eu.example.org>",              "Sales EU",               TestName = "A quoted word after an atom loses its quotes")]
+        [TestCase("\"Sales\" EU <sales.eu.example.org>",              "Sales EU",               TestName = "A quoted word before an atom loses its quotes")]
+        [TestCase("\"Sales\" \"EU\" <sales.eu.example.org>",          "Sales EU",               TestName = "Two quoted words lose all four quotes")]
+        [TestCase("\"Sales, EU\" \"(Team)\" <sales.eu.example.org>",  "Sales, EU (Team)",       TestName = "Two quoted words with a comma and parentheses in them")]
+        [TestCase("Hermod \"dev\" team <dev.lists.example.org>",      "Hermod dev team",        TestName = "A quoted word between two atoms")]
+        [TestCase("\"Sales \\\"EU\\\"\" \"x\" <sales.eu.example.org>", "Sales \"EU\" x",        TestName = "A quoted-pair in the first of two quoted words is its character")]
+        [TestCase("=?UTF-8?Q?=22Sales=22?= <sales.eu.example.org>",   "\"Sales\"",              TestName = "A quote an encoded word stands for is text and stays")]
+        [TestCase("List Header Mailing List <list-header.nisto.com>", "List Header Mailing List", TestName = "RFC 2919 §3: a phrase of atoms (guard)")]
+        [TestCase("\"Sales \\\"EU\\\"\" <sales.eu.example.org>",      "Sales \"EU\"",           TestName = "One quoted word with a quoted-pair in it (guard)")]
+        [TestCase("\"Sales \\\\ EU\" <sales.eu.example.org>",         "Sales \\ EU",            TestName = "One quoted word with a quoted backslash in it (guard)")]
+        [TestCase("\"Sales (EU)\" <sales.eu.example.org>",            "Sales (EU)",             TestName = "Parentheses in a quoted word are text (guard)")]
+        [TestCase("Sales (team) <sales.eu.example.org>",              "Sales (team)",           TestName = "RFC 2919 §3 allows no comments around tokens: parentheses stay (guard)")]
+        [Test(Description = "RFC 2919 §3: list-id-header = \"List-ID:\" [phrase] \"<\" list-id \">\" CRLF, and \"any MUA that intends to make use of the description should be prepared to properly parse and decode any encoded strings or other legal phrase components\"; RFC 5322 §3.2.5: phrase = 1*word, word = atom / quoted-string, and §3.2.4: \"nor the quote characters themselves are part of the quoted-string\". The finding E-43 of SMTPConformanceTests")]
+        public void The_description_of_a_list_is_its_phrase_as_a_person_reads_it(String Header, String Name)
+        {
+
+            var message = Parse("From: a@example.org\nTo: me@example.net\nList-Id: " + Header + "\nSubject: Hi\n\nx\n");
+
+            Assert.Multiple(() => {
+                Assert.That(ListId.Parse(Header)?.Name,  Is.EqualTo(Name), "ListId.Parse");
+                Assert.That(message.ListId?.Name,        Is.EqualTo(Name), "MimeMessage.ListId");
+            });
+
+        }
+
+        [TestCase("\"Sales\" \"EU\"",   "Sales EU",     TestName = "Two quoted words read as a mailbox's display name the same")]
+        [TestCase("Sales \"EU\"",       "Sales EU",     TestName = "An atom and a quoted word read as a mailbox's display name the same")]
+        [Test(Description = "The description of a List-Id and the display name of a mailbox are both RFC 5322 phrases: one phrase, one reading")]
+        public void A_list_description_reads_as_the_same_phrase_in_a_mailbox(String Phrase, String Name)
+        {
+
+            Assert.Multiple(() => {
+                Assert.That(ListId.Parse(Phrase + " <sales.eu.example.org>")?.Name,     Is.EqualTo(Name), "List-Id");
+                Assert.That(MailboxAddress.Parse(Phrase + " <sales@example.org>")?.Name, Is.EqualTo(Name), "mailbox");
+            });
+
+        }
+
+        #endregion
+
         [Test]
         public void The_old_model_reads_Reply_To()
         {

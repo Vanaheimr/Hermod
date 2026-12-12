@@ -115,8 +115,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
         /// <remarks>
         /// The id is a dot-atom with no "@" in it: it names a list, not a mailbox.
         /// This used to be matched with the e-mail address pattern, which wants an
-        /// "@" - so no real List-Id was ever recognised. The name is decoded (RFC
-        /// 2047) and unquoted.
+        /// "@" - so no real List-Id was ever recognised.
+        /// The name is a phrase (RFC 2919 §3, RFC 5322 §3.2.5: phrase = 1*word), and
+        /// each of its words may be quoted: the quotes of every word go, not only
+        /// those around a name that is one quoted string - "Sales" "EU" and
+        /// Sales "EU" are Sales EU, as <see cref="MailboxAddress"/> reads the same
+        /// phrase. Then the encoded words (RFC 2047) are decoded, so that a quote one
+        /// of them stands for stays.
         /// </remarks>
         /// <param name="Text">A string representation of a mailing list identification.</param>
         /// <param name="ListId">The parsed mailing list identification.</param>
@@ -135,10 +140,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
             if (r.Success)
             {
 
-                var name = EncodedWords.Decode(r.Groups[1].Value).Trim();
-
-                if (name.Length >= 2 && name[0] == '"' && name[^1] == '"')
-                    name = name[1..^1].Replace("\\\"", "\"").Replace("\\\\", "\\");
+                var name = EncodedWords.Decode(MailboxAddress.Unquote(r.Groups[1].Value)).Trim();
 
                 ListId = new ListId(name, r.Groups[2].Value.Trim());
                 return true;
