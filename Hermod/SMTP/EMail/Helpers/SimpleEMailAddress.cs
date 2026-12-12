@@ -184,6 +184,34 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
             try
             {
 
+                // RFC 5321 §4.1.2: Local-part = Dot-string / Quoted-string, and qtextSMTP =
+                // %d32-33 / %d35-91 / %d93-126 holds an "@" - "a@b"@example.org is a mailbox,
+                // whose local-part ends at the "@" after its closing quote, not at its first.
+                var mailbox = Text.Trim();
+
+                if (mailbox.StartsWith('<') && mailbox.EndsWith('>'))
+                    mailbox = mailbox[1..^1];
+
+                if (mailbox.StartsWith('"'))
+                {
+
+                    var localPart = SMTP.SmtpPath.LocalPartOf(mailbox);
+                    var domain    = SMTP.SmtpPath.DomainOf   (mailbox);
+
+                    if (localPart.Length < mailbox.Length &&
+                        domain.IsNotNullOrEmpty()         &&
+                        !domain.Contains('@')             &&
+                        !domain.Contains('>'))
+                    {
+                        EMailAddress = new SimpleEMailAddress(localPart, domain);
+                        return true;
+                    }
+
+                    EMailAddress = default;
+                    return false;
+
+                }
+
                 var matchCollection = SimpleEMail_RegEx.Matches(Text.Trim());
 
                 if (matchCollection.Count == 1 &&

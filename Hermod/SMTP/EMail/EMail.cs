@@ -636,7 +636,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
             // MUAs", and MDN-sent-manually alike. A delivery agent says otherwise, explicitly.
             var disposition     = Disposition ?? MessageDisposition.DisplayedManually;
             var reporter        = ReportingAgent.Address.ToString();
-            var reporterDomain  = reporter.Contains('@') ? reporter[(reporter.IndexOf('@') + 1)..] : "localhost";
+            // The domain of the Message-ID and of the Reporting-UA: what follows the local-part
+            // of the reporter, which in quotes may hold an "@" of its own (RFC 5321 §4.1.2) - not
+            // what follows its first "@", which for "a@b"@example.org made the Message-ID
+            // <mdn.…@b"@example.org>, no msg-id (RFC 5322 §3.6.4: msg-id = [CFWS] "<" id-left
+            // "@" id-right ">" [CFWS]).
+            var reporterDomain  = ReportingAgent.Address.Domain.IsNotNullOrEmpty() ? ReportingAgent.Address.Domain : "localhost";
             var product         = ReportingUAProduct.IsNotNullOrEmpty() ? ReportingUAProduct! : "Hermod";
             var boundary        = "=_mdn_" + UUIDv7.Generate().ToString("N");
 

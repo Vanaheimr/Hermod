@@ -189,6 +189,90 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
         }
 
 
+        #region A quoted local-part with an "@" (K-17)
+
+        [TestCase(new[] { "\"a@b\"@example.org", "bob@example.org" },  new[] { "\"a@b\"@example.org", "bob@example.org" },  TestName = "K-17: a recipient \"a@b\"@example.org, then bob@example.org, get an MDN each")]
+        [TestCase(new[] { "bob@example.org", "\"a@b\"@example.org" },  new[] { "bob@example.org", "\"a@b\"@example.org" },  TestName = "K-17: a recipient bob@example.org, then \"a@b\"@example.org, get an MDN each")]
+        [TestCase(new[] { "\"a@b\"@example.org" },                     new[] { "\"a@b\"@example.org" },                     TestName = "K-17: a recipient \"a@b\"@example.org alone gets its MDN")]
+        [TestCase(new[] { "postmaster", "bob@example.org" },           new[] { "bob@example.org" },                         TestName = "K-17: a recipient without a domain holds back no MDN of the recipients after it")]
+        [Description("K-17 - RFC 8098 §3: \"Multiple MDNs may be generated as a result of one message submission, one per recipient\"; RFC 5321 §4.1.2: Local-part = Dot-string / Quoted-string, qtextSMTP = %d32-33 / %d35-91 / %d93-126 - an \"@\" among it")]
+        public async Task Each_recipient_gets_its_MDN_a_quoted_local_part_with_an_at_too(String[] Recipients, String[] FinalRecipients)
+        {
+
+            var queue   = new CapturingQueue();
+            var storage = new MdnGeneratingMailStorage(new RecordingStorage(), queue, new NullSmtpLogger());
+
+            await storage.StoreAsync(
+                new EMailMessage { RawMessage = RawMessage(requestReceipt: true) },
+                "alice@example.com",
+                Recipients);
+
+            Assert.That(queue.Enqueued.Select(m => System.Text.RegularExpressions.Regex.Match(m.MessageContent, @"Final-Recipient: rfc822; (\S+)").Groups[1].Value),
+                        Is.EquivalentTo(FinalRecipients));
+
+        }
+
+
+        [Test(Description = "K-17 - RFC 5322 §3.6.4: msg-id = [CFWS] \"<\" id-left \"@\" id-right \">\" [CFWS] - the domain of the MDN's Message-ID is what follows the local-part of \"a@b\"@example.org, not what follows its first \"@\"")]
+        public async Task The_MDN_of_a_quoted_local_part_with_an_at_has_a_Message_ID_of_its_domain()
+        {
+
+            var queue   = new CapturingQueue();
+            var storage = new MdnGeneratingMailStorage(new RecordingStorage(), queue, new NullSmtpLogger());
+
+            await storage.StoreAsync(
+                new EMailMessage { RawMessage = RawMessage(requestReceipt: true) },
+                "alice@example.com",
+                ["\"a@b\"@example.org"]);
+
+            Assert.That(queue.Enqueued, Has.Count.EqualTo(1));
+
+            var content = queue.Enqueued[0].MessageContent;
+
+            Assert.Multiple(() => {
+                Assert.That(System.Text.RegularExpressions.Regex.Match(content, @"^Message-ID: (.*?)\r?$", System.Text.RegularExpressions.RegexOptions.Multiline).Groups[1].Value,
+                            Does.Match(@"^<mdn\.[0-9a-f]+@example\.org>$"));
+                Assert.That(System.Text.RegularExpressions.Regex.Match(content, @"^Reporting-UA: (.*?)\r?$", System.Text.RegularExpressions.RegexOptions.Multiline).Groups[1].Value,
+                            Does.StartWith("example.org;"));
+            });
+
+        }
+
+
+        [TestCase("\"a@b\"@example.org",     "\"a@b\"",       "example.org", TestName = "K-17: \"a@b\"@example.org is the local-part \"a@b\" at example.org")]
+        [TestCase("<\"a@b\"@example.org>",   "\"a@b\"",       "example.org", TestName = "K-17: <\"a@b\"@example.org> is the local-part \"a@b\" at example.org")]
+        [TestCase("\"x@y@z\"@example.org",   "\"x@y@z\"",     "example.org", TestName = "K-17: \"x@y@z\"@example.org is the local-part \"x@y@z\" at example.org")]
+        [TestCase("\"a\\\"@b\"@example.org", "\"a\\\"@b\"",   "example.org", TestName = "K-17: a quoted-pair before the \"@\" of a quoted local-part")]
+        [TestCase("\"a b\"@example.org",     "\"a b\"",       "example.org", TestName = "K-17: \"a b\"@example.org, as before")]
+        [TestCase("bob@example.org",         "bob",           "example.org", TestName = "K-17: bob@example.org, as before")]
+        [Description("K-17 - RFC 5321 §4.1.2: Local-part = Dot-string / Quoted-string, qtextSMTP = %d32-33 / %d35-91 / %d93-126 - the local-part of a mailbox ends at the \"@\" after its closing quote")]
+        public void A_quoted_local_part_may_hold_an_at(String Text, String User, String Domain)
+        {
+
+            Assert.That(SimpleEMailAddress.TryParse(Text, out var address), Is.True);
+
+            Assert.Multiple(() => {
+                Assert.That(address.User,   Is.EqualTo(User));
+                Assert.That(address.Domain, Is.EqualTo(Domain));
+            });
+
+        }
+
+
+        [TestCase("a@b@example.org",      TestName = "K-17: a@b@example.org, an \"@\" outside quotes, is no address")]
+        [TestCase("\"a@b\"",              TestName = "K-17: \"a@b\", without a domain, is no address")]
+        [TestCase("\"a@b\"@",             TestName = "K-17: \"a@b\"@, its domain empty, is no address")]
+        [TestCase("\"a@b\"@x@example.org", TestName = "K-17: \"a@b\"@x@example.org, an \"@\" in the domain, is no address")]
+        [TestCase("\"a@b@example.org",    TestName = "K-17: \"a@b@example.org, its quote not closed, is no address")]
+        [Description("K-17 - RFC 5321 §4.1.2: Mailbox = Local-part \"@\" ( Domain / address-literal ) - the quotes that let an \"@\" into a local-part let it nowhere else")]
+        public void Not_every_text_with_quotes_and_an_at_is_an_address(String Text)
+        {
+            Assert.That(SimpleEMailAddress.TryParse(Text, out _), Is.False);
+        }
+
+        #endregion
+
+
         [Test(Description = "RFC 8098 §3: \"The envelope sender address (i.e., SMTP \"MAIL FROM\") of the MDN MUST be null (<>)\"")]
         public async Task The_MDN_is_sent_from_the_null_reverse_path()
         {
