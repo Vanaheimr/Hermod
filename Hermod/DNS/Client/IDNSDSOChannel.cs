@@ -56,6 +56,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         DateTimeOffset?                             NotSupportedUntil       { get; }
 
         /// <summary>
+        /// The SUBSCRIBEs the server turned down, whose retry delay holds back every further
+        /// SUBSCRIBE to it (RFC 8765 §6.2.2).
+        /// </summary>
+        DNSSubscribeHold                            SubscribeHold           { get; }
+
+        /// <summary>
         /// Send a DSO request on the established session and wait for its response; null
         /// where there is no session, the request did not go out, or no response came.
         /// </summary>

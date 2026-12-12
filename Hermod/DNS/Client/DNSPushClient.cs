@@ -669,6 +669,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
             }
 
+            // §6.2.2: a SUBSCRIBE the server turned down holds back every further one to
+            // it, for another name too, until its retry delay is over.
+            if (dso.SubscribeHold.Current is var (heldUntil, heldFor))
+            {
+                Failed(Subscription, attempt, heldFor, heldUntil, null);
+                return;
+            }
+
             var token = lifetime.Token;
 
             DSOEstablishment establishment;
@@ -788,13 +796,21 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
             }
 
-            TimeSpan? serverDelay = response.AdditionalTLVs.OfType<DSORetryDelayTLV>().FirstOrDefault()?.Delay;
+            var delay = response.AdditionalTLVs.OfType<DSORetryDelayTLV>().FirstOrDefault()?.Delay
+                            ?? DefaultRetryDelay(response.ResponseCode);
+
+            // §6.2.2: "For RCODE = 9 (NOTAUTH), the time delay applies to requests for other
+            // names falling within the same zone. [...] For all other RCODEs, the time delay
+            // applies to all subsequent requests to this server." The zone of a NOTAUTH is
+            // not known here, and a REFUSED is one name's (DNS Push for OCPP, section 5.2):
+            // their delay stays the subscription's own.
+            dso.SubscribeHold.Hold(delay, response.ResponseCode);
 
             Failed(Subscription,
                    attempt,
                    response.ResponseCode,
                    null,
-                   serverDelay ?? DefaultRetryDelay(response.ResponseCode));
+                   delay);
 
         }
 

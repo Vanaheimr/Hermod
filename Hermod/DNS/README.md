@@ -542,7 +542,14 @@ the same connection. A DNS client has one push client at a time.
   doubling up to 5 min, reset on success), the server's Retry Delay, the DSO
   session's Retry Delay or not-supported period, and a default per RCODE when
   the server sent no delay (SERVFAIL 1 min, FORMERR, REFUSED and NOTAUTH
-  5 min, DSOTYPENI and NOTIMP 1 h).
+  5 min, DSOTYPENI and NOTIMP 1 h). An error holds back every SUBSCRIBE to
+  that server for its delay, those for other names and those of other push
+  clients on the same connection client too, as RFC 8765 §6.2.2 has it: "the
+  time delay applies to all subsequent requests to this server". Two RCODEs
+  hold back the refused subscription alone. NOTAUTH's delay is the zone's,
+  which the client does not know. REFUSED is one name's: DNS Push for OCPP
+  refuses a name the login may not resolve, or one beyond `maxSubscriptions`
+  (section 5.2), and the station's other names are subscribed all the same.
 - **A lost session** ends TTL-0 records at once. The others age by their TTLs
   and are reported removed when they run out, unless the server confirms them
   after the new SUBSCRIBE (RFC 8765 §6.3.1).

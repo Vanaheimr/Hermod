@@ -203,6 +203,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             }
         }
 
+        private readonly DNSSubscribeHold subscribeHold = new ();
+
+        /// <inheritdoc/>
+        DNSSubscribeHold IDNSDSOChannel.SubscribeHold
+            => subscribeHold;
+
         #endregion
 
         #region Constructor(s)

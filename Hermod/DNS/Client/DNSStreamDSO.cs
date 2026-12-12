@@ -342,6 +342,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             }
         }
 
+        /// <summary>
+        /// The SUBSCRIBEs the server turned down, whose retry delay holds back every further
+        /// SUBSCRIBE to it (RFC 8765 §6.2.2), whichever connection it goes out on.
+        /// </summary>
+        public DNSSubscribeHold SubscribeHold { get; } = new ();
+
         #endregion
 
         #region Constructor(s)

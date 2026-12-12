@@ -899,6 +899,58 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
 
         }
 
+        /// <summary>
+        /// RFC 8765 §6.2.2: "For all other RCODEs [than NOTAUTH], the time delay applies to all
+        /// subsequent requests to this server." A SUBSCRIBE for another name, asked for after an
+        /// error, waits for its delay too: the server's Retry Delay, or the hour that DSOTYPENI's
+        /// default is. REFUSED does not hold back the others (DNS Push for OCPP, section 5.2):
+        /// <see cref="DNSPushOverADelegate_Tests.AName_TheClientMayNotResolve_IsRefused_AndTheOthersAreServed"/>.
+        /// </summary>
+        [TestCase(DNSResponseCodes.ServerFailure,          1500)]
+        [TestCase(DNSResponseCodes.DSOTypeNotImplemented,  0)]
+        public async Task ARefusal_HoldsBackTheSubscriptionsToOtherNames(DNSResponseCodes ResponseCode, Int32 RetryDelayMilliseconds)
+        {
+
+            using var server = new ScriptedServer();
+
+            await using var client = TCPClient(server);
+            await using var push   = new DNSPushClient(client);
+
+            var subscribing  = push.SubscribeAsync(Api, DNSResourceRecordTypes.A);
+
+            using var peer   = await Established(server);
+
+            await AnswerSubscribe(peer, Api, DNSResourceRecordTypes.A, ResponseCode,
+                                  RetryDelayMilliseconds > 0 ? [ new DSORetryDelayTLV(TimeSpan.FromMilliseconds(RetryDelayMilliseconds)) ] : []);
+
+            var refused      = DateTimeOffset.UtcNow;
+
+            await subscribing.WaitAsync(Wait);
+
+            var other        = await push.SubscribeAsync(Fresh, DNSResourceRecordTypes.A).WaitAsync(Wait);
+
+            Assert.That(other.State,         Is.EqualTo(DNSPushSubscriptionStates.Waiting), "held back, not sent");
+            Assert.That(other.ResponseCode,  Is.EqualTo(ResponseCode),                      "by the refusal");
+            Assert.That(other.RetryAt,       Is.GreaterThanOrEqualTo(refused + TimeSpan.FromMilliseconds(RetryDelayMilliseconds > 0 ? RetryDelayMilliseconds - 100 : 59 * 60_000)));
+
+            Assert.That(async () => await peer.ReceiveDSOAsync(TimeSpan.FromMilliseconds(RetryDelayMilliseconds > 0 ? RetryDelayMilliseconds - 300 : 1000)),
+                        Throws.InstanceOf<OperationCanceledException>(),
+                        "no SUBSCRIBE within the delay");
+
+            if (RetryDelayMilliseconds == 0)
+                return;
+
+            // Once it is over, both go out.
+            var names = new[] { await peer.ReceiveDSOAsync(), await peer.ReceiveDSOAsync() }.
+                            Select(message => ((DSOSubscribeTLV) message.PrimaryTLV!).Name.FullName.TrimEnd('.')).
+                            Order().
+                            ToArray();
+
+            Assert.That(DateTimeOffset.UtcNow - refused,  Is.GreaterThanOrEqualTo(TimeSpan.FromMilliseconds(RetryDelayMilliseconds - 100)));
+            Assert.That(names,                            Is.EqualTo(new[] { Api.FullName.TrimEnd('.'), Fresh.FullName.TrimEnd('.') }));
+
+        }
+
         #endregion
 
         #region The end of a session
