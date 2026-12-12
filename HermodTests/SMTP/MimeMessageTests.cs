@@ -229,7 +229,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
             Assert.Multiple(() => {
                 Assert.That(message.From.Select(from => from.Name),                                                          Is.EqualTo(new[] { Name }), "MimeMessage.From");
-                Assert.That(EMail.Parse(("From: " + Header + "\r\nSubject: Hi\r\n\r\nx").Split("\r\n")).From.OwnerName,       Is.EqualTo(Name),           "EMail.From");
+                Assert.That(EMail.Parse(("From: " + Header + "\r\nSubject: Hi\r\n\r\nx").Split("\r\n")).From?.OwnerName,      Is.EqualTo(Name),           "EMail.From");
                 Assert.That(MailReplies.Addressing(message, ReplyKind.Sender, [ "me@example.net" ]).To.Select(to => to.Name), Is.EqualTo(new[] { Name }), "the To of a reply");
             });
 
