@@ -212,6 +212,29 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
             Assert.That(MailAddressParser.ParseAddressList(Header), Is.EqualTo(Addresses));
         }
 
+        [TestCase("\"Smith (Sales)\" <smith@example.org>",              "Smith (Sales)",      TestName = "Parentheses in quotes: \"Smith (Sales)\"")]
+        [TestCase("\"(none)\" <smith@example.org>",                     "(none)",             TestName = "Parentheses in quotes: \"(none)\" is a name")]
+        [TestCase("\"Smith, John (Jr.)\" <smith@example.org>",          "Smith, John (Jr.)",  TestName = "Parentheses in quotes: \"Smith, John (Jr.)\"")]
+        [TestCase("\"Smith (Sales)\" (a comment) <smith@example.org>",  "Smith (Sales)",      TestName = "Parentheses in quotes and a comment after them")]
+        [TestCase("\"Smith \\\"(Sales)\\\"\" <smith@example.org>",        "Smith \"(Sales)\"",  TestName = "Parentheses in quotes after a quoted quote (guard)")]
+        [TestCase("Smith (Sales) <smith@example.org>",                  "Smith",              TestName = "A comment after an unquoted name is no part of it (guard)")]
+        [TestCase("\"Smith\" (Sales) <smith@example.org>",              "Smith",              TestName = "A comment after a quoted name is no part of it (guard)")]
+        [TestCase("Pete(A nice \\) chap) <pete@silly.test>",           "Pete",               TestName = "RFC 5322 A.5: a comment with a quoted parenthesis after the name (guard)")]
+        [TestCase("smith@example.org (Smith)",                          "Smith",              TestName = "The old form names its mailbox in the comment (guard)")]
+        [Test(Description = "RFC 5322 §3.2.2: \"Strings of characters enclosed in parentheses are considered comments so long as they do not appear within a \"quoted-string\"\"; §3.2.4: qtext = %d33 / %d35-91 / %d93-126, \"(\" and \")\" among it. The finding E-42 of SMTPConformanceTests")]
+        public void Parentheses_inside_a_quoted_display_name_are_part_of_the_name(String Header, String Name)
+        {
+
+            var message = Parse("From: " + Header + "\nTo: me@example.net\n\nx\n");
+
+            Assert.Multiple(() => {
+                Assert.That(message.From.Select(from => from.Name),                                                          Is.EqualTo(new[] { Name }), "MimeMessage.From");
+                Assert.That(EMail.Parse(("From: " + Header + "\r\nSubject: Hi\r\n\r\nx").Split("\r\n")).From.OwnerName,       Is.EqualTo(Name),           "EMail.From");
+                Assert.That(MailReplies.Addressing(message, ReplyKind.Sender, [ "me@example.net" ]).To.Select(to => to.Name), Is.EqualTo(new[] { Name }), "the To of a reply");
+            });
+
+        }
+
         #endregion
 
         #region Dates
