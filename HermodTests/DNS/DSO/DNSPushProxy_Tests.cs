@@ -597,8 +597,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
 
             var second = Stopwatch.StartNew();
 
-            // The first linger is over, the second is not.
-            await Task.Delay(linger + TimeSpan.FromSeconds(0.7) - first.Elapsed);
+            // The first linger is over, the second is not. On a runner slow
+            // enough that the first one ended already, there is nothing left
+            // to wait for - and a negative delay is no delay Task.Delay takes.
+            var rest   = linger + TimeSpan.FromSeconds(0.7) - first.Elapsed;
+
+            if (rest > TimeSpan.Zero)
+                await Task.Delay(rest);
 
             if (second.Elapsed >= linger - TimeSpan.FromSeconds(0.3))
                 Assert.Inconclusive("too slow to tell the two lingers apart");
