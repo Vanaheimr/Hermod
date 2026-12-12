@@ -45,6 +45,25 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
 
     /// <summary>
+    /// A name and type a push proxy watches upstream, as it stands now - what a Local
+    /// Controller says of the names it holds for its stations ("DNS Push in Operation",
+    /// section 5.2, DNSProxiedSubscription).
+    /// </summary>
+    /// <param name="Name">The name.</param>
+    /// <param name="Type">The record type.</param>
+    /// <param name="Subscribers">How many subscribers it has now; none while it lingers.</param>
+    /// <param name="Mode">How it is watched upstream: Starting until upstream first answered, then Pushed or Polling.</param>
+    /// <param name="NameServer">Where it is subscribed, where it is pushed by one of the DNS client's own name servers.</param>
+    /// <param name="LastChange">When a change of it last came from upstream - its first records included.</param>
+    public sealed record DNSPushProxyUpstream(DNSServiceName          Name,
+                                              DNSResourceRecordTypes  Type,
+                                              Int32                   Subscribers,
+                                              DNSPushWatchModes       Mode,
+                                              DNSServerConfig?        NameServer,
+                                              DateTimeOffset?         LastChange);
+
+
+    /// <summary>
     /// Keeps the subscribers of a DNS server up to date about names outside its own
     /// zone (DNS Push for OCPP, section 5.3): one watch upstream per name and type,
     /// for all of them together - pushed where a push server of the name's zone
@@ -114,6 +133,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             public readonly Dictionary<String, (IDNSResourceRecord Record, Int64 ReceivedAt)>  Records  = [];
             public readonly List<Subscriber>                                                    Feeds    = [];
             public          Boolean                                                             Pushed;
+            public          DateTimeOffset?                                                     LastChange;
 
             // Under the proxy's lock.
             public Int32          Users;
@@ -209,6 +229,46 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             {
                 lock (sync)
                     return upstreams.Count;
+            }
+        }
+
+        /// <summary>
+        /// The names and types watched upstream now, with how many subscribers each has
+        /// and how it is watched - those that linger without a subscriber included.
+        /// </summary>
+        public IReadOnlyList<DNSPushProxyUpstream> Upstreams
+        {
+            get
+            {
+
+                (Upstream Upstream, Int32 Users)[] all;
+
+                lock (sync)
+                    all = [ .. upstreams.Values.Select(upstream => (upstream, upstream.Users)) ];
+
+                var list = new List<DNSPushProxyUpstream>(all.Length);
+
+                foreach (var (upstream, users) in all)
+                {
+
+                    DateTimeOffset? lastChange;
+
+                    lock (upstream.Sync)
+                        lastChange = upstream.LastChange;
+
+                    var watch = upstream.Watch;
+
+                    list.Add(new DNSPushProxyUpstream(upstream.Name,
+                                                      upstream.Type,
+                                                      users,
+                                                      watch?.Mode ?? DNSPushWatchModes.Starting,
+                                                      watch?.NameServer,
+                                                      lastChange));
+
+                }
+
+                return list;
+
             }
         }
 
@@ -417,7 +477,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
                 var now = Environment.TickCount64;
 
-                Upstream.Pushed = Watch.Mode == DNSPushWatchModes.Pushed;
+                Upstream.Pushed      = Watch.Mode == DNSPushWatchModes.Pushed;
+                Upstream.LastChange  = Timestamp.Now;
 
                 foreach (var record in Changes.Removed)
                     Upstream.Records.Remove(DNSZoneRecordIdentity.Of(record));
