@@ -738,6 +738,83 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
         }
 
         [Test]
+        public async Task ALostSession_WithNobodyToAsk_AnswersTheDNSClient_ForTheirTTL_AndThenStale()
+        {
+
+            // DNS Push for OCPP, criterion T8: a session that ends and does not come
+            // back leaves its records for their TTL, from the end of the session, and
+            // then to serving stale. RFC 8765 §6.3.1: "record aging resumes" - aged,
+            // not dropped - and RFC 8767 §4 serves them stale while no name server
+            // answers. DNSConformanceTests finding 118.
+            var certificate = CertificateFor("push.example.test");
+            var nameZone    = new FailingZone(NewZone());
+            var pushZone    = NewZone();
+            var names       = await NameServer(nameZone);
+            var push        = await PushServer(pushZone, certificate);
+
+            nameZone.Zone.Add(AnA("push.example.test.", "127.0.0.1"));
+            nameZone.Zone.Add(AnSRV(DNSPushServices.TLS, 0, TLSPort(push), "push.example.test."));
+
+            pushZone.Set(AnA(Api, "127.0.0.42", TTLSeconds: 4));
+
+            await using var resolver = Resolver(names);
+            resolver.ServeStale      = TimeSpan.FromMinutes(1);
+
+            await using var watcher  = new DNSPushWatcher(resolver) {
+                                           CertificateValidator  = NameOnly,
+                                           RetryDelay            = TimeSpan.FromMilliseconds(300)
+                                       };
+
+            try
+            {
+
+                var told  = new Told();
+                var watch = await watcher.WatchAsync(Api, DNSResourceRecordTypes.A, OnChanges: told.Handler);
+
+                var patience = TimeSpan.FromSeconds(30);
+
+                Assert.That((await told.Next(patience)).Added, Is.EqualTo(new[] { "127.0.0.42" }));
+
+                // The name server answers SERVFAIL from now on, and the push server goes.
+                nameZone.Failing = true;
+                await push.Stop();
+
+                var until = DateTime.UtcNow + patience;
+                while (watch.Mode == DNSPushWatchModes.Pushed && DateTime.UtcNow < until)
+                    await Task.Delay(25);
+
+                Assert.That(watch.Mode, Is.EqualTo(DNSPushWatchModes.Polling), "the watch noticed the session's end");
+
+                var aging = await resolver.Query(Api, [ DNSResourceRecordTypes.A ]);
+
+                Assert.Multiple(() => {
+                    Assert.That(Addresses(aging.Answers), Is.EqualTo(new[] { "127.0.0.42" }), "within their TTL, the records pushed answer");
+                    Assert.That(aging.IsStale,            Is.False);
+                    Assert.That(aging.Answers.Select(record => record.TimeToLive),
+                                Is.All.LessThanOrEqualTo(TimeSpan.FromSeconds(4)).And.All.GreaterThan(TimeSpan.Zero),
+                                "with what is left of their TTL");
+                });
+
+                Assert.That((await told.Next(patience)).Removed, Is.EqualTo(new[] { "127.0.0.42" }), "expired");
+
+                var stale = await resolver.Query(Api, [ DNSResourceRecordTypes.A ]);
+
+                Assert.Multiple(() => {
+                    Assert.That(Addresses(stale.Answers), Is.EqualTo(new[] { "127.0.0.42" }), "after their TTL, served stale");
+                    Assert.That(stale.IsStale,            Is.True);
+                    Assert.That(stale.Answers.Select(record => record.TimeToLive), Is.All.EqualTo(TimeSpan.FromSeconds(30)), "RFC 8767 §4");
+                });
+
+            }
+            finally
+            {
+                await names.Stop();
+                certificate.Dispose();
+            }
+
+        }
+
+        [Test]
         public async Task AServerThatTurnsTheSubscriptionDown_AfterALostSession_IsLeft()
         {
 

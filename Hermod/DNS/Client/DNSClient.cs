@@ -1605,6 +1605,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         }
 
         /// <summary>
+        /// Keep the records a DNS Push subscription brought, which begin to age as the session
+        /// that pushed them ended, for serving stale once their TTL ran out (RFC 8767; DNS Push
+        /// for OCPP, criterion T8): they never came as an answer this client kept.
+        /// </summary>
+        internal void KeepPushedForStale(DNSServiceName          DNSServiceName,
+                                         DNSResourceRecordTypes  Type,
+                                         DNSInfo                 Pushed)
+        {
+            if (Pushed.Answers.Any())
+                KeepForStale(DNSServiceName, Type, Pushed);
+        }
+
+        /// <summary>
         /// The answer kept for the given name and type, as a stale one, where it is not older than
         /// <see cref="ServeStale"/> allows.
         /// </summary>

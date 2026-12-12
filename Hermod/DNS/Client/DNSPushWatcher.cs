@@ -268,6 +268,22 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         internal volatile Boolean                  pushedYet;
 
         /// <summary>
+        /// Where the records came from that age now, since the session that pushed them
+        /// ended and nobody answered for them: until their TTL runs out they are what
+        /// the DNS client is answered with (RFC 8765 §6.3.1, "record aging resumes" -
+        /// they are aged, not dropped; DNS Push for OCPP, criterion T8). Null while they
+        /// are pushed, polled, or none are left. Under <see cref="Sync"/>.
+        /// </summary>
+        internal          DNSServerConfig?         agingFrom;
+
+        /// <summary>
+        /// Where the records were pushed from last: the push server, or the name server,
+        /// the subscription was at. Kept beyond the subscription, for
+        /// <see cref="agingFrom"/>.
+        /// </summary>
+        internal volatile DNSServerConfig?         pushedFrom;
+
+        /// <summary>
         /// Where it subscribes is to be looked at again: the name servers, or which of them
         /// take subscriptions, changed (<see cref="DNSPushWatcher.Reconsider"/>).
         /// </summary>
@@ -391,6 +407,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             {
 
                 mode          = Mode;
+                agingFrom     = null;
 
                 var removed   = records.Where (entry => !next.   ContainsKey(entry.Key)).Select(entry => entry.Value.Record).ToArray();
                 var added     = next.   Where (entry => !records.ContainsKey(entry.Key)).Select(entry => entry.Value.Record).ToArray();
@@ -908,6 +925,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
                         Watch.pushedYet = true;
 
+                        Watch.pushedFrom = Watch.subscribedAt is DNSPushServer pushServer
+                                               ? new DNSServerConfig(pushServer.Target,
+                                                                     pushServer.Port,
+                                                                     pushServer.Service == DNSPushServices.SSH ? DNSTransport.SSH : DNSTransport.TLS)
+                                               : Watch.subscribedAtNameServer;
+
                         var pushed = Watch.Apply(subscription.Records, _ => null, DNSPushWatchModes.Pushed);
 
                         if (pushed is not null)
@@ -936,6 +959,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
                         var (answer, interval) = await PollAsync(Watch, token).ConfigureAwait(false);
                         var now                = Environment.TickCount64;
+
+                        // Records pushed until now, which nobody answered for: they age
+                        // from now, and answer the DNS client until their TTL ran out - and
+                        // then stale, where it serves stale (RFC 8767; DNS Push for OCPP,
+                        // criterion T8).
+                        if (answer is null && Watch.AgesWhenUnanswered)
+                            BeginAging(Watch);
 
                         var polled = answer is not null
                                          ? Watch.Apply(answer, record => now + (Int64) record.TimeToLive.TotalMilliseconds, DNSPushWatchModes.Polling)
@@ -1236,6 +1266,68 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
             if (session is not null)
                 await ReleaseAsync(session).ConfigureAwait(false);
+
+        }
+
+        #endregion
+
+        #region (private) BeginAging(Watch)
+
+        /// <summary>
+        /// The records of a watch that were pushed until now begin to age, as nobody
+        /// answered for them: where they came from is kept for the answers of the DNS
+        /// client, and the records are handed to it for serving stale once their TTL
+        /// ran out (RFC 8767). Nothing where they were not pushed, or age already.
+        /// </summary>
+        private void BeginAging(DNSPushWatch Watch)
+        {
+
+            IDNSResourceRecord[] records;
+            DNSServerConfig      origin;
+
+            lock (Watch.Sync)
+            {
+
+                if (Watch.mode != DNSPushWatchModes.Pushed || !Watch.pushedYet || Watch.agingFrom is not null)
+                    return;
+
+                records = [ .. Watch.records.Values.
+                                   Select(entry => entry.Record).
+                                   Where (record => record.Class == DNSQueryClasses.IN) ];
+
+                // The subscription is gone by now: where the records were pushed from
+                // was kept with them.
+                if (Watch.pushedFrom is not DNSServerConfig from ||
+                    records.Length == 0 ||
+                    records.Any(record => record.Type == DNSResourceRecordTypes.CNAME))
+                {
+                    return;
+                }
+
+                origin = from;
+
+                Watch.agingFrom = origin;
+
+            }
+
+            resolver.KeepPushedForStale(Watch.Name,
+                                        Watch.Type,
+                                        new DNSInfo(
+                                            Origin:                 origin,
+                                            QueryId:                0,
+                                            IsAuthoritativeAnswer:  false,
+                                            IsTruncated:            false,
+                                            RecursionDesired:       true,
+                                            RecursionAvailable:     false,
+                                            ResponseCode:           DNSResponseCodes.NoError,
+                                            Answers:                records,
+                                            Authorities:            [],
+                                            AdditionalRecords:      [],
+                                            IsValid:                true,
+                                            IsTimeout:              false,
+                                            Timeout:                QueryTimeout ?? resolver.QueryTimeout,
+                                            Runtime:                TimeSpan.Zero
+                                        ));
 
         }
 
@@ -1932,6 +2024,41 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
             lock (watch.Sync)
             {
+
+                // Records pushed until a session ended that nobody answered for since:
+                // they age, and answer with what is left of their TTL until it ran out.
+                if (watch.agingFrom is DNSServerConfig agingFrom)
+                {
+
+                    var now    = Environment.TickCount64;
+                    var aging  = watch.records.Values.
+                                     Where (entry => entry.Record.Class == DNSQueryClasses.IN && entry.ExpiresAt > now).
+                                     Select(entry => ADNSResourceRecord.WithTimeToLive(entry.Record, TimeSpan.FromMilliseconds(entry.ExpiresAt!.Value - now))).
+                                     ToArray();
+
+                    if (aging.Length == 0)
+                        return false;
+
+                    Answer = new DNSInfo(
+                                 Origin:                 agingFrom,
+                                 QueryId:                0,
+                                 IsAuthoritativeAnswer:  false,
+                                 IsTruncated:            false,
+                                 RecursionDesired:       RecursionDesired,
+                                 RecursionAvailable:     false,
+                                 ResponseCode:           DNSResponseCodes.NoError,
+                                 Answers:                aging,
+                                 Authorities:            [],
+                                 AdditionalRecords:      [],
+                                 IsValid:                true,
+                                 IsTimeout:              false,
+                                 Timeout:                Timeout,
+                                 Runtime:                Runtime
+                             );
+
+                    return true;
+
+                }
 
                 // Not what was polled before the first PUSH either.
                 if (watch.mode != DNSPushWatchModes.Pushed || !watch.pushedYet)
