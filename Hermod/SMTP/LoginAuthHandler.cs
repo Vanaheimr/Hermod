@@ -38,6 +38,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
     {
         public override string MechanismName => "LOGIN";
 
+        /// <summary>
+        /// draft-murchison-sasl-login §2.2: "The server issues the string "User Name" in
+        /// challenge" - or "Username:", as "at least one widely deployed client" requires and the
+        /// draft lets a server send instead. The server begins: AUTH LOGIN is answered with this,
+        /// not with an empty challenge.
+        /// </summary>
+        public override string? InitialChallenge => Convert.ToBase64String("Username:"u8);
+
         private enum State { WaitingUsername, WaitingPassword, Complete }
         private State _state = State.WaitingUsername;
         private string? _username;
@@ -49,19 +57,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                 switch (_state)
                 {
                     case State.WaitingUsername:
-                        if (string.IsNullOrEmpty(clientResponse))
                         {
-                            // Initial request - send username prompt
-                            _state = State.WaitingUsername;
-                            return new AuthResponse(
-                                AuthResult.Continue,
-                                Challenge: Convert.ToBase64String("Username:"u8)
-                            );
-                        }
-                        else
-                        {
-                            // Received username
-                            if (!TryDecode(clientResponse, out var username))
+                            // The response to "Username:" (InitialChallenge), or an initial
+                            // response that came with AUTH LOGIN: the user name, whatever it is.
+                            if (!TryDecode(clientResponse ?? "", out var username))
                                 return Undecodable;
 
                             _username = username;

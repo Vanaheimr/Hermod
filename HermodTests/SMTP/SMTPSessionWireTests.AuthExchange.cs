@@ -31,7 +31,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
     /// The AUTH exchange in its details (RFC 4954 §4, §6): how long a response may be - RFC 4616
     /// §2 has PLAIN take 255 octets of authzid, authcid and passwd each -, the base64 it is
     /// written in, the end of an exchange that got a line too long, a PLAIN message of more than
-    /// three parts, and a user store that cannot be asked.
+    /// three parts, the first challenge of LOGIN, and a user store that cannot be asked.
     /// </summary>
     public partial class SMTPSessionWireTests
     {
@@ -233,6 +233,94 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
             using var wire         = await ReadyForAuth(server);
 
             Assert.That(await wire.CommandAsync("AUTH PLAIN " + Base64("dora\0dora\0päss w:rd,=")),  Is.EqualTo(235));
+
+        }
+
+        #endregion
+
+
+        #region The first challenge (draft-murchison-sasl-login §2.2, RFC 4422 §3, S-74)
+
+        private static String Unbase64(String Text)
+            => Encoding.UTF8.GetString(Convert.FromBase64String(Text));
+
+
+        [Test(Description = "draft-murchison-sasl-login §2.2: \"The server issues the string \"User Name\" in challenge\" - or \"Username:\", which \"at least one widely deployed client\" requires -, then \"Password\"; RFC 4954 §4: the 334 carries \"the [BASE64] encoded string supplied by the SASL mechanism\". The finding S-74 of SMTPConformanceTests")]
+        public async Task AUTH_LOGIN_asks_for_the_user_name_then_for_the_password()
+        {
+
+            await using var server = new Server(Configure: WithServerCertificate, UserStore: new Passwords(("alice", "secret")));
+            using var wire         = await ReadyForAuth(server);
+
+            await wire.SendAsync("AUTH LOGIN\r\n");
+            var userName = await wire.ReplyAsync();
+
+            Assert.That(userName.Code,            Is.EqualTo(334));
+            Assert.That(Unbase64(userName.Text),  Is.EqualTo("Username:"), $"challenge was \"{userName.Text}\"");
+
+            await wire.SendAsync(Base64("alice") + "\r\n");
+            var password = await wire.ReplyAsync();
+
+            Assert.That(password.Code,            Is.EqualTo(334));
+            Assert.That(Unbase64(password.Text),  Is.EqualTo("Password:"), $"challenge was \"{password.Text}\"");
+
+            Assert.That(await wire.CommandAsync(Base64("secret")),  Is.EqualTo(235));
+
+        }
+
+
+        [TestCase("PLAIN",          TestName = "A mechanism in which the client begins gets an empty challenge: PLAIN")]
+        [TestCase("SCRAM-SHA-256",  TestName = "A mechanism in which the client begins gets an empty challenge: SCRAM-SHA-256")]
+        [Test(Description = "RFC 4422 §3: \"Where the mechanism specifies that the first data sent in the exchange is from the client to the server and this field is unavailable or unused, the client request is followed by an empty challenge\"; RFC 4954 §4: \"the complete response line is \"334 \"\"")]
+        public async Task A_mechanism_in_which_the_client_begins_gets_an_empty_challenge(String Mechanism)
+        {
+
+            await using var server = new Server(Configure: WithServerCertificate, UserStore: new Passwords(("alice", "secret")));
+            using var wire         = await ReadyForAuth(server);
+
+            await wire.SendAsync($"AUTH {Mechanism}\r\n");
+            var challenge = await wire.ReplyAsync();
+
+            Assert.That(challenge.Code,  Is.EqualTo(334));
+            Assert.That(challenge.Text,  Is.Empty, $"challenge was \"{challenge.Text}\"");
+
+        }
+
+
+        [Test(Description = "An initial response with AUTH LOGIN is the user name, as deployed servers take it: the next challenge asks for the password")]
+        public async Task A_LOGIN_initial_response_is_the_user_name()
+        {
+
+            await using var server = new Server(Configure: WithServerCertificate, UserStore: new Passwords(("alice", "secret")));
+            using var wire         = await ReadyForAuth(server);
+
+            await wire.SendAsync("AUTH LOGIN " + Base64("alice") + "\r\n");
+            var password = await wire.ReplyAsync();
+
+            Assert.That(password.Code,            Is.EqualTo(334));
+            Assert.That(Unbase64(password.Text),  Is.EqualTo("Password:"), $"challenge was \"{password.Text}\"");
+
+            Assert.That(await wire.CommandAsync(Base64("secret")),  Is.EqualTo(235));
+
+        }
+
+
+        [Test(Description = "draft-murchison-sasl-login §2.2: the response to the first challenge \"is recorded as the authorization identity\" - an empty one too, which names no account")]
+        public async Task An_empty_LOGIN_user_name_names_no_account()
+        {
+
+            await using var server = new Server(Configure: WithServerCertificate, UserStore: new Passwords(("alice", "secret")));
+            using var wire         = await ReadyForAuth(server);
+
+            Assert.That(await wire.CommandAsync("AUTH LOGIN"),      Is.EqualTo(334));
+
+            await wire.SendAsync("\r\n");
+            var password = await wire.ReplyAsync();
+
+            Assert.That(password.Code,            Is.EqualTo(334));
+            Assert.That(Unbase64(password.Text),  Is.EqualTo("Password:"), $"challenge was \"{password.Text}\"");
+
+            Assert.That(await wire.CommandAsync(Base64("secret")),  Is.EqualTo(535));
 
         }
 

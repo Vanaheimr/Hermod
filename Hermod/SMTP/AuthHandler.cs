@@ -30,6 +30,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
     public abstract class AuthHandler
     {
         public abstract string MechanismName { get; }
+
+        /// <summary>
+        /// The first challenge, in base64, of a mechanism in which the server begins - null for
+        /// one in which the client does. RFC 4422 §3: "Where the mechanism specifies that the
+        /// first data sent in the exchange is from the client to the server and this field is
+        /// unavailable or unused, the client request is followed by an empty challenge"; a
+        /// mechanism in which the server sends first has its own. RFC 4954 §4: "A server
+        /// challenge is sent as a 334 reply with the text part containing the [BASE64] encoded
+        /// string supplied by the SASL mechanism".
+        /// </summary>
+        public virtual string? InitialChallenge => null;
         public abstract Task<AuthResponse> ProcessAsync(string? clientResponse, CancellationToken ct = default);
         public virtual void Reset() { }
 
