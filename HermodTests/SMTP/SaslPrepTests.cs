@@ -79,6 +79,33 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
         }
 
 
+        #region The bidirectional check: an LCat character is one of bidirectional category "L" (S-71)
+
+        [TestCase("א०א", null,                 TestName = "Prepare_LCat(alef, DEVANAGARI DIGIT ZERO, alef) is refused: the digit is L")]
+        [TestCase("ا๑ب", null,                 TestName = "Prepare_LCat(alef, THAI DIGIT ONE, beh) is refused: the digit is L")]
+        [TestCase("א։א", null,                 TestName = "Prepare_LCat(alef, ARMENIAN FULL STOP, alef) is refused: the full stop is L")]
+        [TestCase("אःא", null,                 TestName = "Prepare_LCat(alef, DEVANAGARI SIGN VISARGA, alef) is refused: the spacing mark is L (guard)")]
+        [TestCase("אʹא", "אʹא", TestName = "Prepare_LCat(alef, MODIFIER LETTER PRIME, alef) stays: the modifier letter is ON")]
+        [TestCase("اˇب", "اˇب", TestName = "Prepare_LCat(alef, CARON, beh) stays: the modifier letter is ON")]
+        [TestCase("ا1ب", "ا1ب", TestName = "Prepare_LCat(aleph 1 beh) stays: RFC 3454 §6 allows it (guard)")]
+        [TestCase("אaא",      null,                 TestName = "Prepare_LCat(alef, a, alef) is refused: LATIN SMALL LETTER A is L (guard)")]
+        [TestCase("אב",       "אב",       TestName = "Prepare_LCat(alef, bet) stays: right-to-left only (guard)")]
+        [Test(Description = "RFC 3454 §6: an \"LCat character\" is \"a character that has Unicode bidirectional category \\\"L\\\"\", and \"If a string contains any RandALCat character, the string MUST NOT contain any LCat character\"; table D.2 lists them for Unicode 3.2. The finding S-71 of SMTPConformanceTests")]
+        public void Prepare_LCat(String Value, String? Expected)
+        {
+            Assert.That(SaslPrep.Prepare(Value), Is.EqualTo(Expected));
+        }
+
+
+        [Test(Description = "RFC 5802 §2.2: a password with a MODIFIER LETTER PRIME and a SOFT HYPHEN between two Hebrew letters is the same password, to SCRAM, as the one without the SOFT HYPHEN. The finding S-71 of SMTPConformanceTests")]
+        public void Normalize_prepares_a_right_to_left_password_with_a_modifier_letter()
+        {
+            Assert.That(SaslPrep.Normalize("אʹ­א"), Is.EqualTo("אʹא"));
+        }
+
+        #endregion
+
+
         [TestCase("alice",      "alice")]
         [TestCase("a=3Db",      "a=b")]
         [TestCase("a=2Cb",      "a,b")]
