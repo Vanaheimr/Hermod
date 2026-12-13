@@ -31,8 +31,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
     /// <summary>
     /// SCRAM-SHA-256 on the server (RFC 5802, RFC 7677) in its details: the server-final-message
     /// as a challenge, the GS2 header - the channel binding flag, c= and an authorization
-    /// identity -, escaped user names, mandatory extensions, and SASLprep. The findings S-20
-    /// to S-26 of SMTPConformanceTests.
+    /// identity -, escaped user names, mandatory extensions, and SASLprep of the password and of
+    /// the user name. The findings S-20 to S-26 and S-72 of SMTPConformanceTests.
     /// </summary>
     public partial class SMTPSessionWireTests
     {
@@ -265,6 +265,37 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
         public async Task A_password_is_mapped_as_SASLprep_has_it()
         {
             Assert.That(await ScramWith("pass word", Name: "bjoern", Users: [ ("bjoern", "pass wo­rd") ]), Is.EqualTo(235));
+        }
+
+        #endregion
+
+        #region SASLprep of the user name (S-72)
+
+        [TestCase("jürgen", "jürgen", TestName = "A user name is prepared with SASLprep: u and a COMBINING DIAERESIS are the account jürgen")]
+        [TestCase("I­X",     "IX",          TestName = "A user name is prepared with SASLprep: RFC 4013 §3, I SOFT HYPHEN X is the account IX")]
+        [TestCase("Ⅸ",       "IX",          TestName = "A user name is prepared with SASLprep: RFC 4013 §3, ROMAN NUMERAL NINE is the account IX")]
+        [TestCase("jürgen",  "jürgen", TestName = "A user name is prepared with SASLprep: jürgen sent prepared is the account jürgen")]
+        [TestCase("IX",           "IX",          TestName = "A user name is prepared with SASLprep: IX sent prepared is the account IX")]
+        [Test(Description = "RFC 5802 §5.1, n: \"Upon receipt of the username by the server, the server MUST either prepare it using the \"SASLprep\" profile [RFC4013] of the \"stringprep\" algorithm [RFC3454] treating it as a query string\" - the client only SHOULD; and the name as sent is the one in the AuthMessage. The finding S-72 of SMTPConformanceTests")]
+        public async Task A_user_name_is_prepared_with_SASLprep(String Sent, String Account)
+        {
+            Assert.That(await ScramWith(ScramPassword, Name: Sent, Users: [ (Account, ScramPassword) ]), Is.EqualTo(235));
+        }
+
+
+        [TestCase("al\u0007ice", "al\u0007ice", TestName = "A user name SASLprep refuses ends the exchange: a control character")]
+        [TestCase("­",      "x",            TestName = "A user name SASLprep refuses ends the exchange: a name that is nothing once prepared")]
+        [Test(Description = "RFC 5802 §5.1, n: \"If the preparation of the username fails or results in an empty string, the server SHOULD abort the authentication exchange\"")]
+        public async Task A_user_name_SASLprep_refuses_ends_the_exchange(String Sent, String Account)
+        {
+            Assert.That(await ScramWith(ScramPassword, Name: Sent, Users: [ (Account, ScramPassword) ]), Is.EqualTo(535));
+        }
+
+
+        [Test(Description = "RFC 5802 §5.1, a: an authorization identity that names the user is prepared as the user name is - n= and a= both ROMAN NUMERAL NINE, the account IX")]
+        public async Task An_authorization_identity_is_prepared_as_the_user_name_is()
+        {
+            Assert.That(await ScramWith(ScramPassword, Name: "Ⅸ", Gs2Header: "n,a=Ⅸ,", Users: [ ("IX", ScramPassword) ]), Is.EqualTo(235));
         }
 
         #endregion

@@ -50,7 +50,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
 
                 var parts = decoded.Split('\0');
 
-                if (parts.Length < 3)
+                // RFC 4616 §2: message = [authzid] UTF8NUL authcid UTF8NUL passwd, and "the NUL
+                // (U+0000) character MUST NOT appear in authzid, authcid, or passwd productions":
+                // two NULs, three parts. A third NUL makes no password of what comes before it -
+                // the message is malformed, as one with a single NUL is.
+                if (parts.Length != 3)
                 {
                     logger.Log(LogLevel.Warning, "PLAIN auth: Invalid format");
                     return new AuthResponse(AuthResult.Fail, ErrorCode: "535 5.7.8 Authentication failed");
