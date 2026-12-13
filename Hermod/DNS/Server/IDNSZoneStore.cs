@@ -56,7 +56,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// reason: the rewritten name may be answered from this zone, from
         /// another DNAME, or from nowhere at all.
         /// </summary>
-        Redirect
+        Redirect,
+
+        /// <summary>
+        /// The name lies within a zone this server is configured to serve — for
+        /// instance a secondary zone whose initial transfer has not completed or
+        /// whose SOA expire timer has elapsed (RFC 1034 §4.3.5) — so the server
+        /// cannot answer authoritatively right now and must reply SERVFAIL with
+        /// AA clear rather than NXDOMAIN or REFUSED.
+        /// </summary>
+        ServerFailure
 
     }
 
@@ -174,6 +183,21 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             => new (
                    DNSZoneLookupStatus.Redirect,
                    AnswerRRs,
+                   [],
+                   []
+               );
+
+
+        /// <summary>
+        /// The zone owning the queried name is temporarily unavailable (e.g. an
+        /// unsynced or expired secondary zone, RFC 1034 §4.3.5): answer SERVFAIL
+        /// without AA.
+        /// </summary>
+        public static DNSZoneLookupResult ServerFailure()
+
+            => new (
+                   DNSZoneLookupStatus.ServerFailure,
+                   [],
                    [],
                    []
                );

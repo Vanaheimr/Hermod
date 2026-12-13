@@ -371,6 +371,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
             #endregion
 
+            dnsRequest.OverHTTP    = true;
             dnsRequest.TSIGKeyName = securityContext?.TSIGKey?.Name;
 
             #region Answer

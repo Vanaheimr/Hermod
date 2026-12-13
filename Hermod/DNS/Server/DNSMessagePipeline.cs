@@ -281,6 +281,70 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         }
 
+        /// <summary>
+        /// Serialize a response and any <see cref="DNSResponse.ContinuationResponses"/>
+        /// for a framed stream transport (TCP, DoT, DNS-over-SSH), chaining TSIG
+        /// across continuation messages with TSIG Timers per RFC 8945 §5.3.1.
+        /// </summary>
+        public IReadOnlyList<(DNSResponse Response, Byte[] Bytes)> SerializeMessageResponses(DNSResponse                     Response,
+                                                                                             DNSPacket                       Request,
+                                                                                             DNSTransactionSecurityContext?  Context,
+                                                                                             Boolean                         HonorRequestorPayloadSize = true)
+        {
+
+            var firstBytes = SerializeMessageResponse(Response, Request, Context, HonorRequestorPayloadSize);
+
+            if (Response.ContinuationResponses.Count == 0)
+                return [ (Response, firstBytes) ];
+
+            var frames = new List<(DNSResponse Response, Byte[] Bytes)>(1 + Response.ContinuationResponses.Count) {
+                             (Response, firstBytes)
+                         };
+
+            Byte[]? priorMAC       = null;
+            UInt64  lastTimeSigned = 0;
+
+            if (Context?.TSIGKey is not null &&
+                TSIGSigner.TryStripTSIG(firstBytes, out _, out var firstTSIG) &&
+                firstTSIG is not null)
+            {
+                priorMAC       = firstTSIG.MAC;
+                lastTimeSigned = firstTSIG.TimeSigned;
+            }
+
+            foreach (var continuation in Response.ContinuationResponses)
+            {
+
+                var raw = Serialize(continuation);
+
+                Byte[] wire;
+
+                if (Context?.TSIGKey is not null && priorMAC is not null)
+                {
+
+                    var now        = (UInt64) DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                    var timeSigned = now < lastTimeSigned ? lastTimeSigned : now;
+
+                    wire           = TSIGSigner.SignSubsequent(raw,
+                                                               Context.TSIGKey,
+                                                               priorMAC,
+                                                               out priorMAC,
+                                                               TimeSigned: timeSigned);
+
+                    lastTimeSigned = timeSigned;
+
+                }
+                else
+                    wire = SignIfRequested(raw, Context);
+
+                frames.Add((continuation, wire));
+
+            }
+
+            return frames;
+
+        }
+
         #endregion
 
         #region AcceptSignedRequest     (Buffer, out Message, out Context, out ErrorResponse)

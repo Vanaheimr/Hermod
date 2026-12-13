@@ -103,7 +103,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME.Server
                            (JObject) JSON["jwk"]!,
                            (JSON["contact"] as JArray)?.Select(contact => contact.Value<String>()!) ?? [],
                            JSON.Value<String>("status") ?? "valid",
-                           DateTimeOffset.Parse(JSON.Value<String>("createdAt")!, null, System.Globalization.DateTimeStyles.RoundtripKind),
+                           DateTimeOffset.Parse(JSON.Value<String>("createdAt")!, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind),
                            JSON.Value<Boolean?>("agreedToTerms") ?? false,
                            JSON.Value<String>("externalAccount"),
                            JSON.Value<String>("vouchedForBy"),
@@ -190,7 +190,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME.Server
                            JSON.Value<String>("kid")!,
                            Base64Url.DecodeFromChars(JSON.Value<String>("hmacKey")!),
                            JSON.Value<String>("description"),
-                           DateTimeOffset.Parse(JSON.Value<String>("createdAt")!, null, System.Globalization.DateTimeStyles.RoundtripKind),
+                           DateTimeOffset.Parse(JSON.Value<String>("createdAt")!, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind),
                            JSON.Value<String>("createdBy") ?? "",
                            JSON.Value<String>("boundTo")
                        );
@@ -236,7 +236,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME.Server
                 return new ACMEIssued(
                            JSON.Value<String>("certificate")!,
                            JSON.Value<String>("account")!,
-                           DateTimeOffset.Parse(JSON.Value<String>("issuedAt")!, null, System.Globalization.DateTimeStyles.RoundtripKind),
+                           DateTimeOffset.Parse(JSON.Value<String>("issuedAt")!, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind),
                            JSON.Value<String>("replaces")
                        );
             }
@@ -483,7 +483,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME.Server
             try
             {
 
-                var json = JObject.Parse(System.IO.File.ReadAllText(File));
+                using var reader = new Newtonsoft.Json.JsonTextReader(new StringReader(System.IO.File.ReadAllText(File))) {
+                                       DateParseHandling = Newtonsoft.Json.DateParseHandling.None
+                                   };
+
+                var json = JObject.Load(reader);
 
                 foreach (var account in (json["accounts"] as JArray ?? []).Select(ACMEAccount.TryParse).OfType<ACMEAccount>())
                     accounts[account.Id] = account;

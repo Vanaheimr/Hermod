@@ -207,7 +207,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                                     this.dnsLogger
                                 );
 
-            var certificate   = pipeline.Options.TLSServerCertificate;
+            var certificate   = pipeline.Options.DoHServerCertificate ?? pipeline.Options.TLSServerCertificate;
 
             this.IsSecured    = certificate is not null;
             this.IPAddress    = IPAddress ?? IPv4Address.Localhost;
@@ -234,8 +234,35 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                                          )
                                        : null;
 
+            if (this.http11Renderer is not null)
+            {
+
+                this.http11Renderer.OnDoHQueryReceived += (timestamp, _, request, cancellationToken)
+                    => LogEvent(
+                           OnDoHQueryReceived,
+                           loggingDelegate => loggingDelegate.Invoke(
+                               timestamp,
+                               this,
+                               request,
+                               cancellationToken
+                           )
+                       );
+
+                this.http11Renderer.OnDoHResponseSent += (timestamp, _, response, cancellationToken)
+                    => LogEvent(
+                           OnDoHResponseSent,
+                           loggingDelegate => loggingDelegate.Invoke(
+                               timestamp,
+                               this,
+                               response,
+                               cancellationToken
+                           )
+                       );
+
+            }
+
             this.http2Server  = new HTTP2Server(
-                                    Address:             System.Net.IPAddress.Parse(this.IPAddress.ToString()),
+                                    Address:             this.IPAddress.ToDotNet(),
                                     Port:                this.TCPPort,
                                     Certificate:         certificate,
                                     RequestHandler:      HandleHTTP2RequestAsync,
@@ -250,7 +277,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                                     // it the endpoint is h2-only and says so.
                                     HTTP11Fallback:      http11Renderer is null
                                                              ? null
-                                                             : ServeHTTP11StreamAsync
+                                                             : ServeHTTP11StreamAsync,
+                                    DualMode:            this.IPAddress is IPvXAddress
                                 );
 
         }
@@ -446,7 +474,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                          Stream,
                          new IPSocket(IPAddress, TCPPort),
                          IPSocket.Zero,
-                         Resource.Pipeline.Options.TLSServerCertificate,
+                         Resource.Pipeline.Options.DoHServerCertificate ?? Resource.Pipeline.Options.TLSServerCertificate,
                          null,
                          null,
                          CancellationToken

@@ -118,6 +118,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         private                  DNSOverHTTPSServer?       httpsUnicastListener;
         private                  DNSOverHTTP2Server?       http2UnicastListener;
 
+        private                  Int32                     activeStreamConnections;
+        private                  Int64                     rejectedStreamConnections;
+
         private                  CancellationTokenSource?  cancellationTokenSource;
 
         /// <summary>
@@ -142,6 +145,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         public event OnDNSRequestReceivedDelegate?              OnDNSRequestReceived;
         public event OnDNSResponseSentDelegate?                 OnDNSResponseSent;
+        public event Action<String, IPSocket>?                  OnDNSStreamConnectionRejected;
 
         /// <summary>
         /// A SUBSCRIBE of DNS Push Notifications was answered: NOERROR, or the error it
@@ -191,6 +195,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         public Boolean           IsRunning
             => cancellationTokenSource is not null &&
               !cancellationTokenSource.IsCancellationRequested;
+
+        /// <summary>
+        /// Currently open incoming TCP and DoT stream connections.
+        /// </summary>
+        public Int32             ActiveStreamConnections
+            => Volatile.Read(ref activeStreamConnections);
+
+        /// <summary>
+        /// Incoming TCP and DoT stream connections closed immediately because
+        /// <see cref="DNSServerOptions.MaxConcurrentStreams"/> was reached.
+        /// </summary>
+        public Int64             RejectedStreamConnections
+            => Interlocked.Read(ref rejectedStreamConnections);
 
         #endregion
 
@@ -432,6 +449,35 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             => RemoteEndPoint is System.Net.IPEndPoint { Address.IsIPv4MappedToIPv6: true } mapped
                    ? IPSocket.FromIPEndPoint(new System.Net.IPEndPoint(mapped.Address.MapToIPv4(), mapped.Port))
                    : IPSocket.FromIPEndPoint(RemoteEndPoint) ?? IPSocket.Zero;
+
+        private Boolean TryEnterStreamSlot(String    ServerType,
+                                           IPSocket  RemoteSocket)
+        {
+
+            var current = Interlocked.Increment(ref activeStreamConnections);
+
+            if (Options.MaxConcurrentStreams > 0 && current > Options.MaxConcurrentStreams)
+            {
+
+                Interlocked.Decrement(ref activeStreamConnections);
+                Interlocked.Increment(ref rejectedStreamConnections);
+
+                logger.LogWarning(
+                    "Closing {ServerType} connection from {RemoteSocket}: concurrency limit ({Limit}) reached",
+                    ServerType,
+                    RemoteSocket,
+                    Options.MaxConcurrentStreams
+                );
+
+                OnDNSStreamConnectionRejected?.Invoke(ServerType, RemoteSocket);
+
+                return false;
+
+            }
+
+            return true;
+
+        }
 
         #endregion
 
@@ -866,6 +912,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
                         var tcpClient = await tcpListener.AcceptAsync(CancellationToken).ConfigureAwait(false);
 
+                        if (!TryEnterStreamSlot("TCP Unicast", Unmapped(tcpClient.RemoteEndPoint)))
+                        {
+                            tcpClient.Dispose();
+                            continue;
+                        }
+
                         logger.LogDebug(
                             "New TCP connection from {RemoteEndPoint} accepted on {LocalSocket}",
                             tcpClient.RemoteEndPoint,
@@ -873,12 +925,21 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                         );
 
                         _ = Task.Run(
-                                async () => await HandleTCPClientAsync(
-                                                   tcpClient,
-                                                   boundSocket,
-                                                   CancellationToken
-                                               ).ConfigureAwait(false),
-                                CancellationToken
+                                async () => {
+                                    try
+                                    {
+                                        await HandleTCPClientAsync(
+                                                  tcpClient,
+                                                  boundSocket,
+                                                  CancellationToken
+                                              ).ConfigureAwait(false);
+                                    }
+                                    finally
+                                    {
+                                        Interlocked.Decrement(ref activeStreamConnections);
+                                    }
+                                },
+                                CancellationToken.None
                             );
 
                     }
@@ -1008,6 +1069,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
                 var localSocket  = Options.TLSUnicastSocket;
                 var tlsListener  = new TcpListener(localSocket.ToIPEndPoint());
+                if (localSocket.IPAddress is IPvXAddress && tlsListener.Server.AddressFamily == AddressFamily.InterNetworkV6)
+                    tlsListener.Server.DualMode = true;
                 tlsUnicastListener = tlsListener;
 
                 try
@@ -1034,6 +1097,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
                             var tcpClient = await tlsListener.AcceptTcpClientAsync(CancellationToken).ConfigureAwait(false);
 
+                            if (!TryEnterStreamSlot("TLS Unicast", Unmapped(tcpClient.Client.RemoteEndPoint)))
+                            {
+                                tcpClient.Dispose();
+                                continue;
+                            }
+
                             logger.LogDebug(
                                 "New TLS connection from {RemoteEndPoint} accepted on {LocalSocket}",
                                 tcpClient.Client.RemoteEndPoint,
@@ -1041,12 +1110,21 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                             );
 
                             _ = Task.Run(
-                                    async () => await HandleTLSClientAsync(
-                                                       tcpClient,
-                                                       ActiveTLSUnicastSocket ?? localSocket,
-                                                       CancellationToken
-                                                   ).ConfigureAwait(false),
-                                    CancellationToken
+                                    async () => {
+                                        try
+                                        {
+                                            await HandleTLSClientAsync(
+                                                      tcpClient,
+                                                      ActiveTLSUnicastSocket ?? localSocket,
+                                                      CancellationToken
+                                                  ).ConfigureAwait(false);
+                                        }
+                                        finally
+                                        {
+                                            Interlocked.Decrement(ref activeStreamConnections);
+                                        }
+                                    },
+                                    CancellationToken.None
                                 );
 
                         }
@@ -1090,7 +1168,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 using (TCPClient)
                 {
 
-                    var remoteSocket = IPSocket.FromIPEndPoint(TCPClient.Client.RemoteEndPoint) ?? IPSocket.Zero;
+                    var remoteSocket = Unmapped(TCPClient.Client.RemoteEndPoint);
 
                     var sslStream = new SslStream(
                                         TCPClient.GetStream(),
@@ -1474,23 +1552,30 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                         if (dnsResponse is not null)
                         {
 
+                            var responses = pipeline.SerializeMessageResponses(dnsResponse, dnsRequest, tsigContext);
+
                             // Length and message in one write. RFC 7766 §8 asks for it over TCP,
                             // where two writes may leave as two segments; and on a channel of an
                             // SSH connection one write is what keeps a message whole between
                             // those of another writer (the white paper "DNS-over-SSH", §3.2).
-                            await session.WriteAsync(pipeline.SerializeMessageResponse(dnsResponse, dnsRequest, tsigContext)).ConfigureAwait(false);
+                            foreach (var (packet, responseBytes) in responses)
+                            {
 
-                            await LogEvent(
-                                OnDNSResponseSent,
-                                async loggingDelegate => await loggingDelegate.Invoke(
-                                    Timestamp.Now,
-                                    this,
-                                    ServerType,
-                                    dnsResponse,
-                                    session.Token
-                                ).ConfigureAwait(false),
-                                nameof(OnDNSResponseSent)
-                            ).ConfigureAwait(false);
+                                await session.WriteAsync(responseBytes).ConfigureAwait(false);
+
+                                await LogEvent(
+                                    OnDNSResponseSent,
+                                    async loggingDelegate => await loggingDelegate.Invoke(
+                                        Timestamp.Now,
+                                        this,
+                                        ServerType,
+                                        packet,
+                                        session.Token
+                                    ).ConfigureAwait(false),
+                                    nameof(OnDNSResponseSent)
+                                ).ConfigureAwait(false);
+
+                            }
 
                         }
 
@@ -1877,10 +1962,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             // A DNSOverHTTPSServer started on its own may run in cleartext, for a
             // TLS-terminating proxy or a test; a listener this server calls HTTPS
             // may not.
-            if (Options.EnableHTTPSUnicast && Options.TLSServerCertificate is null)
+            if (Options.EnableHTTPSUnicast && (Options.DoHServerCertificate ?? Options.TLSServerCertificate) is null)
                 throw new InvalidOperationException("A TLS server certificate is required for the DNS HTTPS listener.");
 
-            if (Options.EnableHTTP2Unicast && Options.TLSServerCertificate is null)
+            if (Options.EnableHTTP2Unicast && (Options.DoHServerCertificate ?? Options.TLSServerCertificate) is null)
                 throw new InvalidOperationException("A TLS server certificate is required for the DNS HTTP/2 listener.");
 
             // Both DoH listeners default to 443, and two listeners cannot have it.

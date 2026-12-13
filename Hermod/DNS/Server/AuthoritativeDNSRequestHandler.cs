@@ -488,6 +488,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             var foundName          = false;
             var referred           = false;
             var notAuthoritative   = false;
+            var zoneFailed         = false;
 
             // RFC 4035 §3.2.1: the DO bit is what licenses this server to send
             // RRSIG and NSEC/NSEC3 records at all. A responder that ships them
@@ -632,6 +633,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                     {
                         notAuthoritative = true;
                     }
+                    else if (lookupResult.Status == DNSZoneLookupStatus.ServerFailure)
+                    {
+                        zoneFailed = true;
+                    }
 
                     break;
 
@@ -648,9 +653,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             // RFC 6672 §2.2 has the synthesized CNAME returned and the resolver
             // chase the target — and that answer is NOERROR with what was found,
             // not a refusal of the question that was answered.
-            var refused = notAuthoritative && !foundName;
+            var refused      = notAuthoritative && !foundName;
+            var serverFailed = zoneFailed       && !foundName;
 
-            if (refused)
+            if (serverFailed)
+                responseCode = DNSResponseCodes.ServerFailure;
+
+            else if (refused)
                 responseCode = DNSResponseCodes.Refused;
 
             else if (!foundName)
@@ -687,7 +696,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                        // referral is precisely the case where this server does not
                        // own it — the NS records in the authority section are a
                        // pointer somewhere else, not an authoritative answer.
-                       AuthoritativeAnswer:  !referred && !refused
+                       AuthoritativeAnswer:  !referred && !refused && !serverFailed
                    );
 
         }

@@ -64,6 +64,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP2
     {
 
         private readonly IPEndPoint           endpoint;
+        private readonly bool                 dualMode;
         private readonly X509Certificate2?    certificate;
         private readonly bool                 cleartext;
         private readonly HTTP2RequestHandler  requestHandler;
@@ -264,7 +265,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP2
             IEnumerable<(string Origin, string FieldValue)>? AlternativeServices = null,
             HTTP11FallbackHandler? HTTP11Fallback = null,
             Func<List<(string Name, string Value)>, bool>? AcceptEarlyData = null,
-            Int32                ConnectionWindowSize = HTTP2FlowControl.DefaultConnectionWindowSize)
+            Int32                ConnectionWindowSize = HTTP2FlowControl.DefaultConnectionWindowSize,
+            bool                 DualMode = false)
         {
 
             if (!Cleartext && Certificate is null)
@@ -276,6 +278,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP2
             this.connectionWindowSize      = HTTP2FlowControl.CheckConnectionWindowSize(ConnectionWindowSize, nameof(ConnectionWindowSize));
 
             this.endpoint                  = new IPEndPoint(Address, Port.ToInt32());
+            this.dualMode                  = DualMode;
             this.certificate               = Certificate;
             this.cleartext                 = Cleartext;
             this.requestHandler            = RequestHandler;
@@ -318,6 +321,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP2
             var       token     = linkedCts.Token;
 
             var listener = new TcpListener(endpoint);
+
+            if (dualMode && endpoint.AddressFamily == AddressFamily.InterNetworkV6)
+                listener.Server.DualMode = true;
 
             try
             {

@@ -195,7 +195,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
                    // No certificate means no TLS, and ATCPServer decides exactly
                    // that way: a null selector leaves the connection in cleartext.
-                   ServerCertificateSelector:  (DNSServerOptions ?? Pipeline?.Options)?.TLSServerCertificate is X509Certificate2 certificate
+                   ServerCertificateSelector:  ((DNSServerOptions ?? Pipeline?.Options)?.DoHServerCertificate ?? (DNSServerOptions ?? Pipeline?.Options)?.TLSServerCertificate) is X509Certificate2 certificate
                                                    ? (tcpServer, tcpClient) => certificate
                                                    : null,
                    ClientCertificateValidator: null,
@@ -237,7 +237,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                                   this.dnsLogger
                               );
 
-            this.IsSecured  = Resource.Pipeline.Options.TLSServerCertificate is not null;
+            this.IsSecured  = (Resource.Pipeline.Options.DoHServerCertificate ?? Resource.Pipeline.Options.TLSServerCertificate) is not null;
 
             if (AutoStart ?? false)
                 Start().GetAwaiter().GetResult();

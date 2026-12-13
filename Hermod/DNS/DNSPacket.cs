@@ -66,6 +66,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         public DNSPacket?                       Request                { get; }
 
+        /// <summary>
+        /// Any continuation messages that follow this response on a framed stream —
+        /// for a multi-message zone transfer (AXFR, RFC 5936 §2.2; IXFR, RFC 1995)
+        /// whose records do not fit into a single 65535-octet DNS message. Empty
+        /// for every single-message reply.
+        /// </summary>
+        public IReadOnlyList<DNSResponse>       ContinuationResponses  { get; init; } = [];
+
         #endregion
 
         #region Constructor(s)
@@ -170,6 +178,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// §4.2 does not define over UDP. False over UDP, multicast and HTTP.
         /// </summary>
         public Boolean                          OverStream             { get; internal set; }
+
+        /// <summary>
+        /// Whether the request arrived over HTTP/HTTPS (RFC 8484 DoH).
+        /// </summary>
+        public Boolean                          OverHTTP               { get; internal set; }
 
         /// <summary>
         /// The name of the TSIG key the request was signed with and verified against (RFC 8945), or

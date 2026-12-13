@@ -124,6 +124,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         public Int32     TCPBacklog             { get; init; } = 100;
 
+        /// <summary>
+        /// Maximum number of concurrent incoming TCP and DoT stream connections;
+        /// 0 leaves concurrency unbounded. Excess connections are closed at once.
+        /// </summary>
+        public Int32     MaxConcurrentStreams   { get; set; } = 0;
+
         public TimeSpan  TCPReadTimeout         { get; init; } = TimeSpan.FromSeconds(30);
 
         /// <summary>
@@ -218,6 +224,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         public DNSPushProxy?  DNSPushProxy      { get; init; }
 
         public X509Certificate2?  TLSServerCertificate  { get; init; }
+
+        /// <summary>
+        /// An optional certificate for the DNS-over-HTTPS listeners when DoT
+        /// and DoH present distinct server identities; falls back to
+        /// <see cref="TLSServerCertificate"/> when unset.
+        /// </summary>
+        public X509Certificate2?  DoHServerCertificate  { get; init; }
 
         public SslProtocols      TLSProtocols           { get; init; } = SslProtocols.Tls13 | SslProtocols.Tls12;
 

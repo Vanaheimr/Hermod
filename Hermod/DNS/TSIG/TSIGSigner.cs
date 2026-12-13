@@ -130,6 +130,141 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         #endregion
 
+        #region (static) SignSubsequent  (Message, Key, PriorMAC, out NewMAC, TimeSigned = null, Fudge = 300)
+
+        /// <summary>
+        /// Append a TSIG record to a second or later DNS message in a multi-message
+        /// TCP stream response (such as a multi-message AXFR, RFC 8945 §5.3.1),
+        /// chaining from <paramref name="PriorMAC"/> and digesting only the TSIG
+        /// Timers (<c>Time Signed</c> and <c>Fudge</c>).
+        /// </summary>
+        /// <param name="Message">The complete unsigned DNS message.</param>
+        /// <param name="Key">The shared secret.</param>
+        /// <param name="PriorMAC">The MAC from the preceding TSIG record in the stream.</param>
+        /// <param name="NewMAC">Receives the MAC computed for this message, to pass as <paramref name="PriorMAC"/> of the next one.</param>
+        /// <param name="TimeSigned">Unix seconds (must be non-decreasing across the stream); the current time when omitted.</param>
+        /// <param name="Fudge">The permitted clock skew in seconds.</param>
+        public static Byte[] SignSubsequent(Byte[]      Message,
+                                            TSIGKey     Key,
+                                            Byte[]      PriorMAC,
+                                            out Byte[]  NewMAC,
+                                            UInt64?     TimeSigned  = null,
+                                            UInt16      Fudge       = DefaultFudge)
+        {
+
+            if (Message.Length < 12)
+                throw new ArgumentException("A DNS message is at least 12 octets.", nameof(Message));
+
+            var timeSigned  = TimeSigned ?? (UInt64) DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            var originalId  = BinaryPrimitives.ReadUInt16BigEndian(Message.AsSpan(0, 2));
+
+            NewMAC          = ComputeSubsequentMAC(Message,
+                                                   Key,
+                                                   PriorMAC,
+                                                   timeSigned,
+                                                   Fudge);
+
+            var record      = BuildTSIGRecord(Key, timeSigned, Fudge, NewMAC, originalId, Error: 0, OtherData: []);
+
+            var signed      = new Byte[Message.Length + record.Length];
+            Buffer.BlockCopy(Message, 0, signed, 0,              Message.Length);
+            Buffer.BlockCopy(record,  0, signed, Message.Length, record.Length);
+
+            var arCount     = BinaryPrimitives.ReadUInt16BigEndian(signed.AsSpan(10, 2));
+            BinaryPrimitives.WriteUInt16BigEndian(signed.AsSpan(10, 2), (UInt16) (arCount + 1));
+
+            return signed;
+
+        }
+
+        #endregion
+
+        #region (static) VerifySubsequent(SignedMessage, Key, PriorMAC, PreviousTimeSigned = null, Now = null)
+
+        /// <summary>
+        /// Verify the TSIG record on a second or later DNS message in a multi-message
+        /// TCP stream response (RFC 8945 §5.3.1), chained from <paramref name="PriorMAC"/>
+        /// using TSIG Timers (<c>Time Signed</c> and <c>Fudge</c>).
+        /// </summary>
+        public static TSIGVerificationResult VerifySubsequent(Byte[]    SignedMessage,
+                                                              TSIGKey   Key,
+                                                              Byte[]    PriorMAC,
+                                                              UInt64?   PreviousTimeSigned = null,
+                                                              UInt64?   Now                = null)
+        {
+
+            if (!TryStripTSIG(SignedMessage, out var unsigned, out var tsig) ||
+                tsig is null || unsigned is null)
+                return TSIGVerificationResult.Failed(BADSIG, "The continuation message carries no TSIG record as its last additional record.");
+
+            if (!tsig.DomainName.ToString().TrimEnd('.').Equals(Key.Name.FullName.TrimEnd('.'),
+                                                                StringComparison.OrdinalIgnoreCase))
+                return TSIGVerificationResult.Failed(BADKEY, $"The message is signed with key '{tsig.DomainName}', not '{Key.Name}'.");
+
+            if (tsig.AlgorithmName != Key.Algorithm)
+                return TSIGVerificationResult.Failed(BADKEY, $"The message is signed with algorithm '{tsig.AlgorithmName}', not '{Key.Algorithm}'.");
+
+            if (!TSIGAlgorithms.IsSupported(tsig.AlgorithmName))
+                return TSIGVerificationResult.Failed(BADKEY, $"Algorithm '{tsig.AlgorithmName}' is not supported.");
+
+            var expected = ComputeSubsequentMAC(unsigned,
+                                                Key,
+                                                PriorMAC,
+                                                tsig.TimeSigned,
+                                                tsig.Fudge);
+
+            if (!CryptographicOperations.FixedTimeEquals(expected, tsig.MAC))
+                return TSIGVerificationResult.Failed(BADSIG, "The chained stream MAC does not verify under this key.");
+
+            if (PreviousTimeSigned is UInt64 previous && tsig.TimeSigned < previous)
+                return TSIGVerificationResult.Failed(BADTIME, $"Stream Time Signed went backwards from {previous} to {tsig.TimeSigned} (RFC 8945 §5.3.1).");
+
+            var now  = Now ?? (UInt64) DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            var skew = now > tsig.TimeSigned
+                           ? now - tsig.TimeSigned
+                           : tsig.TimeSigned - now;
+
+            if (skew > tsig.Fudge)
+                return TSIGVerificationResult.Failed(BADTIME, $"Signed at {tsig.TimeSigned}, checked at {now}: {skew} s apart, fudge is {tsig.Fudge} s.");
+
+            return TSIGVerificationResult.Success(tsig);
+
+        }
+
+        /// <summary>
+        /// Compute the RFC 8945 §5.3.1 MAC over a continuation stream message:
+        /// Prior MAC (2-octet length + octets), DNS message, and TSIG Timers
+        /// (<c>Time Signed</c> and <c>Fudge</c>).
+        /// </summary>
+        public static Byte[] ComputeSubsequentMAC(Byte[]   Message,
+                                                  TSIGKey  Key,
+                                                  Byte[]   PriorMAC,
+                                                  UInt64   TimeSigned,
+                                                  UInt16   Fudge)
+        {
+
+            using var digestInput = new MemoryStream();
+
+            if (PriorMAC.Length > 0)
+            {
+                digestInput.WriteUInt16BE((UInt16) PriorMAC.Length);
+                digestInput.Write(PriorMAC, 0, PriorMAC.Length);
+            }
+
+            digestInput.Write(Message, 0, Message.Length);
+
+            digestInput.WriteUInt16BE((UInt16) ((TimeSigned >> 32) & 0xFFFF));
+            digestInput.WriteUInt32BE((UInt32) ( TimeSigned        & 0xFFFFFFFF));
+            digestInput.WriteUInt16BE(Fudge);
+
+            return TSIGAlgorithms.ComputeHMAC(Key.Algorithm,
+                                              Key.Secret,
+                                              digestInput.ToArray());
+
+        }
+
+        #endregion
+
         #region (static) Verify(SignedMessage, Key, Now = null, RequestMAC = null)
 
         /// <summary>
