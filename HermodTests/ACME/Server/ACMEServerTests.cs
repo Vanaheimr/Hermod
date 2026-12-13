@@ -357,6 +357,89 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME.Server
 
         #endregion
 
+        #region WhatIsKept_IsReadAgain_InACultureOfTheDayFirst(Culture)
+
+        /// <summary>
+        /// The dates of the state file are read as they were written, in ISO
+        /// 8601 with their offset, whatever the culture of the process: on the
+        /// 13th, a day that is no month, an account, the key of a binding and
+        /// the record of a certificate are all there after a restart, of the
+        /// time they were kept at. Read by the culture's reading, they were
+        /// left out on the 13th to the 31st (RFC 8555, section 7.3.1: an
+        /// account registered is found by its key).
+        /// </summary>
+        [TestCase("de-DE")]
+        [TestCase("en-GB")]
+        public async Task WhatIsKept_IsReadAgain_InACultureOfTheDayFirst(String Culture)
+        {
+
+            System.Globalization.CultureInfo culture;
+
+            try
+            {
+                culture = System.Globalization.CultureInfo.GetCultureInfo(Culture);
+            }
+            catch (System.Globalization.CultureNotFoundException)
+            {
+                Assert.Ignore($"the culture {Culture} is not here: .NET runs without the cultures of ICU");
+                return;
+            }
+
+            const String when  = "2026-12-13T12:00:00.0000000+01:00";
+
+            using var client   = NewClient();
+            await client.CreateAccountAsync();
+
+            var accountId      = state!.Accounts().Single().Id;
+            var file           = state.File;
+
+            // What the server wrote, of the 13th: the account's date set so,
+            // a key of a binding and the record of a certificate beside it.
+            var kept           = JObject.Parse(File.ReadAllText(file));
+
+            ((JObject) ((JArray) kept["accounts"]!)[0])["createdAt"] = when;
+
+            kept["externalAccountKeys"] = new JArray(new JObject(
+                                              new JProperty("kid",          "kid-13"),
+                                              new JProperty("hmacKey",      "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"),
+                                              new JProperty("createdAt",    when),
+                                              new JProperty("createdBy",    "operator")));
+
+            kept["certificates"]        = new JArray(new JObject(
+                                              new JProperty("certificate",  "c13"),
+                                              new JProperty("account",      accountId),
+                                              new JProperty("issuedAt",     when)));
+
+            File.WriteAllText(file, kept.ToString());
+
+            var before = System.Globalization.CultureInfo.CurrentCulture;
+
+            try
+            {
+
+                System.Globalization.CultureInfo.CurrentCulture = culture;
+
+                var read = new ACMEState(file);
+                var at   = DateTimeOffset.Parse(when, System.Globalization.CultureInfo.InvariantCulture);
+
+                Assert.Multiple(() => {
+                    Assert.That(read.LoadError,                                   Is.Null);
+                    Assert.That(read.Account(accountId)?.CreatedAt,                   Is.EqualTo(at), "the account");
+                    Assert.That(read.Account(accountId)?.CreatedAt.Offset,            Is.EqualTo(TimeSpan.FromHours(1)), "the account's offset");
+                    Assert.That(read.ExternalAccountKeys().SingleOrDefault()?.CreatedAt, Is.EqualTo(at), "the key of a binding");
+                    Assert.That(read.Issued("c13")?.IssuedAt,                     Is.EqualTo(at), "the certificate");
+                });
+
+            }
+            finally
+            {
+                System.Globalization.CultureInfo.CurrentCulture = before;
+            }
+
+        }
+
+        #endregion
+
         #region TheWebsiteOfTheMeta_IsAStringOrNotThere()
 
         /// <summary>
