@@ -29,6 +29,11 @@ using org.GraphDefined.Vanaheimr.Hermod.Mail;
 using org.GraphDefined.Vanaheimr.Hermod.SMTP;
 using org.GraphDefined.Vanaheimr.Hermod.TLS;
 
+using Microsoft.Extensions.Logging;
+
+using ILogger  = Microsoft.Extensions.Logging.ILogger;
+using LogLevel = Microsoft.Extensions.Logging.LogLevel;
+
 #endregion
 
 namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
@@ -44,6 +49,105 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
     {
 
         /// <summary>
+        /// The certificate of every <see cref="TlsAuthServer"/> of the fixture: one key made and
+        /// imported once, not once a test - on Windows each import makes a key container of its
+        /// own in the user's profile, which SChannel opens again for each handshake.
+        /// </summary>
+        private static readonly Lazy<X509Certificate2> certificate = new (SelfSignedCertificate);
+
+        /// <summary>
+        /// The servers of the running test: told of when it fails. The tests of a fixture run
+        /// one after the other (HermodTests/Parallelization.cs).
+        /// </summary>
+        private static readonly ConcurrentQueue<TlsAuthServer> serversOfTheTest = new();
+
+        private static X509Certificate2 SelfSignedCertificate()
+        {
+            using var rsa = RSA.Create(2048);
+            var request = new CertificateRequest("CN=localhost", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+            var san     = new SubjectAlternativeNameBuilder();
+            san.AddDnsName("localhost");
+            san.AddIpAddress(System.Net.IPAddress.Loopback);
+            request.CertificateExtensions.Add(san.Build());
+            using var created = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddDays(1));
+            // SChannel takes no ephemeral key: on Windows the key goes to the user's key set
+            // (as in SunSpecModbusTLSTests), elsewhere it stays in memory.
+            return X509CertificateLoader.LoadPkcs12(created.Export(X509ContentType.Pfx), null, OperatingSystem.IsWindows() ? X509KeyStorageFlags.UserKeySet : X509KeyStorageFlags.EphemeralKeySet);
+        }
+
+        [SetUp]
+        public void ForgetTheServersOfTheLastTest()
+            => serversOfTheTest.Clear();
+
+        /// <summary>
+        /// A failed test tells what its servers read, and what went wrong on either side - a
+        /// handshake that fails says no more than TLSUnavailable in the result.
+        /// </summary>
+        [TearDown]
+        public void TellOfTheServersOfAFailedTest()
+        {
+
+            if (TestContext.CurrentContext.Result.Outcome.Status != NUnit.Framework.Interfaces.TestStatus.Failed)
+                return;
+
+            foreach (var server in serversOfTheTest)
+                TestContext.Out.WriteLine(server.Diagnosis);
+
+        }
+
+        [OneTimeTearDown]
+        public void DisposeTheCertificate()
+        {
+            if (certificate.IsValueCreated)
+                certificate.Value.Dispose();
+        }
+
+
+        /// <summary>
+        /// What the client logged at information level and above, and what the server ran into.
+        /// </summary>
+        private sealed class Notes : ILoggerFactory
+        {
+
+            private readonly ConcurrentQueue<String> notes = new();
+
+            public void Add(String Note)
+                => notes.Enqueue($"{DateTime.UtcNow:HH:mm:ss.fff} {Note}");
+
+            public IEnumerable<String> All
+                => notes.ToArray();
+
+            public ILogger CreateLogger(String CategoryName)
+                => new Logger(this);
+
+            public void AddProvider(ILoggerProvider Provider)
+            { }
+
+            public void Dispose()
+            { }
+
+            private sealed class Logger(Notes Notes) : ILogger
+            {
+
+                public IDisposable? BeginScope<TState>(TState state)
+                    where TState : notnull
+                    => null;
+
+                public Boolean IsEnabled(LogLevel logLevel)
+                    => logLevel >= LogLevel.Information;
+
+                public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, String> formatter)
+                {
+                    if (IsEnabled(logLevel))
+                        Notes.Add($"client {logLevel}: {formatter(state, exception)}{(exception is null ? "" : $" ({exception.GetType().Name}: {exception.Message})")}");
+                }
+
+            }
+
+        }
+
+
+        /// <summary>
         /// A server behind STARTTLS that offers the given mechanisms and answers every line of an
         /// AUTH exchange as told; it records every line it reads.
         /// </summary>
@@ -51,14 +155,25 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
         {
 
             private readonly TcpListener            listener = new (System.Net.IPAddress.Loopback, 0);
-            private readonly X509Certificate2       certificate = SelfSignedCertificate();
             private readonly String[]               mechanisms;
             private readonly Func<String, String>   auth;
 
             public readonly ConcurrentQueue<String> Lines = new();
+            public readonly Notes                   Notes = new();
             public volatile Boolean                 MessageStored;
 
-            public IPPort Port => IPPort.Parse(((System.Net.IPEndPoint) listener.LocalEndpoint).Port);
+            /// <summary>
+            /// The port it listens on; taken when it starts, as a stopped listener has none.
+            /// </summary>
+            public IPPort Port { get; }
+
+            /// <summary>
+            /// The lines read, and the notes of client and server.
+            /// </summary>
+            public String Diagnosis
+                => $"Server on port {Port}:{Environment.NewLine}" +
+                   $"  read: {String.Join(" | ", Lines)}{Environment.NewLine}" +
+                   String.Concat(Notes.All.Select(note => $"  {note}{Environment.NewLine}"));
 
             /// <param name="Mechanisms">The mechanisms of the AUTH keyword.</param>
             /// <param name="Auth">The reply to the AUTH command and to each line of its exchange; a 334 keeps the exchange open.</param>
@@ -67,6 +182,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
                 mechanisms = Mechanisms;
                 auth       = Auth;
                 listener.Start();
+                Port       = IPPort.Parse(((System.Net.IPEndPoint) listener.LocalEndpoint).Port);
+                serversOfTheTest.Enqueue(this);
                 _ = Task.Run(ServeAsync);
             }
 
@@ -118,7 +235,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
                         {
                             await writer.WriteLineAsync("220 2.0.0 Ready to start TLS");
                             var ssl = new SslStream(stream, leaveInnerStreamOpen: false);
-                            await ssl.AuthenticateAsServerAsync(certificate, clientCertificateRequired: false, checkCertificateRevocation: false);
+                            await ssl.AuthenticateAsServerAsync(certificate.Value, clientCertificateRequired: false, checkCertificateRevocation: false);
+                            Notes.Add($"server: TLS {ssl.SslProtocol} established");
                             stream = ssl;
                             reader = new StreamReader(ssl, Encoding.ASCII);
                             writer = new StreamWriter(ssl, new UTF8Encoding(false)) { NewLine = "\r\n", AutoFlush = true };
@@ -134,25 +252,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
                     }
 
                 }
-                catch { /* the client tore down the connection */ }
-            }
-
-            private static X509Certificate2 SelfSignedCertificate()
-            {
-                using var rsa = RSA.Create(2048);
-                var request = new CertificateRequest("CN=localhost", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-                var san     = new SubjectAlternativeNameBuilder();
-                san.AddDnsName("localhost");
-                san.AddIpAddress(System.Net.IPAddress.Loopback);
-                request.CertificateExtensions.Add(san.Build());
-                var certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddDays(1));
-                return X509CertificateLoader.LoadPkcs12(certificate.Export(X509ContentType.Pfx), null, X509KeyStorageFlags.Exportable);
+                catch (Exception e)
+                {
+                    // Mostly the client tearing down the connection - and a failed handshake,
+                    // which only this tells of.
+                    Notes.Add($"server: {e.GetType().Name}: {e.Message}{(e.InnerException is null ? "" : $" ({e.InnerException.GetType().Name}: {e.InnerException.Message})")}");
+                }
             }
 
             public void Dispose()
             {
                 try { listener.Stop(); } catch { }
-                certificate.Dispose();
             }
 
         }
@@ -166,7 +276,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
                     UseTLS:                      TLSUsage.STARTTLS,
                     RemoteCertificateValidator:  (_, _, _, _, _) => TLSValidationResult.Success(),
                     ConnectionTimeout:           TimeSpan.FromSeconds(5),
-                    CommandTimeout:              TimeSpan.FromSeconds(5));
+                    CommandTimeout:              TimeSpan.FromSeconds(5),
+                    LoggerFactory:               Server.Notes);
 
         private static EMailEnvelop Message()
             => new (EMail.Parse([

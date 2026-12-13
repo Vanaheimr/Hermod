@@ -222,7 +222,63 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
 
         }
 
-        internal static async Task Eventually(Func<Boolean> Condition, String Because, TimeSpan? Within = null)
+        /// <summary>
+        /// What a watcher and its push clients logged, from debug level up, each with the time
+        /// it came: the course of a watch a failed test tells of.
+        /// </summary>
+        private sealed class WatcherLog : Microsoft.Extensions.Logging.ILoggerFactory
+        {
+
+            private readonly System.Collections.Concurrent.ConcurrentQueue<String> entries = new();
+
+            public void Add(String Entry)
+                => entries.Enqueue($"{DateTime.UtcNow:HH:mm:ss.fff} {Entry}");
+
+            public override String ToString()
+                => String.Join(Environment.NewLine, entries);
+
+            public Microsoft.Extensions.Logging.ILogger CreateLogger(String CategoryName)
+                => new Logger(this, CategoryName.Split('.').Last());
+
+            public void AddProvider(Microsoft.Extensions.Logging.ILoggerProvider Provider)
+            { }
+
+            public void Dispose()
+            { }
+
+            private sealed class Logger(WatcherLog Into, String Category) : Microsoft.Extensions.Logging.ILogger
+            {
+
+                public IDisposable? BeginScope<TState>(TState state)
+                    where TState : notnull
+                    => null;
+
+                public Boolean IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel)
+                    => logLevel >= Microsoft.Extensions.Logging.LogLevel.Debug;
+
+                public void Log<TState>(Microsoft.Extensions.Logging.LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state, Exception? exception, Func<TState, Exception?, String> formatter)
+                {
+                    if (IsEnabled(logLevel))
+                        Into.Add($"[{logLevel}] {Category}: {formatter(state, exception)}{(exception is null ? "" : $" <<{exception.GetType().Name}: {exception.Message}>>")}");
+                }
+
+            }
+
+        }
+
+        /// <summary>
+        /// Where a watch stands, and how it came there.
+        /// </summary>
+        private static String CourseOf(DNSPushWatch Watch, WatcherLog Log)
+            => $"mode {Watch.Mode}, subscription {Watch.subscription?.State.ToString() ?? "none"}" +
+               $" ({Watch.subscription?.ResponseCode?.ToString() ?? "no response code"}), pushed yet: {Watch.pushedYet}," +
+               $" records [{String.Join(", ", Addresses(Watch.Records))}]{Environment.NewLine}{Log}";
+
+        internal static Task Eventually(Func<Boolean> Condition, String Because, TimeSpan? Within = null)
+            => Eventually(Condition, () => Because, Within);
+
+        /// <param name="Because">The message of the failure, made when it fails: it may tell how things stand then.</param>
+        internal static async Task Eventually(Func<Boolean> Condition, Func<String> Because, TimeSpan? Within = null)
         {
 
             var until = DateTime.UtcNow + (Within ?? Wait);
@@ -231,7 +287,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
             {
 
                 if (DateTime.UtcNow > until)
-                    Assert.Fail(Because);
+                    Assert.Fail(Because());
 
                 await Task.Delay(20);
 
@@ -516,7 +572,20 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
 
             // The query time is also what discovery and the TLS handshake may take:
             // not too short for a loaded machine. A failed attempt is tried again soon.
-            await using var watcher = new DNSPushWatcher(setup.Resolver) {
+            // What the watcher and its push client log is the message of a failure - CI
+            // saw the removal not come once (run 49096464837), and nothing said why.
+            var log = new WatcherLog();
+
+            // How long subscribing and the removal may take: on a loaded machine one
+            // attempt at discovery alone - the SOA, the SRV, each with a query time of
+            // 3 s, and the name server tried first - took 10 s, and failed, which is
+            // Wait whole (the DNS suite under load in WSL: "SRV published" at
+            // 13:03:24.740, "No zone found" at 13:03:34.422). Neither is about speed:
+            // the test asks for the order, and that the records go once the push
+            // server has shown it holds none.
+            var loaded = TimeSpan.FromSeconds(30);
+
+            await using var watcher = new DNSPushWatcher(setup.Resolver, LoggerFactory: log) {
                                           CertificateValidator  = NameOnly,
                                           QueryTimeout          = TimeSpan.FromSeconds(3),
                                           RetryDelay            = TimeSpan.FromMilliseconds(300)
@@ -529,13 +598,27 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
 
             setup.NameZone.Add(AnSRV(DNSPushServices.TLS, 0, TLSPort(setup.Push), "push.example.test."));
             setup.Resolver.RemoveFromCache(DNSServiceName.Parse("_dns-push-tls._tcp.example.test."));
+            log.Add("test: SRV published");
 
-            await Eventually(() => watch.Mode == DNSPushWatchModes.Pushed, "subscribed before the next query");
+            await Eventually(() => watch.Mode == DNSPushWatchModes.Pushed, () => $"subscribed before the next query: {CourseOf(watch, log)}", loaded);
+            log.Add("test: pushed");
 
             Assert.That(Addresses(watch.Records),          Is.EqualTo(new[] { "127.0.0.42" }), "kept while the first PUSH may still come");
 
-            Assert.That((await told.Next()).Removed,       Is.EqualTo(new[] { "127.0.0.42" }), "a query's time later, the server has shown it holds none");
-            Assert.That(watch.Mode,                        Is.EqualTo(DNSPushWatchModes.Pushed));
+            (String[] Added, String[] Removed) removal;
+
+            try
+            {
+                removal = await told.Next(loaded);
+            }
+            catch (TimeoutException)
+            {
+                Assert.Fail($"No removal within {loaded.TotalSeconds} s: {CourseOf(watch, log)}");
+                return;
+            }
+
+            Assert.That(removal.Removed,                   Is.EqualTo(new[] { "127.0.0.42" }), $"a query's time later, the server has shown it holds none: {CourseOf(watch, log)}");
+            Assert.That(watch.Mode,                        Is.EqualTo(DNSPushWatchModes.Pushed), CourseOf(watch, log));
 
         }
 
