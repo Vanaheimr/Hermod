@@ -66,6 +66,83 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
             => Algorithm is 8 or 10 or 13 or 14 or 15 or 16;
 
+        /// <summary>
+        /// The IANA mnemonic of a DNSSEC algorithm number (RFC 8624 §3.1).
+        /// </summary>
+        public static String AlgorithmName(Byte Algorithm)
+
+            => Algorithm switch {
+                   5   => "RSASHA1",
+                   7   => "RSASHA1-NSEC3-SHA1",
+                   8   => "RSASHA256",
+                   10  => "RSASHA512",
+                   13  => "ECDSAP256SHA256",
+                   14  => "ECDSAP384SHA384",
+                   15  => "ED25519",
+                   16  => "ED448",
+                   _   => $"ALG{Algorithm}"
+               };
+
+        /// <summary>
+        /// Parse a DNSSEC signing algorithm from its number or IANA mnemonic
+        /// (8/RSASHA256, 10/RSASHA512, 13/ECDSAP256SHA256, 14/ECDSAP384SHA384,
+        /// 15/ED25519, 16/ED448).
+        /// </summary>
+        public static Boolean TryParseSigningAlgorithm(String    Text,
+                                                       out Byte  Algorithm)
+        {
+
+            Algorithm = 0;
+
+            if (String.IsNullOrWhiteSpace(Text))
+                return false;
+
+            var trimmed = Text.Trim();
+
+            if (Byte.TryParse(trimmed, out var number) && IsSupportedForSigning(number))
+            {
+                Algorithm = number;
+                return true;
+            }
+
+            switch (trimmed.ToUpperInvariant().Replace("-", "").Replace("_", ""))
+            {
+                case "RSASHA256":
+                case "RSA256":
+                    Algorithm = 8;
+                    return true;
+
+                case "RSASHA512":
+                case "RSA512":
+                    Algorithm = 10;
+                    return true;
+
+                case "ECDSAP256SHA256":
+                case "ECDSAP256":
+                case "P256":
+                    Algorithm = 13;
+                    return true;
+
+                case "ECDSAP384SHA384":
+                case "ECDSAP384":
+                case "P384":
+                    Algorithm = 14;
+                    return true;
+
+                case "ED25519":
+                    Algorithm = 15;
+                    return true;
+
+                case "ED448":
+                    Algorithm = 16;
+                    return true;
+
+                default:
+                    return false;
+            }
+
+        }
+
         #endregion
 
         #region (static) UsesRawPrivateKey(Algorithm) / PrivateKeySize(Algorithm)

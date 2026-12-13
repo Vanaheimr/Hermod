@@ -143,6 +143,138 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         #endregion
 
+        #region (static) Import(Zone, Algorithm, PrivateKey, KeySigningKey = false, TimeToLive = null)
+
+        /// <summary>
+        /// Restore a signing key previously exported with <see cref="ExportPrivateKey"/>:
+        /// PKCS#8 DER for RSA (8, 10) and ECDSA (13, 14), or the raw private octets
+        /// for Ed25519 (15, 32 octets) and Ed448 (16, 57 octets).
+        /// </summary>
+        public static DNSSECSigningKey Import(DomainName  Zone,
+                                              Byte        Algorithm,
+                                              Byte[]      PrivateKey,
+                                              Boolean     KeySigningKey   = false,
+                                              TimeSpan?   TimeToLive      = null)
+        {
+
+            if (!DNSSECSigning.IsSupportedForSigning(Algorithm))
+                throw new NotSupportedException($"DNSSEC algorithm {Algorithm} is not supported for signing.");
+
+            ArgumentNullException.ThrowIfNull(PrivateKey);
+
+            var flags = (UInt16) (0x0100 | (KeySigningKey ? 0x0001 : 0x0000));
+            var ttl   = TimeToLive ?? TimeSpan.FromHours(1);
+
+            if (DNSSECSigning.UsesRawPrivateKey(Algorithm))
+            {
+
+                var copy = PrivateKey.ToArray();
+
+                return new DNSSECSigningKey(
+                           new DNSKEY(Zone, DNSQueryClasses.IN, ttl,
+                                      flags, 3, Algorithm,
+                                      DNSSECSigning.PublicKeyFromPrivateKey(Algorithm, copy)),
+                           null,
+                           copy
+                       );
+
+            }
+
+            if (Algorithm is 8 or 10)
+            {
+
+                var rsa = RSA.Create();
+
+                try
+                {
+                    rsa.ImportPkcs8PrivateKey(PrivateKey, out _);
+                    var publicKey = DNSSECSigning.EncodePublicKey(Algorithm, rsa);
+                    return new DNSSECSigningKey(
+                               new DNSKEY(Zone, DNSQueryClasses.IN, ttl, flags, 3, Algorithm, publicKey),
+                               rsa,
+                               null
+                           );
+                }
+                catch
+                {
+                    rsa.Dispose();
+                    throw;
+                }
+
+            }
+
+            if (Algorithm is 13 or 14)
+            {
+
+                var ecdsa = ECDsa.Create();
+
+                try
+                {
+
+                    ecdsa.ImportPkcs8PrivateKey(PrivateKey, out _);
+
+                    var expectedBits = Algorithm == 13 ? 256 : 384;
+                    if (ecdsa.KeySize != expectedBits)
+                        throw new ArgumentException(
+                                  $"DNSSEC algorithm {Algorithm} requires a {expectedBits}-bit ECDSA key, not a {ecdsa.KeySize}-bit key.",
+                                  nameof(PrivateKey));
+
+                    var publicKey = DNSSECSigning.EncodePublicKey(Algorithm, ecdsa);
+
+                    return new DNSSECSigningKey(
+                               new DNSKEY(Zone, DNSQueryClasses.IN, ttl, flags, 3, Algorithm, publicKey),
+                               ecdsa,
+                               null
+                           );
+
+                }
+                catch
+                {
+                    ecdsa.Dispose();
+                    throw;
+                }
+
+            }
+
+            throw new NotSupportedException($"No key import for DNSSEC algorithm {Algorithm}.");
+
+        }
+
+        /// <summary>
+        /// Restore a signing key previously exported with <see cref="ExportPrivateKeyBase64"/>.
+        /// </summary>
+        public static DNSSECSigningKey ImportBase64(DomainName  Zone,
+                                                    Byte        Algorithm,
+                                                    String      PrivateKeyBase64,
+                                                    Boolean     KeySigningKey   = false,
+                                                    TimeSpan?   TimeToLive      = null)
+
+            => Import(Zone, Algorithm, Convert.FromBase64String(PrivateKeyBase64), KeySigningKey, TimeToLive);
+
+        #endregion
+
+        #region ExportPrivateKey() / ExportPrivateKeyBase64()
+
+        /// <summary>
+        /// Export the private half of this key so it can be stored on disk and
+        /// reloaded across restarts with <see cref="Import"/>: PKCS#8 DER for RSA
+        /// and ECDSA, or the raw private octets for Ed25519 / Ed448.
+        /// </summary>
+        public Byte[] ExportPrivateKey()
+
+            => raw is not null
+                   ? [ .. raw ]
+                   : asymmetric!.ExportPkcs8PrivateKey();
+
+        /// <summary>
+        /// Export the private half of this key as a Base64 string.
+        /// </summary>
+        public String ExportPrivateKeyBase64()
+
+            => Convert.ToBase64String(ExportPrivateKey());
+
+        #endregion
+
         #region Sign(Data)
 
         /// <summary>
@@ -202,7 +334,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         #region Dispose()
 
         public void Dispose()
-            => asymmetric?.Dispose();
+        {
+            asymmetric?.Dispose();
+            if (raw is not null)
+                CryptographicOperations.ZeroMemory(raw);
+        }
 
         #endregion
 
