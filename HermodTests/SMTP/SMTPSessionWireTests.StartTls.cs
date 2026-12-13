@@ -74,13 +74,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
             await wire.StartTlsAsync();
             Assert.That(await wire.CommandAsync("EHLO client.example"),             Is.EqualTo(250));
 
-            // Nothing that needs the AUTH works any more: not relaying ...
-            Assert.That(await wire.CommandAsync("MAIL FROM:<alice@hermod.test>"),   Is.EqualTo(250));
-            Assert.That(await wire.CommandAsync("RCPT TO:<carol@remote.example>"),  Is.EqualTo(550), "a relay RCPT needs a new AUTH");
-
-            // ... and not a message on the submission port.
-            Assert.That(await wire.CommandAsync("RCPT TO:<bob@hermod.test>"),       Is.EqualTo(250));
-            Assert.That(await wire.CommandAsync("DATA"),                            Is.EqualTo(530), "DATA needs a new AUTH");
+            // Nothing that needs the AUTH works any more: on the submission port, not even MAIL
+            // (RFC 6409 §4.3).
+            Assert.That(await wire.CommandAsync("MAIL FROM:<alice@hermod.test>"),   Is.EqualTo(530), "MAIL needs a new AUTH");
+            Assert.That(await wire.CommandAsync("RCPT TO:<carol@remote.example>"),  Is.EqualTo(503), "no transaction, no relay");
             Assert.That(await wire.CommandAsync("RSET"),                            Is.EqualTo(250));
 
             // The client authenticates again, now inside TLS - not 503 "Already authenticated".

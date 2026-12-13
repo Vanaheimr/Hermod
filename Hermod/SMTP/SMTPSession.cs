@@ -746,6 +746,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                 return;
             }
 
+            // RFC 6409 §4.3: "The MSA MUST, by default, issue an error response to the MAIL command
+            // if the session has not been authenticated using [SMTP-AUTH]" - "Reply code 530
+            // [SMTP-AUTH] is used for this purpose". Not later, at DATA: the client learns it at
+            // once, and one that has not authenticated learns nothing from the answers to its
+            // RCPTs about which recipients this server has.
+            if (isSubmissionPort && config.RequireAuthOnSubmission && !_authManager.IsAuthenticated)
+            {
+                await SendResponseAsync(530, "5.7.0 Authentication required");
+                return;
+            }
+
             // A session that has delivered its share of messages ends here; the client
             // reconnects for the rest, which puts it in front of the per-IP limits again.
             if (_counters.Messages >= rateLimitConfig.MaxMessagesPerSession)
@@ -1064,13 +1075,6 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
 
             }
 
-            // Submission port (587) requires auth for all mail per RFC 6409
-            if (isSubmissionPort && config.RequireAuthOnSubmission && !_authManager.IsAuthenticated)
-            {
-                // Allow the RCPT but will check again at DATA
-                logger.Log(LogLevel.Debug, $"Submission port recipient (auth check deferred): {recipient}");
-            }
-
             // Store DSN info for this recipient
             _recipientDsns.Add(
                 new RecipientDsn {
@@ -1106,7 +1110,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                 return;
             }
 
-            // Submission port requires authentication per RFC 6409
+            // Submission port requires authentication per RFC 6409 - refused at MAIL already
+            // (§4.3); this stays as the last word before a message is taken.
             if (isSubmissionPort && config.RequireAuthOnSubmission && !_authManager.IsAuthenticated)
             {
                 await SendResponseAsync(530, "5.7.0 Authentication required");
