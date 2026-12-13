@@ -132,12 +132,24 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         /// </summary>
         public String  HTTPServerName    { get; } = DefaultHTTPServerName;
 
+        private UInt64 maxHTTPBodySize;
+        private Int64  bodyReadTimeoutTicks;
+
         /// <summary>
         /// The maximum request-body size accepted by this HTTP server: what a
         /// handler that reads HTTPBodyStream may be sent. An HTTPAPI may say
         /// less for its own requests, never more.
         /// </summary>
-        public UInt64  MaxHTTPBodySize   { get; }
+        public UInt64  MaxHTTPBodySize
+        {
+            get => Volatile.Read(ref maxHTTPBodySize);
+            set
+            {
+                if (value == 0)
+                    throw new ArgumentOutOfRangeException(nameof(MaxHTTPBodySize), "The maximum HTTP body size must be at least 1 byte.");
+                Volatile.Write(ref maxHTTPBodySize, value);
+            }
+        }
 
         /// <summary>
         /// The maximum request-body size that HTTPBody holds in memory: what a
@@ -176,7 +188,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         /// <summary>
         /// The maximum time allowed to receive one complete HTTP request body.
         /// </summary>
-        public TimeSpan BodyReadTimeout   { get; }
+        public TimeSpan BodyReadTimeout
+        {
+            get => new (Interlocked.Read(ref bodyReadTimeoutTicks));
+            set
+            {
+                ValidateReadTimeout(nameof(BodyReadTimeout), value);
+                Interlocked.Exchange(ref bodyReadTimeoutTicks, value.Ticks);
+            }
+        }
 
         #endregion
 
@@ -402,8 +422,6 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
             // Content-Length may be any number of 64 bits (RFC 9110, Section 8.6):
             // what is streamed is held to no smaller limit than the server says.
             this.MaxHTTPBodySize = MaxHTTPBodySize ?? AHTTPPDU.DefaultMaxHTTPBodySize;
-            if (this.MaxHTTPBodySize == 0)
-                throw new ArgumentOutOfRangeException(nameof(MaxHTTPBodySize), "The maximum HTTP body size must be at least 1 byte.");
 
             this.MaxDiscardedHTTPBodySize = MaxDiscardedHTTPBodySize ?? AHTTPPDU.DefaultMaxDiscardedHTTPBodySize;
 
@@ -449,10 +467,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                 throw new ArgumentOutOfRangeException(nameof(MaxHTTPChunkMetadataSize));
 
             this.HeaderReadTimeout = HeaderReadTimeout ?? this.ReceiveTimeout;
-            this.BodyReadTimeout   = BodyReadTimeout   ?? this.ReceiveTimeout;
-
             ValidateReadTimeout(nameof(HeaderReadTimeout), this.HeaderReadTimeout);
-            ValidateReadTimeout(nameof(BodyReadTimeout),   this.BodyReadTimeout);
+            this.BodyReadTimeout   = BodyReadTimeout   ?? this.ReceiveTimeout;
 
             #region Subscribe to TCP server events
 
