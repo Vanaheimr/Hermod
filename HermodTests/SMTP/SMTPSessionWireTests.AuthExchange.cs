@@ -30,8 +30,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
     /// <summary>
     /// The AUTH exchange in its details (RFC 4954 §4, §6): how long a response may be - RFC 4616
     /// §2 has PLAIN take 255 octets of authzid, authcid and passwd each -, the base64 it is
-    /// written in, the end of an exchange that got a line too long, and a user store that
-    /// cannot be asked.
+    /// written in, the end of an exchange that got a line too long, a PLAIN message of more than
+    /// three parts, and a user store that cannot be asked.
     /// </summary>
     public partial class SMTPSessionWireTests
     {
@@ -201,6 +201,38 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
             Assert.That(await wire.CommandAsync("AUTH PLAIN"),                   Is.EqualTo(334));
             Assert.That(await wire.CommandAsync(Base64("\0alice\0secret")),      Is.EqualTo(235));
+
+        }
+
+        #endregion
+
+
+        #region Three parts, two NULs (RFC 4616 §2, S-73)
+
+        [TestCase("\0",          TestName = "A PLAIN message with a third NUL is refused: the password and a NUL")]
+        [TestCase("\0tail",      TestName = "A PLAIN message with a third NUL is refused: the password, a NUL and more")]
+        [TestCase("\0alice\0x",  TestName = "A PLAIN message with a third NUL is refused: the password, then a second message")]
+        [Test(Description = "RFC 4616 §2: message = [authzid] UTF8NUL authcid UTF8NUL passwd, passwd = 1*SAFE, SAFE is \"any UTF-8 encoded Unicode character except NUL\", and \"the NUL (U+0000) character MUST NOT appear in authzid, authcid, or passwd productions\". The finding S-73 of SMTPConformanceTests")]
+        public async Task A_PLAIN_message_with_a_third_NUL_is_refused(String After)
+        {
+
+            await using var server = new Server(Configure: WithServerCertificate, UserStore: new Passwords(("alice", "secret")));
+            using var wire         = await ReadyForAuth(server);
+
+            Assert.That(await wire.CommandAsync("AUTH PLAIN " + Base64("\0alice\0secret" + After)),  Is.EqualTo(535));
+            Assert.That(await wire.CommandAsync("AUTH PLAIN " + Base64("\0alice\0secret")),          Is.EqualTo(235), "the same password without the NUL");
+
+        }
+
+
+        [Test(Description = "RFC 4616 §2: passwd = 1*SAFE - a space, \":\", \",\", \"=\" and an \"ä\" are all of them the password")]
+        public async Task A_password_of_any_characters_but_NUL_signs_in()
+        {
+
+            await using var server = new Server(Configure: WithServerCertificate, UserStore: new Passwords(("dora", "päss w:rd,=")));
+            using var wire         = await ReadyForAuth(server);
+
+            Assert.That(await wire.CommandAsync("AUTH PLAIN " + Base64("dora\0dora\0päss w:rd,=")),  Is.EqualTo(235));
 
         }
 

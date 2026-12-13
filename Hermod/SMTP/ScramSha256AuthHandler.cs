@@ -133,7 +133,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
             // RFC 5802 §5.1, n: "The characters ',' or '=' in usernames are sent as '=2C' and
             // '=3D' respectively. If the server receives a username that contains '=' not
             // followed by either '2C' or '3D', then the server MUST fail the authentication."
-            _username = DecodeSaslName(attributes[0][2..]);
+            // And: "Upon receipt of the username by the server, the server MUST either prepare
+            // it using the "SASLprep" profile [RFC4013] ... treating it as a query string" - the
+            // client only SHOULD - and "If the preparation of the username fails or results in
+            // an empty string, the server SHOULD abort the authentication exchange". The
+            // AuthMessage keeps the name as it was sent: "it MUST use it as received in hash
+            // calculations".
+            _username = DecodeSaslName(attributes[0][2..]) is { } name ? SaslPrep.Prepare(name) : null;
             if (string.IsNullOrEmpty(_username))
                 return Failed();
 
@@ -149,6 +155,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
 
                 if (string.IsNullOrEmpty(requested))
                     return Invalid;
+
+                // Prepared as the user name is, to compare like with like.
+                requested = SaslPrep.Prepare(requested) ?? requested;
 
                 if (!requested.Equals(_username, StringComparison.OrdinalIgnoreCase))
                 {
