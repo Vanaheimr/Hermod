@@ -209,6 +209,20 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         public Int64             RejectedStreamConnections
             => Interlocked.Read(ref rejectedStreamConnections);
 
+        /// <summary>
+        /// Currently established DNS Stateful Operations (RFC 8490) sessions
+        /// across TCP, DoT and DNS-over-SSH streams.
+        /// </summary>
+        public Int32             ActiveDSOSessions
+            => streamSessions.Keys.Count(session => session.IsEstablished);
+
+        /// <summary>
+        /// Currently active DNS Push Notifications (RFC 8765) subscriptions
+        /// across all established DSO sessions.
+        /// </summary>
+        public Int32             ActiveDNSPushSubscriptions
+            => streamSessions.Keys.Sum(session => session.ActivePushSubscriptions);
+
         #endregion
 
         #region Constructor(s)
@@ -1629,7 +1643,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             if (!Options.EnableDSO || !Options.EnableDNSPush || !(Secure || Options.DNSPushOverTCP))
                 return null;
 
-            var zone = pipeline.RequestHandler switch {
+            var zone = Options.DNSPushZoneStore ?? pipeline.RequestHandler switch {
                            AuthoritativeDNSRequestHandler                                       authoritative  => authoritative.ZoneStore,
                            ForwardingDNSRequestHandler { Local: AuthoritativeDNSRequestHandler  authoritative } => authoritative.ZoneStore,
                            _                                                                                    => null

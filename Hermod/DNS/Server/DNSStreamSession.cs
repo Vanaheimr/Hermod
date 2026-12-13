@@ -93,6 +93,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         private Boolean  established;
         private Boolean  busy;
         private Boolean  longLived;
+        private Int32    pushSubscriptionCount;
         private Int64    lastActivity;
         private Int64    lastMessage;
         private UInt32   inactivityTimeout   = DSOKeepaliveTLV.Infinity;
@@ -142,6 +143,18 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             {
                 lock (stateLock)
                     return retryDelaySentAt.HasValue;
+            }
+        }
+
+        /// <summary>
+        /// How many DNS Push subscriptions are currently active on this session.
+        /// </summary>
+        public Int32              ActivePushSubscriptions
+        {
+            get
+            {
+                lock (stateLock)
+                    return pushSubscriptionCount;
             }
         }
 
@@ -297,11 +310,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         private void LongLivedOperationsChanged()
         {
 
-            var active = push?.Count > 0;
+            var count  = push?.Count ?? 0;
+            var active = count > 0;
 
             lock (stateLock)
             {
-                longLived = active;
+                pushSubscriptionCount = count;
+                longLived             = active;
                 Reschedule();
             }
 
@@ -1015,6 +1030,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             // sends were just cancelled.
             if (push is not null)
                 await push.DisposeAsync().ConfigureAwait(false);
+
+            lock (stateLock)
+            {
+                pushSubscriptionCount = 0;
+                longLived             = false;
+            }
 
             await writeLock.WaitAsync().ConfigureAwait(false);
             writeLock.Release();

@@ -223,6 +223,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// </summary>
         public DNSPushProxy?  DNSPushProxy      { get; init; }
 
+        /// <summary>
+        /// Explicit authoritative zone store (and <see cref="IDNSZoneChangeNotifier"/>
+        /// when implemented) used for DNS Push Notifications when the server's
+        /// <see cref="IDNSRequestHandler"/> is wrapped by custom decorators (such as
+        /// rate limiters or zone-transfer handlers). When null, the server extracts
+        /// the store from <see cref="AuthoritativeDNSRequestHandler"/> or
+        /// <see cref="ForwardingDNSRequestHandler"/> automatically.
+        /// </summary>
+        public IDNSZoneStore? DNSPushZoneStore  { get; init; }
+
         public X509Certificate2?  TLSServerCertificate  { get; init; }
 
         /// <summary>
