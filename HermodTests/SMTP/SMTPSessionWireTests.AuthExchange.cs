@@ -31,7 +31,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
     /// The AUTH exchange in its details (RFC 4954 §4, §6): how long a response may be - RFC 4616
     /// §2 has PLAIN take 255 octets of authzid, authcid and passwd each -, the base64 it is
     /// written in, the end of an exchange that got a line too long, a PLAIN message of more than
-    /// three parts, the first challenge of LOGIN, and a user store that cannot be asked.
+    /// three parts, the first challenge of LOGIN, an empty response to the empty challenge, and a
+    /// user store that cannot be asked.
     /// </summary>
     public partial class SMTPSessionWireTests
     {
@@ -321,6 +322,53 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
             Assert.That(Unbase64(password.Text),  Is.EqualTo("Password:"), $"challenge was \"{password.Text}\"");
 
             Assert.That(await wire.CommandAsync(Base64("secret")),  Is.EqualTo(535));
+
+        }
+
+        #endregion
+
+
+        #region An empty response to the empty challenge (RFC 4422 §3, S-75)
+
+        [TestCase("PLAIN",          TestName = "An empty response to the empty challenge ends the exchange: PLAIN")]
+        [TestCase("SCRAM-SHA-256",  TestName = "An empty response to the empty challenge ends the exchange: SCRAM-SHA-256")]
+        [Test(Description = "RFC 4422 §3: a request, \"one or more pairs of challenges from the server and responses from the client, followed by a message from the server indicating the outcome\"; RFC 4616 §2: \"The mechanism consists of a single message\", never empty; RFC 5802 §7: client-first-message = gs2-header client-first-message-bare, never empty either. The finding S-75 of SMTPConformanceTests")]
+        public async Task An_empty_response_to_the_empty_challenge_ends_the_exchange(String Mechanism)
+        {
+
+            await using var server = new Server(Configure: WithServerCertificate, UserStore: new Passwords(("alice", "secret")));
+            using var wire         = await ReadyForAuth(server);
+
+            await wire.SendAsync($"AUTH {Mechanism}\r\n");
+            var challenge = await wire.ReplyAsync();
+
+            Assert.That(challenge.Code,  Is.EqualTo(334));
+            Assert.That(challenge.Text,  Is.Empty, $"challenge was \"{challenge.Text}\"");
+
+            await wire.SendAsync("\r\n");
+            var reply = await wire.ReplyAsync();
+
+            Assert.That(reply.Code,  Is.EqualTo(535));
+            Assert.That(reply.Text,  Does.StartWith("5.7.8 "), $"reply text was \"{reply.Text}\"");
+
+            // The exchange is over: what follows is a command, and AUTH may be tried again.
+            Assert.That(await wire.CommandAsync("NOOP"),                Is.EqualTo(250));
+            Assert.That(await wire.CommandAsync($"AUTH {Mechanism}"),  Is.EqualTo(334));
+
+        }
+
+
+        [TestCase("PLAIN",          TestName = "An empty initial response ends the exchange: PLAIN")]
+        [TestCase("SCRAM-SHA-256",  TestName = "An empty initial response ends the exchange: SCRAM-SHA-256")]
+        [Test(Description = "RFC 4954 §4: an initial response of zero length is \"a single equals sign (\"=\")\" - the same empty message, answered with the outcome as well")]
+        public async Task An_empty_initial_response_ends_the_exchange(String Mechanism)
+        {
+
+            await using var server = new Server(Configure: WithServerCertificate, UserStore: new Passwords(("alice", "secret")));
+            using var wire         = await ReadyForAuth(server);
+
+            Assert.That(await wire.CommandAsync($"AUTH {Mechanism} ="),  Is.EqualTo(535));
+            Assert.That(await wire.CommandAsync("NOOP"),                  Is.EqualTo(250));
 
         }
 

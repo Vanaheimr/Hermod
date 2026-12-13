@@ -76,11 +76,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
 
         private async Task<AuthResponse> ProcessClientFirstAsync(string? clientResponse, CancellationToken ct)
         {
-            if (string.IsNullOrEmpty(clientResponse))
-            {
-                // Initial request without data
+            // No response yet: the empty challenge asks for the client-first-message. An empty
+            // response is the client-first-message (RFC 4422 §3), and an invalid one - RFC 5802
+            // §7: client-first-message = gs2-header client-first-message-bare -, not a reason to
+            // send the empty challenge again.
+            if (clientResponse is null)
                 return new AuthResponse(AuthResult.Continue, Challenge: "");
-            }
 
             // Decode client-first-message
             if (!TryDecode(clientResponse, out var decoded))
