@@ -97,6 +97,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Modbus
             if (PDU.Length != System.Net.IPAddress.NetworkToHostOrder(BitConverter.ToInt16(PDU, 4)) + 6)
                 throw new ArgumentException("The length of the given byte array is invalid!",  nameof(PDU));
 
+            // A Modbus/TCP exception response is a 9-byte frame: 7-byte MBAP header
+            // (with length 3), function code with bit 0x80 set, and 1-byte exception code.
+            if (PDU.Length == 9 && (PDU[7] & 0x80) != 0)
+                throw new SunSpecModbusTLS.Common.ModbusException((SunSpecModbusTLS.Common.ModbusExceptionCode) PDU[8]);
+
             var numberOfBytes     = PDU[8];
 
             if (numberOfBytes % 2 == 1)

@@ -224,6 +224,23 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.Modbus
 
         #endregion
 
+        #region ExceptionPDU_ThrowsStructuredModbusException()
+
+        [Test]
+        public void ExceptionPDU_ThrowsStructuredModbusException()
+        {
+
+            // TransactionId=1, ProtocolId=0, Length=3, UnitId=1, Function=0x83 (ReadHoldingRegisters | 0x80), ExceptionCode=0x01 (IllegalFunction)
+            Byte[] illegalFunction = [ 0x00, 0x01, 0x00, 0x00, 0x00, 0x03, 0x01, 0x83, 0x01 ];
+
+            var exception = Assert.Throws<SunSpecModbusTLS.Common.ModbusException>(() => new ReadHoldingRegistersResponse(illegalFunction));
+
+            Assert.That(exception!.Code, Is.EqualTo(SunSpecModbusTLS.Common.ModbusExceptionCode.IllegalFunction));
+
+        }
+
+        #endregion
+
     }
 
 }
