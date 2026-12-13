@@ -67,6 +67,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
 
     /// <summary>
+    /// The body of a response to a request the server refused while it read it - see
+    /// <see cref="AHTTPServer.FormatRefusal"/>.
+    /// </summary>
+    /// <param name="RequestTarget">The request-target as the client sent it; null where there was no request line to read one from.</param>
+    /// <param name="StatusCode">The status the server answers with, which stays.</param>
+    /// <param name="Description">What the server says was wrong, as it would send it in plain text.</param>
+    /// <returns>The media type and the octets of the body instead; null for the server's own plain text.</returns>
+    public delegate (HTTPContentType ContentType, Byte[] Content)? HTTPRefusalFormatter(String?         RequestTarget,
+                                                                                         HTTPStatusCode  StatusCode,
+                                                                                         String          Description);
+
+
+    /// <summary>
     /// An abstract HTTP server that listens for incoming TCP connections and parses HTTP requests, supporting pipelining.
     /// Subclasses process each request in <see cref="ProcessHTTPRequest"/>.
     /// </summary>
@@ -263,6 +276,75 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         /// give <c>_ =&gt; true</c>, or a predicate for the names the proxy forwards.
         /// </summary>
         public Func<String, Boolean>?  IsAuthorityServed  { get; set; }
+
+        /// <summary>
+        /// Asked for the body of every response to a request this server refused while it
+        /// read it, before any handler saw it - a request-target with an encoded '/' or a
+        /// control character in a segment, a header it cannot read. The status stays, and so
+        /// does the closing of the connection; only the body is the application's - an API
+        /// that answers every error in JSON answers these in JSON too. Null, a null answer
+        /// or a formatter that throws: the server's own plain text.
+        /// </summary>
+        public HTTPRefusalFormatter?   FormatRefusal      { get; set; }
+
+        #endregion
+
+        #region (private) Formatted(Refusal, RequestTarget) / (private static) RequestTargetOf(Header)
+
+        /// <summary>
+        /// The refusal with the body <see cref="FormatRefusal"/> gives it, where it gives one.
+        /// </summary>
+        private HTTPResponse Formatted(HTTPResponse  Refusal,
+                                       String?       RequestTarget)
+        {
+
+            if (FormatRefusal is not HTTPRefusalFormatter format)
+                return Refusal;
+
+            try
+            {
+
+                if (format(RequestTarget,
+                           Refusal.HTTPStatusCode,
+                           Encoding.UTF8.GetString(Refusal.HTTPBody ?? [])) is not (HTTPContentType contentType, Byte[] content))
+                    return Refusal;
+
+                return new HTTPResponse.Builder(Refusal.Timestamp,
+                                                Refusal.EventTrackingId,
+                                                Refusal.Runtime,
+                                                Refusal.HTTPSource,
+                                                Refusal.LocalSocket,
+                                                Refusal.RemoteSocket,
+                                                ConnectionType.Close,
+                                                Refusal.HTTPStatusCode) {
+                           ContentType  = contentType,
+                           Content      = content
+                       }.AsImmutable;
+
+            }
+            catch
+            {
+                // The application's formatter failed: the refusal is sent as it was.
+                return Refusal;
+            }
+
+        }
+
+        /// <summary>
+        /// The request-target of a request line - its second word - or null.
+        /// </summary>
+        private static String? RequestTargetOf(ReadOnlySpan<Byte> Header)
+        {
+
+            var endOfLine  = Header.IndexOf((Byte) '\n');
+            var line       = Encoding.Latin1.GetString(endOfLine >= 0 ? Header[..endOfLine] : Header).TrimEnd('\r');
+            var words      = line.Split(' ');
+
+            return words.Length == 3 && words[1].Length > 0
+                       ? words[1]
+                       : null;
+
+        }
 
         #endregion
 
@@ -1316,7 +1398,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
                         await SendResponse(
                                   stream,
-                                  httpParsingFailedResponse,
+                                  Formatted(httpParsingFailedResponse,
+                                            RequestTargetOf(buffer[..endOfHTTPHeaderIndex].Span)),
                                   CancellationToken
                               );
 

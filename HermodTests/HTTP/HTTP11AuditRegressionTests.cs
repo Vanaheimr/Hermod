@@ -2274,6 +2274,60 @@ public sealed class HTTP11AuditRegressionTests
         return (statusLine!, new String(body));
     }
 
+    /// <summary>
+    /// A request refused while it is read - an encoded '/' in a path segment - keeps its
+    /// status, and gets the body the application's formatter gives it, told the
+    /// request-target. Without a formatter, or one that declines, it is the plain text.
+    /// </summary>
+    [Test]
+    public async Task ARefusedRequest_GetsTheBodyTheApplicationFormats()
+    {
+        var server = new HTTPServer(
+                         IPAddress: HermodIPAddress.Localhost,
+                         TCPPort:   IPPort.Zero,
+                         AutoStart: false
+                     );
+
+        var targets = new List<String?>();
+
+        try
+        {
+            await server.Start();
+
+            var plain = await SendRawRequest(server, "GET /api/a%2Fb HTTP/1.1\r\nHost: example.test\r\nConnection: close\r\n\r\n");
+
+            server.FormatRefusal = (target, status, description) => {
+                                       lock (targets) targets.Add(target);
+                                       return target?.StartsWith("/api/") == true
+                                                  ? (HTTPContentType.Application.JSON_UTF8,
+                                                     $"{{\"status\":{status.Code},\"message\":\"{description}\"}}".ToUTF8Bytes())
+                                                  : null;
+                                   };
+
+            var json      = await SendRawRequest(server, "GET /api/a%2Fb HTTP/1.1\r\nHost: example.test\r\nConnection: close\r\n\r\n");
+            var declined  = await SendRawRequest(server, "GET /files/a%2Fb HTTP/1.1\r\nHost: example.test\r\nConnection: close\r\n\r\n");
+
+            server.FormatRefusal = (_, _, _) => throw new InvalidOperationException("a formatter that fails");
+
+            var failed    = await SendRawRequest(server, "GET /api/a%2Fb HTTP/1.1\r\nHost: example.test\r\nConnection: close\r\n\r\n");
+
+            Assert.Multiple(() => {
+                Assert.That(plain.StatusLine,     Does.StartWith("HTTP/1.1 400"));
+                Assert.That(plain.Body,           Is.EqualTo("Encoded path separators are not accepted in request-target paths."));
+                Assert.That(json.StatusLine,      Does.StartWith("HTTP/1.1 400"));
+                Assert.That(json.Body,            Is.EqualTo("{\"status\":400,\"message\":\"Encoded path separators are not accepted in request-target paths.\"}"));
+                Assert.That(declined.Body,        Is.EqualTo(plain.Body));
+                Assert.That(failed.StatusLine,    Does.StartWith("HTTP/1.1 400"));
+                Assert.That(failed.Body,          Is.EqualTo(plain.Body));
+                Assert.That(targets,              Is.EqualTo(new[] { "/api/a%2Fb", "/files/a%2Fb" }));
+            });
+        }
+        finally
+        {
+            await server.DisposeAsync();
+        }
+    }
+
     private static async Task<(String StatusLine, String Body)> SendRawRequest(HTTPServer server,
                                                                                String     request)
     {
