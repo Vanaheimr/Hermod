@@ -1816,6 +1816,54 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
             {
                 httpLogger.LogError(e, "Exception while sending HTTP response.");
             }
+            finally
+            {
+                await DisposeResponseBodyStream(Stream, Response);
+            }
+
+        }
+
+        #endregion
+
+        #region (private) DisposeResponseBodyStream(Connection, Response)
+
+        /// <summary>
+        /// Close what a handler handed over as the body of its response, once
+        /// it is sent - or once sending it failed, or there was nothing to send
+        /// of it, as for a HEAD request or a 304.
+        /// </summary>
+        /// <remarks>
+        /// A handler that answers with a stream - a file, typically - gives it
+        /// away: it returns before the body is read, and nothing after that
+        /// knows the stream but the response. Nobody disposes the response
+        /// either, so this is the last place that can close it. Left to the
+        /// garbage collector, a file stays open for an unknown time, and on
+        /// Windows it can be neither replaced nor deleted in the meantime.
+        ///
+        /// A ChunkedTransferEncodingStream is left alone: it is how a live
+        /// ChunkWorker writes onto the connection after this, not a resource
+        /// of the handler's. So is the connection itself, should a handler
+        /// have put it into its response.
+        /// </remarks>
+        /// <param name="Connection">The connection the response was sent on.</param>
+        /// <param name="Response">The response.</param>
+        private async ValueTask DisposeResponseBodyStream(Stream        Connection,
+                                                          HTTPResponse  Response)
+        {
+
+            if (Response.HTTPBodyStream is not Stream body        ||
+                body is ChunkedTransferEncodingStream             ||
+                ReferenceEquals(body, Connection))
+                return;
+
+            try
+            {
+                await body.DisposeAsync();
+            }
+            catch (Exception e)
+            {
+                httpLogger.LogDebug(e, "Exception while closing the body stream of an HTTP response.");
+            }
 
         }
 
