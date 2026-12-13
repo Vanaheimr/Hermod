@@ -86,6 +86,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Modbus
             if (ResponseBytes[7] != 3)
                 throw new ArgumentException("The given Modbus function code is invalid!", nameof(ResponseBytes));
 
+            if (NumberOfBytes % 2 != 0)
+                throw new ArgumentException("The number of register bytes must be even!", nameof(ResponseBytes));
+
             #endregion
 
             var holdingRegisters   = new List<UInt16>(NumberOfBytes / 2);
@@ -213,8 +216,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Modbus
 
             => ReadHoldingRegistersResponse is not null &&
 
-               HoldingRegisters.Count().Equals(ReadHoldingRegistersResponse.HoldingRegisters.Count()) &&
-               HoldingRegisters.Any(holdingRegister => ReadHoldingRegistersResponse.HoldingRegisters.Contains(holdingRegister)) &&
+               HoldingRegisters.SequenceEqual(ReadHoldingRegistersResponse.HoldingRegisters) &&
 
                base.Equals(ReadHoldingRegistersResponse);
 

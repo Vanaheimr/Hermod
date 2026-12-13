@@ -17,9 +17,13 @@
 
 #region Usings
 
-using System.IO.Ports;
+using System.Security.Authentication;
+using System.Security.Cryptography.X509Certificates;
 
+using org.GraphDefined.Vanaheimr.Hermod.DNS;
 using org.GraphDefined.Vanaheimr.Hermod.HTTP;
+
+using SunSpecModbusTCPClient = org.GraphDefined.Vanaheimr.Hermod.SunSpecModbusTLS.Common.ModbusTCPClient;
 
 #endregion
 
@@ -27,198 +31,217 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Modbus
 {
 
     /// <summary>
-    /// A Janitza UMG 103.
+    /// A Janitza UMG 103 power meter accessed via Modbus/TCP (e.g. via Modbus/TCP-RTU gateway) or Modbus/TLS.
     /// </summary>
-    public class JanitzaUMG103
+    public sealed class JanitzaUMG103 : AJanitzaDevice
     {
 
+        #region Register Addresses
+
+        /// <summary>
+        /// Zero-based Modbus holding register addresses for the Janitza UMG 103.
+        /// </summary>
         public static class Addr
         {
 
-            public static readonly ushort SYSTIME       = 4;
+            public const UInt16 SYSTIME       = 4;     // UInt32 (2 registers, Unix seconds)
 
-            public static readonly ushort U1            = 1000;
-            public static readonly ushort U2            = 1002;
-            public static readonly ushort U3            = 1004;
+            // Instantaneous float values
+            public const UInt16 U1            = 1000;  // Single (2 registers, V)
+            public const UInt16 U2            = 1002;  // Single (2 registers, V)
+            public const UInt16 U3            = 1004;  // Single (2 registers, V)
 
-            public static readonly ushort I1            = 1012;
-            public static readonly ushort I2            = 1014;
-            public static readonly ushort I3            = 1016;
+            public const UInt16 I1            = 1012;  // Single (2 registers, A)
+            public const UInt16 I2            = 1014;  // Single (2 registers, A)
+            public const UInt16 I3            = 1016;  // Single (2 registers, A)
 
-            public static readonly ushort CosPhi1       = 1044;
-            public static readonly ushort CosPhi2       = 1046;
-            public static readonly ushort CosPhi3       = 1048;
+            public const UInt16 CosPhi1       = 1044;  // Single (2 registers)
+            public const UInt16 CosPhi2       = 1046;  // Single (2 registers)
+            public const UInt16 CosPhi3       = 1048;  // Single (2 registers)
 
-            public static readonly ushort Frequency     = 1226;
+            public const UInt16 Frequency     = 1226;  // Single (2 registers, Hz)
+
+            // Averaged float values
+            public const UInt16 AvgU1         = 2000;
+            public const UInt16 AvgU2         = 2002;
+            public const UInt16 AvgU3         = 2004;
+            public const UInt16 AvgI1         = 2012;
+            public const UInt16 AvgI2         = 2014;
+            public const UInt16 AvgI3         = 2016;
+            public const UInt16 AvgCosPhi1    = 2044;
+            public const UInt16 AvgCosPhi2    = 2046;
+            public const UInt16 AvgCosPhi3    = 2048;
+            public const UInt16 AvgFrequency  = 2226;
+
+            // Maximum float values
+            public const UInt16 MaxU1         = 3000;
+            public const UInt16 MaxU2         = 3002;
+            public const UInt16 MaxU3         = 3004;
+            public const UInt16 MaxI1         = 3012;
+            public const UInt16 MaxI2         = 3014;
+            public const UInt16 MaxI3         = 3016;
+            public const UInt16 MaxCosPhi1    = 3044;
+            public const UInt16 MaxCosPhi2    = 3046;
+            public const UInt16 MaxCosPhi3    = 3048;
+            public const UInt16 MaxFrequency  = 3226;
+
+            // Scaled integer registers (reference):
+            //   200..202 SHORT Uln L1..L3 (scale 10, V)
+            //   206..208 SHORT I   L1..L3 (scale 1000, mA)
+            //   218..220 SHORT CosPhi L1..L3 (scale 100)
+            //   275      USHORT Frequency (scale 100, Hz)
+            //   73       Averaging period for U (0=5s, 1=10s, 2=30s, 3=60s, 4=5m, 5=8m, 6=15m, 7=30m, 8=60m)
 
         }
 
-        #region Data
-
-        private readonly IModbusClient? ModbusClient;
-
         #endregion
 
-        #region Constructor(s)
-
-        #region JanitzaUMG103(via Serialport...)
+        #region Constructor & Factory Methods
 
         /// <summary>
-        /// Create a new Janitza UMG 103 Modbus client and connect to a remote Modbus/RTU device.
+        /// Wrap an already connected <see cref="SunSpecModbusTCPClient"/> as a Janitza UMG 103 device.
         /// </summary>
-        /// <param name="PortName">The communications port. The default is COM1.</param>
-        /// <param name="BaudRate">The baud rate. The default is 115200.</param>
-        /// <param name="Parity">One of the enumeration values that represents the parity-checking protocol. The default is None.</param>
-        /// <param name="DataBits">The data bits length.</param>
-        /// <param name="StopBits">One of the StopBits values.</param>
-        /// <param name="ReadTimeout">The number of milliseconds before a time-out occurs when a read operation does not finish. The default is 1 second.</param>
-        /// <param name="WriteTimeout">The number of milliseconds before a time-out occurs. The default is 1 second.</param>
-        /// <param name="UnitAddress"></param>
-        public JanitzaUMG103(String    PortName       = "COM1",
-                             Int32     BaudRate       = 115200,
-                             Parity    Parity         = Parity.None,
-                             Int32     DataBits       = 8,
-                             StopBits  StopBits       = StopBits.One,
-                             Int32     ReadTimeout    = 1500,
-                             Int32     WriteTimeout   = 15000,
-                             Byte      UnitAddress    = 1)
-        {
-
-            //    this.ModbusClient = new ModbusRTUClient(PortName,
-            //                                            BaudRate,
-            //                                            Parity,
-            //                                            DataBits,
-            //                                            StopBits,
-            //                                            ReadTimeout,
-            //                                            WriteTimeout,
-            //                                            UnitAddress);
-
-        }
-
-        #endregion
-
-        #region JanitzaUMG103(IPAddress,  RemotePort = null, UnitAddress = null)
+        public JanitzaUMG103(SunSpecModbusTCPClient  ModbusClient,
+                             Byte                    UnitId      = 1,
+                             Boolean                 OwnsClient  = true)
+            : base(ModbusClient, UnitId, OwnsClient)
+        { }
 
         /// <summary>
-        /// Create a new Janitza UMG 103 Modbus client and connect to a remote Modbus/TCP device.
+        /// Connect to a Janitza UMG 103 via plain Modbus/TCP.
         /// </summary>
-        /// <param name="IPAddress">An remote IP address.</param>
-        /// <param name="RemotePort">An optional remote TCP/IP port [default: 502].</param>
-        /// <param name="UnitAddress">An optional remote Modbus unit/device address.</param>
-        public JanitzaUMG103(IPAddress  IPAddress,
-                             IPPort?     RemotePort    = null,
-                             Byte?       UnitAddress   = null)
+        public static async Task<JanitzaUMG103> ConnectAsync(String             Host,
+                                                             IPPort?            RemotePort          = null,
+                                                             Byte               UnitId              = 1,
+                                                             IDNSClient?        DNSClient           = null,
+                                                             TimeSpan?          ConnectTimeout      = null,
+                                                             CancellationToken  CancellationToken   = default)
         {
 
-            this.ModbusClient = new ModbusTCPClient(IPAddress,
-                                                    RemotePort,
-                                                    UnitAddress);
+            var client = await SunSpecModbusTCPClient.ConnectAsync(
+                                   Host,
+                                   RemotePort     ?? DefaultTCPPort,
+                                   DNSClient,
+                                   ConnectTimeout ?? DefaultConnectTimeout,
+                                   CancellationToken
+                               ).ConfigureAwait(false);
+
+            return new JanitzaUMG103(client, UnitId, OwnsClient: true);
 
         }
-
-        #endregion
-
-        #region JanitzaUMG103(RemoteHostname, RemotePort = null, UnitAddress = null)
 
         /// <summary>
-        /// Create a new Janitza UMG 103 Modbus client and connect to a remote Modbus/TCP device.
+        /// Connect to a Janitza UMG 103 via plain Modbus/TCP using an <see cref="IPAddress"/>.
         /// </summary>
-        /// <param name="RemoteHostname">A remote hostname.</param>
-        /// <param name="RemotePort">An optional remote TCP/IP port [default: 502].</param>
-        /// <param name="UnitAddress">An optional remote Modbus unit/device address.</param>
-        public JanitzaUMG103(HTTPHostname  RemoteHostname,
-                             IPPort?       RemotePort    = null,
-                             Byte?         UnitAddress   = null)
+        public static Task<JanitzaUMG103> ConnectAsync(IPAddress          IPAddress,
+                                                       IPPort?            RemotePort          = null,
+                                                       Byte               UnitId              = 1,
+                                                       TimeSpan?          ConnectTimeout      = null,
+                                                       CancellationToken  CancellationToken   = default)
+
+            => ConnectAsync(IPAddress.ToString(),
+                            RemotePort,
+                            UnitId,
+                            DNSClient: null,
+                            ConnectTimeout,
+                            CancellationToken);
+
+        /// <summary>
+        /// Connect to a Janitza UMG 103 via plain Modbus/TCP using an <see cref="HTTPHostname"/>.
+        /// </summary>
+        public static Task<JanitzaUMG103> ConnectAsync(HTTPHostname       RemoteHostname,
+                                                       IPPort?            RemotePort          = null,
+                                                       Byte               UnitId              = 1,
+                                                       IDNSClient?        DNSClient           = null,
+                                                       TimeSpan?          ConnectTimeout      = null,
+                                                       CancellationToken  CancellationToken   = default)
+
+            => ConnectAsync(RemoteHostname.Name,
+                            RemotePort,
+                            UnitId,
+                            DNSClient,
+                            ConnectTimeout,
+                            CancellationToken);
+
+        /// <summary>
+        /// Connect to a Janitza UMG 103 via Modbus/TLS (mbaps).
+        /// </summary>
+        public static async Task<JanitzaUMG103> ConnectTLSAsync(String             Host,
+                                                                X509Certificate2   ClientCertificate,
+                                                                X509Certificate2   TrustedCA,
+                                                                IPPort?            RemotePort          = null,
+                                                                Byte               UnitId              = 1,
+                                                                IDNSClient?        DNSClient           = null,
+                                                                TimeSpan?          ConnectTimeout      = null,
+                                                                TimeSpan?          HandshakeTimeout    = null,
+                                                                String?            TargetHost          = null,
+                                                                SslProtocols       EnabledProtocols    = SslProtocols.Tls12 | SslProtocols.Tls13,
+                                                                CancellationToken  CancellationToken   = default)
         {
 
-            this.ModbusClient = new ModbusTCPClient(RemoteHostname,
-                                                    RemotePort ?? IPPort.Parse(502),
-                                                    UnitAddress);
+            var client = await SunSpecModbusTCPClient.ConnectTLSAsync(
+                                   Host,
+                                   RemotePort       ?? DefaultTLSPort,
+                                   DNSClient,
+                                   ClientCertificate,
+                                   TrustedCA,
+                                   ConnectTimeout   ?? DefaultConnectTimeout,
+                                   HandshakeTimeout ?? DefaultHandshakeTimeout,
+                                   CancellationToken,
+                                   TargetHost,
+                                   EnabledProtocols
+                               ).ConfigureAwait(false);
+
+            return new JanitzaUMG103(client, UnitId, OwnsClient: true);
 
         }
 
         #endregion
 
+        #region Measurements
+
+        public Task<DateTimeOffset> ReadSysTimeAsync  (CancellationToken CancellationToken = default) => ReadDateTime32Async(Addr.SYSTIME,   CancellationToken);
+
+        public Task<Single>         ReadU1Async       (CancellationToken CancellationToken = default) => ReadSingleAsync    (Addr.U1,        CancellationToken);
+        public Task<Single>         ReadU2Async       (CancellationToken CancellationToken = default) => ReadSingleAsync    (Addr.U2,        CancellationToken);
+        public Task<Single>         ReadU3Async       (CancellationToken CancellationToken = default) => ReadSingleAsync    (Addr.U3,        CancellationToken);
+        public Task<Single[]>       ReadVoltagesAsync (CancellationToken CancellationToken = default) => ReadSinglesAsync   (Addr.U1, 3,     CancellationToken);
+
+        public Task<Single>         ReadI1Async       (CancellationToken CancellationToken = default) => ReadSingleAsync    (Addr.I1,        CancellationToken);
+        public Task<Single>         ReadI2Async       (CancellationToken CancellationToken = default) => ReadSingleAsync    (Addr.I2,        CancellationToken);
+        public Task<Single>         ReadI3Async       (CancellationToken CancellationToken = default) => ReadSingleAsync    (Addr.I3,        CancellationToken);
+        public Task<Single[]>       ReadCurrentsAsync (CancellationToken CancellationToken = default) => ReadSinglesAsync   (Addr.I1, 3,     CancellationToken);
+
+        public Task<Single>         ReadCosPhi1Async  (CancellationToken CancellationToken = default) => ReadSingleAsync    (Addr.CosPhi1,   CancellationToken);
+        public Task<Single>         ReadCosPhi2Async  (CancellationToken CancellationToken = default) => ReadSingleAsync    (Addr.CosPhi2,   CancellationToken);
+        public Task<Single>         ReadCosPhi3Async  (CancellationToken CancellationToken = default) => ReadSingleAsync    (Addr.CosPhi3,   CancellationToken);
+        public Task<Single[]>       ReadCosPhisAsync  (CancellationToken CancellationToken = default) => ReadSinglesAsync   (Addr.CosPhi1, 3, CancellationToken);
+
+        public Task<Single>         ReadFrequencyAsync(CancellationToken CancellationToken = default) => ReadSingleAsync    (Addr.Frequency, CancellationToken);
+
+        /// <summary>
+        /// Read system time, 3-phase voltages, 3-phase currents, 3-phase cos phi, and grid frequency.
+        /// </summary>
+        public async Task<JanitzaMeasurement> ReadMeasurementAsync(CancellationToken CancellationToken = default)
+        {
+
+            var sysTime   = await ReadSysTimeAsync  (CancellationToken).ConfigureAwait(false);
+            var voltages  = await ReadVoltagesAsync (CancellationToken).ConfigureAwait(false);
+            var currents  = await ReadCurrentsAsync (CancellationToken).ConfigureAwait(false);
+            var cosPhis   = await ReadCosPhisAsync  (CancellationToken).ConfigureAwait(false);
+            var frequency = await ReadFrequencyAsync(CancellationToken).ConfigureAwait(false);
+
+            return new JanitzaMeasurement(
+                       sysTime,
+                       voltages[0], voltages[1], voltages[2],
+                       currents[0], currents[1], currents[2],
+                       cosPhis[0],  cosPhis[1],  cosPhis[2],
+                       frequency
+                   );
+
+        }
+
         #endregion
-
-
-        // 200     Spannung Uln L1     10     SHORT      V     VT
-        // 201     Spannung Uln L2     10     SHORT      V     VT
-        // 202     Spannung Uln L3     10     SHORT      V     VT
-        // ...
-        // 206     Strom I L1        1000     SHORT      mA     CT
-        // 207     Strom I L2        1000     SHORT      mA     CT
-        // 208     Strom I L3        1000     SHORT      mA     CT
-        // ...
-        // 218     CosPhi L1          100     SHORT     -
-        // 219     CosPhi L2          100     SHORT     -
-        // 220     CosPhi L3          100     SHORT     -
-        // ...
-        // 275     Frequenz           100     USHORT     Hz
-
-
-        // 73 Mittelungszeit_für alle U 0-8 CHAR    0 =  5 Sek.
-        //                                          1 = 10 Sek.
-        //                                          2 = 30 Sek.
-        //                                          3 = 60 Sek.
-        //                                          4 =  5 Min.
-        //                                          5 =  8 Min.
-        //                                          6 = 15 Min. (default)
-        //                                          7 = 30 Min.
-        //                                          8 = 60 Min.
-
-
-        // 2000     Mittelw. U L1          1     FLOAT
-        // 2002     Mittelw. U L2          1     FLOAT
-        // 2004     Mittelw. U L3          1     FLOAT
-        // ...
-        // 2012     Mittelw. I L1          1     FLOAT
-        // 2014     Mittelw. I L2          1     FLOAT
-        // 2016     Mittelw. I L3          1     FLOAT
-        // ...
-        // 2044     Mittelw. CosPhi L1     1     FLOAT
-        // 2046     Mittelw. CosPhi L2     1     FLOAT
-        // 2048     Mittelw. CosPhi L3     1     FLOAT
-        // ...
-        // 2226     Mittelw. Frequenz      1     FLOAT
-
-
-        // 3000     Maxwert. U L1          1     FLOAT
-        // 3002     Maxwert. U L2          1     FLOAT
-        // 3004     Maxwert. U L3          1     FLOAT
-        // ...
-        // 3012     Maxwert. I L1          1     FLOAT
-        // 3014     Maxwert. I L2          1     FLOAT
-        // 3016     Maxwert. I L3          1     FLOAT
-        // ...
-        // 3044     Maxwert. CosPhi L1     1     FLOAT
-        // 3046     Maxwert. CosPhi L2     1     FLOAT
-        // 3048     Maxwert. CosPhi L3     1     FLOAT
-        // ...
-        // 3226     Maxwert. Frequenz      1     FLOAT
-
-
-        // 4000     Minwert U L1           1     FLOAT
-        // 4002     Minwert U L2           1     FLOAT
-        // 4004     Minwert U L3           1     FLOAT
-        // ...
-        // 4012     Minwert CosPhi L1      1     FLOAT
-        // 4014     Minwert CosPhi L1      1     FLOAT
-        // 4016     Minwert CosPhi L2      1     FLOAT
-        // ...
-        // 4104     Minwert Frequenz       1     FLOAT
-
-
-        public void Close()
-        {
-            ModbusClient?.Close();
-        }
-
-        public void Dispose()
-        {
-            ModbusClient?.Dispose();
-        }
-
 
     }
 

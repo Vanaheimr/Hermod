@@ -35,7 +35,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Modbus
     /// <summary>
     /// A Modbus/TCP response.
     /// </summary>
-    public class ModbusTCPResponse
+    public class ModbusTCPResponse : IEquatable<ModbusTCPResponse>
     {
 
         #region Properties
@@ -99,9 +99,6 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Modbus
 
             var numberOfBytes     = PDU[8];
 
-            if (numberOfBytes % 2 == 1)
-                throw new ArgumentException("The length of the given byte array is invalid!",  nameof(PDU));
-
             if (PDU.Length != numberOfBytes + 9)
                 throw new ArgumentException("The length of the given byte array is invalid!",  nameof(PDU));
 
@@ -142,7 +139,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Modbus
             this.Length           = Length;
             this.UnitIdentifier   = UnitIdentifier;
             this.FunctionCode     = FunctionCode;
-            this.NumberOfBytes    = 0;
+            this.NumberOfBytes    = NumberOfBytes;
             this.EntirePDU        = PDU;
 
             var transactionId     = BitConverter.GetBytes(System.Net.IPAddress.HostToNetworkOrder((Int16) TransactionId));
@@ -159,6 +156,37 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Modbus
             this.EntirePDU[7]     = FunctionCode.Value;
             this.EntirePDU[8]     = NumberOfBytes;
 
+        }
+
+        #endregion
+
+        #region IEquatable<ModbusTCPResponse> Members
+
+        public override Boolean Equals(Object? Object)
+            => Object is ModbusTCPResponse modbusTCPResponse &&
+                   Equals(modbusTCPResponse);
+
+        public Boolean Equals(ModbusTCPResponse? ModbusTCPResponse)
+            => ModbusTCPResponse is not null &&
+               TransactionId. Equals(ModbusTCPResponse.TransactionId)  &&
+               ProtocolId.    Equals(ModbusTCPResponse.ProtocolId)     &&
+               Length.        Equals(ModbusTCPResponse.Length)         &&
+               UnitIdentifier.Equals(ModbusTCPResponse.UnitIdentifier) &&
+               FunctionCode.  Equals(ModbusTCPResponse.FunctionCode)   &&
+               NumberOfBytes. Equals(ModbusTCPResponse.NumberOfBytes)  &&
+               EntirePDU.     SequenceEqual(ModbusTCPResponse.EntirePDU);
+
+        public override Int32 GetHashCode()
+        {
+            unchecked
+            {
+                return TransactionId. GetHashCode() * 17 ^
+                       ProtocolId.    GetHashCode() * 13 ^
+                       Length.        GetHashCode() * 11 ^
+                       UnitIdentifier.GetHashCode() *  7 ^
+                       FunctionCode.  GetHashCode() *  5 ^
+                       NumberOfBytes. GetHashCode() *  3;
+            }
         }
 
         #endregion

@@ -212,6 +212,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Modbus
 
                         case TCPClientResponse.DataAvailable:
 
+                            if (bytesRead >= packet.Length)
+                            {
+                                serverClose = true;
+                                break;
+                            }
+
                             packet[bytesRead++] = Byte;
 
                             if (bytesRead == 2)
@@ -221,7 +227,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Modbus
                                 protocolId     = (UInt16) System.Net.IPAddress.NetworkToHostOrder(BitConverter.ToInt16(packet, 2));
 
                             if (bytesRead == 6)
+                            {
                                 packetLength   = (UInt16) System.Net.IPAddress.NetworkToHostOrder(BitConverter.ToInt16(packet, 4));
+                                if (packetLength < 2 || 6 + packetLength > packet.Length)
+                                {
+                                    serverClose = true;
+                                    break;
+                                }
+                            }
 
                             if (bytesRead == 7)
                                 unitId         = Byte;
@@ -229,7 +242,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Modbus
                             if (bytesRead == 8)
                                 functionCode   = Byte;
 
-                            if (bytesRead == 6 + packetLength)
+                            if (bytesRead >= 8 && bytesRead == 6 + packetLength)
                             {
 
                                 switch (functionCode)
@@ -299,6 +312,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Modbus
                                         break;
 
                                 }
+
+                                // Reset frame state so subsequent requests on the same TCP connection are parsed cleanly.
+                                bytesRead     = 0;
+                                transactionId = 0;
+                                protocolId    = 0;
+                                packetLength  = 0;
+                                unitId        = 0;
+                                functionCode  = 0;
 
                             }
 

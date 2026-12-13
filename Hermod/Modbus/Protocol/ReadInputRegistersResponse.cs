@@ -15,6 +15,8 @@
  * limitations under the License.
  */
 
+using System.Buffers.Binary;
+
 namespace org.GraphDefined.Vanaheimr.Hermod.Modbus
 {
 
@@ -39,16 +41,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Modbus
 
         #region Constructor(s)
 
-        #region ReadInputRegistersResponse(Request, ResponseBytes)
+        #region ReadInputRegistersResponse(Request, ResponseBytes, ResponseTimestamp = null)
 
         /// <summary>
-        /// Create a new Modbus/TCP Read Holding Registers Response.
+        /// Create a new Modbus/TCP Read Input Registers Response.
         /// </summary>
-        /// <param name="Request">The Modbus/TCP Read Holding Registers request leading to this response.</param>
+        /// <param name="Request">The Modbus/TCP Read Input Registers request leading to this response.</param>
         /// <param name="ResponseBytes">The array of bytes to be parsed.</param>
         public ReadInputRegistersResponse(ReadInputRegistersRequest  Request,
                                           Byte[]                     ResponseBytes,
-                                          DateTimeOffset?                  ResponseTimestamp   = null)
+                                          DateTimeOffset?            ResponseTimestamp   = null)
 
             : base(Request,
                    ResponseTimestamp,
@@ -56,51 +58,69 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Modbus
 
         {
 
-            var inputRegisters = new List<UInt16>();
+            if (ResponseBytes[7] != FunctionCode.ReadInputRegisters.Value)
+                throw new ArgumentException("The given Modbus function code is invalid!", nameof(ResponseBytes));
 
-            //for (var i=0; i<Request.NumberOfRegisters; i++)
-            //    registers.Add((ResponseBytes[9 + i / 8] & (1 << (i % 8))) == (1 << (i % 8)));
+            if (NumberOfBytes % 2 != 0)
+                throw new ArgumentException("The number of register bytes must be even!", nameof(ResponseBytes));
 
-            this.InputRegisters  = inputRegisters;
+            var inputRegisters = new List<UInt16>(NumberOfBytes / 2);
+
+            for (var i = 0; i < NumberOfBytes / 2; i++)
+                inputRegisters.Add(BinaryPrimitives.ReadUInt16BigEndian(ResponseBytes.AsSpan(9 + i * 2, 2)));
+
+            this.InputRegisters = inputRegisters;
 
         }
 
         #endregion
 
-        #region ReadInputRegistersResponse(Request, Coils)
+        #region ReadInputRegistersResponse(Request, TransactionId, InputRegisters, ...)
 
         /// <summary>
-        /// Create a new Modbus/TCP Read Holding Registers Response.
+        /// Create a new Modbus/TCP Read Input Registers Response.
         /// </summary>
-        /// <param name="Request">The Modbus/TCP Read Holding Registers request leading to this response.</param>
+        /// <param name="Request">The Modbus/TCP Read Input Registers request leading to this response.</param>
         /// <param name="InputRegisters">An enumeration of input registers.</param>
         public ReadInputRegistersResponse(ReadInputRegistersRequest  Request,
                                           UInt16                     TransactionId,
                                           IEnumerable<UInt16>        InputRegisters,
                                           UInt16                     ProtocolId          = 0,
                                           Byte                       UnitIdentifier      = 0,
-                                          DateTimeOffset?                  ResponseTimestamp   = null)
+                                          DateTimeOffset?            ResponseTimestamp   = null)
+
+            : this(Request,
+                   TransactionId,
+                   InputRegisters as UInt16[] ?? [.. InputRegisters],
+                   ProtocolId,
+                   UnitIdentifier,
+                   ResponseTimestamp)
+
+        { }
+
+        private ReadInputRegistersResponse(ReadInputRegistersRequest  Request,
+                                           UInt16                     TransactionId,
+                                           UInt16[]                   InputRegisters,
+                                           UInt16                     ProtocolId,
+                                           Byte                       UnitIdentifier,
+                                           DateTimeOffset?            ResponseTimestamp)
 
             : base(Request,
                    ResponseTimestamp,
                    TransactionId,
                    ProtocolId,
-                   (UInt16) (3 + (InputRegisters.Count() / 8) + (InputRegisters.Count() % 8 > 0 ? 1 : 0)),
+                   (UInt16) (3 + 2 * InputRegisters.Length),
                    FunctionCode.ReadInputRegisters,
                    UnitIdentifier,
-                   (Byte)       ((InputRegisters.Count() / 8) + (InputRegisters.Count() % 8 > 0 ? 1 : 0)),
-                   new Byte[9 +  (InputRegisters.Count() / 8) + (InputRegisters.Count() % 8 > 0 ? 1 : 0)])
+                   (Byte)   (2 * InputRegisters.Length),
+                   new Byte[9 + 2 * InputRegisters.Length])
 
         {
 
-            this.InputRegisters  = InputRegisters;
-            var inputRegisters   = InputRegisters.ToArray();
+            this.InputRegisters = InputRegisters;
 
-            for (var i = 0; i < inputRegisters.Length; i++)
-            {
-                //if (inputRegisters[i])
-                //    EntirePDU[9 + i / 8] |= (Byte) (1 << (i % 8));
-            }
+            for (var i = 0; i < InputRegisters.Length; i++)
+                BinaryPrimitives.WriteUInt16BigEndian(EntirePDU.AsSpan(9 + i * 2, 2), InputRegisters[i]);
 
         }
 
