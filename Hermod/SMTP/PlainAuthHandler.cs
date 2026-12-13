@@ -37,11 +37,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
 
         public override async Task<AuthResponse> ProcessAsync(string? clientResponse, CancellationToken ct = default)
         {
-            if (string.IsNullOrEmpty(clientResponse))
-            {
-                // Request credentials
+            // No response yet: the empty challenge asks for the message. An empty response is
+            // not that - it is the client's message (RFC 4422 §3: the response to the empty
+            // challenge), and RFC 4616 §2 has "a single message", which is never empty: it is
+            // malformed and answered with the outcome, not with another empty challenge.
+            if (clientResponse is null)
                 return new AuthResponse(AuthResult.Continue, Challenge: "");
-            }
 
             try
             {
