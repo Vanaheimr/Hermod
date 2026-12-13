@@ -86,7 +86,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
             }
 
             _currentHandler = factory(_clientCertificate);
-            return new AuthResponse(AuthResult.Continue, Challenge: "");
+
+            // Empty for a mechanism in which the client begins (PLAIN, SCRAM-SHA-256, EXTERNAL);
+            // LOGIN, in which the server begins, asks for the user name.
+            return new AuthResponse(AuthResult.Continue, Challenge: _currentHandler.InitialChallenge ?? "");
         }
 
         public async Task<AuthResponse> ProcessResponseAsync(string? clientResponse, CancellationToken ct = default)
