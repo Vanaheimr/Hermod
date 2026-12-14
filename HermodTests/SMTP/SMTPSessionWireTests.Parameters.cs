@@ -58,6 +58,53 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
         }
 
+
+        #region An AUTH parameter that stands for no mailbox (RFC 4954 §5, §8, S-78)
+
+        [TestCase("nobody",                    TestName = "AUTH=nobody is 501 and opens no transaction")]
+        [TestCase("alice+40",                  TestName = "AUTH=alice+40 is 501 and opens no transaction")]
+        [TestCase("+40hermod.test",            TestName = "AUTH=+40hermod.test is 501 and opens no transaction")]
+        [TestCase("alice+0D+0A+40hermod.test", TestName = "AUTH=alice+0D+0A+40hermod.test is 501 and opens no transaction")]
+        [Description("RFC 4954 §8: \"The decoded form of the xtext MUST be either a <mailbox> or the two characters \"<>\"\" - an AUTH parameter that stands for neither is a parameter with an invalid value, and RFC 5321 §4.2.2 has 501 for it. The finding S-78 of SMTPConformanceTests")]
+        public async Task An_AUTH_parameter_that_stands_for_no_mailbox_is_501(String Value)
+        {
+
+            await using var server = new Server();
+            using var wire         = await server.ConnectAsync();
+
+            Assert.That(await wire.CommandAsync("EHLO client.example"), Is.EqualTo(250));
+
+            await wire.SendAsync($"MAIL FROM:<sender@client.example> AUTH={Value}\r\n");
+            var reply = await wire.ReplyAsync();
+
+            Assert.That(reply.Code, Is.EqualTo(501));
+            Assert.That(reply.Text, Does.StartWith("5.5.4 "), $"reply text was \"{reply.Text}\"");
+
+            // No transaction was opened by the refused MAIL.
+            Assert.That(await wire.CommandAsync("RCPT TO:<alice@hermod.test>"), Is.EqualTo(503));
+
+        }
+
+
+        [TestCase("sender+40client.example",   TestName = "AUTH=sender+40client.example is taken")]
+        [TestCase("+22a+20b+22+40hermod.test", TestName = "AUTH with a quoted local part is taken")]
+        [TestCase("<>",                        TestName = "AUTH=<> is taken")]
+        [TestCase("+3C+3E",                    TestName = "AUTH=+3C+3E is taken")]
+        [Description("RFC 4954 §5: a <mailbox> \"or the two character sequence \"<>\"\", encoded inside an xtext - in whatever way the xtext encodes it")]
+        public async Task An_AUTH_parameter_that_stands_for_a_mailbox_or_none_is_taken(String Value)
+        {
+
+            await using var server = new Server();
+            using var wire         = await server.ConnectAsync();
+
+            Assert.That(await wire.CommandAsync("EHLO client.example"),                               Is.EqualTo(250));
+            Assert.That(await wire.CommandAsync($"MAIL FROM:<sender@client.example> AUTH={Value}"),    Is.EqualTo(250));
+            Assert.That(await wire.CommandAsync("RCPT TO:<alice@hermod.test>"),                       Is.EqualTo(250));
+
+        }
+
+        #endregion
+
     }
 
 }
