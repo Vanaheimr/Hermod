@@ -77,6 +77,38 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
 
 
     /// <summary>
+    /// What <see cref="ISftpFileSystem"/>'s default implementations do, where there is more to it than
+    /// one line.
+    /// </summary>
+    internal static class SftpFileSystemDefaults
+    {
+
+        /// <summary>
+        /// What is at the new path removed, if anything is, then the old path renamed to it.
+        /// </summary>
+        public static async ValueTask RemoveThenRenameAsync(ISftpFileSystem    FileSystem,
+                                                            String             OldPath,
+                                                            String             NewPath,
+                                                            CancellationToken  CancellationToken)
+        {
+
+            try
+            {
+                await FileSystem.RemoveAsync(NewPath, CancellationToken).ConfigureAwait(false);
+            }
+            catch (SftpException)
+            {
+                // Nothing there - fine.
+            }
+
+            await FileSystem.RenameAsync(OldPath, NewPath, CancellationToken).ConfigureAwait(false);
+
+        }
+
+    }
+
+
+    /// <summary>
     /// The backing store an SFTP server exposes. Handles are opaque strings the file system manages;
     /// operations throw <see cref="SftpException"/> to map to an SFTP status. A concrete implementation
     /// (local directory with a root jail, in-memory, …) plugs in behind this seam.
@@ -103,6 +135,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
         /// Close a file or directory handle.
         /// </summary>
         ValueTask CloseAsync(String Handle, CancellationToken CancellationToken = default);
+
+        /// <summary>
+        /// Let go of a handle the client did not close: the session ended with it open - the connection
+        /// went, the session was ended - or the upload through it was given up on. The default closes it,
+        /// which is right for a file system that writes in place; one that makes a file only when it is
+        /// closed - writing it elsewhere first, then renaming it over the old one - should throw away what
+        /// was written instead, rather than make half an upload the file.
+        /// </summary>
+        ValueTask AbandonAsync(String Handle, CancellationToken CancellationToken = default)
+            => CloseAsync(Handle, CancellationToken);
 
         /// <summary>
         /// Open a directory for listing, returning a handle.
@@ -159,6 +201,18 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
         /// Rename a file or directory.
         /// </summary>
         ValueTask RenameAsync(String OldPath, String NewPath, CancellationToken CancellationToken = default);
+
+        /// <summary>
+        /// Rename a file or directory, replacing what is at the new path - what a client asks for with
+        /// <c>posix-rename@openssh.com</c>, which is atomic on a POSIX file system: whoever looks finds
+        /// the old file or the new one there, never none.
+        /// </summary>
+        /// <remarks>
+        /// The default removes what is at the new path, then renames - which is not atomic. A file
+        /// system that can replace in one step should override this.
+        /// </remarks>
+        ValueTask RenameReplacingAsync(String OldPath, String NewPath, CancellationToken CancellationToken = default)
+            => SftpFileSystemDefaults.RemoveThenRenameAsync(this, OldPath, NewPath, CancellationToken);
 
         /// <summary>
         /// Canonicalize a path to an absolute one.

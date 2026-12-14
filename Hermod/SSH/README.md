@@ -174,6 +174,14 @@ token while its channel is still open - `context.Stopping` says that this is why
 `../` and a symlink pointing out both fail. `SshAccessProfile` narrows it further to
 upload-only or download-only, and `SftpLimits` adds quotas and a bandwidth ceiling.
 
+A file system of your own implements `ISftpFileSystem`. Two of its methods have defaults for one
+that writes in place, as `LocalSftpFileSystem` does, and are there to be overridden by one that does
+not: `RenameReplacingAsync` — what `posix-rename@openssh.com` asks for — removes the target and then
+renames, which a store that can replace in one step should do in one; and `AbandonAsync`, what the
+server calls for a handle still open when the session ends or an upload is given up on, closes it.
+A store that makes the file only on the close — written elsewhere first, then renamed over the old
+one — throws it away there instead, so that a broken connection never makes half an upload the file.
+
 ### Port forwarding, and what may be reached
 
 A forwarding policy is a `NetworkAcl`, and it is evaluated against the **resolved** address, not

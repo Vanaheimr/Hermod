@@ -196,7 +196,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
                     {
                         session.Quota?.OnClose(handle);
                         session.HandlePaths.Remove(handle);
-                        try { await FileSystem.CloseAsync(handle, CancellationToken.None).ConfigureAwait(false); } catch { }
+                        try { await FileSystem.AbandonAsync(handle, CancellationToken.None).ConfigureAwait(false); } catch { }
                     }
                 }
             }
@@ -212,7 +212,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
         private static async ValueTask CleanupPartialAsync(ISftpFileSystem FileSystem, String Handle, String? Path, CancellationToken CancellationToken)
         {
             if (Handle.Length > 0)
-                try { await FileSystem.CloseAsync(Handle, CancellationToken).ConfigureAwait(false); } catch { }
+                try { await FileSystem.AbandonAsync(Handle, CancellationToken).ConfigureAwait(false); } catch { }
             if (Path is not null)
                 try { await FileSystem.RemoveAsync(Path, CancellationToken).ConfigureAwait(false); } catch { }
         }
@@ -372,9 +372,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
 
                 // Atomic rename with replace semantics (Path = old, TargetPath = new).
                 case "posix-rename@openssh.com":
-                    try   { await FileSystem.RemoveAsync(Request.TargetPath, CancellationToken).ConfigureAwait(false); }
-                    catch (SftpException) { /* target may not exist — fine */ }
-                    await FileSystem.RenameAsync(Request.Path, Request.TargetPath, CancellationToken).ConfigureAwait(false);
+                    await FileSystem.RenameReplacingAsync(Request.Path, Request.TargetPath, CancellationToken).ConfigureAwait(false);
                     return BuildStatus(Request.RequestId, SftpStatusCode.Ok, "OK");
 
                 // Flush a handle to stable storage. This must reach the file system: a client sends fsync

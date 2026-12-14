@@ -162,6 +162,77 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
 
         #endregion
 
+        #region PosixRename_GoesToRenameReplacing
+
+        /// <summary>
+        /// <c>posix-rename@openssh.com</c> reaches <see cref="ISftpFileSystem.RenameReplacingAsync"/>, so
+        /// that a file system that can replace in one step does - rather than being told to remove the
+        /// target first, which leaves a moment with no file there at all.
+        /// </summary>
+        [Test]
+        [CancelAfter(20000)]
+        public async Task PosixRename_GoesToRenameReplacing(CancellationToken CancellationToken)
+        {
+
+            var spy = new RecordingFileSystem(new InMemorySftpFileSystem());
+            var (sftp, client, server) = await ConnectAsync(spy, null, CancellationToken);
+
+            await sftp.UploadAsync("/new.txt",  Encoding.UTF8.GetBytes("fresh"), CancellationToken);
+            await sftp.UploadAsync("/live.txt", Encoding.UTF8.GetBytes("stale"), CancellationToken);
+
+            await sftp.PosixRenameAsync("/new.txt", "/live.txt", CancellationToken);
+
+            Assert.Multiple(async () => {
+                Assert.That(spy.ReplacingRenames,                                                         Is.EqualTo(new[] { "/new.txt -> /live.txt" }));
+                Assert.That(spy.Removed,                                                                  Is.Empty, "nothing removed first");
+                Assert.That(Encoding.UTF8.GetString(await sftp.DownloadAsync("/live.txt", CancellationToken)), Is.EqualTo("fresh"));
+            });
+
+            await sftp.DisposeAsync();
+            using (client) { }
+            await server;
+
+        }
+
+        #endregion
+
+        #region AHandleLeftOpen_IsAbandoned_NotClosed
+
+        /// <summary>
+        /// A file the client never closed - the connection went - is let go of through
+        /// <see cref="ISftpFileSystem.AbandonAsync"/>, not closed as if the client had finished it: a file
+        /// system that makes the file on the close must not make half an upload the file.
+        /// </summary>
+        [Test]
+        [CancelAfter(20000)]
+        public async Task AHandleLeftOpen_IsAbandoned_NotClosed(CancellationToken CancellationToken)
+        {
+
+            using var session = CancellationTokenSource.CreateLinkedTokenSource(CancellationToken);
+
+            var spy = new RecordingFileSystem(new InMemorySftpFileSystem());
+            var (sftp, client, server) = await ConnectAsync(spy, null, session.Token);
+
+            await sftp.UploadAsync("/done.txt", Encoding.UTF8.GetBytes("done"), CancellationToken);
+
+            var stream = await sftp.OpenFileStreamAsync("/half.bin", SftpOpenFlags.Create | SftpOpenFlags.Write, CancellationToken);
+            await stream.WriteAsync(new Byte[1000], CancellationToken);
+            await stream.FlushAsync(CancellationToken);
+
+            // The session ends, with the file open.
+            await session.CancelAsync();
+            await server;
+            client.Dispose();
+
+            Assert.Multiple(() => {
+                Assert.That(spy.Closed,     Has.Count.EqualTo(1), "only the finished upload was closed");
+                Assert.That(spy.Abandoned,  Has.Count.EqualTo(1), "the open one was abandoned");
+            });
+
+        }
+
+        #endregion
+
         #region Fsync_ReachesTheFileSystem
 
         /// <summary>
@@ -399,6 +470,56 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
             public ValueTask<SftpFileAttributes> StatAsync(String Path, CancellationToken CancellationToken = default) => Inner.StatAsync(Path, CancellationToken);
             public ValueTask MakeDirectoryAsync(String Path, CancellationToken CancellationToken = default) => Inner.MakeDirectoryAsync(Path, CancellationToken);
             public ValueTask RemoveAsync(String Path, CancellationToken CancellationToken = default) => Inner.RemoveAsync(Path, CancellationToken);
+            public ValueTask RemoveDirectoryAsync(String Path, CancellationToken CancellationToken = default) => Inner.RemoveDirectoryAsync(Path, CancellationToken);
+            public ValueTask RenameAsync(String OldPath, String NewPath, CancellationToken CancellationToken = default) => Inner.RenameAsync(OldPath, NewPath, CancellationToken);
+            public ValueTask<String> RealPathAsync(String Path, CancellationToken CancellationToken = default) => Inner.RealPathAsync(Path, CancellationToken);
+
+        }
+
+
+        /// <summary>
+        /// Passes everything through, but records the replacing renames, the removes, and which handles
+        /// were closed and which abandoned.
+        /// </summary>
+        private sealed class RecordingFileSystem(ISftpFileSystem Inner) : ISftpFileSystem
+        {
+
+            public List<String> ReplacingRenames  { get; } = [];
+            public List<String> Removed           { get; } = [];
+            public List<String> Closed            { get; } = [];
+            public List<String> Abandoned         { get; } = [];
+
+            public async ValueTask RenameReplacingAsync(String OldPath, String NewPath, CancellationToken CancellationToken = default)
+            {
+                ReplacingRenames.Add($"{OldPath} -> {NewPath}");
+                await SftpFileSystemDefaults.RemoveThenRenameAsync(Inner, OldPath, NewPath, CancellationToken);
+            }
+
+            public ValueTask RemoveAsync(String Path, CancellationToken CancellationToken = default)
+            {
+                Removed.Add(Path);
+                return Inner.RemoveAsync(Path, CancellationToken);
+            }
+
+            public ValueTask CloseAsync(String Handle, CancellationToken CancellationToken = default)
+            {
+                Closed.Add(Handle);
+                return Inner.CloseAsync(Handle, CancellationToken);
+            }
+
+            public ValueTask AbandonAsync(String Handle, CancellationToken CancellationToken = default)
+            {
+                Abandoned.Add(Handle);
+                return Inner.CloseAsync(Handle, CancellationToken);
+            }
+
+            public ValueTask<String> OpenAsync(String Path, SftpOpenFlags Flags, CancellationToken CancellationToken = default) => Inner.OpenAsync(Path, Flags, CancellationToken);
+            public ValueTask<Byte[]> ReadAsync(String Handle, Int64 Offset, Int32 Length, CancellationToken CancellationToken = default) => Inner.ReadAsync(Handle, Offset, Length, CancellationToken);
+            public ValueTask WriteAsync(String Handle, Int64 Offset, ReadOnlyMemory<Byte> Data, CancellationToken CancellationToken = default) => Inner.WriteAsync(Handle, Offset, Data, CancellationToken);
+            public ValueTask<String> OpenDirectoryAsync(String Path, CancellationToken CancellationToken = default) => Inner.OpenDirectoryAsync(Path, CancellationToken);
+            public ValueTask<IReadOnlyList<SftpDirectoryEntry>> ReadDirectoryAsync(String Handle, CancellationToken CancellationToken = default) => Inner.ReadDirectoryAsync(Handle, CancellationToken);
+            public ValueTask<SftpFileAttributes> StatAsync(String Path, CancellationToken CancellationToken = default) => Inner.StatAsync(Path, CancellationToken);
+            public ValueTask MakeDirectoryAsync(String Path, CancellationToken CancellationToken = default) => Inner.MakeDirectoryAsync(Path, CancellationToken);
             public ValueTask RemoveDirectoryAsync(String Path, CancellationToken CancellationToken = default) => Inner.RemoveDirectoryAsync(Path, CancellationToken);
             public ValueTask RenameAsync(String OldPath, String NewPath, CancellationToken CancellationToken = default) => Inner.RenameAsync(OldPath, NewPath, CancellationToken);
             public ValueTask<String> RealPathAsync(String Path, CancellationToken CancellationToken = default) => Inner.RealPathAsync(Path, CancellationToken);
