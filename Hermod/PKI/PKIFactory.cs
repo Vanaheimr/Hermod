@@ -737,14 +737,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.PKI
         /// <param name="KeyUsages">The key usage bits asked for, as <see cref="KeyUsage"/> has them; what the kind of key can do where nothing is said.</param>
         /// <param name="AlsoFor">What else the certificate is to be used for, beside <paramref name="For"/>.</param>
         /// <param name="AdditionalExtensions">Extensions asked for that this factory knows nothing about, already encoded.</param>
+        /// <param name="IncludeExtendedKeyUsage">Whether to include the default <see cref="KeyPurposeID.id_kp_serverAuth"/> extended key usage when <paramref name="For"/> is null. Pass false for non-TLS signing certificates that must not carry an extendedKeyUsage restriction.</param>
         public static Pkcs10CertificationRequest GenerateCertificateSigningRequest(AsymmetricCipherKeyPair            KeyPair,
                                                                                    X509Name                           Subject,
                                                                                    KeyAlgorithm                       Algorithm,
-                                                                                   IEnumerable<String>?               ReachableAs            = null,
-                                                                                   KeyPurposeID?                      For                    = null,
-                                                                                   Int32?                             KeyUsages              = null,
-                                                                                   IEnumerable<DerObjectIdentifier>?  AlsoFor                = null,
-                                                                                   IEnumerable<AdditionalExtension>?  AdditionalExtensions   = null)
+                                                                                   IEnumerable<String>?               ReachableAs              = null,
+                                                                                   KeyPurposeID?                      For                      = null,
+                                                                                   Int32?                             KeyUsages                = null,
+                                                                                   IEnumerable<DerObjectIdentifier>?  AlsoFor                  = null,
+                                                                                   IEnumerable<AdditionalExtension>?  AdditionalExtensions     = null,
+                                                                                   Boolean                            IncludeExtendedKeyUsage  = true)
         {
 
             var extensions = new X509ExtensionsGenerator();
@@ -795,17 +797,23 @@ namespace org.GraphDefined.Vanaheimr.Hermod.PKI
 
             // Each purpose once, the first one first: a purpose named twice
             // is a sequence a strict reader may refuse.
-            var purposes = new List<DerObjectIdentifier> { For ?? KeyPurposeID.id_kp_serverAuth };
+            var purposes = new List<DerObjectIdentifier>();
+
+            if (For is not null)
+                purposes.Add(For);
+            else if (IncludeExtendedKeyUsage)
+                purposes.Add(KeyPurposeID.id_kp_serverAuth);
 
             foreach (var purpose in AlsoFor ?? [])
                 if (!purposes.Any(known => known.Id == purpose.Id))
                     purposes.Add(purpose);
 
-            extensions.AddExtension(
-                X509Extensions.ExtendedKeyUsage,
-                false,
-                new ExtendedKeyUsage(purposes)
-            );
+            if (purposes.Count > 0)
+                extensions.AddExtension(
+                    X509Extensions.ExtendedKeyUsage,
+                    false,
+                    new ExtendedKeyUsage(purposes)
+                );
 
             #endregion
 
