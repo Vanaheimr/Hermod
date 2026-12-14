@@ -15,6 +15,8 @@
  * limitations under the License.
  */
 
+using System.Buffers.Binary;
+
 namespace org.GraphDefined.Vanaheimr.Hermod.Modbus.Toolbox
 {
 
@@ -24,84 +26,78 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Modbus.Toolbox
         public static Int16[] NetworkBytesToHostInt16(Byte[] networkBytes)
         {
 
-            if (networkBytes is null)
-                throw new ArgumentNullException("networkBytes");
+            ArgumentNullException.ThrowIfNull(networkBytes);
 
-            var result = new Int16[networkBytes.Length / 2];
-            var networkBytes2 = networkBytes.Reverse().ToArray();
+            var span   = networkBytes.AsSpan();
+            var result = new Int16[span.Length / 2];
 
-            for (int i = result.Length - 1; i >= 0; i--)
-                result[i] = (Int16)BitConverter.ToInt16(networkBytes2, 2 * i);
+            for (var i = 0; i < result.Length; i++)
+                result[i] = BinaryPrimitives.ReadInt16BigEndian(span.Slice(i * 2, 2));
 
-            return result.Reverse().ToArray();
+            return result;
 
         }
 
         public static UInt16[] NetworkBytesToHostUInt16(Byte[] networkBytes)
         {
 
-            if (networkBytes is null)
-                throw new ArgumentNullException("networkBytes");
+            ArgumentNullException.ThrowIfNull(networkBytes);
 
-            var result = new UInt16[networkBytes.Length / 2];
-            var networkBytes2 = networkBytes.Reverse().ToArray();
+            var span   = networkBytes.AsSpan();
+            var result = new UInt16[span.Length / 2];
 
-            for (int i = result.Length - 1; i >= 0; i--)
-                result[i] = (UInt16)BitConverter.ToUInt16(networkBytes2, 2 * i);
+            for (var i = 0; i < result.Length; i++)
+                result[i] = BinaryPrimitives.ReadUInt16BigEndian(span.Slice(i * 2, 2));
 
-            return result.Reverse().ToArray();
+            return result;
 
         }
 
         public static Single[] NetworkBytesToHostSingle(Byte[] networkBytes)
         {
 
-            if (networkBytes is null)
-                throw new ArgumentNullException("networkBytes");
+            ArgumentNullException.ThrowIfNull(networkBytes);
 
-            var result = new Single[networkBytes.Length / 4];
-            var networkBytes2 = networkBytes.Reverse().ToArray();
+            var span   = networkBytes.AsSpan();
+            var result = new Single[span.Length / 4];
 
-            for (int i = result.Length - 1; i >= 0; i--)
-                result[i] = (Single)BitConverter.ToSingle(networkBytes2, 4 * i);
+            for (var i = 0; i < result.Length; i++)
+                result[i] = BinaryPrimitives.ReadSingleBigEndian(span.Slice(i * 4, 4));
 
-            return result.Reverse().ToArray();
+            return result;
 
         }
 
         public static UInt32[] NetworkBytesToHostUInt32(Byte[] networkBytes)
         {
 
-            if (networkBytes is null)
-                throw new ArgumentNullException("networkBytes");
+            ArgumentNullException.ThrowIfNull(networkBytes);
 
-            var result = new UInt32[networkBytes.Length / 4];
-            var networkBytes2 = networkBytes.Reverse().ToArray();
+            var span   = networkBytes.AsSpan();
+            var result = new UInt32[span.Length / 4];
 
-            for (int i = result.Length - 1; i >= 0; i--)
-                result[i] = (UInt32)BitConverter.ToUInt32(networkBytes2, 4 * i);
+            for (var i = 0; i < result.Length; i++)
+                result[i] = BinaryPrimitives.ReadUInt32BigEndian(span.Slice(i * 4, 4));
 
-            return result.Reverse().ToArray();
+            return result;
 
         }
 
         public static Int32[] NetworkBytesToHostInt32(Byte[] networkBytes)
         {
 
-            if (networkBytes is null)
-                throw new ArgumentNullException("networkBytes");
+            ArgumentNullException.ThrowIfNull(networkBytes);
 
-            var result = new Int32[networkBytes.Length / 4];
-            var networkBytes2 = networkBytes.Reverse().ToArray();
+            var span   = networkBytes.AsSpan();
+            var result = new Int32[span.Length / 4];
 
-            for (int i = result.Length - 1; i >= 0; i--)
-                result[i] = (Int32)BitConverter.ToUInt32(networkBytes2, 4 * i);
+            for (var i = 0; i < result.Length; i++)
+                result[i] = BinaryPrimitives.ReadInt32BigEndian(span.Slice(i * 4, 4));
 
-            return result.Reverse().ToArray();
+            return result;
 
         }
 
-
-
     }
+
 }

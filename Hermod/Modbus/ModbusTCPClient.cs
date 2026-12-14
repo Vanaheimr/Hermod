@@ -1106,7 +1106,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Modbus
 
         public Boolean TryReadSingles(UInt16 StartingAddress, Int32 Num, out Single[] Values)
         {
-            var success = TryRead(StartingAddress, (ushort)(2*Num), out var values, array => MultiConverters.NetworkBytesToHostSingle(array));
+            var success = TryRead(StartingAddress, (ushort)(2 * Num), out var values, array => MultiConverters.NetworkBytesToHostSingle(array.Length > 3 ? array[3..] : []));
             Values = values ?? [];
             return success;
         }
@@ -1117,7 +1117,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Modbus
 
         public Single[] ReadSingles(UInt16 StartingAddress, Int32 Num)
         {
-            return Read<Single[]>(StartingAddress, (ushort)(2 * Num), array => MultiConverters.NetworkBytesToHostSingle(array)) ?? [];
+            return Read<Single[]>(StartingAddress, (ushort)(2 * Num), array => MultiConverters.NetworkBytesToHostSingle(array.Length > 3 ? array[3..] : [])) ?? [];
         }
 
         #endregion
@@ -1238,33 +1238,33 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Modbus
         {
 
             ByteArray = [];
-            Boolean _CRC = false;
-            var retries = 0;
 
-            do
+            var maxAttempts = Math.Max(1, (Int32) MaxNumberOfRetries);
+
+            for (var attempt = 0; attempt < maxAttempts; attempt++)
             {
+                try
+                {
 
-                //if (retries > 0)
-                //{
-                //    if (SerialPort is not null)
-                //    {
-                //        SerialPort.Close();
-                //        SerialPort.Open();
-                //    }
-                //    Debug.Print("Retry: " + retries);
-                //}
+                    var response = ReadHoldingRegisters(ModbusPacket.StartingAddress,
+                                                        ModbusPacket.NumberOfRegisters).
+                                       GetAwaiter().
+                                       GetResult();
 
-                //ByteArray = RequestDelegate(ModbusPacket);
-                //if (SerialPort is not null)
-                //    _CRC = CRC16.CheckCRC16(ByteArray);
-                //else
-                //    _CRC = true;
-                //retries++;
+                    // Return the Modbus PDU portion starting at UnitId ([UnitId, FunctionCode, ByteCount, Data...])
+                    // to match the 3-byte header offset expected by TryRead/Read converters.
+                    if (response.EntirePDU.Length >= 9)
+                    {
+                        ByteArray = response.EntirePDU[6..];
+                        return true;
+                    }
 
-            } while (!_CRC || retries > 5);
-
-            if (_CRC)
-                return true;
+                }
+                catch (Exception e)
+                {
+                    Debug.Print($"Modbus GetByteArray attempt {attempt + 1}/{maxAttempts} failed: {e.Message}");
+                }
+            }
 
             ByteArray = [];
             return false;
@@ -1351,64 +1351,25 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Modbus
             await modbusStream.WriteAsync(Request.EntirePDU).ConfigureAwait(false);
             await modbusStream.FlushAsync().ConfigureAwait(false);
 
-            var responseBuffer = new Byte[65536];
-            using var timeout  = new CancellationTokenSource(RequestTimeout);
+            using var timeout = new CancellationTokenSource(RequestTimeout);
 
-            var bytesRead = await modbusStream.ReadAsync(
-                                      responseBuffer,
-                                      timeout.Token
-                                  ).ConfigureAwait(false);
+            // Read by the length in the MBAP header, which counts everything
+            // after itself: exactly one response frame, and all of it.
+            var header = new Byte[7];
 
-            Array.Resize(ref responseBuffer,
-                         bytesRead);
+            await modbusStream.ReadExactlyAsync(header, timeout.Token).ConfigureAwait(false);
 
+            var length = (header[4] << 8) | header[5];
 
-            //if (tcpSynCl.Connected)
-            //{
-            //    try
-            //    {
-            //        tcpSynCl.Send(write_data, 0, write_data.Length, SocketFlags.None);
-            //        int result = tcpSynCl.Receive(tcpSynClBuffer, 0, tcpSynClBuffer.Length, SocketFlags.None);
+            if (length < 2)
+                throw new InvalidDataException($"The Modbus/TCP response length {length} is invalid!");
 
-            //        byte function = tcpSynClBuffer[7];
-            //        byte[] data;
+            var response = new Byte[6 + length];
+            header.CopyTo(response, 0);
 
-            //        if (result == 0) CallException(id, write_data[7], excExceptionConnectionLost);
+            await modbusStream.ReadExactlyAsync(response.AsMemory(7), timeout.Token).ConfigureAwait(false);
 
-            //        // ------------------------------------------------------------
-            //        // Response data is slave exception
-            //        if (function > excExceptionOffset)
-            //        {
-            //            function -= excExceptionOffset;
-            //            CallException(id, function, tcpSynClBuffer[8]);
-            //            return null;
-            //        }
-            //        // ------------------------------------------------------------
-            //        // Write response data
-            //        else if ((function >= fctWriteSingleCoil) && (function != fctReadWriteMultipleRegister))
-            //        {
-            //            data = new byte[2];
-            //            Array.Copy(tcpSynClBuffer, 10, data, 0, 2);
-            //        }
-            //        // ------------------------------------------------------------
-            //        // Read response data
-            //        else
-            //        {
-            //            data = new byte[tcpSynClBuffer[8]];
-            //            Array.Copy(tcpSynClBuffer, 9, data, 0, tcpSynClBuffer[8]);
-            //        }
-            //        return data;
-            //    }
-            //    catch (SystemException)
-            //    {
-            //        CallException(id, write_data[7], excExceptionConnectionLost);
-            //    }
-            //}
-            //else CallException(id, write_data[7], excExceptionConnectionLost);
-
-            await Task.Delay(500);
-
-            return responseBuffer;
+            return response;
 
         }
 
