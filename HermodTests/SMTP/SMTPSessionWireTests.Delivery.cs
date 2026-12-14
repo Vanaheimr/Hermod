@@ -466,6 +466,121 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
         #endregion
 
+        #region A queue that fails
+
+        /// <summary>
+        /// One transaction to the given recipients; returns the reply to the end of data.
+        /// </summary>
+        private static async Task<Int32> SendTo(Wire Wire, params String[] Rcpts)
+        {
+
+            Assert.That(await Wire.CommandAsync("EHLO client.example"),               Is.EqualTo(250));
+            Assert.That(await Wire.CommandAsync("MAIL FROM:<sender@client.example>"), Is.EqualTo(250));
+
+            foreach (var rcpt in Rcpts)
+                Assert.That(await Wire.CommandAsync($"RCPT TO:<{rcpt}>"),             Is.EqualTo(250), rcpt);
+
+            Assert.That(await Wire.CommandAsync("DATA"),                              Is.EqualTo(354));
+
+            await Wire.SendAsync("From: sender@client.example\r\nSubject: Queued or not\r\n\r\nHello.\r\n.\r\n");
+
+            return (await Wire.ReplyAsync()).Code;
+
+        }
+
+
+        [Test(Description = "RFC 5321 §3.8: \"An SMTP server MUST NOT intentionally close the connection under normal operational circumstances\" - a queue that fails is a temporary failure of the server, 451, as a store that fails is; and the session goes on (S-81)")]
+        public async Task A_queue_that_fails_is_a_451_and_the_session_goes_on()
+        {
+
+            await using var server = RelayingServer();
+
+            server.QueueFailsFor = _ => true;
+
+            using var wire = await server.ConnectAsync();
+
+            Assert.That(await SendTo(wire, "bob@first.example"),  Is.EqualTo(451));
+            Assert.That(await wire.CommandAsync("NOOP"),          Is.EqualTo(250));
+            Assert.That(await server.Queue!.GetWaitingAsync(),    Is.Empty);
+
+        }
+
+
+        [Test(Description = "RFC 5321 §4.2.5: after 4yz \"The SMTP client retains responsibility for the delivery of that message\" and sends it again, to every recipient - so a queue that fails for the second domain takes the copy for the first back (S-81)")]
+        public async Task A_queue_that_fails_for_the_second_domain_takes_the_copy_for_the_first_back()
+        {
+
+            await using var server = RelayingServer();
+
+            server.QueueFailsFor = mail => mail.TargetDomain == "second.example";
+
+            using var wire = await server.ConnectAsync();
+
+            Assert.That(await SendTo(wire, "bob@first.example", "carol@second.example"), Is.EqualTo(451));
+            Assert.That(await server.Queue!.GetWaitingAsync(),                            Is.Empty);
+
+        }
+
+
+        [Test(Description = "RFC 5321 §4.2.5 (S-81): the copies for the relay are queued before the local ones are stored - a copy in the queue can be taken back, one in a mailbox cannot - so a queue that fails leaves no local copy behind its 451")]
+        public async Task A_queue_that_fails_leaves_no_local_copy_behind_its_451()
+        {
+
+            await using var server = RelayingServer();
+
+            server.QueueFailsFor = _ => true;
+
+            using var wire = await server.ConnectAsync();
+
+            Assert.That(await SendTo(wire, "alice@hermod.test", "carol@second.example"), Is.EqualTo(451));
+            Assert.That(server.Storage.Messages,                                          Is.Empty);
+
+        }
+
+
+        [Test(Description = "RFC 5321 §4.2.5 (S-80, S-81): a store that fails after a copy is queued for the relay - which the queue may have begun to deliver - takes the message, 250, and queues the local copy for another try")]
+        public async Task A_store_that_fails_after_a_copy_is_queued_for_the_relay_takes_the_message()
+        {
+
+            await using var server = RelayingServer();
+
+            server.Storage.Failure = new IOException("There is not enough space on the disk.");
+
+            using var wire = await server.ConnectAsync();
+
+            Assert.That(await SendTo(wire, "carol@second.example", "alice@hermod.test"), Is.EqualTo(250));
+            Assert.That(server.Storage.Messages,                                          Is.Empty);
+            Assert.That((await server.Queue!.GetWaitingAsync()).Select(mail => (mail.TargetDomain, String.Join(", ", mail.EnvelopeTo))),
+                        Is.EquivalentTo(new[] { ("second.example", "carol@second.example"), ("hermod.test", "alice@hermod.test") }));
+
+        }
+
+
+        [Test(Description = "RFC 3461 §5.2.3 (S-81): a queue that fails for the \"delivered\" report of a message stored already loses the report - and the message is taken, 250: the client sending it again would deliver it twice")]
+        public async Task A_queue_that_fails_for_the_delivered_report_takes_the_message_all_the_same()
+        {
+
+            await using var server = RelayingServer();
+
+            server.QueueFailsFor = _ => true;
+
+            using var wire = await server.ConnectAsync();
+
+            Assert.That(await wire.CommandAsync("EHLO client.example"),                       Is.EqualTo(250));
+            Assert.That(await wire.CommandAsync("MAIL FROM:<sender@client.example>"),         Is.EqualTo(250));
+            Assert.That(await wire.CommandAsync("RCPT TO:<alice@hermod.test> NOTIFY=SUCCESS"), Is.EqualTo(250));
+            Assert.That(await wire.CommandAsync("DATA"),                                      Is.EqualTo(354));
+
+            await wire.SendAsync("From: sender@client.example\r\nSubject: Delivered\r\n\r\nHello.\r\n.\r\n");
+
+            Assert.That((await wire.ReplyAsync()).Code,      Is.EqualTo(250));
+            Assert.That(server.Storage.Messages,             Has.Count.EqualTo(1));
+            Assert.That(await wire.CommandAsync("NOOP"),     Is.EqualTo(250));
+
+        }
+
+        #endregion
+
 
         #region Original-Recipient from ORCPT (RFC 8098 §2.3)
 

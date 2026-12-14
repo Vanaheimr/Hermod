@@ -115,6 +115,48 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
             public void Log(LogLevel level, String message) { }
         }
 
+        /// <summary>
+        /// The server's queue, which fails to take a message when told to - a queue directory on
+        /// a full disk, a queue database that is down.
+        /// </summary>
+        private sealed class FailableQueue(IMailQueue Queue, Func<Func<QueuedMail, Boolean>?> FailsFor) : IMailQueue
+        {
+
+            public Task EnqueueAsync(QueuedMail mail, CancellationToken ct = default)
+                => FailsFor() is { } failsFor && failsFor(mail)
+                       ? throw new IOException("There is not enough space on the disk.")
+                       : Queue.EnqueueAsync(mail, ct);
+
+            public Task<IReadOnlyList<QueuedMail>> GetPendingAsync(Int32 maxItems = 50, CancellationToken ct = default)
+                => Queue.GetPendingAsync(maxItems, ct);
+
+            public Task<QueuedMail?> GetByIdAsync(String id, CancellationToken ct = default)
+                => Queue.GetByIdAsync(id, ct);
+
+            public Task UpdateAsync(QueuedMail mail, CancellationToken ct = default)
+                => Queue.UpdateAsync(mail, ct);
+
+            public Task RemoveAsync(String id, CancellationToken ct = default)
+                => Queue.RemoveAsync(id, ct);
+
+            public Task<Int32> GetQueueLengthAsync(CancellationToken ct = default)
+                => Queue.GetQueueLengthAsync(ct);
+
+            public Task<IReadOnlyList<QueuedMail>> GetFailedAsync(Int32 maxItems = 100, CancellationToken ct = default)
+                => Queue.GetFailedAsync(maxItems, ct);
+
+            public System.Threading.Channels.ChannelReader<QueuedMail> NewMailReader
+                => Queue.NewMailReader;
+
+            public void SignalRetryCheck()
+                => Queue.SignalRetryCheck();
+
+            public System.Threading.Channels.ChannelReader<Boolean> RetryCheckReader
+                => Queue.RetryCheckReader;
+
+        }
+
+
         private sealed class Server : IAsyncDisposable
         {
 
@@ -131,6 +173,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
             /// The queue of relayed mail - and of the reports the server sends - if it has one.
             /// </summary>
             public readonly FileMailQueue? Queue;
+
+            /// <summary>
+            /// When set, the queue fails to take every message this holds true for.
+            /// </summary>
+            public Func<QueuedMail, Boolean>? QueueFailsFor;
 
             private readonly SMTPServer    server;
             private readonly Task          running;
@@ -181,7 +228,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
                                                  new QuietLogger(),
                                                  userStore:           UserStore,
                                                  // Relayed mail waits there; nothing takes it out.
-                                                 mailQueue:           Queue = WithQueue ? new FileMailQueue(directory, new QuietLogger()) : null,
+                                                 mailQueue:           (Queue = WithQueue ? new FileMailQueue(directory, new QuietLogger()) : null) is { } queue
+                                                                          ? new FailableQueue(queue, () => QueueFailsFor)
+                                                                          : null,
                                                  rateLimitConfig:     RateLimits ?? new RateLimitConfig { AuthFailDelayMs = 0 },
                                                  mailStorage:         Storage,
                                                  recipientValidator:  RecipientValidator,

@@ -1682,11 +1682,75 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
             logger.Log(LogLevel.Info,
                 $"Message from {_mailFrom}: {_localRcptTo.Count} local, {_remoteRcptTo.Count} remote recipients");
 
-            // Store locally for local recipients
-            string? filePath = null;
-
             // The local recipients whose copy is in the mail store.
             var storedRcptTo = new List<String>();
+
+            // The copies of this transaction in the queue, by their ids: taken back when the
+            // transaction ends without a 250 after all.
+            var queuedIds    = new List<String>();
+
+            // Queue for outbound delivery for remote recipients (relay) - before the local copies
+            // are stored: a copy in the queue can be taken back, one in a mailbox cannot.
+            //
+            // A queue that fails - a full disk, a database away - is a temporary failure of this
+            // server, as a store that fails is, and the client is told so: 451, and the copies
+            // queued for the domains before are taken back. RFC 5321 §4.2.5: after 4yz at the end
+            // of data the server "MUST NOT make a subsequent attempt to deliver that message. The
+            // SMTP client retains responsibility for the delivery of that message" - and sends it
+            // again, to every recipient. Before, the exception ended the session without a reply,
+            // where §3.8 has it that "An SMTP server MUST NOT intentionally close the connection
+            // under normal operational circumstances", and the copies queued and stored before it
+            // stayed: the client's retry delivered them twice.
+            if (hasRemoteRecipients && mailQueue is not null)
+            {
+                // This should only happen if user is authenticated (checked in RCPT TO)
+                // But double-check here for safety
+                if (!_authManager.IsAuthenticated && config.RequireAuthForRelay)
+                {
+                    logger.Log(LogLevel.Error, "BUG: Remote recipients without auth - this should not happen!");
+                    await SendResponseAsync(550, "5.7.1 Relay access denied");
+                    ResetTransaction();
+                    return;
+                }
+
+                // One copy for the recipients of one domain, however its name is written. RFC 5321
+                // §4.5.4.1: when the server "to which a copy of the message is to be sent is the same
+                // for multiple recipients, then only one copy of the message SHOULD be transmitted";
+                // §2.4: "Mailbox domains follow normal DNS rules and are hence not case sensitive",
+                // and a U-label is its A-label (RFC 5890 §2.3.2.1).
+                var recipientsByDomain = _remoteRcptTo
+                    .Where  (r => ExtractDomain(r).Length > 0)
+                    .GroupBy(r => Idna.Key(ExtractDomain(r)));
+
+                try
+                {
+                    foreach (var domainGroup in recipientsByDomain)
+                    {
+                        var mailId = $"{UUIDv7.Generate():N}-{domainGroup.Key}";
+
+                        await mailQueue.EnqueueAsync(QueuedCopy(mailId, domainGroup.Key, [ .. domainGroup ], null, stampedRaw, stampedBytes), ct);
+                        queuedIds.Add(mailId);
+
+                        logger.Log(LogLevel.Info, $"Queued for relay to {domainGroup.Key}: {domainGroup.Count()} recipients");
+                    }
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    await TakeBackAsync(queuedIds);
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    logger.Log(LogLevel.Error, $"Queuing the message from {_mailFrom} for relay failed: {ex.Message}");
+                    await TakeBackAsync(queuedIds);
+                    await SendResponseAsync(451, "4.3.0 Requested action aborted: local error in processing");
+                    ResetTransaction();
+                    return;
+                }
+            }
+
+            // Store locally for local recipients
+            string? filePath = null;
 
             if (hasLocalRecipients)
             {
@@ -1694,9 +1758,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                 // A store that fails - a full disk, a database away - is a temporary failure of
                 // this server, and the client is told so: 451, and it tries again later. Before,
                 // the exception ended the session without a reply, which a client can only read
-                // as a dropped connection. Nothing has been relayed yet at this point.
+                // as a dropped connection. The copies queued for relay above are taken back then.
                 //
-                // A store that fails after a copy for other recipients is stored is not that: RFC
+                // A store that fails after a copy for other recipients is stored - or queued for
+                // relay, which the queue may have begun to deliver by now - is not that: RFC
                 // 5321 §4.2.5, after 4yz the server "MUST NOT make a subsequent attempt to deliver
                 // that message. The SMTP client retains responsibility for the delivery of that
                 // message" - and sends it again, to every recipient, those with a copy already
@@ -1750,10 +1815,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                             storedRcptTo.AddRange(group);
 
                         }
-                        catch (Exception ex) when (storedRcptTo.Count > 0 && mailQueue is not null &&
+                        catch (Exception ex) when ((storedRcptTo.Count > 0 || queuedIds.Count > 0) && mailQueue is not null &&
                                                    !(ex is OperationCanceledException && ct.IsCancellationRequested))
                         {
-                            logger.Log(LogLevel.Error, $"Storing the message from {_mailFrom} for {String.Join(", ", group)} failed after other copies were stored, queued for another try: {ex.Message}");
+                            logger.Log(LogLevel.Error, $"Storing the message from {_mailFrom} for {String.Join(", ", group)} failed after other copies were stored or queued, queued for another try: {ex.Message}");
                             unstored.AddRange(groups.Skip(i).Select(rest => (rest.Key, rest.ToArray())));
                             break;
                         }
@@ -1765,7 +1830,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                     // Return-Path it puts in front.
                     foreach (var (originalRecipient, recipients) in unstored)
                         foreach (var domainGroup in recipients.GroupBy(r => Idna.Key(ExtractDomain(r))))
-                            await mailQueue!.EnqueueAsync(QueuedCopy($"{UUIDv7.Generate():N}-{domainGroup.Key}",
+                        {
+
+                            var mailId = $"{UUIDv7.Generate():N}-{domainGroup.Key}";
+
+                            await mailQueue!.EnqueueAsync(QueuedCopy(mailId,
                                                                      domainGroup.Key,
                                                                      [ .. domainGroup ],
                                                                      originalRecipient,
@@ -1773,14 +1842,22 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                                                                      stampedBytes),
                                                           ct);
 
+                            queuedIds.Add(mailId);
+
+                        }
+
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested)
                 {
+                    await TakeBackAsync(queuedIds);
                     throw;
                 }
                 catch (Exception ex)
                 {
+                    // Nothing stored - or copies stored, and the queue failed for the rest: they
+                    // stay, and the client's retry gives them a copy twice rather than the rest none.
                     logger.Log(LogLevel.Error, $"Storing the message from {_mailFrom} failed: {ex.Message}");
+                    await TakeBackAsync(queuedIds);
                     await SendResponseAsync(451, "4.3.0 Requested action aborted: local error in processing");
                     ResetTransaction();
                     return;
@@ -1801,42 +1878,22 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                 if (mailQueue is not null)
                 {
                     var localDsns = _recipientDsns.Where(r => storedRcptTo.Contains(r.Recipient)).ToList();
+                    // The message is delivered by now: a queue that fails for the report loses the
+                    // report (RFC 3461 §5.2.3: "the MTA MUST issue a "delivered" DSN"), and is
+                    // no reason to have the client send the message again - nor to close the
+                    // connection without a reply.
                     if (localDsns.Any(r => r.ReportsSuccess))
-                        await new BounceHandler(config, mailQueue, logger).SendLocalDeliveryNotificationAsync(
-                            _mailFrom ?? "", localDsns, stampedBytes, _dsnEnvId, _dsnRet, ct, _mtPriority ?? MtPriority.Default);
-                }
-            }
-
-            // Queue for outbound delivery for remote recipients (relay)
-            if (hasRemoteRecipients && mailQueue is not null)
-            {
-                // This should only happen if user is authenticated (checked in RCPT TO)
-                // But double-check here for safety
-                if (!_authManager.IsAuthenticated && config.RequireAuthForRelay)
-                {
-                    logger.Log(LogLevel.Error, "BUG: Remote recipients without auth - this should not happen!");
-                    await SendResponseAsync(550, "5.7.1 Relay access denied");
-                    ResetTransaction();
-                    return;
-                }
-
-                // One copy for the recipients of one domain, however its name is written. RFC 5321
-                // §4.5.4.1: when the server "to which a copy of the message is to be sent is the same
-                // for multiple recipients, then only one copy of the message SHOULD be transmitted";
-                // §2.4: "Mailbox domains follow normal DNS rules and are hence not case sensitive",
-                // and a U-label is its A-label (RFC 5890 §2.3.2.1).
-                var recipientsByDomain = _remoteRcptTo
-                    .Where  (r => ExtractDomain(r).Length > 0)
-                    .GroupBy(r => Idna.Key(ExtractDomain(r)));
-
-                foreach (var domainGroup in recipientsByDomain)
-                {
-                    var mailId = filePath is not null
-                        ? $"{Path.GetFileNameWithoutExtension(filePath)}-{domainGroup.Key}"
-                        : $"{UUIDv7.Generate():N}-{domainGroup.Key}";
-
-                    await mailQueue.EnqueueAsync(QueuedCopy(mailId, domainGroup.Key, [ .. domainGroup ], null, stampedRaw, stampedBytes), ct);
-                    logger.Log(LogLevel.Info, $"Queued for relay to {domainGroup.Key}: {domainGroup.Count()} recipients");
+                    {
+                        try
+                        {
+                            await new BounceHandler(config, mailQueue, logger).SendLocalDeliveryNotificationAsync(
+                                _mailFrom ?? "", localDsns, stampedBytes, _dsnEnvId, _dsnRet, ct, _mtPriority ?? MtPriority.Default);
+                        }
+                        catch (Exception ex) when (!(ex is OperationCanceledException && ct.IsCancellationRequested))
+                        {
+                            logger.Log(LogLevel.Error, $"Queuing the delivery report to {_mailFrom} failed, it is lost: {ex.Message}");
+                        }
+                    }
                 }
             }
 
@@ -1850,6 +1907,28 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
             await SendResponseAsync(250, "2.0.0 OK: Message accepted for delivery");
             ResetTransaction();
 
+        }
+
+
+        /// <summary>
+        /// Takes the copies of this transaction with the given ids back out of the queue, as far
+        /// as the queue lets it: the transaction ends without a 250, and the client sends the
+        /// message again. A copy the queue has begun to deliver may go out still.
+        /// </summary>
+        private async Task TakeBackAsync(IEnumerable<String> Ids)
+        {
+            foreach (var id in Ids)
+            {
+                try
+                {
+                    await mailQueue!.RemoveAsync(id, CancellationToken.None);
+                    logger.Log(LogLevel.Info, $"Taken back out of the queue: {id}");
+                }
+                catch (Exception ex)
+                {
+                    logger.Log(LogLevel.Error, $"Taking {id} back out of the queue failed, it stays queued: {ex.Message}");
+                }
+            }
         }
 
 
