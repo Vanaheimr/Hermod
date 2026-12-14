@@ -1684,14 +1684,28 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
 
             // Store locally for local recipients
             string? filePath = null;
+
+            // The local recipients whose copy is in the mail store.
+            var storedRcptTo = new List<String>();
+
             if (hasLocalRecipients)
             {
 
                 // A store that fails - a full disk, a database away - is a temporary failure of
                 // this server, and the client is told so: 451, and it tries again later. Before,
                 // the exception ended the session without a reply, which a client can only read
-                // as a dropped connection. Nothing has been relayed yet at this point, so a
-                // retry duplicates nothing.
+                // as a dropped connection. Nothing has been relayed yet at this point.
+                //
+                // A store that fails after a copy for other recipients is stored is not that: RFC
+                // 5321 §4.2.5, after 4yz the server "MUST NOT make a subsequent attempt to deliver
+                // that message. The SMTP client retains responsibility for the delivery of that
+                // message" - and sends it again, to every recipient, those with a copy already
+                // too. Here the message is taken instead (250: the server "accepts responsibility
+                // for [...] retrying delivery"), and the copies not stored go to the queue, which
+                // tries the store again and tells the sender when it gives up (§6.1). Without a
+                // queue there is nowhere to keep them: 451, and a copy twice rather than none.
+                var unstored = new List<(String? OriginalRecipient, String[] Recipients)>();
+
                 try
                 {
 
@@ -1714,8 +1728,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                     var returnPath = Encoding.UTF8.GetBytes($"Return-Path: <{_mailFrom ?? ""}>\r\n");
                     var delivery   = WithoutReturnPath(stampedBytes);
 
-                    foreach (var group in _localRcptTo.GroupBy(OriginalRecipientField))
+                    var groups = _localRcptTo.GroupBy(OriginalRecipientField).ToList();
+
+                    for (var i = 0; i < groups.Count; i++)
                     {
+
+                        var group     = groups[i];
 
                         var delivered = EMailMessage.Parse([ .. returnPath,
                                                              .. (group.Key is null ? [] : Encoding.UTF8.GetBytes(group.Key)),
@@ -1723,11 +1741,37 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
 
                         delivered.Verification = verification;
 
-                        var path = await storage.StoreAsync(delivered, _mailFrom ?? "<>", [ .. group ], ct);
+                        try
+                        {
 
-                        filePath ??= path;
+                            var path = await storage.StoreAsync(delivered, _mailFrom ?? "<>", [ .. group ], ct);
+
+                            filePath ??= path;
+                            storedRcptTo.AddRange(group);
+
+                        }
+                        catch (Exception ex) when (storedRcptTo.Count > 0 && mailQueue is not null &&
+                                                   !(ex is OperationCanceledException && ct.IsCancellationRequested))
+                        {
+                            logger.Log(LogLevel.Error, $"Storing the message from {_mailFrom} for {String.Join(", ", group)} failed after other copies were stored, queued for another try: {ex.Message}");
+                            unstored.AddRange(groups.Skip(i).Select(rest => (rest.Key, rest.ToArray())));
+                            break;
+                        }
 
                     }
+
+                    // One copy for the recipients of one domain, as the relay queues them; with
+                    // its Original-Recipient, which the queue's local delivery keeps behind the
+                    // Return-Path it puts in front.
+                    foreach (var (originalRecipient, recipients) in unstored)
+                        foreach (var domainGroup in recipients.GroupBy(r => Idna.Key(ExtractDomain(r))))
+                            await mailQueue!.EnqueueAsync(QueuedCopy($"{UUIDv7.Generate():N}-{domainGroup.Key}",
+                                                                     domainGroup.Key,
+                                                                     [ .. domainGroup ],
+                                                                     originalRecipient,
+                                                                     stampedRaw,
+                                                                     stampedBytes),
+                                                          ct);
 
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -1753,9 +1797,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                 // Action: delivered notification for every local recipient that requested NOTIFY=SUCCESS.
                 // (Needs the outbound queue to send the report back to the sender.) RFC 6710 §4.6: the
                 // report goes with "the priority value of the message" - the one this server determined.
+                // Only for the copies stored: a queued one has its report from the queue, once delivered.
                 if (mailQueue is not null)
                 {
-                    var localDsns = _recipientDsns.Where(r => _localRcptTo.Contains(r.Recipient)).ToList();
+                    var localDsns = _recipientDsns.Where(r => storedRcptTo.Contains(r.Recipient)).ToList();
                     if (localDsns.Any(r => r.ReportsSuccess))
                         await new BounceHandler(config, mailQueue, logger).SendLocalDeliveryNotificationAsync(
                             _mailFrom ?? "", localDsns, stampedBytes, _dsnEnvId, _dsnRet, ct, _mtPriority ?? MtPriority.Default);
@@ -1790,32 +1835,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                         ? $"{Path.GetFileNameWithoutExtension(filePath)}-{domainGroup.Key}"
                         : $"{UUIDv7.Generate():N}-{domainGroup.Key}";
 
-                    var queuedMail = new QueuedMail
-                    {
-                        Id = mailId,
-                        EnvelopeFrom = _mailFrom ?? "",
-                        EnvelopeTo = domainGroup.ToArray(),
-                        MessageContent = stampedRaw,
-                        MessageOctets  = stampedBytes,
-                        TargetDomain = domainGroup.Key,
-                        QueuedAt = Timestamp.Now,
-                        NextRetry = Timestamp.Now,
-                        Priority = _mtPriority ?? MtPriority.Default,  // carry MT-PRIORITY (RFC 6710 §4.2) onto the relay
-
-                        // REQUIRETLS (RFC 8689 §5) travels with the message, or the next hop is
-                        // free to deliver it without TLS.
-                        RequireTls = _requireTls,
-
-                        // RFC 3461 §5.2.1: ENVID and RET "MUST also appear on the MAIL command with
-                        // which the message is relayed", NOTIFY and ORCPT on each relayed RCPT.
-                        EnvId         = _dsnEnvId,
-                        Ret           = _dsnRet,
-                        RecipientDsns = [.. _recipientDsns.Where(r => domainGroup.Contains(r.Recipient))],
-                        Notify        = _recipientDsns.Where (r => domainGroup.Contains(r.Recipient)).
-                                                       Aggregate(DsnNotify.Never, (all, r) => all | (r.Notify ?? DsnNotify.Never))
-                    };
-
-                    await mailQueue.EnqueueAsync(queuedMail, ct);
+                    await mailQueue.EnqueueAsync(QueuedCopy(mailId, domainGroup.Key, [ .. domainGroup ], null, stampedRaw, stampedBytes), ct);
                     logger.Log(LogLevel.Info, $"Queued for relay to {domainGroup.Key}: {domainGroup.Count()} recipients");
                 }
             }
@@ -1831,6 +1851,49 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
             ResetTransaction();
 
         }
+
+
+        /// <summary>
+        /// A copy of the message of this transaction for the queue, for the given recipients of
+        /// one domain - relayed, or one of this server's own whose copy the mail store did not
+        /// take.
+        /// </summary>
+        /// <param name="Id">The id of the copy in the queue.</param>
+        /// <param name="TargetDomain">The domain of the recipients.</param>
+        /// <param name="Recipients">The recipients.</param>
+        /// <param name="OriginalRecipient">The Original-Recipient header field the copy begins with (RFC 8098 §2.3), with its CRLF; null for none.</param>
+        /// <param name="StampedRaw">The message with its trace fields, as text.</param>
+        /// <param name="StampedBytes">The message with its trace fields, as the octets that arrived.</param>
+        private QueuedMail QueuedCopy(String    Id,
+                                      String    TargetDomain,
+                                      String[]  Recipients,
+                                      String?   OriginalRecipient,
+                                      String    StampedRaw,
+                                      Byte[]    StampedBytes)
+
+            => new () {
+                   Id             = Id,
+                   EnvelopeFrom   = _mailFrom ?? "",
+                   EnvelopeTo     = Recipients,
+                   MessageContent = (OriginalRecipient ?? "") + StampedRaw,
+                   MessageOctets  = OriginalRecipient is null ? StampedBytes : [ .. Encoding.UTF8.GetBytes(OriginalRecipient), .. StampedBytes ],
+                   TargetDomain   = TargetDomain,
+                   QueuedAt       = Timestamp.Now,
+                   NextRetry      = Timestamp.Now,
+                   Priority       = _mtPriority ?? MtPriority.Default,  // carry MT-PRIORITY (RFC 6710 §4.2) onto the relay
+
+                   // REQUIRETLS (RFC 8689 §5) travels with the message, or the next hop is
+                   // free to deliver it without TLS.
+                   RequireTls     = _requireTls,
+
+                   // RFC 3461 §5.2.1: ENVID and RET "MUST also appear on the MAIL command with
+                   // which the message is relayed", NOTIFY and ORCPT on each relayed RCPT.
+                   EnvId          = _dsnEnvId,
+                   Ret            = _dsnRet,
+                   RecipientDsns  = [ .. _recipientDsns.Where(r => Recipients.Contains(r.Recipient)) ],
+                   Notify         = _recipientDsns.Where (r => Recipients.Contains(r.Recipient)).
+                                                   Aggregate(DsnNotify.Never, (all, r) => all | (r.Notify ?? DsnNotify.Never))
+               };
 
 
         /// <summary>

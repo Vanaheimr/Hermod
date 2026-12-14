@@ -86,11 +86,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
             /// </summary>
             public Exception? Failure;
 
+            /// <summary>
+            /// When set, every store of a message whose text contains this throws.
+            /// </summary>
+            public String? FailFor;
+
             public Task<String> StoreAsync(EMailMessage message, String envelopeFrom, IEnumerable<String> envelopeTo, CancellationToken ct = default)
             {
 
                 if (Interlocked.Exchange(ref Failure, null) is { } failure)
                     throw failure;
+
+                if (FailFor is not null && message.RawMessage.Contains(FailFor, StringComparison.Ordinal))
+                    throw new IOException("There is not enough space on the disk.");
 
                 Messages.Enqueue(message.RawMessage);
                 RawBytes.Enqueue(message.RawBytes);
