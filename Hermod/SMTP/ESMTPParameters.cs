@@ -127,6 +127,30 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
 
         }
 
+        /// <summary>
+        /// Whether an xtext stands for what the AUTH parameter of MAIL may stand for (RFC 4954
+        /// §5, §8): a Mailbox of RFC 5321 §4.1.2 (<see cref="SmtpPath.IsMailbox"/>) or the two
+        /// characters "&lt;&gt;". Its octets are read as UTF-8 - octets that are no UTF-8 stand
+        /// for neither.
+        /// </summary>
+        private static Boolean StandsForMailboxOrNone(String XTextValue)
+        {
+
+            String text;
+
+            try
+            {
+                text = StrictUtf8.GetString(XTextDecoded(XTextValue));
+            }
+            catch (DecoderFallbackException)
+            {
+                return false;
+            }
+
+            return text == "<>" || SmtpPath.IsMailbox(text);
+
+        }
+
         // ORCPT (RFC 3461 §4.2): addr-type ";" xtext, with addr-type an atom.
         [GeneratedRegex(@"^[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+;(.+)$")]
         private static partial Regex OriginalRecipient();
@@ -244,8 +268,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                                          ? null
                                          : "5.5.4 Invalid MT-PRIORITY value",
 
-                    // RFC 4954 §5: AUTH=<> or AUTH=xtext
-                    "AUTH"        => value is not null && (value == "<>" || XText().IsMatch(value))
+                    // RFC 4954 §5: AUTH=mailbox, "A <mailbox> (see Section 4.1.2 of [SMTP]) [...] or
+                    // the two character sequence "<>"", encoded inside an xtext; §8: "The decoded
+                    // form of the xtext MUST be either a <mailbox> or the two characters "<>"". An
+                    // xtext that stands for anything else is a parameter with an invalid value:
+                    // 501 (RFC 5321 §4.2.2).
+                    "AUTH"        => value is not null && XText().IsMatch(value) && StandsForMailboxOrNone(value)
                                          ? null
                                          : "5.5.4 Invalid AUTH value",
 
