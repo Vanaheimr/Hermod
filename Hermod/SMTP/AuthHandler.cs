@@ -48,9 +48,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
         /// RFC 4954 §4: "If the server cannot [BASE64] decode any client response, it MUST reject
         /// the AUTH command with a 501 reply (and an enhanced status code of 5.5.2)." A response
         /// that decodes but says the wrong thing is a failed authentication (535); one that does
-        /// not decode is this.
+        /// not decode is this. The session answers with it too, for a response its line reader
+        /// refuses before a handler sees it.
         /// </summary>
-        protected static AuthResponse Undecodable
+        protected internal static AuthResponse Undecodable
             => new (AuthResult.Fail, ErrorCode: "501 5.5.2 Cannot decode response");
 
         /// <summary>

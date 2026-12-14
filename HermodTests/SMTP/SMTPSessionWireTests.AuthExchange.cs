@@ -31,8 +31,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
     /// The AUTH exchange in its details (RFC 4954 §4, §6): how long a response may be - RFC 4616
     /// §2 has PLAIN take 255 octets of authzid, authcid and passwd each -, the base64 it is
     /// written in, the end of an exchange that got a line too long, a PLAIN message of more than
-    /// three parts, the first challenge of LOGIN, an empty response to the empty challenge, and a
-    /// user store that cannot be asked.
+    /// three parts, the first challenge of LOGIN, an empty response to the empty challenge, a
+    /// response the line reader refuses, and a user store that cannot be asked.
     /// </summary>
     public partial class SMTPSessionWireTests
     {
@@ -369,6 +369,70 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
             Assert.That(await wire.CommandAsync($"AUTH {Mechanism} ="),  Is.EqualTo(535));
             Assert.That(await wire.CommandAsync("NOOP"),                  Is.EqualTo(250));
+
+        }
+
+        #endregion
+
+
+        #region A response the line reader refuses (RFC 4954 §4, RFC 5321 §2.3.8, S-77)
+
+        public static IEnumerable<TestCaseData> ResponsesTheLineReaderRefuses()
+        {
+
+            var response = Encoding.ASCII.GetBytes(Base64("\0nobody\0nothing"));
+
+            TestCaseData Case(String Name, Byte Inserted)
+            {
+                Byte[] line = [ .. response[..8], Inserted, .. response[8..], .. "\r\n"u8.ToArray() ];
+                return new TestCaseData((Object) line).SetName($"A response the line reader refuses ends the exchange: {Name}");
+            }
+
+            yield return Case("a bare LF",                   (Byte) '\n');
+            yield return Case("a bare CR",                   (Byte) '\r');
+            // 0xFF never occurs in UTF-8.
+            yield return Case("an octet that is no UTF-8",   0xFF);
+
+        }
+
+
+        [TestCaseSource(nameof(ResponsesTheLineReaderRefuses))]
+        [Description("RFC 4954 §4: \"If the server cannot [BASE64] decode any client response, it MUST reject the AUTH command with a 501 reply (and an enhanced status code of 5.5.2)\" - a bare CR or LF is no line end (RFC 5321 §2.3.8) but part of the response, and no more base64 than an octet that is no UTF-8. The finding S-77 of SMTPConformanceTests")]
+        public async Task A_response_the_line_reader_refuses_ends_the_exchange(Byte[] Line)
+        {
+
+            await using var server = new Server(Configure: WithServerCertificate, UserStore: new Passwords(("alice", "secret")));
+            using var wire         = await ReadyForAuth(server);
+
+            Assert.That(await wire.CommandAsync("AUTH PLAIN"), Is.EqualTo(334));
+
+            await wire.SendAsync(Line);
+            var reply = await wire.ReplyAsync();
+
+            Assert.That(reply.Code, Is.EqualTo(501));
+            Assert.That(reply.Text, Does.StartWith("5.5.2 "), $"reply text was \"{reply.Text}\"");
+
+            // The AUTH command is over: NOOP is a command, not a response read as base64, and
+            // AUTH may be tried again.
+            Assert.That(await wire.CommandAsync("NOOP"),                                     Is.EqualTo(250));
+            Assert.That(await wire.CommandAsync("AUTH PLAIN " + Base64("\0alice\0secret")),  Is.EqualTo(235));
+
+        }
+
+
+        [Test(Description = "No exchange is under way: a bare LF in the AUTH command line makes it an invalid command (RFC 5321 §2.3.8), and no exchange begins")]
+        public async Task An_AUTH_command_with_a_bare_LF_begins_no_exchange()
+        {
+
+            await using var server = new Server(Configure: WithServerCertificate, UserStore: new Passwords(("alice", "secret")));
+            using var wire         = await ReadyForAuth(server);
+
+            await wire.SendAsync("AUTH PLAIN " + Base64("\0alice\0secret").Insert(8, "\n") + "\r\n");
+            var reply = await wire.ReplyAsync();
+
+            Assert.That(reply.Code, Is.EqualTo(500));
+            Assert.That(reply.Text, Does.StartWith("5.5.2 "), $"reply text was \"{reply.Text}\"");
+            Assert.That(await wire.CommandAsync("NOOP"), Is.EqualTo(250));
 
         }
 

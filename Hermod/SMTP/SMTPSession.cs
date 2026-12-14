@@ -176,6 +176,24 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                         continue;
                     }
 
+                    // In the AUTH exchange the line is a response, not a command. A bare CR or LF
+                    // is not a line end (RFC 5321 §2.3.8) but part of the response, and neither it
+                    // nor an octet that is no UTF-8 is in the base64 alphabet - RFC 4954 §4: "If
+                    // the server cannot [BASE64] decode any client response, it MUST reject the
+                    // AUTH command with a 501 reply (and an enhanced status code of 5.5.2)". So the
+                    // same answer as for any response that does not decode, and the AUTH command
+                    // is over. Not the 500 of a command line with the exchange left open: the
+                    // client took that as the end of its AUTH, and the server read its next
+                    // command as the response.
+                    if (_inAuthExchange &&
+                        (read.Value.Status == SMTPLineStatus.BareLineEnding || !TryDecodeUtf8(line, out _)))
+                    {
+                        logger.Log(LogLevel.Debug, "C: (credentials)");
+                        _authManager.Reset();
+                        await HandleAuthResultAsync(AuthHandler.Undecodable, ct);
+                        continue;
+                    }
+
                     // A bare CR or LF is not a line end (RFC 5321 §2.3.8), so it is part of this
                     // command — which makes the command invalid, not two commands.
                     if (read.Value.Status == SMTPLineStatus.BareLineEnding)
