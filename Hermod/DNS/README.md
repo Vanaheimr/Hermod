@@ -633,7 +633,10 @@ TTL where none does. A DNS client has one watcher at a time.
   §3.1.3).
 - A server that turns the subscription down, cannot be reached or fails its
   authentication is not tried again for that watch before its Retry Delay or
-  `RetryDelay` (1 min). Watches on one server share one session.
+  `RetryDelay` (1 min). Nor is one that ends the session with a Retry Delay
+  (RFC 8490 §6.6.1): its watches go on to the next server at once, instead of
+  waiting for the delay (DNS Push for OCPP, section 6.1). Watches on one
+  server share one session.
 - **Polling** (§6.8). Without a push server, the records are asked for at the
   end of their TTL plus 2 s, at most every `MaximumPollInterval` (1 h), and
   the push servers are tried again before every query. While a lost session

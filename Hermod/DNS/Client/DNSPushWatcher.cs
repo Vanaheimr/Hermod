@@ -311,6 +311,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// </summary>
         internal readonly Dictionary<String, Int64>  notBefore  = [];
 
+        /// <summary>
+        /// When a server's Retry Delay that ended the session is over (Environment.TickCount64):
+        /// the subscription is tried again then, and not only at the next query - the server's
+        /// push client would have subscribed again then, too.
+        /// </summary>
+        internal          Int64?                   resubscribeAt;
+
         internal readonly CancellationTokenSource  lifetime    = new();
         internal readonly TaskCompletionSource     started     = new (TaskCreationOptions.RunContinuationsAsynchronously);
         internal          Task                     loop        = Task.CompletedTask;
@@ -526,7 +533,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
     /// <para>
     /// Watches on one server share its session (§6.1). When a session is lost, its push
     /// client subscribes again on its own; the records are asked for meanwhile, and age
-    /// from the moment they stopped being pushed when no answer comes.
+    /// from the moment they stopped being pushed when no answer comes. A session the
+    /// server ended with a Retry Delay (RFC 8490 §6.6.1) is not waited for: its watches
+    /// go on to the next server, as for a subscription turned down.
     /// </para>
     /// <para>
     /// The watcher answers its DNS client's queries for a watched name and type from
@@ -901,14 +910,35 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                     }
 
                     // A server that turns the subscription down when its push client
-                    // subscribes again after a lost session: on to the next one.
-                    if (Watch.subscription is DNSPushSubscription turnedDown && IsTurnedDown(turnedDown))
+                    // subscribes again after a lost session, or that ended the session
+                    // with a Retry Delay (RFC 8490 §6.6.1): on to the next one, and back
+                    // to this one not before its delay (DNS Push for OCPP, section 6.1).
+                    if (Watch.subscription is DNSPushSubscription turnedDown &&
+                        (IsTurnedDown(turnedDown) || turnedDown.RetryDelayed))
+                    {
+
+                        // With no other server to take it, the subscription is made
+                        // again when the delay is over, as its push client would have.
+                        if (turnedDown.RetryDelayed)
+                            Watch.resubscribeAt = NotBefore(turnedDown.RetryAt);
+
                         await DropSubscriptionAsync(Watch, turnedDown.RetryAt).ConfigureAwait(false);
+
+                    }
+
+                    if (Watch.subscription is null &&
+                        Watch.resubscribeAt is Int64 resubscribeAt &&
+                        Environment.TickCount64 >= resubscribeAt)
+                    {
+                        Watch.resubscribeAt = null;
+                        nextPoll            = null;
+                    }
 
                     if (Watch.subscription is DNSPushSubscription { State: DNSPushSubscriptionStates.Subscribed } subscription)
                     {
 
-                        nextPoll = null;
+                        nextPoll             = null;
+                        Watch.resubscribeAt  = null;
 
                         // Subscribed, but the first PUSH is still on its way: what was
                         // polled stays as it is, instead of going and coming back. A
@@ -986,7 +1016,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
                     }
 
-                    var wait = TimeSpan.FromMilliseconds(Math.Max(0, nextPoll.Value - Environment.TickCount64));
+                    var until = Watch.resubscribeAt is Int64 again && again < nextPoll.Value
+                                    ? again
+                                    : nextPoll.Value;
+
+                    var wait  = TimeSpan.FromMilliseconds(Math.Max(0, until - Environment.TickCount64));
 
                     await Task.WhenAny(woken, Task.Delay(wait, token)).ConfigureAwait(false);
 

@@ -151,6 +151,20 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         }
 
         /// <summary>
+        /// While <see cref="DNSPushSubscriptionStates.Waiting"/>: whether its session
+        /// ended because the server sent a Retry Delay (RFC 8490 §6.6.1), which keeps
+        /// the client away from that server until <see cref="RetryAt"/>.
+        /// </summary>
+        internal Boolean                  RetryDelayed
+        {
+            get
+            {
+                lock (client.Sync)
+                    return state == DNSPushSubscriptionStates.Waiting && retryDelayed;
+            }
+        }
+
+        /// <summary>
         /// The records the client knows of: those the server pushed, and those
         /// that have not expired yet since the session ended.
         /// </summary>
@@ -211,6 +225,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         internal Action?                     StateChanged;
 
         internal DNSResponseCodes?           responseCode;
+        internal Boolean                     retryDelayed;
         internal DateTimeOffset?             retryAt;
         internal Int64                       retryAtTick;
         internal TimeSpan                    backoff        = TimeSpan.Zero;
@@ -858,6 +873,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                     return;
 
                 Subscription.responseCode = ResponseCode;
+                Subscription.retryDelayed = false;
 
                 Wait(Subscription, Later(notBefore, Until), Delay);
 
@@ -994,8 +1010,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         private void OnSessionEnded(Int32 Connection)
         {
 
-            var notBefore = Later(dso.RetryNotBefore, dso.NotSupportedUntil);
-            var now       = Environment.TickCount64;
+            var retryNotBefore  = dso.RetryNotBefore;
+            var retryDelayed    = retryNotBefore > DateTimeOffset.UtcNow;
+            var notBefore       = Later(retryNotBefore, dso.NotSupportedUntil);
+            var now             = Environment.TickCount64;
 
             lock (Sync)
             {
@@ -1016,6 +1034,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                         subscription.backoff = TimeSpan.Zero;
 
                     subscription.responseCode = null;
+
+                    // The server sent a Retry Delay (RFC 8490 §6.6.1), and that ended
+                    // the session: whoever uses the subscription may want another
+                    // server meanwhile.
+                    subscription.retryDelayed = retryDelayed;
 
                     Wait(subscription, notBefore, null);
 
