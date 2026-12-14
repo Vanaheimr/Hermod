@@ -373,6 +373,97 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
         }
 
+
+        /// <summary>
+        /// One transaction to alice (ORCPT team), bob (ORCPT sales) and carol (none) - a copy
+        /// each, stored in that order (RFC 8098 §2.3) - whose store fails for bob's copy, the
+        /// second. Returns the reply to the end of data.
+        /// </summary>
+        private static async Task<Int32> DeliverWithTheSecondCopyFailing(Server Server)
+        {
+
+            Server.Storage.FailFor = "Original-Recipient: rfc822;sales@hermod.test";
+
+            using var wire = await Server.ConnectAsync();
+
+            Assert.That(await wire.CommandAsync("EHLO client.example"),                                          Is.EqualTo(250));
+            Assert.That(await wire.CommandAsync("MAIL FROM:<sender@client.example>"),                            Is.EqualTo(250));
+            Assert.That(await wire.CommandAsync("RCPT TO:<alice@hermod.test> ORCPT=rfc822;team@hermod.test"),    Is.EqualTo(250));
+            Assert.That(await wire.CommandAsync("RCPT TO:<bob@hermod.test> ORCPT=rfc822;sales@hermod.test"),     Is.EqualTo(250));
+            Assert.That(await wire.CommandAsync("RCPT TO:<carol@hermod.test>"),                                  Is.EqualTo(250));
+            Assert.That(await wire.CommandAsync("DATA"),                                                         Is.EqualTo(354));
+
+            await wire.SendAsync("From: sender@client.example\r\nTo: team@hermod.test\r\nSubject: Partly stored\r\n\r\nHello.\r\n.\r\n");
+
+            return (await wire.ReplyAsync()).Code;
+
+        }
+
+
+        [Test(Description = "RFC 5321 §4.2.5: after 4yz at the end of data the client \"retains responsibility for the delivery of that message\" and sends it again - so a store that fails after a copy is stored takes the message, 250, and the copies not stored go to the queue for another try (S-80)")]
+        public async Task A_store_that_fails_after_a_copy_is_stored_takes_the_message_and_queues_the_rest()
+        {
+
+            await using var server = new Server(WithQueue: true);
+
+            Assert.That(await DeliverWithTheSecondCopyFailing(server), Is.EqualTo(250));
+
+            // alice's copy is stored, once; bob's and carol's wait in the queue, a copy each, for
+            // the queue's local delivery to store - bob's with its Original-Recipient in front.
+            Assert.That(server.Storage.Envelopes.Select(envelope => envelope.To), Is.EqualTo(new[] { new[] { "alice@hermod.test" } }));
+
+            var queued = (await server.Queue!.GetWaitingAsync()).ToDictionary(mail => String.Join(", ", mail.EnvelopeTo));
+
+            Assert.That(queued.Keys,                                   Is.EquivalentTo(new[] { "bob@hermod.test", "carol@hermod.test" }));
+            Assert.That(queued.Values.Select(mail => mail.TargetDomain), Is.All.EqualTo("hermod.test"));
+            Assert.That(queued.Values.Select(mail => mail.EnvelopeFrom), Is.All.EqualTo("sender@client.example"));
+
+            var bob   = Encoding.UTF8.GetString(queued["bob@hermod.test"].  MessageOctets!);
+            var carol = Encoding.UTF8.GetString(queued["carol@hermod.test"].MessageOctets!);
+
+            // The message as it arrived and was stamped - bob's with its field in front.
+            Assert.That(carol, Does.Contain("Subject: Partly stored"));
+            Assert.That(bob,   Is.EqualTo("Original-Recipient: rfc822;sales@hermod.test\r\n" + carol));
+
+        }
+
+
+        [Test(Description = "RFC 5321 §6.1: without a queue there is nowhere to keep the copies not stored - 451, and the client's retry gives alice a copy twice rather than bob none (S-80)")]
+        public async Task A_store_that_fails_after_a_copy_is_stored_without_a_queue_is_a_451()
+        {
+
+            await using var server = new Server();
+
+            Assert.That(await DeliverWithTheSecondCopyFailing(server), Is.EqualTo(451));
+            Assert.That(server.Storage.Envelopes.Select(envelope => envelope.To), Is.EqualTo(new[] { new[] { "alice@hermod.test" } }));
+
+        }
+
+
+        [Test(Description = "RFC 5321 §4.2.5 (S-80): a store that fails for the first copy has stored nothing - 451, and nothing is queued: the client's retry duplicates nothing")]
+        public async Task A_store_that_fails_for_the_first_copy_is_a_451_and_queues_nothing()
+        {
+
+            await using var server = new Server(WithQueue: true);
+
+            server.Storage.FailFor = "Original-Recipient: rfc822;team@hermod.test";
+
+            using var wire = await server.ConnectAsync();
+
+            Assert.That(await wire.CommandAsync("EHLO client.example"),                                          Is.EqualTo(250));
+            Assert.That(await wire.CommandAsync("MAIL FROM:<sender@client.example>"),                            Is.EqualTo(250));
+            Assert.That(await wire.CommandAsync("RCPT TO:<alice@hermod.test> ORCPT=rfc822;team@hermod.test"),    Is.EqualTo(250));
+            Assert.That(await wire.CommandAsync("RCPT TO:<bob@hermod.test> ORCPT=rfc822;sales@hermod.test"),     Is.EqualTo(250));
+            Assert.That(await wire.CommandAsync("DATA"),                                                         Is.EqualTo(354));
+
+            await wire.SendAsync("From: sender@client.example\r\nSubject: Not stored\r\n\r\nHello.\r\n.\r\n");
+
+            Assert.That((await wire.ReplyAsync()).Code,      Is.EqualTo(451));
+            Assert.That(server.Storage.Messages,             Is.Empty);
+            Assert.That(await server.Queue!.GetWaitingAsync(), Is.Empty);
+
+        }
+
         #endregion
 
 
