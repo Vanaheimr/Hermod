@@ -101,6 +101,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         /// </summary>
         public Func<String?, ServerCertificateChain?>?  ServerCertificateSelector  { get; init; }
         public          TimeSpan  SessionTimeout            { get; init; } = TimeSpan.FromMinutes(5);
+
+        /// <summary>
+        /// The fixed maximum message size in octets (RFC 1870 §5), 25 MB by default: announced
+        /// in the reply to EHLO ("SIZE 26214400"), and a declared size, a message by DATA or one
+        /// by BDAT that is larger is refused with 552. 0 (or less) means none: RFC 1870
+        /// §3, "A parameter value of 0 (zero) indicates that no fixed maximum message size is in
+        /// force" - announced as "SIZE 0", and no message is refused for its size, short of what
+        /// one session can hold in memory at all (about 1 GiB).
+        /// </summary>
         public          Int32     MaxMessageSize            { get; init; } = 25 * 1024 * 1024; // 25 MB
         public          Int32     MaxRecipients             { get; init; } = 100;
 

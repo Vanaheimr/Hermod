@@ -432,6 +432,38 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
             await SendResponseAsync(250, $"{ServerName} Hello {hostname}");
         }
 
+        /// <summary>
+        /// The most octets a message can have in this session, whatever the configuration says:
+        /// a message is held in memory and decoded into one string to be parsed, and no string
+        /// is longer than this many characters.
+        /// </summary>
+        private const Int64 LargestMessageSize = 0x3FFFFFDF;
+
+        /// <summary>
+        /// The fixed maximum message size (RFC 1870 §5), or null when none is in force:
+        /// <see cref="SMTPServerConfig.MaxMessageSize"/> of 0 or less (RFC 1870 §3, "A parameter
+        /// value of 0 (zero) indicates that no fixed maximum message size is in force").
+        /// </summary>
+        private Int64? FixedMaximumMessageSize
+            => config.MaxMessageSize > 0 ? config.MaxMessageSize : null;
+
+        /// <summary>
+        /// The refusal of a message of that many octets, or null when it is not too large: 552
+        /// over the fixed maximum (RFC 1870 §4: "Any attempt by a client to transfer a message
+        /// which is larger than this limit will be rejected with a permanent failure (552) reply
+        /// code"); without one, 552 only over what the session can hold at all - RFC 1870 §5,
+        /// the limit "may be an implementation artifact", and RFC 3463 X.3.4, "Message too big
+        /// for system", "for physical or administrative reasons".
+        /// </summary>
+        private String? MessageSizeRefusal(UInt64 Size)
+
+            => FixedMaximumMessageSize is { } fixedMaximum && Size > (UInt64) fixedMaximum
+                   ? "5.3.4 Message size exceeds fixed maximum message size"
+                   : Size > LargestMessageSize
+                         ? "5.3.4 Message too big for system"
+                         : null;
+
+
         private async Task HandleEhloAsync(String hostname)
         {
 
@@ -442,7 +474,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
 
             var extensions  = new List<String> {
                 $"{ServerName} Hello {hostname}",
-                $"SIZE {config.MaxMessageSize}",
+                $"SIZE {FixedMaximumMessageSize ?? 0}",   // RFC 1870 §3: 0, "no fixed maximum message size is in force"
                 "8BITMIME",
                 "PIPELINING", // RFC 2920 - command pipelining
                 "ENHANCEDSTATUSCODES",
@@ -839,10 +871,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
             // message size, the server responds with code 552" - at MAIL, before the client
             // transfers what would only be refused at the end of data. The value is 1*20 digits
             // (checked above), which can exceed UInt64; a value that does is larger than any limit.
+            // Without a fixed maximum ("SIZE 0") a declared size is refused only when no session
+            // could hold that much at all.
             if (mailParameters.TryGetValue("SIZE", out var declaredSize) &&
-                (!UInt64.TryParse(declaredSize, out var size) || size > (UInt64) config.MaxMessageSize))
+                MessageSizeRefusal(UInt64.TryParse(declaredSize, out var size) ? size : UInt64.MaxValue) is { } sizeRefusal)
             {
-                await SendResponseAsync(552, "5.3.4 Message size exceeds fixed maximum message size");
+                await SendResponseAsync(552, sizeRefusal);
                 return;
             }
 
@@ -1147,7 +1181,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
             await SendResponseAsync(354, "Start mail input; end with <CRLF>.<CRLF>");
 
             var messageBuilder = new StringBuilder();
-            var totalSize = 0;
+            var totalSize = 0L;     // counted on after a refusal, until the end of data: no Int32 to wrap round
             int?    errorCode    = null;
             String? errorMessage = null;
 
@@ -1206,7 +1240,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                     line = line[1..];
 
                 totalSize += line.Length + 2;
-                if (totalSize > config.MaxMessageSize)
+                if (MessageSizeRefusal((UInt64) totalSize) is not null)
                 {
                     errorCode    = 552;
                     errorMessage = "5.3.4 Message size exceeds maximum";
@@ -1281,7 +1315,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
             else if (isSubmissionPort && config.RequireAuthOnSubmission && !_authManager.IsAuthenticated)
                 refusal = (530, "5.7.0 Authentication required", false);
 
-            else if (_bdatBuffer.Length + chunkSize > config.MaxMessageSize)
+            else if (MessageSizeRefusal((UInt64) _bdatBuffer.Length + (UInt64) chunkSize) is not null)
                 refusal = (552, "5.3.4 Message size exceeds maximum", true);
 
             else if (!_inBdatSequence &&
