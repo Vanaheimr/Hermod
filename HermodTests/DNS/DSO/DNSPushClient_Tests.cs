@@ -895,7 +895,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
 
             Assert.That(DateTimeOffset.UtcNow - started,  Is.GreaterThan(TimeSpan.FromMilliseconds(700)), "not before the backoff");
             Assert.That((await told.Next()).Added,        Is.EqualTo(new[] { Text(AnA(Api, "127.0.0.42")) }));
-            Assert.That(subscription.State,               Is.EqualTo(DNSPushSubscriptionStates.Subscribed));
+
+            // The reader hands the PUSH over as soon as it has read it, and the answer to
+            // the SUBSCRIBE goes back to the attempt that waits for it on another thread:
+            // the PUSH may well be told before that attempt took the subscription.
+            await Eventually(() => subscription.State == DNSPushSubscriptionStates.Subscribed, "subscribed on the second attempt");
 
         }
 
