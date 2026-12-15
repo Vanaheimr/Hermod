@@ -18,6 +18,7 @@
 #region Usings
 
 using System.Globalization;
+using System.Text;
 
 #endregion
 
@@ -129,6 +130,53 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                        : Mailbox[..(at + 1)] + Key(Mailbox[(at + 1)..]);
 
         }
+
+
+        /// <summary>
+        /// Whether a label is a U-label (RFC 5890 §2.3.2.1): "an IDNA-valid string of Unicode
+        /// characters, in Normalization Form C (NFC) and including at least one non-ASCII
+        /// character", of which "an A-label A1 must be capable of being produced by conversion
+        /// from a U-label U1, and that U-label U1 must be capable of being produced by conversion
+        /// from A-label A1". The conversion here maps what a user types (UTS #46) - fullwidth
+        /// letters to ASCII, U+3002 to a dot, a SOFT HYPHEN to nothing, capitals to small letters -;
+        /// a label it changes is no U-label: none of those characters is PVALID (RFC 5892), and
+        /// RFC 5891 §5.4 has a label "not in NFC" or "containing prohibited code points" "rejected
+        /// prior to DNS lookup". The capitals of ASCII alone are taken as their small letters -
+        /// "München": a domain of the DNS is not case sensitive in them (RFC 5321 §2.4, RFC 4343).
+        /// </summary>
+        /// <param name="Label">One label of a domain name, without a dot.</param>
+        public static Boolean IsULabel(String Label)
+        {
+
+            if (String.IsNullOrEmpty(Label) || IsAscii(Label))
+                return false;
+
+            try
+            {
+
+                if (!Label.IsNormalized(NormalizationForm.FormC))
+                    return false;
+
+                var aLabel = idn.GetAscii(Label);
+
+                return aLabel.StartsWith("xn--", StringComparison.OrdinalIgnoreCase) &&
+                       !aLabel.Contains('.') &&
+                       String.Equals(idn.GetUnicode(aLabel), AsciiLowerCase(Label), StringComparison.Ordinal);
+
+            }
+            catch (ArgumentException)
+            {
+                return false;
+            }
+
+        }
+
+        // The capitals of ASCII in small letters, and nothing else.
+        private static String AsciiLowerCase(String Text)
+            => String.Create(Text.Length, Text, (span, text) => {
+                   for (var i = 0; i < text.Length; i++)
+                       span[i] = Char.IsAsciiLetterUpper(text[i]) ? (Char) (text[i] | 0x20) : text[i];
+               });
 
 
         private static Boolean IsAscii(String Text)
