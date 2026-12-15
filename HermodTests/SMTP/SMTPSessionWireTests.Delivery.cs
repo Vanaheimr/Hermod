@@ -248,6 +248,67 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
         }
 
+        /// <summary>
+        /// RFC 5321 §4.1.2: "all quoted forms MUST be treated as equivalent" - the postmaster
+        /// quoted, in part or whole, is the postmaster still, and nobody is asked about it (S-85).
+        /// </summary>
+        [TestCase("\"postmaster\"@hermod.test")]
+        [TestCase("\"PostMaster\"@hermod.test")]
+        [TestCase("\"post\\master\"@hermod.test")]
+        [TestCase("\"\\p\\o\\s\\t\\m\\a\\s\\t\\e\\r\"@hermod.test")]
+        public async Task The_postmaster_in_a_quoted_form_is_accepted_without_asking(String Recipient)
+        {
+
+            var mailboxes          = new Mailboxes();
+
+            await using var server = new Server(RecipientValidator: mailboxes);
+            using var wire         = await server.ConnectAsync();
+
+            Assert.That(await wire.CommandAsync("EHLO client.example"),               Is.EqualTo(250));
+            Assert.That(await wire.CommandAsync("MAIL FROM:<sender@client.example>"), Is.EqualTo(250));
+            Assert.That(await wire.CommandAsync($"RCPT TO:<{Recipient}>"),            Is.EqualTo(250), "RFC 5321 §4.5.1: the postmaster exists");
+            Assert.That(await wire.CommandAsync("DATA"),                              Is.EqualTo(354));
+
+            await wire.SendAsync("Subject: hello\r\n\r\nhi\r\n.\r\n");
+            Assert.That((await wire.ReplyAsync()).Code, Is.EqualTo(250));
+
+            Assert.Multiple(() => {
+                Assert.That(mailboxes.Asked,                      Is.Empty);
+                Assert.That(server.Storage.Envelopes.Single().To, Is.EqualTo(new[] { Recipient }), "delivered to as it was given");
+            });
+
+        }
+
+        /// <summary>
+        /// A guard for S-85: a quoted local part that names another mailbox - a space in it, a
+        /// dot after it, a backslash quoted - is no postmaster, and the directory is asked.
+        /// </summary>
+        [TestCase("\"post master\"@hermod.test")]
+        [TestCase("\"postmaster \"@hermod.test")]
+        [TestCase("\"postmaster.\"@hermod.test")]
+        [TestCase("\"post\\\\master\"@hermod.test")]
+        public async Task A_quoted_local_part_that_is_not_the_postmaster_is_asked_about(String Recipient)
+        {
+
+            var mailboxes          = new Mailboxes();
+
+            await using var server = new Server(RecipientValidator: mailboxes);
+            using var wire         = await server.ConnectAsync();
+
+            Assert.That(await wire.CommandAsync("EHLO client.example"),               Is.EqualTo(250));
+            Assert.That(await wire.CommandAsync("MAIL FROM:<sender@client.example>"), Is.EqualTo(250));
+
+            await wire.SendAsync($"RCPT TO:<{Recipient}>\r\n");
+            var refused = await wire.ReplyAsync();
+
+            Assert.Multiple(() => {
+                Assert.That(refused.Code,    Is.EqualTo(550));
+                Assert.That(refused.Text,    Does.StartWith("5.1.1 "));
+                Assert.That(mailboxes.Asked, Is.EqualTo(new[] { Recipient }));
+            });
+
+        }
+
         [Test]
         public async Task A_full_mailbox_is_refused_for_now_and_the_others_are_not()
         {

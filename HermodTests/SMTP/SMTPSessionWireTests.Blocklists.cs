@@ -170,6 +170,30 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
         }
 
 
+        /// <summary>
+        /// RFC 5321 §4.1.2: "all quoted forms MUST be treated as equivalent" - a listed client
+        /// reaches the postmaster in a quoted form as well; a quoted local part that names
+        /// another mailbox it does not (S-85).
+        /// </summary>
+        [Test]
+        public async Task A_client_a_blocklist_names_reaches_the_postmaster_in_a_quoted_form()
+        {
+
+            await using var server = new Server(DNS: new BlocklistDNS(Listed, TestEntry), Configure: Blocklists(DnsBlocklistAction.Reject));
+
+            var toPostmaster = await SendTo(server, "\"postmaster\"@hermod.test", "\"PostMaster\"@hermod.test", "\"post\\master\"@hermod.test");
+            var toSomebody   = await SendTo(server, "\"post master\"@hermod.test");
+
+            Assert.Multiple(() => {
+                Assert.That(toPostmaster.Rcpt, Is.EqualTo(new[] { 250, 250, 250 }), "the postmaster is reachable even for a listed client (RFC 5321 §4.5.1)");
+                Assert.That(toPostmaster.Data, Is.EqualTo(250));
+                Assert.That(toSomebody.Rcpt,   Is.EqualTo(new[] { 554 }));
+                Assert.That(toSomebody.Data,   Is.Null);
+            });
+
+        }
+
+
         [Test]
         public async Task A_client_a_blocklist_names_is_marked_where_the_lists_only_mark()
         {

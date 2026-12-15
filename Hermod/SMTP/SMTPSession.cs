@@ -2343,13 +2343,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
         }
 
         // "postmaster@" any domain: the local part is compared without regard to case (RFC 5321
-        // §4.5.1, "a case-insensitive local name"). The last "@" ends the local part, which may
-        // itself contain one when it is quoted.
+        // §4.5.1, "a case-insensitive local name"), and as the name it is, in whatever quoted
+        // form it comes (§4.1.2: "all quoted forms MUST be treated as equivalent") -
+        // "postmaster"@ and "post\master"@ are the postmaster too, "post master"@ is not.
         private static Boolean IsPostmaster(String address)
-        {
-            var atIndex = address.LastIndexOf('@');
-            return atIndex > 0 && address[..atIndex].Equals("postmaster", StringComparison.OrdinalIgnoreCase);
-        }
+            => SmtpPath.DomainOf(address).Length > 0 &&
+               SmtpPath.UnquotedLocalPartOf(address).Equals("postmaster", StringComparison.OrdinalIgnoreCase);
 
         // The header block of a raw message (everything up to the first empty line), used for
         // the headers-only body of a DMARC forensic (ARF) report.
