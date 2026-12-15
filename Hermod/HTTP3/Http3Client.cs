@@ -55,6 +55,7 @@ public sealed class Http3Client : IAsyncDisposable
 
     private readonly string _host;
     private readonly IPPort _port;
+    private readonly string _authority;
     private readonly IDNSClient? _dnsClient;
     private readonly TimeProvider _timeProvider;
     private readonly Http3ClientConnection _connection;
@@ -80,6 +81,7 @@ public sealed class Http3Client : IAsyncDisposable
     {
         _host = host;
         _port = port ?? IPPort.HTTPS;
+        _authority = Authority(serverName ?? host, _port);
         _dnsClient = dnsClient;
         _timeProvider = timeProvider ?? TimeProvider.System;
         // The name the server is asked for (SNI) and its certificate is held to: the host, unless
@@ -198,10 +200,27 @@ public sealed class Http3Client : IAsyncDisposable
     }
 
     /// <summary>
+    /// The :authority of the requests built here (RFC 9114 §4.3.1): the name the server is asked
+    /// for and its certificate is held to - not the host, where that is only where the server is
+    /// found: "the :authority ... MUST identify the server's origin", and a server that is reached
+    /// by its address will not take its address for it. The port goes with it unless it is the
+    /// default one of https (RFC 9110 §4.2.2, §7.2); an IPv6 literal goes in brackets (RFC 3986 §3.2.2).
+    /// </summary>
+    internal static string Authority(string serverName, IPPort port)
+    {
+        string host = System.Net.IPAddress.TryParse(serverName, out System.Net.IPAddress? address) &&
+                      address.AddressFamily == AddressFamily.InterNetworkV6 &&
+                      !serverName.StartsWith('[')
+                          ? $"[{serverName}]"
+                          : serverName;
+        return port == IPPort.HTTPS ? host : $"{host}:{port.ToInt32()}";
+    }
+
+    /// <summary>
     /// Convenient GET request.
     /// </summary>
     public Task<Http3Response> GetAsync(string path = "/", CancellationToken cancellationToken = default)
-        => SendAsync(Http3Request.Get(_host, path), cancellationToken);
+        => SendAsync(Http3Request.Get(_authority, path), cancellationToken);
 
     /// <summary>
     /// Convenient POST request with a body.
@@ -209,7 +228,7 @@ public sealed class Http3Client : IAsyncDisposable
     public Task<Http3Response> PostAsync(string path, byte[] body,
                                          string contentType = "application/octet-stream",
                                          CancellationToken cancellationToken = default)
-        => SendAsync(Http3Request.Post(_host, path, body, contentType), cancellationToken);
+        => SendAsync(Http3Request.Post(_authority, path, body, contentType), cancellationToken);
 
     /// <summary>
     /// Executes an action serialised on the connection (e.g. sending a datagram, opening
