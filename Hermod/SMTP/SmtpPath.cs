@@ -251,8 +251,17 @@ public static class SmtpPath
                                               ? IsLdhLabel(label)
                                               : Idna.IsULabel(label) && IsLdhLabel(Idna.ToAscii(label)));
 
+    // RFC 5321 §2.3.5: the components of a domain name are labels of RFC 1035, and "Only
+    // resolvable, fully-qualified domain names (FQDNs) are permitted when domain names are used
+    // in SMTP"; RFC 1035 §2.3.4: "labels 63 octets or less" - a longer one is in no DNS, and no
+    // query can ask for it: a message queued for it would be tried again, and never delivered.
+    // RFC 5890 §2.3.1: an LDH label - an A-label too -, "Like all DNS labels, its total length
+    // must not exceed 63 octets".
+    internal const Int32 MaxLabelOctets = 63;
+
     private static Boolean IsLdhLabel(String Label)
         => Label.Length > 0 &&
+           Label.Length <= MaxLabelOctets &&
            Label[0]  != '-' &&
            Label[^1] != '-' &&
            Label.All(character => Char.IsAsciiLetterOrDigit(character) || character == '-');
