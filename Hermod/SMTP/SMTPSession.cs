@@ -2156,7 +2156,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
             // ( address-literal FWS "(" TCP-info ")" ), and TCP-info is "Information derived by
             // server from TCP connection not client EHLO". A name that is no Domain - "DESKTOP_7"
             // - is not the From-domain; the address of the connection is, and the name a comment.
-            var fromClause   = ExtendedDomain.IsMatch(_heloHostname)
+            var fromClause   = IsExtendedDomain(_heloHostname)
                                    ? $"from {_heloHostname} ({reverseDns} {addrLiteral})"
                                    : $"from {addrLiteral} ({reverseDns} {addrLiteral})" + (_heloHostname.Length > 0 ? $" (helo={_heloHostname})" : "");
 
@@ -2271,19 +2271,30 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
         /// Whether a HELO/EHLO argument is a name or an address literal (RFC 5321 §4.1.1.1:
         /// ehlo = "EHLO" SP ( Domain / address-literal ) CRLF): one token of letters, digits,
         /// hyphens and dots - with the underscores and the final dot of names in the wild,
-        /// "DESKTOP_7", "mail.example." - or "[" dcontent "]" (§4.1.3).
+        /// "DESKTOP_7", "mail.example." - or an address literal as the grammar of §4.1.3 has it.
+        /// What is in brackets claims to be an address, and is none unless it is one: "[999.1.1.1]",
+        /// "[1.2.3]", "[foo]", "[IPv6:1::2::3]" name no host, and "[X-tag:something]" has a tag
+        /// that is no Standardized-tag - one that "MUST be specified in a Standards-Track RFC and
+        /// registered with IANA" (§4.1.3), as none but "IPv6" is.
         /// </summary>
         private static Boolean IsHeloArgument(String Argument)
 
-            => HeloArgument.IsMatch(Argument);
+            => Argument.StartsWith('[')
+                   ? AddressLiteral.IsValid(Argument)
+                   : HeloName.IsMatch(Argument);
 
-        private static readonly Regex HeloArgument     = new (@"^(?:\[[!-Z^-~]+\]|[A-Za-z0-9_](?:[A-Za-z0-9_.-]*[A-Za-z0-9_])?\.?)$", RegexOptions.CultureInvariant);
+        private static readonly Regex HeloName         = new (@"^[A-Za-z0-9_](?:[A-Za-z0-9_.-]*[A-Za-z0-9_])?\.?$", RegexOptions.CultureInvariant);
 
         /// <summary>
-        /// RFC 5321 §4.1.2: Domain = sub-domain *("." sub-domain), sub-domain = Let-dig [Ldh-str] -
-        /// or an address literal: what the From-domain of a Received field may be (§4.4).
+        /// RFC 5321 §4.4: what the From-domain of a Received field may be - a Domain (§4.1.2:
+        /// Domain = sub-domain *("." sub-domain), sub-domain = Let-dig [Ldh-str]) or an address
+        /// literal (§4.1.3), as its grammar has them.
         /// </summary>
-        private static readonly Regex ExtendedDomain   = new (@"^(?:\[[!-Z^-~]+\]|[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*)$", RegexOptions.CultureInvariant);
+        private static Boolean IsExtendedDomain(String Name)
+
+            => Name.StartsWith('[')
+                   ? AddressLiteral.IsValid(Name)
+                   : Domain.IsMatch(Name);
 
         /// <summary>
         /// RFC 5321 §4.1.2: Domain = sub-domain *("." sub-domain), sub-domain = Let-dig [Ldh-str] -
