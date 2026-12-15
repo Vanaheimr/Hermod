@@ -194,12 +194,39 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
         #region Received from what the connection says (RFC 5321 §4.4, §4.1.1.1)
 
+        [TestCase("EHLO [999.1.1.1]")]
+        [TestCase("EHLO [1.2.3]")]
+        [TestCase("EHLO [1.2.3.4.5]")]
+        [TestCase("EHLO [01234.1.1.1]")]
+        [TestCase("EHLO [foo]")]
+        [TestCase("EHLO [IPv6:1::2::3]")]
+        [TestCase("EHLO [IPv6:gggg::1]")]
+        [TestCase("EHLO [IPv6:1.2.3.4]")]
+        [TestCase("EHLO [::1]")]
+        [TestCase("EHLO [X-tag:something]")]
+        [TestCase("HELO [999.1.1.1]")]
+        [Test(Description = "RFC 5321 §4.1.3: IPv4-address-literal = Snum 3(\".\" Snum), Snum \"representing a decimal integer value in the range 0 through 255\", IPv6-address-literal = \"IPv6:\" IPv6-addr, and a Standardized-tag \"MUST be specified in a Standards-Track RFC and registered with IANA\" - what is in brackets and none of these names no host, is no From-domain of a Received field (§4.4), and is refused (§4.1.4)")]
+        public async Task A_HELO_or_EHLO_argument_in_brackets_that_is_no_address_literal_is_refused(String Command)
+        {
+
+            await using var server = new Server();
+            using var wire         = await server.ConnectAsync();
+
+            Assert.That(await wire.CommandAsync(Command),                            Is.EqualTo(501));
+            Assert.That(await wire.CommandAsync("MAIL FROM:<sender@client.example>"), Is.EqualTo(503), "no greeting was taken");
+            Assert.That(await wire.CommandAsync("EHLO [127.0.0.1]"),                  Is.EqualTo(250));
+
+        }
+
+
+
         [TestCase("EHLO client.example (mail.trusted.example [203.0.113.5])")]
         [TestCase("EHLO mail.trusted.example by mx.trusted.example")]
         [TestCase("EHLO client.example;")]
         [TestCase("EHLO (comment)")]
         [TestCase("HELO client.example (mail.trusted.example [203.0.113.5])")]
         [TestCase("EHLO [192.0.2.1")]
+        [TestCase("EHLO [a)b]")]
         [Test(Description = "RFC 5321 §4.1.1.1: ehlo = \"EHLO\" SP ( Domain / address-literal ) CRLF; §4.1.4: \"If the EHLO command is not acceptable to the SMTP server, 501, 500, 502, or 550 failure replies MUST be returned\" - what would write Received syntax of the client's (§4.4) is refused, and the session goes on")]
         public async Task A_HELO_or_EHLO_argument_with_syntax_of_its_own_is_refused(String Command)
         {
@@ -219,6 +246,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
         [TestCase("localhost",           "Received: from localhost (unknown [127.0.0.1])")]
         [TestCase("[127.0.0.1]",         "Received: from [127.0.0.1] (unknown [127.0.0.1])")]
         [TestCase("[IPv6:2001:db8::1]",  "Received: from [IPv6:2001:db8::1] (unknown [127.0.0.1])")]
+        [TestCase("[IPv6:::ffff:192.0.2.1]", "Received: from [IPv6:::ffff:192.0.2.1] (unknown [127.0.0.1])")]
+        [TestCase("[ipv6:2001:db8::1]",  "Received: from [ipv6:2001:db8::1] (unknown [127.0.0.1])")]
+        [TestCase("[192.0.2.001]",       "Received: from [192.0.2.001] (unknown [127.0.0.1])")]
         [TestCase("DESKTOP_7",           "Received: from [127.0.0.1] (unknown [127.0.0.1]) (helo=DESKTOP_7)")]
         [TestCase(" client.example ",    "Received: from client.example (unknown [127.0.0.1])")]
         [Test(Description = "RFC 5321 §4.4: Extended-Domain = Domain / ( Domain FWS \"(\" TCP-info \")\" ) / ( address-literal FWS \"(\" TCP-info \")\" ), TCP-info \"derived by server from TCP connection not client EHLO\" - a name or literal goes in front, a name that is no Domain (an underscore, a final dot) is taken and kept as a comment")]
