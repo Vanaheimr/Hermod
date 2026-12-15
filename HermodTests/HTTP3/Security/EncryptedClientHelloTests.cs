@@ -21,11 +21,14 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 
+using org.GraphDefined.Vanaheimr.Hermod.DNS;
 using org.GraphDefined.Vanaheimr.Hermod.HTTP3;
 using org.GraphDefined.Vanaheimr.Hermod.Quic.Connection;
 using org.GraphDefined.Vanaheimr.Hermod.Quic.Tls;
 using org.GraphDefined.Vanaheimr.Hermod.Quic.Tls.Ech;
 using org.GraphDefined.Vanaheimr.Hermod.Quic.Tls.Handshake;
+
+using HttpsRecord = org.GraphDefined.Vanaheimr.Hermod.DNS.HTTPS;
 
 #endregion
 
@@ -131,5 +134,175 @@ public class EncryptedClientHelloTests
         Assert.That(Encoding.UTF8.GetString(response.Body), Is.EqualTo("hello"));
         Assert.That(client.Connection.EchStatus, Is.EqualTo(EchStatus.Accepted));
     }
+
+    #region Http3Client: the configurations from DNS, and the retry (RFC 9849 §6.1.6)
+
+    private static Http3Server Server(ServerCertificate certificate, EchServerOptions? ech)
+    {
+        var server = new Http3Server(certificate,
+                                     request => new Http3Response { Status = 200, Body = Encoding.UTF8.GetBytes("hello") },
+                                     port: IPPort.Zero,
+                                     ech: ech);
+        server.Start();
+        return server;
+    }
+
+    private static Http3Client Client(ServerCertificate certificate, IPPort port,
+                                      IReadOnlyList<EchConfig>? echConfigs = null, IDNSClient? dnsClient = null)
+        => dnsClient is null
+               ? new Http3Client("127.0.0.1", port,
+                                 new CertificateValidationOptions { CustomTrustRoots = [certificate.Certificate] },
+                                 serverName: SecretName,
+                                 echConfigs: echConfigs)
+               : new Http3Client(SecretName, port,
+                                 new CertificateValidationOptions { CustomTrustRoots = [certificate.Certificate] },
+                                 dnsClient: dnsClient,
+                                 echConfigs: echConfigs);
+
+    /// <summary>
+    /// A DNS client that names the loopback for every host, and has an HTTPS record for the
+    /// server's port: ServiceMode, the target given, and the ECHConfigList given.
+    /// </summary>
+    private static FakeDNSClient Dns(IPPort port, byte[]? echConfigList, string target = ".", ushort priority = 1)
+    {
+        var dns = new FakeDNSClient();
+        dns.IPv4Addresses.Add(IPv4Address.Localhost);
+        var parameters = new List<SVCParameter> { new(1, [2, (byte)'h', (byte)'3']) };
+        if (echConfigList is not null)
+            parameters.Add(new SVCParameter(5, echConfigList));
+        dns.HTTPSRecords.Add(new HttpsRecord(DomainName.ParseLenient($"_{port.ToInt32()}._https.{SecretName}"),
+                                             DNSQueryClasses.IN, TimeSpan.FromMinutes(5), priority,
+                                             DomainName.ParseLenient(target), parameters));
+        return dns;
+    }
+
+    private static async Task<string> GetAsync(Http3Client client)
+    {
+        await client.ConnectAsync(TimeSpan.FromSeconds(10));
+        Http3Response response = await client.GetAsync("/").WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.That(response.Status, Is.EqualTo(200));
+        return Encoding.UTF8.GetString(response.Body);
+    }
+
+    [Test]
+    public async Task TheClient_TakesTheConfigurationsFromTheHttpsRecord()
+    {
+        using ServerCertificate certificate = Certificate(SecretName, PublicName);
+        EchServerKey key = EchServerKey.Generate(1, PublicName);
+        var options = new EchServerOptions { Keys = [key] };
+        await using Http3Server server = Server(certificate, options);
+        FakeDNSClient dns = Dns(server.Port, options.EncodeConfigList());
+
+        await using Http3Client client = Client(certificate, server.Port, dnsClient: dns);
+
+        Assert.That(await GetAsync(client), Is.EqualTo("hello"));
+        Assert.That(client.Connection.EchStatus, Is.EqualTo(EchStatus.Accepted));
+        Assert.That(client.DiscoveredEchConfigs?.Select(config => config.ConfigId), Is.EqualTo(new byte[] { 1 }));
+        Assert.That(client.ConnectionAttempts, Is.EqualTo(1));
+        Assert.That(dns.Queries.Where(query => query.Types.Contains(DNSResourceRecordTypes.HTTPS))
+                               .Select(query => query.Name.FullName.TrimEnd('.')),
+                    Is.EqualTo(new[] { $"_{server.Port.ToInt32()}._https.{SecretName}" }),
+                    "RFC 9460 §9.1: the HTTPS record of a port other than 443 is at _port._https.");
+    }
+
+    [TestCase("other.example", (ushort)1, TestName = "{m}(another target)")]
+    [TestCase(".",             (ushort)0, TestName = "{m}(AliasMode)")]
+    public async Task TheClient_TakesNoConfigurationFromARecordThatIsNotTheServers(string target, ushort priority)
+    {
+        // The configuration of another target is that target's, at its own addresses; an
+        // AliasMode record has no parameters to take (RFC 9460 §2.4.2).
+        using ServerCertificate certificate = Certificate(SecretName, PublicName);
+        EchServerKey key = EchServerKey.Generate(1, PublicName);
+        var options = new EchServerOptions { Keys = [key] };
+        await using Http3Server server = Server(certificate, options);
+
+        await using Http3Client client = Client(certificate, server.Port, dnsClient: Dns(server.Port, options.EncodeConfigList(), target, priority));
+
+        Assert.That(await GetAsync(client), Is.EqualTo("hello"));
+        Assert.That(client.DiscoveredEchConfigs, Is.Null);
+        Assert.That(client.Connection.EchStatus, Is.EqualTo(EchStatus.NotOffered));
+        Assert.That(client.Connection.EchGreased, Is.True);
+    }
+
+    [Test]
+    public async Task TheClient_DoesNotAskTheDns_WhereItWasGivenItsConfigurations()
+    {
+        using ServerCertificate certificate = Certificate(SecretName, PublicName);
+        await using Http3Server server = Server(certificate, null);
+        FakeDNSClient dns = Dns(server.Port, null);
+
+        // An empty list: no ECH, and none to be looked for.
+        await using Http3Client client = Client(certificate, server.Port, echConfigs: [], dnsClient: dns);
+
+        Assert.That(await GetAsync(client), Is.EqualTo("hello"));
+        Assert.That(dns.Queries.Any(query => query.Types.Contains(DNSResourceRecordTypes.HTTPS)), Is.False);
+        Assert.That(client.Connection.EchStatus, Is.EqualTo(EchStatus.NotOffered));
+    }
+
+    [Test]
+    public async Task ARejectedConfiguration_IsRetried_WithTheRetryConfigs()
+    {
+        using ServerCertificate certificate = Certificate(SecretName, PublicName);
+        EchServerKey stale = EchServerKey.Generate(1, PublicName);
+        EchServerKey current = EchServerKey.Generate(2, PublicName);
+        await using Http3Server server = Server(certificate, new EchServerOptions { Keys = [current] });
+
+        await using Http3Client client = Client(certificate, server.Port, echConfigs: [stale.Config]);
+
+        Assert.That(await GetAsync(client), Is.EqualTo("hello"));
+        Assert.That(client.ConnectionAttempts, Is.EqualTo(2));
+        Assert.That(client.Connection.EchStatus, Is.EqualTo(EchStatus.Accepted));
+    }
+
+    [Test]
+    public async Task AServerWithEchDisabled_IsRetried_WithoutEch()
+    {
+        // No retry_configs from a server authenticated for the public name: ECH is securely
+        // disabled there, and the second connection goes without (§6.1.6).
+        using ServerCertificate certificate = Certificate(SecretName, PublicName);
+        EchServerKey key = EchServerKey.Generate(1, PublicName);
+        await using Http3Server server = Server(certificate, null);
+
+        await using Http3Client client = Client(certificate, server.Port, echConfigs: [key.Config]);
+
+        Assert.That(await GetAsync(client), Is.EqualTo("hello"));
+        Assert.That(client.ConnectionAttempts, Is.EqualTo(2));
+        Assert.That(client.Connection.EchStatus, Is.EqualTo(EchStatus.NotOffered));
+    }
+
+    [Test]
+    public async Task AServerThatTurnsDownItsOwnRetryConfigs_IsNotRetriedAgain()
+    {
+        // The server hands out a configuration it has no key for: the client retries with it
+        // once, and does not take the retry_configs of that retry (§6.1.6).
+        using ServerCertificate certificate = Certificate(SecretName, PublicName);
+        EchServerKey stale = EchServerKey.Generate(1, PublicName);
+        EchServerKey current = EchServerKey.Generate(2, PublicName);
+        EchServerKey unknown = EchServerKey.Generate(3, PublicName);
+        await using Http3Server server = Server(certificate, new EchServerOptions { Keys = [current], RetryConfigs = [unknown.Config] });
+
+        await using Http3Client client = Client(certificate, server.Port, echConfigs: [stale.Config]);
+
+        var e = await Assert.ThrowsAsync<IOException>(async () => await client.ConnectAsync(TimeSpan.FromSeconds(10)));
+        Assert.That(e!.Message, Does.Contain("did not accept the ECH configurations it handed out itself"));
+        Assert.That(client.ConnectionAttempts, Is.EqualTo(2));
+    }
+
+    [Test]
+    public async Task AServerNotAuthenticatedForThePublicName_IsNotRetried()
+    {
+        // §6.1.6: where the outer handshake fails, the client MUST NOT use the retry configs.
+        using ServerCertificate certificate = Certificate(SecretName);
+        EchServerKey stale = EchServerKey.Generate(1, PublicName);
+        EchServerKey current = EchServerKey.Generate(2, PublicName);
+        await using Http3Server server = Server(certificate, new EchServerOptions { Keys = [current] });
+
+        await using Http3Client client = Client(certificate, server.Port, echConfigs: [stale.Config]);
+
+        await Assert.ThrowsAsync<IOException>(async () => await client.ConnectAsync(TimeSpan.FromSeconds(10)));
+        Assert.That(client.ConnectionAttempts, Is.EqualTo(1));
+    }
+
+    #endregion
 
 }

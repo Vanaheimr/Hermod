@@ -339,7 +339,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.Resolving
                 Assert.That((await client.GetAsync("/", CancellationToken)).BodyText, Is.EqualTo("here"));
             }
 
-            Assert.That(AskedFor(dnsClient), Is.EqualTo(new[] { "h3.test" }));
+            // The addresses, and the HTTPS record for its ECH configurations (RFC 9460 §9.1).
+            Assert.That(AskedFor(dnsClient), Is.EquivalentTo(new[] { "h3.test", $"_{server.Port.ToInt32()}._https.h3.test" }));
 
             await using var unresolved = new Http3Client("h3.test", server.Port, validation);
             await Assert.ThrowsAsync<NameResolutionException>(async () => await unresolved.ConnectAsync(TimeSpan.FromSeconds(10), CancellationToken));

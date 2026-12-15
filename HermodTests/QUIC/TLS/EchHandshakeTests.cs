@@ -72,12 +72,14 @@ public class EchHandshakeTests
 
     private static TlsClientHandshake Client(ServerCertificate trusted,
                                              IReadOnlyList<EchConfig>? echConfigs,
-                                             IReadOnlyList<NamedGroup>? keyShareGroups = null)
+                                             IReadOnlyList<NamedGroup>? keyShareGroups = null,
+                                             bool greaseEch = true)
         => new(SecretName, TransportParameters,
                keyShareGroups: keyShareGroups,
                supportedGroups: [NamedGroup.X25519, NamedGroup.Secp256r1],
                certificateValidation: Trusting(trusted),
-               echConfigs: echConfigs);
+               echConfigs: echConfigs,
+               greaseEch: greaseEch);
 
     private static TlsServerHandshake Server(ServerCertificate certificate, EchServerOptions? ech,
                                              IReadOnlyList<NamedGroup>? preferredGroups = null)
@@ -291,10 +293,11 @@ public class EchHandshakeTests
     public void AClientWithoutAUsableConfig_DoesNotOfferEch()
     {
         // A configuration with a mandatory extension this client does not know (§4.2): not usable,
-        // and with no other the ClientHello goes out as it always did - the secret name in it.
+        // and with no other - and no GREASE - the ClientHello goes out as it always did, the
+        // secret name in it.
         using ServerCertificate certificate = Certificate(SecretName);
         EchServerKey key = EchServerKey.Generate(7, PublicName, extensions: [new EchConfigExtension(0x8001, Array.Empty<byte>())]);
-        using TlsClientHandshake client = Client(certificate, [key.Config]);
+        using TlsClientHandshake client = Client(certificate, [key.Config], greaseEch: false);
         using TlsServerHandshake server = Server(certificate, Options(key));
 
         List<byte[]> hellos = RunHandshake(client, server);
@@ -304,6 +307,145 @@ public class EchHandshakeTests
         Assert.That(Contains(hellos[0], SecretName), Is.True);
         Assert.That(ClientHelloParser.TryParse(hellos[0], out ClientHelloInfo? info), Is.True);
         Assert.That(info!.EncryptedClientHello, Is.Null, "No encrypted_client_hello at all - not an empty one.");
+    }
+
+    [Test]
+    public void AServerWithoutAnyConfiguration_SendsNoRetryConfigs_AndTheClientEndsWithEchRequired()
+    {
+        // A server given ECH options without a key has nothing to decrypt with and nothing to
+        // retry with: it is a server without ECH, and sends no retry_configs - not an empty
+        // ECHConfigList, which a client would have to refuse with decode_error (§4). Their
+        // absence says: ECH is disabled here (§6.1.6).
+        using ServerCertificate certificate = Certificate(SecretName, PublicName);
+        EchServerKey offered = EchServerKey.Generate(7, PublicName);
+        using TlsClientHandshake client = Client(certificate, [offered.Config]);
+        using TlsServerHandshake server = Server(certificate, new EchServerOptions { Keys = [] });
+
+        var e = RunRejectedHandshake(client, server);
+
+        Assert.That(e.Alert, Is.EqualTo(TlsAlert.EchRequired));
+        Assert.That(client.EchStatus, Is.EqualTo(EchStatus.Rejected));
+        Assert.That(client.EchRetryConfigs, Is.Null);
+    }
+
+    #endregion
+
+    #region GREASE (§6.2.1)
+
+    /// <summary>
+    /// The encrypted_client_hello of the first ClientHello a handshake sent.
+    /// </summary>
+    private static EchClientHelloExtension EchOf(byte[] clientHello)
+    {
+        Assert.That(ClientHelloParser.TryParse(clientHello, out ClientHelloInfo? info), Is.True);
+        Assert.That(info!.EncryptedClientHello, Is.Not.Null, "An encrypted_client_hello.");
+        return EchClientHelloExtension.Parse(info.EncryptedClientHello!);
+    }
+
+    [Test]
+    public void AClientWithoutAConfig_SendsAGreaseExtension_ThatLooksLikeARealOne()
+    {
+        using ServerCertificate certificate = Certificate(SecretName, PublicName);
+        EchServerKey key = EchServerKey.Generate(7, PublicName);
+
+        using TlsClientHandshake greasing = Client(certificate, null);
+        using TlsServerHandshake plain = Server(certificate, null);
+        List<byte[]> greased = RunHandshake(greasing, plain);
+
+        using TlsClientHandshake offering = Client(certificate, [key.Config]);
+        using TlsServerHandshake server = Server(certificate, Options(key));
+        List<byte[]> offered = RunHandshake(offering, server);
+
+        Assert.That(greasing.EchGreased, Is.True);
+        Assert.That(greasing.EchStatus, Is.EqualTo(EchStatus.NotOffered), "GREASE is not ECH.");
+        Assert.That(offering.EchGreased, Is.False);
+
+        EchClientHelloExtension grease = EchOf(greased[0]);
+        EchClientHelloExtension real   = EchOf(offered[0]);
+        Assert.That(grease.Type, Is.EqualTo(EchClientHelloType.Outer));
+        Assert.That(grease.CipherSuite.Kdf, Is.EqualTo(HpkeKdfId.HkdfSha256));
+        Assert.That(grease.CipherSuite.Aead, Is.AnyOf(HpkeAeadId.Aes128Gcm, HpkeAeadId.ChaCha20Poly1305));
+        Assert.That(grease.Enc.Length, Is.EqualTo(real.Enc.Length), "An X25519 key, as enc is.");
+        Assert.That(grease.Payload.Length, Is.EqualTo(real.Payload.Length),
+                    "As long as the sealed ClientHelloInner of the same hello would be.");
+    }
+
+    [Test]
+    public void AGreasingClient_IgnoresTheRetryConfigs_OfAServerWithEch()
+    {
+        // The server takes the GREASE for an ECH it cannot decrypt and hands out its
+        // configurations: the client checks them for their syntax and does not keep them.
+        using ServerCertificate certificate = Certificate(SecretName, PublicName);
+        EchServerKey key = EchServerKey.Generate(7, PublicName);
+        using TlsClientHandshake client = Client(certificate, null);
+        using TlsServerHandshake server = Server(certificate, Options(key));
+
+        RunHandshake(client, server);
+
+        Assert.That(client.EchGreased, Is.True);
+        Assert.That(client.EchStatus, Is.EqualTo(EchStatus.NotOffered));
+        Assert.That(client.EchRetryConfigs, Is.Null);
+        Assert.That(server.EchAccepted, Is.False);
+        Assert.That(server.ServerName, Is.EqualTo(SecretName));
+    }
+
+    [Test]
+    public void AGreasingClient_SendsTheSameExtension_InItsSecondClientHello()
+    {
+        using ServerCertificate certificate = Certificate(SecretName);
+        using TlsClientHandshake client = Client(certificate, null, keyShareGroups: [NamedGroup.Secp256r1]);
+        using TlsServerHandshake server = Server(certificate, null, preferredGroups: [NamedGroup.X25519]);
+
+        List<byte[]> hellos = RunHandshake(client, server);
+
+        Assert.That(hellos, Has.Count.EqualTo(2), "A HelloRetryRequest in between.");
+        Assert.That(ClientHelloParser.TryParse(hellos[0], out ClientHelloInfo? first), Is.True);
+        Assert.That(ClientHelloParser.TryParse(hellos[1], out ClientHelloInfo? second), Is.True);
+        Assert.That(second!.EncryptedClientHello, Is.EqualTo(first!.EncryptedClientHello));
+    }
+
+    [Test]
+    public void AGreasingClient_RefusesAHelloRetryRequestConfirmation_OfTheWrongLength()
+    {
+        using ServerCertificate certificate = Certificate(SecretName);
+        using TlsClientHandshake client = Client(certificate, null, keyShareGroups: [NamedGroup.Secp256r1]);
+        client.Start();
+        Assert.That(client.TryGetOutgoingCrypto(out _, out _), Is.True);
+
+        byte[] hrr = ServerHello.BuildHelloRetryRequest(CipherSuite.Aes128GcmSha256, NamedGroup.X25519, new byte[7]);
+
+        var e = Assert.Throws<TlsHandshakeException>(() => client.ProvideCrypto(EncryptionLevel.Initial, hrr));
+        Assert.That(e!.Alert, Is.EqualTo(TlsAlert.DecodeError));
+    }
+
+    [Test]
+    public void AGreasingClient_IgnoresAHelloRetryRequestConfirmation_OfTheRightLength()
+    {
+        using ServerCertificate certificate = Certificate(SecretName);
+        using TlsClientHandshake client = Client(certificate, null, keyShareGroups: [NamedGroup.Secp256r1]);
+        client.Start();
+        Assert.That(client.TryGetOutgoingCrypto(out _, out _), Is.True);
+
+        client.ProvideCrypto(EncryptionLevel.Initial,
+                             ServerHello.BuildHelloRetryRequest(CipherSuite.Aes128GcmSha256, NamedGroup.X25519, new byte[8]));
+
+        Assert.That(client.EchStatus, Is.EqualTo(EchStatus.NotOffered));
+        Assert.That(client.TryGetOutgoingCrypto(out EncryptionLevel level, out _), Is.True, "A second ClientHello.");
+        Assert.That(level, Is.EqualTo(EncryptionLevel.Initial));
+    }
+
+    [Test]
+    public void AClientToldNotToGrease_SendsNoEncryptedClientHello()
+    {
+        using ServerCertificate certificate = Certificate(SecretName);
+        using TlsClientHandshake client = Client(certificate, null, greaseEch: false);
+        using TlsServerHandshake server = Server(certificate, null);
+
+        List<byte[]> hellos = RunHandshake(client, server);
+
+        Assert.That(client.EchGreased, Is.False);
+        Assert.That(ClientHelloParser.TryParse(hellos[0], out ClientHelloInfo? info), Is.True);
+        Assert.That(info!.EncryptedClientHello, Is.Null);
     }
 
     #endregion

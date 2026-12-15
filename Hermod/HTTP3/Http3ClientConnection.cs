@@ -77,7 +77,8 @@ public sealed class Http3ClientConnection : IDisposable, IWebTransportHost
         QlogWriter? qlog = null,
         ServerCertificate? clientCertificate = null,
         byte[]? addressValidationToken = null,
-        IReadOnlyList<Quic.Tls.Ech.EchConfig>? echConfigs = null)
+        IReadOnlyList<Quic.Tls.Ech.EchConfig>? echConfigs = null,
+        bool greaseEch = true)
     {
         _webTransport = new WebTransportManager(this);
         _wtMaxSessions = webTransportMaxSessions;
@@ -89,7 +90,7 @@ public sealed class Http3ClientConnection : IDisposable, IWebTransportHost
             transportParameters ??= new TransportParameters();
             transportParameters.MaxDatagramFrameSizeValue = 65535; // RFC 9221 §3 RECOMMENDED
         }
-        _quic = new QuicClientConnection(serverName, transportParameters, certificateValidation: certificateValidation, cipherSuites: cipherSuites, keyExchangeGroups: keyExchangeGroups, resumptionTicket: resumptionTicket, timeProvider: timeProvider, keyLog: keyLog, qlog: qlog, clientCertificate: clientCertificate, addressValidationToken: addressValidationToken, echConfigs: echConfigs);
+        _quic = new QuicClientConnection(serverName, transportParameters, certificateValidation: certificateValidation, cipherSuites: cipherSuites, keyExchangeGroups: keyExchangeGroups, resumptionTicket: resumptionTicket, timeProvider: timeProvider, keyLog: keyLog, qlog: qlog, clientCertificate: clientCertificate, addressValidationToken: addressValidationToken, echConfigs: echConfigs, greaseEch: greaseEch);
         _qpack = new Http3Qpack(qpackMaxTableCapacity, weAreClient: true, FatalConnectionError)
         {
             OnWebTransportUniStream = (stream, sessionId, leftover) =>
@@ -221,6 +222,12 @@ public sealed class Http3ClientConnection : IDisposable, IWebTransportHost
     /// the server has ECH disabled.
     /// </summary>
     public IReadOnlyList<org.GraphDefined.Vanaheimr.Hermod.Quic.Tls.Ech.EchConfig>? EchRetryConfigs => _quic.EchRetryConfigs;
+
+    /// <summary>
+    /// Whether the ClientHello carried a GREASE encrypted_client_hello (RFC 9849 §6.2.1) for want
+    /// of a configuration: it looks like ECH, and is not.
+    /// </summary>
+    public bool EchGreased => _quic.EchGreased;
 
     /// <summary>
     /// <c>true</c> when 0-RTT (early_data) was accepted by the server.
