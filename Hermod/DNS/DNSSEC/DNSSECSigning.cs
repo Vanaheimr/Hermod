@@ -67,6 +67,59 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             => Algorithm is 8 or 10 or 13 or 14 or 15 or 16;
 
         /// <summary>
+        /// The given key as a message says which key was given, with its article: its kind and size or curve, e.g.
+        /// "an RSA key of 2048 bits", "an ECDSA key of P-256" or "an ECDH key of P-384" - never the class the platform
+        /// made it with (RSACng, ECDsaOpenSsl, ...), which differs from one operating system to the next.
+        /// </summary>
+        /// <param name="Key">A key, public or private.</param>
+        public static String DescribeKey(AsymmetricAlgorithm Key)
+
+            => Key switch {
+                   RSA              rsa    => $"an RSA key of {rsa.KeySize} bits",
+                   ECDsa            ecdsa  => $"an ECDSA key of {CurveOf(() => ecdsa.ExportParameters(false).Curve, ecdsa.KeySize)}",
+                   ECDiffieHellman  ecdh   => $"an ECDH key of {CurveOf(() => ecdh. ExportParameters(false).Curve, ecdh. KeySize)}",
+                   _                       => $"a key of {Key.KeySize} bits that is neither RSA nor of an elliptic curve"
+               };
+
+        /// <summary>
+        /// The NIST curve of an elliptic curve key by its name in DNSSEC (RFC 6605) - P-256, P-384, P-521 - and any
+        /// other curve by its size.
+        /// </summary>
+        private static String CurveOf(Func<ECCurve> Curve, Int32 KeySize)
+        {
+
+            try
+            {
+
+                // By its OID, and by the names the platforms give it where they leave the OID out.
+                var oid = Curve().Oid;
+
+                switch (oid?.Value ?? oid?.FriendlyName)
+                {
+
+                    case "1.2.840.10045.3.1.7":
+                    case "nistP256": case "ECDSA_P256": case "secp256r1": case "prime256v1":
+                        return "P-256";
+
+                    case "1.3.132.0.34":
+                    case "nistP384": case "ECDSA_P384": case "secp384r1":
+                        return "P-384";
+
+                    case "1.3.132.0.35":
+                    case "nistP521": case "ECDSA_P521": case "secp521r1":
+                        return "P-521";
+
+                }
+
+            }
+            catch (CryptographicException)
+            { }
+
+            return $"a curve of {KeySize} bits";
+
+        }
+
+        /// <summary>
         /// The IANA mnemonic of a DNSSEC algorithm number (RFC 8624 §3.1).
         /// </summary>
         public static String AlgorithmName(Byte Algorithm)
@@ -216,7 +269,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 case 10:
 
                     if (PrivateKey is not RSA rsa)
-                        throw new ArgumentException($"DNSSEC algorithm {Algorithm} needs an RSA key, not a {PrivateKey.GetType().Name}.", nameof(PrivateKey));
+                        throw new ArgumentException($"DNSSEC algorithm {Algorithm} needs an RSA key, not {DescribeKey(PrivateKey)}.", nameof(PrivateKey));
 
                     return rsa.SignData(
                                Data,
@@ -228,7 +281,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 case 14:
 
                     if (PrivateKey is not ECDsa ecdsa)
-                        throw new ArgumentException($"DNSSEC algorithm {Algorithm} needs an ECDSA key, not a {PrivateKey.GetType().Name}.", nameof(PrivateKey));
+                        throw new ArgumentException($"DNSSEC algorithm {Algorithm} needs an ECDSA key, not {DescribeKey(PrivateKey)}.", nameof(PrivateKey));
 
                     // RFC 6605 §4: the signature is the fixed-width pair r || s,
                     // not the ASN.1 sequence the platform produces by default.
@@ -361,7 +414,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 {
 
                     if (PublicKey is not RSA rsa)
-                        throw new ArgumentException($"DNSSEC algorithm {Algorithm} needs an RSA key, not a {PublicKey.GetType().Name}.", nameof(PublicKey));
+                        throw new ArgumentException($"DNSSEC algorithm {Algorithm} needs an RSA key, not {DescribeKey(PublicKey)}.", nameof(PublicKey));
 
                     var parameters = rsa.ExportParameters(false);
                     var exponent   = parameters.Exponent ?? throw new ArgumentException("The RSA key has no public exponent!", nameof(PublicKey));
@@ -395,7 +448,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 {
 
                     if (PublicKey is not ECDsa ecdsa)
-                        throw new ArgumentException($"DNSSEC algorithm {Algorithm} needs an ECDSA key, not a {PublicKey.GetType().Name}.", nameof(PublicKey));
+                        throw new ArgumentException($"DNSSEC algorithm {Algorithm} needs an ECDSA key, not {DescribeKey(PublicKey)}.", nameof(PublicKey));
 
                     var parameters = ecdsa.ExportParameters(false);
                     var x          = parameters.Q.X ?? throw new ArgumentException("The ECDSA key has no public point!", nameof(PublicKey));

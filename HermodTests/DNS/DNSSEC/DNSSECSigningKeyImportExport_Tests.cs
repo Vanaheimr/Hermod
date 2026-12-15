@@ -17,6 +17,8 @@
 
 #region Usings
 
+using System.Security.Cryptography;
+
 using NUnit.Framework;
 
 using org.GraphDefined.Vanaheimr.Hermod.DNS;
@@ -57,6 +59,35 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DNSSEC
                 Assert.That(restored.DNSKEY.PublicKey, Is.EqualTo(original.DNSKEY.PublicKey));
                 Assert.That(DNSSECValidator.VerifyDS(restored.DNSKEY, dsBefore), Is.True);
                 Assert.That(DNSSECValidator.VerifySignature(Algorithm, original.DNSKEY.PublicKey, data, sig), Is.True);
+            });
+
+        }
+
+        [Test]
+        public void AKeyOfTheWrongKind_IsNamedByItsKindAndSizeOrCurve_NotByItsPlatformClass()
+        {
+
+            var data = "dnssec-wrong-key"u8.ToArray();
+
+            using var rsa2048 = RSA.Create(2048);
+            using var p256    = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            using var p521    = ECDsa.Create(ECCurve.NamedCurves.nistP521);
+            using var ecdh384 = ECDiffieHellman.Create(ECCurve.NamedCurves.nistP384);
+
+            Assert.Multiple(() => {
+
+                Assert.That(() => DNSSECSigning.Sign(13, rsa2048, data),
+                            Throws.ArgumentException.With.Message.StartsWith("DNSSEC algorithm 13 needs an ECDSA key, not an RSA key of 2048 bits."));
+
+                Assert.That(() => DNSSECSigning.Sign(8, p256, data),
+                            Throws.ArgumentException.With.Message.StartsWith("DNSSEC algorithm 8 needs an RSA key, not an ECDSA key of P-256."));
+
+                Assert.That(() => DNSSECSigning.EncodePublicKey(10, p521),
+                            Throws.ArgumentException.With.Message.StartsWith("DNSSEC algorithm 10 needs an RSA key, not an ECDSA key of P-521."));
+
+                Assert.That(() => DNSSECSigning.EncodePublicKey(14, ecdh384),
+                            Throws.ArgumentException.With.Message.StartsWith("DNSSEC algorithm 14 needs an ECDSA key, not an ECDH key of P-384."));
+
             });
 
         }
