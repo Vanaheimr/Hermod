@@ -54,5 +54,19 @@ public sealed class Transcript : IDisposable
         return output;
     }
 
+    /// <summary>
+    /// The hash the transcript would have with <paramref name="handshakeMessage"/> appended,
+    /// without appending it - for the confirmation of ECH (RFC 9849 §7.2), which is computed over
+    /// a ServerHello that is then changed.
+    /// </summary>
+    public byte[] HashWith(ReadOnlySpan<byte> handshakeMessage)
+    {
+        using IncrementalHash copy = _hash.Clone();
+        copy.AppendData(handshakeMessage);
+        byte[] output = new byte[_hashLength];
+        copy.GetCurrentHash(output);
+        return output;
+    }
+
     public void Dispose() => _hash.Dispose();
 }

@@ -100,6 +100,18 @@ public sealed class ClientHelloInfo
     /// can be read.
     /// </summary>
     public IReadOnlyList<string>? ApplicationProtocols { get; init; }
+
+    /// <summary>
+    /// The payload of the <c>encrypted_client_hello</c> extension (RFC 9849 §5); <c>null</c>
+    /// without one.
+    /// </summary>
+    public byte[]? EncryptedClientHello { get; init; }
+
+    /// <summary>
+    /// The versions of the <c>supported_versions</c> extension (RFC 8446 §4.2.1); <c>null</c>
+    /// without one, or one that does not parse.
+    /// </summary>
+    public IReadOnlyList<ushort>? SupportedVersions { get; init; }
 }
 
 /// <summary>
@@ -164,9 +176,12 @@ public static class ClientHelloParser
         byte[]? clientCertificateTypes = null;
         string? serverName = null;
         string[]? applicationProtocols = null;
+        byte[]? encryptedClientHello = null;
+        ushort[]? supportedVersions = null;
         if (!ParseExtensions(extensions, extensionsAbsoluteStart, keyShares, supportedGroups, offeredPsks,
                 ref quicTransportParameters, ref offersPskDheKe, ref offersEarlyData, ref binderListOffset,
-                ref serverCertificateTypes, ref clientCertificateTypes, ref serverName, ref applicationProtocols))
+                ref serverCertificateTypes, ref clientCertificateTypes, ref serverName, ref applicationProtocols,
+                ref encryptedClientHello, ref supportedVersions))
             return false;
 
         info = new ClientHelloInfo
@@ -183,6 +198,8 @@ public static class ClientHelloParser
             ClientCertificateTypes = clientCertificateTypes,
             ServerName = serverName,
             ApplicationProtocols = applicationProtocols,
+            EncryptedClientHello = encryptedClientHello,
+            SupportedVersions = supportedVersions,
         };
         return true;
     }
@@ -200,7 +217,9 @@ public static class ClientHelloParser
         ref byte[]? serverCertificateTypes,
         ref byte[]? clientCertificateTypes,
         ref string? serverName,
-        ref string[]? applicationProtocols)
+        ref string[]? applicationProtocols,
+        ref byte[]? encryptedClientHello,
+        ref ushort[]? supportedVersions)
     {
         var reader = new BufferReader(extensions);
         while (!reader.IsEmpty)
@@ -244,6 +263,12 @@ public static class ClientHelloParser
                     break;
                 case ExtensionType.Alpn:
                     applicationProtocols = TryParseApplicationProtocols(data);
+                    break;
+                case ExtensionType.EncryptedClientHello:
+                    encryptedClientHello = data.ToArray();
+                    break;
+                case ExtensionType.SupportedVersions:
+                    supportedVersions = TryParseSupportedVersions(data);
                     break;
                 case ExtensionType.PreSharedKey:
                     // Absolute offset of the extension data (after the 4-byte extension header).
@@ -316,6 +341,21 @@ public static class ClientHelloParser
             protocols.Add(Encoding.Latin1.GetString(name));
         }
         return [.. protocols];
+    }
+
+    /// <summary>
+    /// The versions of a ClientHello's <c>supported_versions</c> (RFC 8446 §4.2.1):
+    /// <c>ProtocolVersion versions&lt;2..254&gt;</c>; <c>null</c> where that does not fill the extension.
+    /// </summary>
+    private static ushort[]? TryParseSupportedVersions(ReadOnlySpan<byte> data)
+    {
+        var r = new BufferReader(data);
+        if (!r.TryReadByte(out byte listLength) || listLength < 2 || (listLength & 1) != 0 || listLength != r.Remaining)
+            return null;
+        var versions = new ushort[listLength / 2];
+        for (int i = 0; i < versions.Length; i++)
+            versions[i] = r.ReadUInt16();
+        return versions;
     }
 
     private static bool PskModesContainDhe(ReadOnlySpan<byte> data)

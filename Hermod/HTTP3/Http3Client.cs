@@ -76,7 +76,8 @@ public sealed class Http3Client : IAsyncDisposable
                        KeyLog? keyLog = null,
                        ServerCertificate? clientCertificate = null,
                        IDNSClient? dnsClient = null,
-                       string? serverName = null)
+                       string? serverName = null,
+                       IReadOnlyList<Quic.Tls.Ech.EchConfig>? echConfigs = null)
     {
         _host = host;
         _port = port ?? IPPort.HTTPS;
@@ -90,7 +91,8 @@ public sealed class Http3Client : IAsyncDisposable
             webTransportMaxSessions: webTransportMaxSessions,
             timeProvider: _timeProvider,
             keyLog: keyLog,
-            clientCertificate: clientCertificate);
+            clientCertificate: clientCertificate,
+            echConfigs: echConfigs);
     }
 
     /// <summary>

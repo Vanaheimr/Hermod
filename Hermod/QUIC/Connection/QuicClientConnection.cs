@@ -64,7 +64,8 @@ public sealed class QuicClientConnection : QuicEndpoint
         QlogWriter? qlog = null,
         ServerCertificate? clientCertificate = null,
         byte[]? addressValidationToken = null,
-        int maxDatagramSizeCeiling = PathMtuDiscovery.DefaultSearchCeiling)
+        int maxDatagramSizeCeiling = PathMtuDiscovery.DefaultSearchCeiling,
+        IReadOnlyList<Tls.Ech.EchConfig>? echConfigs = null)
         : base(transportParameters, version, timeProvider, qlog,
                maxDatagramSizeCeiling: maxDatagramSizeCeiling)
     {
@@ -86,7 +87,7 @@ public sealed class QuicClientConnection : QuicEndpoint
         _tls = new TlsClientHandshake(serverName, LocalParams.Encode(), certificateValidation: certificateValidation,
             cipherSuites: cipherSuites, keyShareGroups: keyExchangeGroups, supportedGroups: keyExchangeGroups,
             resumptionTicket: resumptionTicket, timeProvider: TimeProvider, keyLog: keyLog,
-            clientCertificate: clientCertificate);
+            clientCertificate: clientCertificate, echConfigs: echConfigs);
         TlsHandshake = _tls;
         InstallInitialKeys(_originalDcid);
     }
@@ -106,6 +107,18 @@ public sealed class QuicClientConnection : QuicEndpoint
     /// Certificate that declines it.
     /// </summary>
     public bool ClientCertificateSent => _tls.ClientCertificateSent;
+
+    /// <summary>
+    /// What became of Encrypted Client Hello (RFC 9849) in the handshake.
+    /// </summary>
+    public Tls.Ech.EchStatus EchStatus => _tls.EchStatus;
+
+    /// <summary>
+    /// Where the server did not accept ECH and the connection closed with ech_required: the
+    /// configurations it handed out, after it was authenticated for the public name, to retry
+    /// with on a new connection (RFC 9849 §6.1.6). Empty or <c>null</c>: it has ECH disabled.
+    /// </summary>
+    public IReadOnlyList<Tls.Ech.EchConfig>? EchRetryConfigs => _tls.EchRetryConfigs;
 
     /// <summary>
     /// <c>true</c> once a server HANDSHAKE_DONE has been received.

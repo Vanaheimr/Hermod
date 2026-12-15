@@ -50,6 +50,17 @@ public sealed class ServerHelloInfo
     /// Index of the PSK identity accepted by the server (pre_shared_key); <c>null</c> = no resumption.
     /// </summary>
     public ushort? SelectedPskIdentity { get; init; }
+
+    /// <summary>
+    /// The payload of the <c>encrypted_client_hello</c> extension of a HelloRetryRequest
+    /// (RFC 9849 §5: the eight bytes of <c>hrr_accept_confirmation</c>); <c>null</c> without one.
+    /// </summary>
+    public byte[]? EchConfirmation { get; init; }
+
+    /// <summary>
+    /// Where <see cref="EchConfirmation"/> is in the message; -1 without one.
+    /// </summary>
+    public int EchConfirmationOffset { get; init; } = -1;
 }
 
 /// <summary>
@@ -120,6 +131,14 @@ public static class ServerHello
     /// (without a key).
     /// </summary>
     public static byte[] BuildHelloRetryRequest(CipherSuite cipherSuite, NamedGroup requestedGroup)
+        => BuildHelloRetryRequest(cipherSuite, requestedGroup, ReadOnlySpan<byte>.Empty);
+
+    /// <summary>
+    /// A HelloRetryRequest that, where <paramref name="echConfirmation"/> is not empty, carries it
+    /// in an <c>encrypted_client_hello</c> extension (RFC 9849 §7.2.1) - the last extension, so
+    /// that the confirmation is the last eight bytes of the message.
+    /// </summary>
+    public static byte[] BuildHelloRetryRequest(CipherSuite cipherSuite, NamedGroup requestedGroup, ReadOnlySpan<byte> echConfirmation)
     {
         var w = new BufferWriter(64);
         try
@@ -139,6 +158,8 @@ public static class ServerHello
                 // key_share (HRR form): only the requested group.
                 TlsWriter.WriteExtension(ref w, ExtensionType.KeyShare,
                     [(byte)((ushort)requestedGroup >> 8), (byte)(ushort)requestedGroup]);
+                if (!echConfirmation.IsEmpty)
+                    TlsWriter.WriteExtension(ref w, ExtensionType.EncryptedClientHello, echConfirmation);
             }
             TlsWriter.EndVector(ref w, extLen, 2);
 
@@ -188,10 +209,14 @@ public static class ServerHello
         NamedGroup? keyShareGroup = null;
         byte[]? keySharePublicKey = null;
         ushort? selectedPskIdentity = null;
+        byte[]? echConfirmation = null;
+        int echConfirmationOffset = -1;
 
+        int extensionsStart = handshakeMessage.Length - reader.Remaining;
         if (!reader.TryReadBytes(extensionsLength, out ReadOnlySpan<byte> extensions))
             return false;
-        if (!ParseExtensions(extensions, ref selectedVersion, ref keyShareGroup, ref keySharePublicKey, ref selectedPskIdentity))
+        if (!ParseExtensions(extensions, extensionsStart, ref selectedVersion, ref keyShareGroup, ref keySharePublicKey,
+                             ref selectedPskIdentity, ref echConfirmation, ref echConfirmationOffset))
             return false;
 
         info = new ServerHelloInfo
@@ -202,20 +227,26 @@ public static class ServerHello
             KeyShareGroup = keyShareGroup,
             KeySharePublicKey = keySharePublicKey,
             SelectedPskIdentity = selectedPskIdentity,
+            EchConfirmation = echConfirmation,
+            EchConfirmationOffset = echConfirmationOffset,
         };
         return true;
     }
 
     private static bool ParseExtensions(
         ReadOnlySpan<byte> extensions,
+        int extensionsStart,
         ref ushort? selectedVersion,
         ref NamedGroup? keyShareGroup,
         ref byte[]? keySharePublicKey,
-        ref ushort? selectedPskIdentity)
+        ref ushort? selectedPskIdentity,
+        ref byte[]? echConfirmation,
+        ref int echConfirmationOffset)
     {
         var reader = new BufferReader(extensions);
         while (!reader.IsEmpty)
         {
+            int dataStart = extensionsStart + reader.Position + 4;
             if (!reader.TryReadUInt16(out ushort type) ||
                 !reader.TryReadUInt16(out ushort length) ||
                 !reader.TryReadBytes(length, out ReadOnlySpan<byte> data))
@@ -247,6 +278,12 @@ public static class ServerHello
                 case ExtensionType.PreSharedKey when data.Length == 2:
                     // selected_identity (RFC 8446 §4.2.11): the server accepted our PSK.
                     selectedPskIdentity = (ushort)((data[0] << 8) | data[1]);
+                    break;
+
+                case ExtensionType.EncryptedClientHello:
+                    // In a HelloRetryRequest the confirmation; its length is checked by the client.
+                    echConfirmation = data.ToArray();
+                    echConfirmationOffset = dataStart;
                     break;
             }
         }

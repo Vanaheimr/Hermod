@@ -87,10 +87,11 @@ public sealed class Http3Server : IAsyncDisposable
     public Http3Server(ServerCertificate certificate, Func<Http3Request, Http3Response> handler, IPPort? port = null,
                        TimeProvider? timeProvider = null, KeyLog? keyLog = null,
                        RetryTokenGenerator? addressValidation = null,
-                       ClientCertificateOptions? clientCertificate = null)
+                       ClientCertificateOptions? clientCertificate = null,
+                       Quic.Tls.Ech.EchServerOptions? ech = null)
         : this(port ?? IPPort.HTTPS, retry => new Http3ServerConnection(certificate, handler, timeProvider: timeProvider,
                                                        keyLog: keyLog, validatedRetry: retry,
-                                                       clientCertificate: clientCertificate),
+                                                       clientCertificate: clientCertificate, ech: ech),
                timeProvider: timeProvider, addressValidation: addressValidation)
     { }
 
@@ -102,10 +103,11 @@ public sealed class Http3Server : IAsyncDisposable
     public Http3Server(ServerCertificate certificate, Func<Http3Request, CancellationToken, Task<Http3Response>> handler,
                        IPPort? port = null, TimeProvider? timeProvider = null, KeyLog? keyLog = null,
                        RetryTokenGenerator? addressValidation = null,
-                       ClientCertificateOptions? clientCertificate = null)
+                       ClientCertificateOptions? clientCertificate = null,
+                       Quic.Tls.Ech.EchServerOptions? ech = null)
         : this(port ?? IPPort.HTTPS, retry => new Http3ServerConnection(certificate, handler, timeProvider: timeProvider,
                                                        keyLog: keyLog, validatedRetry: retry,
-                                                       clientCertificate: clientCertificate),
+                                                       clientCertificate: clientCertificate, ech: ech),
                timeProvider: timeProvider, addressValidation: addressValidation)
     { }
 
@@ -118,10 +120,11 @@ public sealed class Http3Server : IAsyncDisposable
                        Func<Http3Request, Http3RequestBody, CancellationToken, Task<Http3Response>> handler,
                        IPPort? port = null, TimeProvider? timeProvider = null, KeyLog? keyLog = null,
                        RetryTokenGenerator? addressValidation = null,
-                       ClientCertificateOptions? clientCertificate = null)
+                       ClientCertificateOptions? clientCertificate = null,
+                       Quic.Tls.Ech.EchServerOptions? ech = null)
         : this(port ?? IPPort.HTTPS, retry => new Http3ServerConnection(certificate, handler, timeProvider: timeProvider,
                                                        keyLog: keyLog, validatedRetry: retry,
-                                                       clientCertificate: clientCertificate),
+                                                       clientCertificate: clientCertificate, ech: ech),
                timeProvider: timeProvider, addressValidation: addressValidation)
     { }
 

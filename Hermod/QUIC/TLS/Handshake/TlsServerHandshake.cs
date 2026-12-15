@@ -21,9 +21,12 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using org.GraphDefined.Vanaheimr.Hermod.Quic.Core.Buffers;
 using org.GraphDefined.Vanaheimr.Hermod.Quic.Tls.Crypto;
+using org.GraphDefined.Vanaheimr.Hermod.Quic.Tls.Ech;
 using org.GraphDefined.Vanaheimr.Hermod.Quic.Tls.Messages;
 
 #endregion
+
+#pragma warning disable SYSLIB5009 // HPKE in .NET 11 is experimental: see HpkeIds.cs
 
 namespace org.GraphDefined.Vanaheimr.Hermod.Quic.Tls.Handshake;
 
@@ -82,6 +85,28 @@ public sealed class TlsServerHandshake : ITlsHandshake
     // offer the extension, and not where X.509 is shown to a client as it always was.
     private bool _sendServerCertificateType;
     private bool _sendClientCertificateType;
+
+    // Encrypted Client Hello in shared mode (RFC 9849 §7): the keys, and - once a ClientHelloInner
+    // was decrypted - the configuration and cipher suite it was for and the HPKE context, which
+    // opens the second one after a HelloRetryRequest as well (§7.1.1).
+    private readonly EchServerOptions? _ech;
+    private Hpke? _echKey;
+    private HpkeRecipient? _echRecipient;
+    private byte _echConfigId;
+    private HpkeSymmetricCipherSuite _echCipherSuite;
+    private bool _sendEchRetryConfigs;
+
+    /// <summary>
+    /// <c>true</c> when the client's ClientHelloInner was decrypted, and the handshake runs on it
+    /// (RFC 9849 §7.1).
+    /// </summary>
+    public bool EchAccepted { get; private set; }
+
+    /// <summary>
+    /// The name the client asks for (server_name, RFC 6066 §3) in the ClientHello the handshake
+    /// runs on: with ECH accepted the one of the ClientHelloInner, which only this server saw.
+    /// </summary>
+    public string? ServerName { get; private set; }
 
     /// <summary>
     /// The certificate type this server authenticates with, as negotiated (RFC 7250):
@@ -155,9 +180,11 @@ public sealed class TlsServerHandshake : ITlsHandshake
         uint ticketLifetimeSeconds = 7200,
         uint maxEarlyDataSize = 0,
         KeyLog? keyLog = null,
-        ClientCertificateOptions? clientCertificate = null)
+        ClientCertificateOptions? clientCertificate = null,
+        EchServerOptions? ech = null)
     {
         _keyLog = keyLog;
+        _ech = ech is { Keys.Count: > 0 } ? ech : null;
         _certificate = certificate;
         _clientCertificate = clientCertificate is { Mode: not ClientCertificateMode.None } ? clientCertificate : null;
         _quicTransportParameters = quicTransportParameters;
@@ -412,6 +439,13 @@ public sealed class TlsServerHandshake : ITlsHandshake
         if (!ClientHelloParser.TryParse(message.Full.Span, out ClientHelloInfo? ch) || ch is null)
             throw new InvalidOperationException("Invalid ClientHello.");
 
+        // ECH (RFC 9849 §7.1): the ClientHello the handshake runs on - the ClientHelloInner where
+        // it is decrypted, the ClientHello as it came otherwise.
+        byte[] hello = isSecond
+            ? SecondClientHello(message.Full.Span, ref ch)
+            : FirstClientHello(message.Full.Span, ref ch);
+        ServerName = ch.ServerName;
+
         // Negotiate the cipher suite: first preferred one the client offers (only at the first ClientHello).
         if (!isSecond)
         {
@@ -427,13 +461,13 @@ public sealed class TlsServerHandshake : ITlsHandshake
             // Second ClientHello after HRR: the transcript already holds synthetic+HRR; now append CH2.
             if (!ch.KeyShares.TryGetValue((ushort)_requestedGroup, out byte[]? clientKeyShare2))
                 throw new InvalidOperationException("ClientHello2 does not contain the requested group.");
-            _transcript!.Append(message.Full.Span);
+            _transcript!.Append(hello);
             NegotiateCertificateTypes(ch);
             EmitServerFlight(_requestedGroup, clientKeyShare2);
             return;
         }
 
-        _clientHello1 = message.Full.ToArray();
+        _clientHello1 = hello;
 
         // 1) Is there a preferred group for which the client already sends a key share?
         if (TrySelectGroupWithKeyShare(ch, out NamedGroup group, out byte[]? clientKeyShare))
@@ -456,6 +490,152 @@ public sealed class TlsServerHandshake : ITlsHandshake
 
         throw new InvalidOperationException("No common named group (handshake_failure).");
     }
+
+    #region ECH (RFC 9849 §7)
+
+    /// <summary>
+    /// The first ClientHello (§7.1). Without an encrypted_client_hello it is the one the handshake
+    /// runs on. One of the inner type is illegal_parameter: in shared mode an inner never comes
+    /// from the network (§7). One of the outer type is decrypted with the keys whose config_id it
+    /// names (§7.1, the method an implementation MUST use unless told otherwise) and whose
+    /// configuration has its cipher suite; where one opens it, the ClientHelloInner is rebuilt
+    /// and checked, and the handshake runs on it. Where none does - or this server has no keys -
+    /// the handshake runs on the ClientHelloOuter, and with keys the client gets retry_configs.
+    /// </summary>
+    private byte[] FirstClientHello(ReadOnlySpan<byte> outer, ref ClientHelloInfo ch)
+    {
+        if (ch.EncryptedClientHello is not { } data)
+            return outer.ToArray();
+
+        EchClientHelloExtension ech = EchClientHelloExtension.Parse(data);
+        if (ech.Type != EchClientHelloType.Outer)
+            throw new TlsHandshakeException(TlsAlert.IllegalParameter, "A ClientHelloInner came from the network.");
+        if (_ech is null)
+            return outer.ToArray();
+
+        _sendEchRetryConfigs = true;
+        if (!ClientHelloLayout.TryReadMessage(outer, out ClientHelloLayout? layout))
+            throw new TlsHandshakeException(TlsAlert.DecodeError, "The ClientHelloOuter does not parse.");
+        (int offset, int length) = EchCodec.PayloadPosition(layout!, ech.Payload.Length);
+        byte[] aad = EchCodec.OuterAad(outer, offset, length);
+
+        foreach (EchServerKey key in _ech.Keys)
+        {
+            if (key.Config.ConfigId != ech.ConfigId ||
+                !key.Config.CipherSuites.Contains(ech.CipherSuite) ||
+                !HpkeSuites.TryCreate(key.Config.KemId, ech.CipherSuite, out HpkeSuite? suite))
+                continue;
+
+            Hpke? hpke = null;
+            HpkeRecipient? recipient = null;
+            byte[] encoded;
+            try
+            {
+                hpke = Hpke.ImportDecapsulationKey(suite!, key.PrivateKey);
+                recipient = hpke.CreateRecipient(ech.Enc, EchCodec.HpkeInfo(key.Config));
+                encoded = recipient.Open(ech.Payload, aad);
+            }
+            catch (CryptographicException)
+            {
+                // Not for this key: a GREASE extension, a key of the same config_id, or an outer
+                // that was changed on the way (§10.12.3). The next candidate, or the outer.
+                recipient?.Dispose();
+                hpke?.Dispose();
+                continue;
+            }
+
+            // Decrypted: from here on, what is wrong with the inner ends the handshake.
+            byte[] inner = EchCodec.DecodeInner(encoded, outer, layout!);
+            ch = CheckedInner(inner);
+
+            _echKey = hpke;
+            _echRecipient = recipient;
+            _echConfigId = ech.ConfigId;
+            _echCipherSuite = ech.CipherSuite;
+            _sendEchRetryConfigs = false;
+            EchAccepted = true;
+            return inner;
+        }
+
+        return outer.ToArray();
+    }
+
+    /// <summary>
+    /// The second ClientHello, after a HelloRetryRequest (§7.1.1). Where ECH was not accepted,
+    /// it is the one the handshake runs on, and an encrypted_client_hello in it is not looked at.
+    /// Where it was, the second ClientHelloOuter has to carry the extension (missing_extension
+    /// otherwise) with the same cipher suite and config_id and no enc (illegal_parameter
+    /// otherwise), and the same HPKE context has to open it (decrypt_error otherwise).
+    /// </summary>
+    private byte[] SecondClientHello(ReadOnlySpan<byte> outer, ref ClientHelloInfo ch)
+    {
+        if (!EchAccepted)
+            return outer.ToArray();
+
+        if (ch.EncryptedClientHello is not { } data)
+            throw new TlsHandshakeException(TlsAlert.MissingExtension,
+                                            "The second ClientHelloOuter has no encrypted_client_hello.");
+        EchClientHelloExtension ech = EchClientHelloExtension.Parse(data);
+        if (ech.Type != EchClientHelloType.Outer ||
+            ech.ConfigId != _echConfigId ||
+            ech.CipherSuite != _echCipherSuite ||
+            ech.Enc.Length != 0)
+            throw new TlsHandshakeException(TlsAlert.IllegalParameter,
+                                            "The encrypted_client_hello of the second ClientHelloOuter does not go on from the first.");
+
+        if (!ClientHelloLayout.TryReadMessage(outer, out ClientHelloLayout? layout))
+            throw new TlsHandshakeException(TlsAlert.DecodeError, "The ClientHelloOuter does not parse.");
+        (int offset, int length) = EchCodec.PayloadPosition(layout!, ech.Payload.Length);
+
+        byte[] encoded;
+        try
+        {
+            encoded = _echRecipient!.Open(ech.Payload, EchCodec.OuterAad(outer, offset, length));
+        }
+        catch (CryptographicException)
+        {
+            throw new TlsHandshakeException(TlsAlert.DecryptError,
+                                            "The second ClientHelloInner does not decrypt.");
+        }
+
+        byte[] inner = EchCodec.DecodeInner(encoded, outer, layout!);
+        ch = CheckedInner(inner);
+        return inner;
+    }
+
+    /// <summary>
+    /// A rebuilt ClientHelloInner, parsed and checked (§7.1): it has to carry the inner
+    /// encrypted_client_hello and offer nothing below TLS 1.3 - illegal_parameter otherwise.
+    /// </summary>
+    private static ClientHelloInfo CheckedInner(byte[] inner)
+    {
+        if (!ClientHelloParser.TryParse(inner, out ClientHelloInfo? ch) || ch is null)
+            throw new TlsHandshakeException(TlsAlert.DecodeError, "The ClientHelloInner does not parse.");
+
+        if (ch.EncryptedClientHello is not { } data ||
+            EchClientHelloExtension.Parse(data).Type != EchClientHelloType.Inner)
+            throw new TlsHandshakeException(TlsAlert.IllegalParameter,
+                                            "The ClientHelloInner has no inner encrypted_client_hello.");
+
+        if (ch.SupportedVersions is not { Count: > 0 } versions || versions.Any(version => version < TlsVersions.Tls13))
+            throw new TlsHandshakeException(TlsAlert.IllegalParameter,
+                                            "The ClientHelloInner offers a version below TLS 1.3.");
+        return ch;
+    }
+
+    /// <summary>
+    /// Writes the confirmation that ECH was accepted into the last eight bytes of a ServerHello's
+    /// random (§7.2): over the transcript up to it, with those bytes zeroed.
+    /// </summary>
+    private void ConfirmEch(byte[] serverHello)
+    {
+        serverHello.AsSpan(EchCodec.AcceptConfirmationOffset, EchCodec.ConfirmationLength).Clear();
+        byte[] confirmation = EchCodec.Confirmation(_ks!, ClientHelloParser.ClientRandom(_clientHello1),
+                                                    EchCodec.AcceptConfirmationLabel, _transcript!.HashWith(serverHello));
+        confirmation.CopyTo(serverHello, EchCodec.AcceptConfirmationOffset);
+    }
+
+    #endregion
 
     /// <summary>
     /// Chooses the certificate types (RFC 7250 §4.2) from what the ClientHello offers. A handshake
@@ -540,7 +720,18 @@ public sealed class TlsServerHandshake : ITlsHandshake
         // RFC 8446 §4.4.1: ClientHello1 → synthetic message_hash message.
         _transcript.Append(SyntheticMessageHash(_ks.TranscriptHash(_clientHello1), _ks.HashLength));
 
-        byte[] hrr = ServerHello.BuildHelloRetryRequest(_cipherSuite, group);
+        // ECH accepted (RFC 9849 §7.2.1): the HelloRetryRequest confirms it in an
+        // encrypted_client_hello, computed with the eight bytes zeroed - its last eight bytes.
+        byte[] hrr;
+        if (EchAccepted)
+        {
+            hrr = ServerHello.BuildHelloRetryRequest(_cipherSuite, group, new byte[EchCodec.ConfirmationLength]);
+            byte[] confirmation = EchCodec.Confirmation(_ks, ClientHelloParser.ClientRandom(_clientHello1),
+                                                        EchCodec.HelloRetryRequestConfirmationLabel, _transcript.HashWith(hrr));
+            confirmation.CopyTo(hrr, hrr.Length - EchCodec.ConfirmationLength);
+        }
+        else
+            hrr = ServerHello.BuildHelloRetryRequest(_cipherSuite, group);
         _transcript.Append(hrr);
         _outgoing.Enqueue((EncryptionLevel.Initial, hrr));
         SentHelloRetryRequest = true;
@@ -619,6 +810,8 @@ public sealed class TlsServerHandshake : ITlsHandshake
         // With accepted resumption: selected_identity in the ServerHello, PSK into the early secret, NO certificate.
         ushort? selectedIdentity = _pskAccepted ? (ushort)0 : null;
         byte[] serverHello = ServerHello.Build(_cipherSuite, group, responseShare, selectedIdentity);
+        if (EchAccepted)
+            ConfirmEch(serverHello);
         _outgoing.Enqueue((EncryptionLevel.Initial, serverHello));
         _transcript!.Append(serverHello);
 
@@ -764,6 +957,10 @@ public sealed class TlsServerHandshake : ITlsHandshake
             if (_sendServerCertificateType)
                 TlsWriter.WriteExtension(ref w, ExtensionType.ServerCertificateType, [(byte)ServerCertificateType]);
 
+            // ECH offered and not accepted (RFC 9849 §7.1): the configurations to retry with.
+            if (_sendEchRetryConfigs)
+                TlsWriter.WriteExtension(ref w, ExtensionType.EncryptedClientHello, _ech!.EncodeConfigList());
+
             TlsWriter.EndVector(ref w, extLen, 2);
             TlsWriter.EndVector(ref w, bodyLen, 3);
             return w.WrittenSpan.ToArray();
@@ -790,5 +987,10 @@ public sealed class TlsServerHandshake : ITlsHandshake
         finally { w.Dispose(); }
     }
 
-    public void Dispose() => _transcript?.Dispose();
+    public void Dispose()
+    {
+        _transcript?.Dispose();
+        _echRecipient?.Dispose();
+        _echKey?.Dispose();
+    }
 }

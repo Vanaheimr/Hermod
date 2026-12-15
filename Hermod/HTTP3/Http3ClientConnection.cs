@@ -76,7 +76,8 @@ public sealed class Http3ClientConnection : IDisposable, IWebTransportHost
         KeyLog? keyLog = null,
         QlogWriter? qlog = null,
         ServerCertificate? clientCertificate = null,
-        byte[]? addressValidationToken = null)
+        byte[]? addressValidationToken = null,
+        IReadOnlyList<Quic.Tls.Ech.EchConfig>? echConfigs = null)
     {
         _webTransport = new WebTransportManager(this);
         _wtMaxSessions = webTransportMaxSessions;
@@ -88,7 +89,7 @@ public sealed class Http3ClientConnection : IDisposable, IWebTransportHost
             transportParameters ??= new TransportParameters();
             transportParameters.MaxDatagramFrameSizeValue = 65535; // RFC 9221 §3 RECOMMENDED
         }
-        _quic = new QuicClientConnection(serverName, transportParameters, certificateValidation: certificateValidation, cipherSuites: cipherSuites, keyExchangeGroups: keyExchangeGroups, resumptionTicket: resumptionTicket, timeProvider: timeProvider, keyLog: keyLog, qlog: qlog, clientCertificate: clientCertificate, addressValidationToken: addressValidationToken);
+        _quic = new QuicClientConnection(serverName, transportParameters, certificateValidation: certificateValidation, cipherSuites: cipherSuites, keyExchangeGroups: keyExchangeGroups, resumptionTicket: resumptionTicket, timeProvider: timeProvider, keyLog: keyLog, qlog: qlog, clientCertificate: clientCertificate, addressValidationToken: addressValidationToken, echConfigs: echConfigs);
         _qpack = new Http3Qpack(qpackMaxTableCapacity, weAreClient: true, FatalConnectionError)
         {
             OnWebTransportUniStream = (stream, sessionId, leftover) =>
@@ -208,6 +209,18 @@ public sealed class Http3ClientConnection : IDisposable, IWebTransportHost
     /// (RFC 7250).
     /// </summary>
     public TLSCertificateType ClientCertificateType => _quic.ClientCertificateType;
+
+    /// <summary>
+    /// What became of Encrypted Client Hello (RFC 9849) in the handshake.
+    /// </summary>
+    public org.GraphDefined.Vanaheimr.Hermod.Quic.Tls.Ech.EchStatus EchStatus => _quic.EchStatus;
+
+    /// <summary>
+    /// Where the server did not accept ECH and the connection closed with ech_required: the
+    /// configurations to retry with on a new connection (RFC 9849 §6.1.6). Empty or <c>null</c>:
+    /// the server has ECH disabled.
+    /// </summary>
+    public IReadOnlyList<org.GraphDefined.Vanaheimr.Hermod.Quic.Tls.Ech.EchConfig>? EchRetryConfigs => _quic.EchRetryConfigs;
 
     /// <summary>
     /// <c>true</c> when 0-RTT (early_data) was accepted by the server.

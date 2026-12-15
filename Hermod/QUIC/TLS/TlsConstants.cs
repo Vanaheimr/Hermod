@@ -49,6 +49,8 @@ public enum ExtensionType : ushort
     PskKeyExchangeModes = 45,   // RFC 8446 §4.2.9
     KeyShare = 51,
     QuicTransportParameters = 57,
+    EchOuterExtensions = 0xfd00,     // RFC 9849 §5.1 – only inside an EncodedClientHelloInner
+    EncryptedClientHello = 0xfe0d,   // RFC 9849 §5
 }
 
 /// <summary>
