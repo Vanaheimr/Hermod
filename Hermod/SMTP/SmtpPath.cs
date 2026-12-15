@@ -240,14 +240,22 @@ public static class SmtpPath
     }
 
     // Domain = sub-domain *("." sub-domain), sub-domain = Let-dig [Ldh-str], Let-dig = ALPHA /
-    // DIGIT, Ldh-str = *( ALPHA / DIGIT / "-" ) Let-dig - read in A-labels, so that a U-label
-    // (RFC 6531 §3.3: sub-domain =/ U-label) is one when it has an A-label.
+    // DIGIT, Ldh-str = *( ALPHA / DIGIT / "-" ) Let-dig; RFC 6531 §3.3: sub-domain =/ U-label -
+    // label by label: one in ASCII is LDH, one with more is a U-label (RFC 5890 §2.3.2.1) whose
+    // A-label is. Not the domain a mapping of user input makes of the whole: "hermod。test",
+    // "ｈｅｒｍｏｄ.test" and "BÜCHER.test" name no domain, and none is "hermod.test" or
+    // "bücher.test" (RFC 5891 §5.4: such labels "MUST be rejected prior to DNS lookup").
     private static Boolean IsDomain(String Domain)
         => Domain.Length > 0 &&
-           Idna.ToAscii(Domain).Split('.').All(label => label.Length > 0 &&
-                                                         label[0]  != '-' &&
-                                                         label[^1] != '-' &&
-                                                         label.All(character => Char.IsAsciiLetterOrDigit(character) || character == '-'));
+           Domain.Split('.').All(label => label.All(Char.IsAscii)
+                                              ? IsLdhLabel(label)
+                                              : Idna.IsULabel(label) && IsLdhLabel(Idna.ToAscii(label)));
+
+    private static Boolean IsLdhLabel(String Label)
+        => Label.Length > 0 &&
+           Label[0]  != '-' &&
+           Label[^1] != '-' &&
+           Label.All(character => Char.IsAsciiLetterOrDigit(character) || character == '-');
 
 
     /// <summary>

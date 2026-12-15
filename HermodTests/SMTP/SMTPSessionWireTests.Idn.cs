@@ -62,6 +62,32 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
         }
 
 
+        [TestCase("RCPT TO:<alice@\uFF48\uFF45\uFF52\uFF4D\uFF4F\uFF44.test>")]
+        [TestCase("RCPT TO:<alice@hermod\u3002test>")]
+        [TestCase("RCPT TO:<alice@her\u00ADmod.test>")]
+        [TestCase("RCPT TO:<alice@B\u00DCCHER.test>")]
+        [TestCase("RCPT TO:<alice@bu\u0308cher.test>")]
+        [Description("RFC 6531 §3.3: sub-domain =/ U-label; RFC 5891 §5.4: a label not in NFC or with a DISALLOWED code point \"MUST be rejected prior to DNS lookup\" - a recipient whose domain is none is refused, not delivered to the local domain a mapping makes of it (S-83)")]
+        public async Task A_recipient_whose_domain_is_no_U_label_is_refused(String Command)
+        {
+
+            await using var server = new Server(Configure: config => config with { LocalDomains = [ "hermod.test", "b\u00FCcher.test" ] });
+            using var wire         = await server.ConnectAsync();
+
+            Assert.That(await wire.CommandAsync("EHLO client.example"), Is.EqualTo(250));
+
+            await wire.SendAsync(Encoding.UTF8.GetBytes("MAIL FROM:<sender@client.example> SMTPUTF8\r\n"));
+            Assert.That((await wire.ReplyAsync()).Code, Is.EqualTo(250));
+
+            await wire.SendAsync(Encoding.UTF8.GetBytes(Command + "\r\n"));
+            Assert.That((await wire.ReplyAsync()).Code, Is.EqualTo(501));
+
+            await wire.SendAsync(Encoding.UTF8.GetBytes("RCPT TO:<alice@b\u00FCcher.test>\r\n"));
+            Assert.That((await wire.ReplyAsync()).Code, Is.EqualTo(250), "the transaction goes on");
+
+        }
+
+
         [Test]
         public async Task A_recipient_of_another_domain_is_still_no_local_one()
         {

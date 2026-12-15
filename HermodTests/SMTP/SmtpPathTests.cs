@@ -93,6 +93,34 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
         }
 
 
+        [TestCase("FROM:<alice@\uFF48\uFF45\uFF52\uFF4D\uFF4F\uFF44.test>")]
+        [TestCase("FROM:<alice@hermod\u3002test>")]
+        [TestCase("FROM:<alice@hermod\uFF0Etest>")]
+        [TestCase("FROM:<alice@hermod.test\u3002>")]
+        [TestCase("FROM:<alice@her\u00ADmod.test>")]
+        [TestCase("FROM:<alice@B\u00DCCHER.test>")]
+        [TestCase("FROM:<alice@bu\u0308cher.test>")]
+        [Description("RFC 6531 §3.3: sub-domain =/ U-label; RFC 5891 §5.4: a label not in NFC or with a DISALLOWED code point \"MUST be rejected prior to DNS lookup\" - it is no U-label, and the domain a mapping of user input makes of it is not the domain of the path (S-83)")]
+        public void S83_A_domain_that_is_no_U_label_is_no_path(String Argument)
+
+            => Assert.That(SmtpPath.TryParse(Argument, "FROM:", out _, out _), Is.False);
+
+
+        [TestCase("FROM:<alice@b\u00FCcher.test>",        "alice@b\u00FCcher.test")]
+        [TestCase("FROM:<alice@stra\u00DFe.test>",        "alice@stra\u00DFe.test")]
+        [TestCase("FROM:<alice@M\u00FCnchen.example>",    "alice@M\u00FCnchen.example")]
+        [TestCase("FROM:<alice@mx.b\u00FCcher.test>",     "alice@mx.b\u00FCcher.test")]
+        [TestCase("FROM:<alice@xn--bcher-kva.test>",      "alice@xn--bcher-kva.test")]
+        [Description("RFC 6531 §3.3, RFC 5890 §2.3.2.1: a domain in U-labels or A-labels is the domain of a path (a guard for S-83)")]
+        public void S83_A_domain_in_U_labels_is_a_path(String Argument, String Mailbox)
+        {
+
+            Assert.That(SmtpPath.TryParse(Argument, "FROM:", out var mailbox, out _), Is.True);
+            Assert.That(mailbox, Is.EqualTo(Mailbox));
+
+        }
+
+
         [TestCase("FROM:<a..b@client.example>")]
         [TestCase("FROM:<.alice@client.example>")]
         [TestCase("FROM:<alice.@client.example>")]

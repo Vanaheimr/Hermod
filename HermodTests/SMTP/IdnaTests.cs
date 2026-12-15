@@ -50,6 +50,23 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
             => Assert.That(Idna.ToUnicode(Domain), Is.EqualTo(Unicode));
 
 
+        [TestCase("b\u00FCcher",                          true)]
+        [TestCase("M\u00FCnchen",                         true)]
+        [TestCase("stra\u00DFe",                          true)]
+        [TestCase("bucher",                               false)]
+        [TestCase("xn--bcher-kva",                        false)]
+        [TestCase("\uFF48\uFF45\uFF52\uFF4D\uFF4F\uFF44",  false)]
+        [TestCase("hermod\u3002test",                     false)]
+        [TestCase("hermod\uFF0Etest",                     false)]
+        [TestCase("her\u00ADmod",                         false)]
+        [TestCase("B\u00DCCHER",                          false)]
+        [TestCase("bu\u0308cher",                         false)]
+        [TestCase("",                                     false)]
+        [Description("RFC 5890 §2.3.2.1: a U-label is in NFC, has a non-ASCII character, and is what its A-label converts back to; RFC 5891 §5.4: a label not in NFC or with a DISALLOWED code point - fullwidth, U+3002, U+FF0E, U+00AD, a capital beyond ASCII - is none")]
+        public void IsULabel(String Label, Boolean ULabel)
+            => Assert.That(Idna.IsULabel(Label), Is.EqualTo(ULabel));
+
+
         [TestCase("bücher.test",        "xn--bcher-kva.test",   true)]
         [TestCase("BÜCHER.test",        "XN--BCHER-KVA.TEST.",  true)]
         [TestCase("bücher.test",        "bucher.test",          false)]
