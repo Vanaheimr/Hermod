@@ -121,6 +121,35 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
         }
 
 
+        // "{64}" stands for a label of 64 times "d", "{63}" for one of 63.
+        private static String Labels(String Text)
+            => Text.Replace("{64}", new String('d', 64)).Replace("{63}", new String('d', 63));
+
+        [TestCase("FROM:<bob@{64}.example>")]
+        [TestCase("FROM:<bob@client.{64}>")]
+        [TestCase("FROM:<bob@mx.{64}.example>")]
+        [TestCase("FROM:<bob@{64}{64}.example>")]
+        [TestCase("FROM:<bob@b\u00FCcher{64}.example>")]
+        [Description("RFC 5321 §2.3.5: the components of a domain are labels of RFC 1035, and \"Only resolvable, fully-qualified domain names (FQDNs) are permitted\"; RFC 1035 §2.3.4: \"labels 63 octets or less\" - a domain with a longer label is no domain of a path (S-84)")]
+        public void S84_A_domain_with_a_label_of_more_than_63_octets_is_no_path(String Argument)
+
+            => Assert.That(SmtpPath.TryParse(Labels(Argument), "FROM:", out _, out _), Is.False);
+
+
+        [TestCase("FROM:<bob@{63}.example>")]
+        [TestCase("FROM:<bob@client.{63}>")]
+        [TestCase("FROM:<bob@{63}.{63}.{63}.example>")]
+        [TestCase("FROM:<{63}x@client.example>")]
+        [Description("RFC 1035 §2.3.4: \"labels 63 octets or less\" - a domain whose labels have 63 octets is the domain of a path; the local-part has a limit of its own, 64 octets (RFC 5321 §4.5.3.1.1) (a guard for S-84)")]
+        public void S84_A_domain_with_labels_of_63_octets_is_a_path(String Argument)
+        {
+
+            Assert.That(SmtpPath.TryParse(Labels(Argument), "FROM:", out var mailbox, out _), Is.True);
+            Assert.That(mailbox, Is.EqualTo(Labels(Argument)["FROM:<".Length..^1]));
+
+        }
+
+
         [TestCase("FROM:<a..b@client.example>")]
         [TestCase("FROM:<.alice@client.example>")]
         [TestCase("FROM:<alice.@client.example>")]

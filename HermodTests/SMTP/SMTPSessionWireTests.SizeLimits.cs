@@ -169,6 +169,90 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
         }
 
+
+        #region A label of more than 63 octets (RFC 1035 §2.3.4, RFC 5321 §2.3.5)
+
+        // "{64}" stands for a label of 64 times "d", "{63}" for one of 63.
+        private static String WithLabels(String Text)
+            => Text.Replace("{64}", new String('d', 64)).Replace("{63}", new String('d', 63));
+
+        [TestCase("EHLO {64}.client.example")]
+        [TestCase("HELO {64}.client.example")]
+        [TestCase("EHLO client.{64}")]
+        [TestCase("EHLO mx.{64}.example")]
+        [TestCase("EHLO {64}.client.example.")]
+        [Test(Description = "S-84 - RFC 5321 §2.3.5: \"Only resolvable, fully-qualified domain names (FQDNs) are permitted\", their components labels of RFC 1035; RFC 1035 §2.3.4: \"labels 63 octets or less\" - an EHLO or HELO name with a longer label is no host's, and refused (§4.1.4: \"501, 500, 502, or 550 failure replies MUST be returned as appropriate\"); the session goes on")]
+        public async Task A_HELO_or_EHLO_name_with_a_label_of_more_than_63_octets_is_refused(String Command)
+        {
+
+            await using var server = new Server();
+            using var wire         = await server.ConnectAsync();
+
+            Assert.That(await wire.CommandAsync(WithLabels(Command)),                Is.EqualTo(501));
+            Assert.That(await wire.CommandAsync("MAIL FROM:<sender@client.example>"), Is.EqualTo(503), "no greeting was taken");
+            Assert.That(await wire.CommandAsync("EHLO client.example"),               Is.EqualTo(250));
+
+        }
+
+
+        [TestCase("EHLO {63}.client.example")]
+        [TestCase("HELO {63}.client.example")]
+        [TestCase("EHLO client.{63}.")]
+        [Test(Description = "S-84 - RFC 1035 §2.3.4: \"labels 63 octets or less\" - an EHLO or HELO name whose labels have 63 octets is greeted (a guard)")]
+        public async Task A_HELO_or_EHLO_name_with_labels_of_63_octets_is_greeted(String Command)
+        {
+
+            await using var server = new Server();
+            using var wire         = await server.ConnectAsync();
+
+            Assert.That(await wire.CommandAsync(WithLabels(Command)), Is.EqualTo(250));
+
+        }
+
+
+        [TestCase("MAIL FROM:<news@{64}.example>")]
+        [TestCase("MAIL FROM:<news@client.{64}>")]
+        [TestCase("RCPT TO:<bob@{64}.example>")]
+        [TestCase("RCPT TO:<alice@mx.{64}.hermod.test>")]
+        [Test(Description = "S-84 - RFC 5321 §2.3.5, RFC 1035 §2.3.4: a path whose domain has a label of more than 63 octets is no path - refused with 501, not queued for a domain that no DNS can have; the transaction goes on")]
+        public async Task A_path_whose_domain_has_a_label_of_more_than_63_octets_is_refused(String Command)
+        {
+
+            await using var server = new Server();
+            using var wire         = await server.ConnectAsync();
+
+            Assert.That(await wire.CommandAsync("EHLO client.example"), Is.EqualTo(250));
+
+            if (Command.StartsWith("RCPT", StringComparison.Ordinal))
+                Assert.That(await wire.CommandAsync("MAIL FROM:<news@client.example>"), Is.EqualTo(250));
+
+            Assert.That(await wire.CommandAsync(WithLabels(Command)), Is.EqualTo(501));
+
+            Assert.That(Command.StartsWith("RCPT", StringComparison.Ordinal)
+                            ? await wire.CommandAsync("RCPT TO:<alice@hermod.test>")
+                            : await wire.CommandAsync("MAIL FROM:<news@client.example>"),
+                        Is.EqualTo(250), "the transaction goes on");
+
+        }
+
+
+        [Test(Description = "S-84 - RFC 1035 §2.3.4: \"labels 63 octets or less\" - a sender and a local recipient whose domains have labels of 63 octets are taken (a guard)")]
+        public async Task Paths_whose_domains_have_labels_of_63_octets_are_taken()
+        {
+
+            var local = WithLabels("{63}.hermod.test");
+
+            await using var server = new Server(Configure: config => config with { LocalDomains = [ "hermod.test", local ] });
+            using var wire         = await server.ConnectAsync();
+
+            Assert.That(await wire.CommandAsync("EHLO client.example"),                            Is.EqualTo(250));
+            Assert.That(await wire.CommandAsync(WithLabels("MAIL FROM:<news@client.{63}>")),       Is.EqualTo(250));
+            Assert.That(await wire.CommandAsync($"RCPT TO:<alice@{local}>"),                       Is.EqualTo(250));
+
+        }
+
+        #endregion
+
     }
 
 }

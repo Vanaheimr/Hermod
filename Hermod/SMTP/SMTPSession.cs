@@ -2281,7 +2281,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
 
             => Argument.StartsWith('[')
                    ? AddressLiteral.IsValid(Argument)
-                   : HeloName.IsMatch(Argument);
+                   : HeloName.IsMatch(Argument) &&
+                     // RFC 1035 §2.3.4: "labels 63 octets or less" - a name with a longer one
+                     // is no host's (RFC 5321 §2.3.5), and no domain of the Received field.
+                     Argument.TrimEnd('.').Split('.').All(label => label.Length <= SmtpPath.MaxLabelOctets);
 
         private static readonly Regex HeloName         = new (@"^[A-Za-z0-9_](?:[A-Za-z0-9_.-]*[A-Za-z0-9_])?\.?$", RegexOptions.CultureInvariant);
 
