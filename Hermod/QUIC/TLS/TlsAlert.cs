@@ -71,12 +71,22 @@ public enum TlsAlert : byte
     /// An extension was sent that the peer was not asked for (§4.2, §6.2).
     /// </summary>
     UnsupportedExtension = 110,
+    /// <summary>
+    /// An extension the message needs is missing (§6.2) - with ECH, the encrypted_client_hello of
+    /// the second ClientHelloOuter after one was accepted (RFC 9849 §7.1.1).
+    /// </summary>
+    MissingExtension = 109,
 
     /// <summary>
     /// The server requires a client certificate and did not get an acceptable one
     /// (RFC 8446 §4.4.2.4).
     /// </summary>
     CertificateRequired = 116,
+    /// <summary>
+    /// The client offered ECH and the server did not accept it (RFC 9849 §5, §6.1.6): the client
+    /// ends a handshake it completed with the ClientHelloOuter.
+    /// </summary>
+    EchRequired = 121,
 }
 
 /// <summary>

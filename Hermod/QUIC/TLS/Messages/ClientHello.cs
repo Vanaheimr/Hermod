@@ -113,6 +113,13 @@ public sealed class ClientHelloOptions
     /// client presents an X.509 certificate where it is asked for one.
     /// </summary>
     public IReadOnlyList<TLSCertificateType> ClientCertificateTypes { get; init; } = [];
+
+    /// <summary>
+    /// The payload of an <c>encrypted_client_hello</c> extension (RFC 9849 §5), or <c>null</c>
+    /// for none. It is written after every other extension but early_data and pre_shared_key -
+    /// in a ClientHelloOuter, which has no pre_shared_key, last.
+    /// </summary>
+    public byte[]? EncryptedClientHello { get; init; }
 }
 
 /// <summary>
@@ -216,6 +223,9 @@ public static class ClientHello
         // ALWAYS send psk_key_exchange_modes: signals resumption capability so the server issues a
         // NewSessionTicket even without a current PSK offer (RFC 8446 §4.2.9).
         WritePskKeyExchangeModes(ref w);
+
+        if (options.EncryptedClientHello is { } ech)
+            TlsWriter.WriteExtension(ref w, ExtensionType.EncryptedClientHello, ech);
 
         // With resumption additionally: optional early_data and pre_shared_key as the VERY LAST extension.
         if (options.PskIdentity is { } identity)

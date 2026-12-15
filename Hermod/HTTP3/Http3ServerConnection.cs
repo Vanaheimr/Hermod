@@ -90,12 +90,13 @@ public sealed class Http3ServerConnection : IDisposable, IWebTransportHost
         KeyLog? keyLog = null,
         QlogWriter? qlog = null,
         Quic.Connection.QuicServerConnection.ValidatedRetry? validatedRetry = null,
-        Quic.Tls.Handshake.ClientCertificateOptions? clientCertificate = null)
+        Quic.Tls.Handshake.ClientCertificateOptions? clientCertificate = null,
+        Quic.Tls.Ech.EchServerOptions? ech = null)
         : this(certificate, _ => new Http3Response { Status = 500 }, transportParameters, requireRetry,
                qpackMaxTableCapacity, preferredGroups, resumptionCache, maxEarlyDataSize, statelessResetTokens,
                maxFieldSectionSize, maxRequestBodySize, connectHandler, enableDatagrams, webTransportMaxSessions,
                webTransportHandler, webTransportProtocolSelector, timeProvider, keyLog, qlog, validatedRetry,
-               clientCertificate)
+               clientCertificate, ech)
     {
         _streamingHandler = handler;
     }
@@ -152,12 +153,13 @@ public sealed class Http3ServerConnection : IDisposable, IWebTransportHost
         KeyLog? keyLog = null,
         QlogWriter? qlog = null,
         Quic.Connection.QuicServerConnection.ValidatedRetry? validatedRetry = null,
-        Quic.Tls.Handshake.ClientCertificateOptions? clientCertificate = null)
+        Quic.Tls.Handshake.ClientCertificateOptions? clientCertificate = null,
+        Quic.Tls.Ech.EchServerOptions? ech = null)
         : this(certificate, _ => new Http3Response { Status = 500 }, transportParameters, requireRetry,
                qpackMaxTableCapacity, preferredGroups, resumptionCache, maxEarlyDataSize, statelessResetTokens,
                maxFieldSectionSize, maxRequestBodySize, connectHandler, enableDatagrams, webTransportMaxSessions,
                webTransportHandler, webTransportProtocolSelector, timeProvider, keyLog, qlog, validatedRetry,
-               clientCertificate)
+               clientCertificate, ech)
     {
         _handler = handler;
     }
@@ -189,7 +191,8 @@ public sealed class Http3ServerConnection : IDisposable, IWebTransportHost
         KeyLog? keyLog = null,
         QlogWriter? qlog = null,
         Quic.Connection.QuicServerConnection.ValidatedRetry? validatedRetry = null,
-        Quic.Tls.Handshake.ClientCertificateOptions? clientCertificate = null)
+        Quic.Tls.Handshake.ClientCertificateOptions? clientCertificate = null,
+        Quic.Tls.Ech.EchServerOptions? ech = null)
     {
         _connectHandler = connectHandler;
         _webTransport = new WebTransportManager(this);
@@ -205,7 +208,7 @@ public sealed class Http3ServerConnection : IDisposable, IWebTransportHost
             transportParameters ??= new TransportParameters();
             transportParameters.MaxDatagramFrameSizeValue = 65535; // RFC 9221 §3 RECOMMENDED
         }
-        _quic = new QuicServerConnection(certificate, transportParameters, requireRetry: requireRetry, preferredGroups: preferredGroups, resumptionCache: resumptionCache, maxEarlyDataSize: maxEarlyDataSize, statelessResetTokens: statelessResetTokens, timeProvider: timeProvider, keyLog: keyLog, qlog: qlog, validatedRetry: validatedRetry, clientCertificate: clientCertificate);
+        _quic = new QuicServerConnection(certificate, transportParameters, requireRetry: requireRetry, preferredGroups: preferredGroups, resumptionCache: resumptionCache, maxEarlyDataSize: maxEarlyDataSize, statelessResetTokens: statelessResetTokens, timeProvider: timeProvider, keyLog: keyLog, qlog: qlog, validatedRetry: validatedRetry, clientCertificate: clientCertificate, ech: ech);
         _handler = (request, _) => Task.FromResult(handler(request));
         _qpack = new Http3Qpack(qpackMaxTableCapacity, weAreClient: false, FatalConnectionError)
         {
@@ -450,6 +453,17 @@ public sealed class Http3ServerConnection : IDisposable, IWebTransportHost
     /// an unauthenticated client may do.
     /// </summary>
     public Quic.Tls.Handshake.ClientAuthenticationResult ClientAuthentication => _quic.ClientAuthentication;
+
+    /// <summary>
+    /// <c>true</c> when the client's ClientHelloInner was decrypted (Encrypted Client Hello, RFC 9849).
+    /// </summary>
+    public bool EchAccepted => _quic.EchAccepted;
+
+    /// <summary>
+    /// The name the client asks for (server_name) in the ClientHello the handshake runs on: with
+    /// ECH accepted the one of the ClientHelloInner, which only this server saw.
+    /// </summary>
+    public string? RequestedServerName => _quic.RequestedServerName;
 
     /// <summary>
     /// The certificate type this server authenticates with, as negotiated (RFC 7250).

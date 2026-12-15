@@ -65,6 +65,7 @@ public sealed class QuicServerConnection : QuicEndpoint
     private readonly ServerResumptionCache? _resumptionCache;
     private readonly uint _maxEarlyDataSize;
     private readonly ClientCertificateOptions? _clientCertificate; // mutual TLS (RFC 8446 §4.3.2)
+    private readonly Tls.Ech.EchServerOptions? _ech;               // Encrypted Client Hello (RFC 9849)
     private TlsServerHandshake? _serverTls;
     private bool _handshakeDoneSent;
     private bool _retrySent;
@@ -94,7 +95,8 @@ public sealed class QuicServerConnection : QuicEndpoint
         ValidatedRetry? validatedRetry = null,
         ClientCertificateOptions? clientCertificate = null,
         int maxDatagramSizeCeiling = PathMtuDiscovery.DefaultSearchCeiling,
-        PreferredAddress? preferredAddress = null)
+        PreferredAddress? preferredAddress = null,
+        Tls.Ech.EchServerOptions? ech = null)
         : base(transportParameters, version, timeProvider, qlog,
                sourceConnectionId: validatedRetry?.RetrySourceConnectionId,
                maxDatagramSizeCeiling: maxDatagramSizeCeiling)
@@ -128,6 +130,7 @@ public sealed class QuicServerConnection : QuicEndpoint
         _resumptionCache = resumptionCache;
         _maxEarlyDataSize = maxEarlyDataSize;
         _clientCertificate = clientCertificate;
+        _ech = ech;
     }
 
     /// <summary>
@@ -156,6 +159,17 @@ public sealed class QuicServerConnection : QuicEndpoint
     /// <c>true</c> when 0-RTT (early_data) was accepted.
     /// </summary>
     public bool EarlyDataAccepted => _serverTls?.EarlyDataAccepted ?? false;
+
+    /// <summary>
+    /// <c>true</c> when the client's ClientHelloInner was decrypted (RFC 9849 §7.1).
+    /// </summary>
+    public bool EchAccepted => _serverTls?.EchAccepted ?? false;
+
+    /// <summary>
+    /// The name the client asks for (server_name) in the ClientHello the handshake runs on: with
+    /// ECH accepted the one of the ClientHelloInner.
+    /// </summary>
+    public string? RequestedServerName => _serverTls?.ServerName;
 
     /// <summary>
     /// <c>true</c> once the server has sent a Retry for address validation.
@@ -256,7 +270,7 @@ public sealed class QuicServerConnection : QuicEndpoint
         _serverTls = new TlsServerHandshake(_certificate, LocalParams.Encode(),
             preferredCipherSuites: _preferredCipherSuites, preferredGroups: _preferredGroups,
             resumptionCache: _resumptionCache, maxEarlyDataSize: _maxEarlyDataSize, keyLog: _keyLog,
-            clientCertificate: _clientCertificate);
+            clientCertificate: _clientCertificate, ech: _ech);
         TlsHandshake = _serverTls;
 
         InstallInitialKeys(initialKeyDcid);
