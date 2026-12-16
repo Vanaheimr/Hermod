@@ -1135,6 +1135,43 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP2
         }
 
         /// <summary>
+        /// Wait until the connection's writes have all gone out: nothing in the
+        /// write buffer, no send running, and no batch open. The peer reads a
+        /// frame as soon as the transport has taken it, but its sender marks
+        /// the transport free only afterwards, and what is written until then
+        /// waits in the buffer and goes out with what follows it.
+        /// </summary>
+        public async Task SentAsync()
+        {
+
+            var frameWriter = typeof(HTTP2Connection).GetField("frameWriter", BindingFlags.NonPublic | BindingFlags.Instance)!.
+                                                      GetValue(Connection)!;
+
+            Object Field(String Name)
+                => typeof(HTTP2FrameWriter).GetField(Name, BindingFlags.NonPublic | BindingFlags.Instance)!.
+                                            GetValue(frameWriter)!;
+
+            Boolean Sent()
+            {
+                lock ((Lock) Field("gate"))
+                    return (Int32) Field("buffered") == 0 && !(Boolean) Field("sending") && (Int32) Field("batches") == 0;
+            }
+
+            var waited = Stopwatch.StartNew();
+
+            while (!Sent())
+            {
+
+                if (waited.Elapsed > StepTimeout)
+                    throw new TimeoutException($"The connection's writes never all went out: {String.Join(", ", BufferedFrames())}");
+
+                await Task.Delay(1);
+
+            }
+
+        }
+
+        /// <summary>
         /// Wait until the connection's write buffer holds at least
         /// <paramref name="Count"/> frames of the given type.
         /// </summary>

@@ -219,6 +219,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP2
             await peer.SendAsync(HTTP2Frame.CreateWindowUpdate(3, 100));
             await peer.PingAsync();
 
+            // And the answer to the ping all sent. The peer has read it once the
+            // transport has taken it, before its sender has let go of the
+            // transport. HEADERS written meanwhile waited in the buffer, the
+            // writer loop wrote stream 3's DATA behind them, and both went out
+            // in one write: on a busy CI runner, in one run of many.
+            await peer.SentAsync();
+
             answer.SetResult();
 
             var response    = await peer.TryResponseAsync(3, PipedH2ServerConnection.StepTimeout);
