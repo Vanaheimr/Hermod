@@ -65,7 +65,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
     /// <para>
     /// It is asked only for recipients on local domains; a relayed recipient is the relay rules'
     /// business. It is never asked about "postmaster": RFC 5321 §4.5.1 requires that mailbox to
-    /// exist, so the storage has to put such mail somewhere whatever it would have said. A
+    /// exist, so the storage has to put such mail somewhere whatever it would have said. Nor about
+    /// the postmaster in a quoted form, "postmaster"@ or "post\master"@: "all quoted forms MUST
+    /// be treated as equivalent" (§4.1.2). A
     /// validator that throws counts as <see cref="RecipientCheck.TryLater"/>.
     /// </para>
     /// <para>

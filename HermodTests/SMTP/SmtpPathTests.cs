@@ -249,6 +249,22 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
         }
 
 
+        [TestCase("postmaster@hermod.test",                          "postmaster")]
+        [TestCase("\"postmaster\"@hermod.test",                      "postmaster")]
+        [TestCase("\"PostMaster\"@hermod.test",                      "PostMaster")]
+        [TestCase("\"post\\master\"@hermod.test",                    "postmaster")]
+        [TestCase("\"\\p\\o\\s\\t\\m\\a\\s\\t\\e\\r\"@hermod.test",  "postmaster")]
+        [TestCase("\"post master\"@hermod.test",                     "post master")]
+        [TestCase("\"a\\\"@b\"@hermod.test",                         "a\"@b")]
+        [TestCase("\"post\\\\master\"@hermod.test",                  "post\\master")]
+        [TestCase("\"\"@hermod.test",                                "")]
+        [TestCase("postmaster",                                      "postmaster")]
+        [Description("RFC 5321 §4.1.2: \"all quoted forms MUST be treated as equivalent\"; RFC 5322 §3.2.4: the quote characters are no part of the quoted-string, and the \"\\\" of a quoted-pair is semantically \"invisible\" (S-85)")]
+        public void S85_A_local_part_is_the_name_it_quotes(String Mailbox, String Name)
+
+            => Assert.That(SmtpPath.UnquotedLocalPartOf(Mailbox), Is.EqualTo(Name));
+
+
         [TestCase("you@hermod.test\r\nRCPT TO:<postmaster",  TestName = "A mailbox with CR LF and a command has a control character")]
         [TestCase("you\nthere@hermod.test",                  TestName = "A mailbox with a bare LF has a control character")]
         [TestCase("you@hermod.test\r",                       TestName = "A mailbox with a bare CR has a control character")]

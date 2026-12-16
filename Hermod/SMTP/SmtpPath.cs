@@ -287,6 +287,40 @@ public static class SmtpPath
     }
 
     /// <summary>
+    /// The local part of a mailbox as the name it is: a Quoted-string without its DQUOTEs, each
+    /// quoted-pair the character it quotes; a Dot-string as it is. RFC 5321 §4.1.2: "For any
+    /// purposes that require generating or comparing Local-parts (e.g., to specific mailbox
+    /// names), all quoted forms MUST be treated as equivalent"; RFC 5322 §3.2.4: "neither the
+    /// optional CFWS outside of the quote characters nor the quote characters themselves are
+    /// part of the quoted-string", and the "\" of a quoted-pair is semantically "invisible".
+    /// postmaster, "postmaster" and "post\master" are one name.
+    /// </summary>
+    public static String UnquotedLocalPartOf(String Mailbox)
+    {
+
+        var localPart = LocalPartOf(Mailbox);
+
+        if (localPart.Length < 2 || localPart[0] != '"' || localPart[^1] != '"')
+            return localPart;
+
+        var name = new StringBuilder(localPart.Length);
+
+        for (var position = 1; position < localPart.Length - 1; position++)
+        {
+
+            // quoted-pairSMTP: the backslash is none of the name, what it quotes is.
+            if (localPart[position] == '\\' && position + 1 < localPart.Length - 1)
+                position++;
+
+            name.Append(localPart[position]);
+
+        }
+
+        return name.ToString();
+
+    }
+
+    /// <summary>
     /// Where the "@" after the local part is, or -1.
     /// </summary>
     private static Int32 EndOfLocalPart(String Mailbox)
