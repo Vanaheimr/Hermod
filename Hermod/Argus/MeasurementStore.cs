@@ -33,9 +33,21 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Argus
         private readonly String                        logDirectory;
         private readonly SemaphoreSlim                 writeLock      = new(1, 1);
 
-        public MeasurementStore(String logDir)
+        /// <summary>
+        /// The clock.
+        /// </summary>
+        public TimeProvider TimeProvider { get; }
+
+        /// <summary>
+        /// Create a new measurement store.
+        /// </summary>
+        /// <param name="logDir">The directory of the daily log files.</param>
+        /// <param name="TimeProvider">The clock, the system's if none is given.</param>
+        public MeasurementStore(String         logDir,
+                                TimeProvider?  TimeProvider   = null)
         {
-            this.logDirectory = logDir;
+            this.logDirectory  = logDir;
+            this.TimeProvider  = TimeProvider ?? TimeProvider.System;
             Directory.CreateDirectory(logDir);
         }
 
@@ -44,7 +56,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Argus
 
             measurements.Enqueue(m);
 
-            var cutoff = DateTimeOffset.UtcNow.AddHours(-169);
+            var cutoff = TimeProvider.GetUtcNow().AddHours(-169);
 
             while (measurements.TryPeek(out var oldest) && oldest.Timestamp < cutoff)
                 measurements.TryDequeue(out _);
@@ -58,19 +70,25 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Argus
 
              => [.. measurements.Where(m => m.Timestamp >= from && m.Timestamp <= to)];
 
+        /// <summary>
+        /// Load the measurements of the given window up to now from the
+        /// daily log files: every day the window touches, the day its
+        /// start falls on included, even when the window is shorter than
+        /// a day and began before midnight.
+        /// </summary>
+        /// <param name="window">How far back to load.</param>
         public async Task LoadHistoryAsync(TimeSpan window)
         {
 
-            var cutoff   = DateTimeOffset.UtcNow - window;
-            var dates    = Enumerable.Range (0, (int)window.TotalDays + 1).
-                                      Select(i => DateTimeOffset.UtcNow.AddDays(-i).ToString("yyyy-MM-dd"));
+            var now      = TimeProvider.GetUtcNow();
+            var cutoff   = now - window;
 
             var count    = 0;
             var skipped  = 0;
-            foreach (var date in dates.Reverse())
+            for (var day = cutoff.UtcDateTime.Date; day <= now.UtcDateTime.Date; day = day.AddDays(1))
             {
 
-                var file = Path.Combine(logDirectory, $"Argus-{date}.jsonl");
+                var file = Path.Combine(logDirectory, $"Argus-{day:yyyy-MM-dd}.jsonl");
                 if (!File.Exists(file))
                     continue;
 

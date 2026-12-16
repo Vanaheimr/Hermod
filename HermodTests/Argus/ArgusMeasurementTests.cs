@@ -118,12 +118,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.Argus
             try
             {
 
-                var now   = DateTimeOffset.UtcNow;
+                // At noon, so that all three fall on the same day whenever the test runs.
+                var now   = new DateTimeOffset(2026, 12, 16, 12, 0, 0, TimeSpan.Zero);
+                var clock = new FixedClock(now);
                 var m1    = MakeMeasurement(now.AddMinutes(-10), 45);
                 var m2    = MakeMeasurement(now.AddMinutes(-5),  120, Success: false, StatusCode: 500, Error: "Internal error");
                 var m3    = MakeMeasurement(now.AddMinutes(-1),  30);
 
-                var store = new MeasurementStore(tempDir);
+                var store = new MeasurementStore(tempDir, clock);
                 await store.AddAsync(m1);
                 await store.AddAsync(m2);
                 await store.AddAsync(m3);
@@ -137,7 +139,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.Argus
                 Assert.That(File.Exists(logFile), Is.True);
                 await File.AppendAllTextAsync(logFile, "{ not valid json" + Environment.NewLine);
 
-                var reloaded = new MeasurementStore(tempDir);
+                var reloaded = new MeasurementStore(tempDir, clock);
                 await reloaded.LoadHistoryAsync(TimeSpan.FromHours(1));
 
                 var all = reloaded.GetRange(now.AddHours(-1), now.AddMinutes(1));
@@ -154,6 +156,91 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.Argus
         }
 
         #endregion
+
+        #region MeasurementStore_AnHourJustAfterMidnight_IsLoadedFromYesterdaysFileToo()
+
+        [Test]
+        public async Task MeasurementStore_AnHourJustAfterMidnight_IsLoadedFromYesterdaysFileToo()
+        {
+
+            var tempDir = Path.Combine(Path.GetTempPath(), $"hermod-argus-test-{Guid.NewGuid():N}");
+
+            try
+            {
+
+                var now     = new DateTimeOffset(2026, 12, 16, 0, 3, 0, TimeSpan.Zero);
+                var clock   = new FixedClock(now);
+                var store   = new MeasurementStore(tempDir, clock);
+
+                await store.AddAsync(MakeMeasurement(now.AddMinutes(-93), 10));   // 22:30, before the hour
+                await store.AddAsync(MakeMeasurement(now.AddMinutes(-10), 20));   // 23:53
+                await store.AddAsync(MakeMeasurement(now.AddMinutes( -5), 30));   // 23:58
+                await store.AddAsync(MakeMeasurement(now.AddMinutes( -1), 40));   // 00:02
+
+                Assert.That(File.Exists(Path.Combine(tempDir, "Argus-2026-12-15.jsonl")), Is.True);
+                Assert.That(File.Exists(Path.Combine(tempDir, "Argus-2026-12-16.jsonl")), Is.True);
+
+                var reloaded = new MeasurementStore(tempDir, clock);
+                await reloaded.LoadHistoryAsync(TimeSpan.FromHours(1));
+
+                var all = reloaded.GetRange(DateTimeOffset.MinValue, DateTimeOffset.MaxValue);
+                Assert.That(all.Select(m => (Int32) m.TotalTime.TotalMilliseconds), Is.EqualTo(new[] { 20, 30, 40 }));
+
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir))
+                    Directory.Delete(tempDir, recursive: true);
+            }
+
+        }
+
+        #endregion
+
+        #region MeasurementStore_AWindowOfTwoDays_ReadsTheFourDaysItTouches()
+
+        [Test]
+        public async Task MeasurementStore_AWindowOfTwoDays_ReadsTheFourDaysItTouches()
+        {
+
+            var tempDir = Path.Combine(Path.GetTempPath(), $"hermod-argus-test-{Guid.NewGuid():N}");
+
+            try
+            {
+
+                // 49 hours back from 00:03 is 23:03 three days before.
+                var now     = new DateTimeOffset(2026, 12, 16, 0, 3, 0, TimeSpan.Zero);
+                var clock   = new FixedClock(now);
+                var store   = new MeasurementStore(tempDir, clock);
+
+                await store.AddAsync(MakeMeasurement(new DateTimeOffset(2026, 12, 13, 22,  0, 0, TimeSpan.Zero), 10));
+                await store.AddAsync(MakeMeasurement(new DateTimeOffset(2026, 12, 13, 23, 30, 0, TimeSpan.Zero), 20));
+                await store.AddAsync(MakeMeasurement(new DateTimeOffset(2026, 12, 14, 12,  0, 0, TimeSpan.Zero), 30));
+                await store.AddAsync(MakeMeasurement(new DateTimeOffset(2026, 12, 15, 12,  0, 0, TimeSpan.Zero), 40));
+                await store.AddAsync(MakeMeasurement(new DateTimeOffset(2026, 12, 16,  0,  1, 0, TimeSpan.Zero), 50));
+
+                var reloaded = new MeasurementStore(tempDir, clock);
+                await reloaded.LoadHistoryAsync(TimeSpan.FromHours(49));
+
+                var all = reloaded.GetRange(DateTimeOffset.MinValue, DateTimeOffset.MaxValue);
+                Assert.That(all.Select(m => (Int32) m.TotalTime.TotalMilliseconds), Is.EqualTo(new[] { 20, 30, 40, 50 }));
+
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir))
+                    Directory.Delete(tempDir, recursive: true);
+            }
+
+        }
+
+        #endregion
+
+
+        private sealed class FixedClock(DateTimeOffset Now) : TimeProvider
+        {
+            public override DateTimeOffset GetUtcNow() => Now;
+        }
 
     }
 
