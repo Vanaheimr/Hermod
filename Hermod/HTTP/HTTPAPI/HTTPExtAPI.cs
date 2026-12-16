@@ -2730,22 +2730,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         /// an IPv6 one by its /64, which one host has to itself.
         /// </summary>
         internal static String ClientKeyOf(System.Net.IPAddress Address)
-        {
 
-            var address = Address.IsIPv4MappedToIPv6
-                              ? Address.MapToIPv4()
-                              : Address;
-
-            if (address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6)
-            {
-                var octets = address.GetAddressBytes();
-                Array.Clear(octets, 8, 8);
-                return new System.Net.IPAddress(octets) + "/64";
-            }
-
-            return address.ToString();
-
-        }
+            => SourceAddress.KeyOf(Address);
 
         internal HTTPResponse.Builder? CheckPasswordRateLimit(HTTPRequest                         Request,
                                                                String                             Endpoint,

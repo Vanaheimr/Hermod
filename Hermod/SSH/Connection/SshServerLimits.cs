@@ -61,7 +61,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         /// <summary>
         /// The maximum number of unauthenticated connections from one address at once (default 3) - the
         /// OpenSSH <c>PerSourceMaxStartups</c>, so that one address cannot take every slot of
-        /// <see cref="MaxUnauthenticated"/> and lock everybody else out.
+        /// <see cref="MaxUnauthenticated"/> and lock everybody else out. An IPv6 address is counted by its
+        /// /64 (<see cref="SourceAddress.KeyOf"/>), whose host picks any of its addresses at will.
         /// </summary>
         public Int32      MaxUnauthenticatedPerAddress  { get; init; } = 3;
 

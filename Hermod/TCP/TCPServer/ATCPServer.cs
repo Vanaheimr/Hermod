@@ -97,6 +97,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod
         private                    Task?                                      serverTask;
         private          readonly  SemaphoreSlim                              connectionSlots;
 
+        /// <summary>
+        /// How many connections are open from each address, by
+        /// <see cref="SourceAddress.KeyOf"/> - for <see cref="MaxConnectionsPerAddress"/>.
+        /// Only connections accepted while there was such a limit are in it. Its own
+        /// lock.
+        /// </summary>
+        private          readonly  Dictionary<String, UInt32>                 connectionsPerAddress         = [];
+
         protected        readonly  ConcurrentDictionary<TCPConnection, Task>  activeClients                 = [];
 
         /// <summary>
@@ -276,6 +284,21 @@ namespace org.GraphDefined.Vanaheimr.Hermod
         /// The maximum number of concurrent TCP client connections.
         /// </summary>
         public UInt32                            MaxClientConnections                   { get; }
+
+        /// <summary>
+        /// The maximum number of concurrent TCP client connections from one address,
+        /// or null for none but <see cref="MaxClientConnections"/> (the default). An
+        /// IPv6 address is counted by its /64, see <see cref="SourceAddress.KeyOf"/>.
+        /// One connection more is closed as soon as it is accepted, as one past
+        /// <see cref="MaxClientConnections"/> is - so that one address cannot hold
+        /// every connection there is and lock everybody else out.
+        /// </summary>
+        /// <remarks>
+        /// May be changed while the server runs: it applies to the connections
+        /// accepted from then on, and a connection accepted while there was no limit
+        /// is not counted at all.
+        /// </remarks>
+        public UInt32?                           MaxConnectionsPerAddress               { get; set; }
 
 
         public Boolean                           IsRunning
@@ -1077,7 +1100,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod
 
                         while (!cts.IsCancellationRequested)
                         {
-                            var connectionSlotAcquired = false;
+                            var     connectionSlotAcquired  = false;
+                            String? addressCounted          = null;
 
                             try
                             {
@@ -1121,6 +1145,51 @@ namespace org.GraphDefined.Vanaheimr.Hermod
 
                                 #endregion
 
+                                #region Check MaxConnectionsPerAddress
+
+                                if (MaxConnectionsPerAddress is UInt32 maxPerAddress &&
+                                    client.Client.RemoteEndPoint is IPEndPoint fromEndPoint)
+                                {
+
+                                    var addressKey = SourceAddress.KeyOf(fromEndPoint.Address);
+
+                                    if (!CountIn(addressKey, maxPerAddress))
+                                    {
+
+                                        var remoteSocket      = IPSocket.FromAcceptedEndPoint(fromEndPoint);
+
+                                        // This will/might cause a TCP RST (Reset) packet being send!
+                                        client.LingerState    = new LingerOption(false, 0);
+
+                                        client.Close();
+
+                                        logger.LogWarning("Rejected TCP client {RemoteSocket}: maximum of {MaxConnectionsPerAddress} concurrent connections from {Address} reached.",
+                                                          remoteSocket,
+                                                          maxPerAddress,
+                                                          addressKey);
+
+                                        await LogEvent(
+                                                  OnNewTCPConnectionRejected,
+                                                  loggingDelegate => loggingDelegate.Invoke(
+                                                      this,
+                                                      Timestamp.Now,
+                                                      eventTrackingId,
+                                                      remoteSocket,
+                                                      ConnectionIdBuilder(this, Timestamp.Now, IPSocket, remoteSocket),
+                                                      I18NString.Create($"Rejected new client connection due to maximum of {maxPerAddress} concurrent connections from {addressKey} reached!")
+                                                  )
+                                              );
+
+                                        continue;
+
+                                    }
+
+                                    addressCounted = addressKey;
+
+                                }
+
+                                #endregion
+
                                 // Nagle's algorithm off: HTTP writes a header and then a
                                 // body, a WebSocket frame its header and then its payload,
                                 // and with Nagle on the second write waited until the first
@@ -1161,15 +1230,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod
                                 // Not cts.Token: a cancelled token would stop the work from
                                 // running at all, and then nobody releases the connection
                                 // slot or closes this socket. The work asks cts itself.
+                                var counted = addressCounted;
+
                                 _ = Task.Run(
-                                        () => HandleAcceptedTCPClientAsync(client, registered),
+                                        () => HandleAcceptedTCPClientAsync(client, registered, counted),
                                         CancellationToken.None
                                     );
 
                                 // The slot travels with the connection: the dispatched work
                                 // releases it, in HandleNewTCPClientAsync's finally or in its
-                                // own, so this loop's finally must not.
+                                // own, so this loop's finally must not. The same for the
+                                // count of its address.
                                 connectionSlotAcquired = false;
+                                addressCounted         = null;
 
                             }
                             catch (OperationCanceledException) {
@@ -1187,8 +1260,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod
                             }
                             finally
                             {
+
+                                if (addressCounted is not null)
+                                    CountOut(addressCounted);
+
                                 if (connectionSlotAcquired)
                                     connectionSlots.Release();
+
                             }
                         }
 
@@ -1251,6 +1329,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod
         /// </summary>
         /// <param name="Client">The accepted TCP client.</param>
         /// <param name="Registered">Completed once this client is in <see cref="activeClients"/>, or once it never will be. Both are answers <see cref="Stop"/> can act on; without one it would wait for ever.</param>
+        /// <param name="AddressCounted">The address this client is counted against for <see cref="MaxConnectionsPerAddress"/>, or null where it is not counted.</param>
         /// <remarks>
         /// Its own method, dispatched rather than called, so that none of this runs on
         /// the accept loop - see the comment at its call site for what that cost. The
@@ -1259,7 +1338,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod
         /// <see cref="HandleNewTCPClientAsync"/>, which releases it in its own finally.
         /// </remarks>
         private async Task HandleAcceptedTCPClientAsync(TcpClient             Client,
-                                                        TaskCompletionSource  Registered)
+                                                        TaskCompletionSource  Registered,
+                                                        String?               AddressCounted)
         {
 
             try
@@ -1294,7 +1374,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod
                     // releases the slot, in its finally - is never reached. Released here
                     // or it is gone for the lifetime of the server, and the same for the
                     // socket, which nothing else now holds.
-                    connectionSlots.Release();
+                    ReleaseConnection(AddressCounted);
 
                     try
                     {
@@ -1338,7 +1418,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod
                 // make a Stop() wait for that twice.
                 Registered.TrySetResult();
 
-                var clientTask = HandleNewTCPClientAsync(tcpConnection);
+                var clientTask = HandleNewTCPClientAsync(tcpConnection, AddressCounted);
 
                 activeClients.TryUpdate(
                     tcpConnection,
@@ -1374,7 +1454,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod
 
         #region (private) HandleNewTCPClientAsync(Connection)
 
-        private async Task HandleNewTCPClientAsync(TCPConnection Connection)
+        private async Task HandleNewTCPClientAsync(TCPConnection  Connection,
+                                                   String?        AddressCounted)
         {
 
             var eventTrackingId2  = EventTracking_Id.New;
@@ -1533,6 +1614,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod
                 catch (Exception)
                 { }
 
+                // Free again before it is reported closed, not after: whoever learns
+                // from the report that a connection is gone may connect again at
+                // once, and must not find its slot, or its address's, still taken.
+                ReleaseConnection(AddressCounted);
+
                 // Reported here, and nowhere else: once for every connection
                 // this server took on - refused, failed or handled, closed by
                 // its handler, by Stop() or by its client - and only once the
@@ -1552,9 +1638,66 @@ namespace org.GraphDefined.Vanaheimr.Hermod
                           )
                       );
 
-                connectionSlots.Release();
+            }
+        }
+
+        #endregion
+
+
+        #region (private) CountIn(AddressKey, Max) / CountOut(AddressKey) / ReleaseConnection(AddressCounted)
+
+        /// <summary>
+        /// Count one more connection from the given address in - or false, and nothing
+        /// counted, where <paramref name="Max"/> are open from there already.
+        /// </summary>
+        private Boolean CountIn(String  AddressKey,
+                                UInt32  Max)
+        {
+            lock (connectionsPerAddress)
+            {
+
+                var open = connectionsPerAddress.GetValueOrDefault(AddressKey);
+
+                if (open >= Max)
+                    return false;
+
+                connectionsPerAddress[AddressKey] = open + 1;
+                return true;
 
             }
+        }
+
+        /// <summary>
+        /// One connection from the given address less. An address without any is
+        /// forgotten, so that the table holds only those that are connected.
+        /// </summary>
+        private void CountOut(String AddressKey)
+        {
+            lock (connectionsPerAddress)
+            {
+
+                var left = connectionsPerAddress.GetValueOrDefault(AddressKey);
+
+                if (left > 1)
+                    connectionsPerAddress[AddressKey] = left - 1;
+                else
+                    connectionsPerAddress.Remove(AddressKey);
+
+            }
+        }
+
+        /// <summary>
+        /// A connection is over: its slot of <see cref="MaxClientConnections"/> is free
+        /// again, and its address has one less.
+        /// </summary>
+        private void ReleaseConnection(String? AddressCounted)
+        {
+
+            if (AddressCounted is not null)
+                CountOut(AddressCounted);
+
+            connectionSlots.Release();
+
         }
 
         #endregion

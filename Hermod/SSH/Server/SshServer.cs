@@ -275,6 +275,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Server
             public String                   IdText    { get; } = Id.ToString();
             public IPSocket?                Peer      { get; } = Peer;
             public IPSocket?                Local     { get; } = Local;
+            /// <summary>
+            /// What it is counted against - see <see cref="CountedAs"/>.
+            /// </summary>
             public String                   Address   { get; } = Address;
             public SshAuditContext?         Audit     { get; } = Audit;
             public CancellationTokenSource  Ending    { get; } = CancellationTokenSource.CreateLinkedTokenSource(ServerToken);
@@ -475,7 +478,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Server
 
             }
 
-            var refused  = Admit(address);
+            // An IPv6 address by its /64, which its host picks any of at will.
+            var counted  = CountedAs(peer);
+            var refused  = Admit(counted);
 
             if (refused is not null)
             {
@@ -485,7 +490,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Server
             }
 
             var id          = Interlocked.Increment(ref nextConnectionId);
-            var connection  = new Connection(id, peer, local, address, Audit(id.ToString(), peer), ServerToken);
+            var connection  = new Connection(id, peer, local, counted, Audit(id.ToString(), peer), ServerToken);
 
             // Registered before it runs, so that a connection that ends at once is removed after it
             // was added and not before.
@@ -1587,6 +1592,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Server
                        : address.ToString();
 
         }
+
+        /// <summary>
+        /// Whom a connection from the given peer is counted against for the limits per address:
+        /// <see cref="SourceAddress.KeyOf"/> - an IPv6 address by its /64.
+        /// </summary>
+        private static String CountedAs(IPSocket? Peer)
+
+            => Peer?.IPAddress.ToDotNet() is System.Net.IPAddress address
+                   ? SourceAddress.KeyOf(address)
+                   : "";
 
         private static async Task CloseAsync(IDuplexPipe Pipe)
         {
