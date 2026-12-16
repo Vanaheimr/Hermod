@@ -182,7 +182,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
         /// <summary>
         /// Domains considered "local" - mail to these is stored locally.
-        /// Mail to other domains requires authentication (relay).
+        /// Mail to other domains requires authentication (relay). A domain literal of one of the
+        /// server's own addresses - the one a client reached it on, or one of
+        /// <see cref="ListenAddresses"/> but the wildcards - is local too (RFC 1123 §5.2.17).
         /// </summary>
         public HashSet<String>   LocalDomains               { get; init; } = ["localhost", "localhost.localdomain"];
 

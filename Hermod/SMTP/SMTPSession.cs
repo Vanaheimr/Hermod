@@ -60,6 +60,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
         private readonly List<String>          _remoteRcptTo   = []; // Recipients on remote domains (relay)
         private Boolean                        _tlsActive;
         private readonly System.Net.IPAddress  _clientIp       = ((IPEndPoint) client.Client.RemoteEndPoint!).Address;
+        // The address the client reached this server on - a domain literal of it is this server's.
+        private readonly System.Net.IPAddress? _serverIp       = (client.Client.LocalEndPoint as IPEndPoint)?.Address;
         private String                         _heloHostname   = "";
         private Boolean                        _extendedSmtp;   // true after EHLO (ESMTP), false after HELO
         private readonly SmtpAuthManager       _authManager    = new (userStore, logger);
@@ -1038,7 +1040,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
             var (notify, orcpt) = DsnParser.ParseRcptToParams(parameters);
 
             // Check if this is a local or remote recipient
-            var isLocalRecipient = isOwnPostmaster || config.IsLocalDomain(recipientDomain);
+            var isLocalRecipient = isOwnPostmaster || config.IsLocalDomain(recipientDomain) || IsOwnAddressLiteral(recipientDomain);
 
             if (!isLocalRecipient)
             {
@@ -2341,6 +2343,49 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
             return Encoding.Latin1.GetBytes(kept + text[(headerEnd + 2)..]);
 
         }
+
+        /// <summary>
+        /// RFC 1123 §5.2.17: "An SMTP MUST accept and recognize a domain literal for any of its
+        /// own IP addresses" - and RFC 5321 §4.1.3 keeps the literal for just that case, a host the
+        /// domain name system does not reach: "To bypass this barrier, a special literal form of
+        /// the address is allowed as an alternative to a domain name". Mail to one of this
+        /// server's own addresses is this server's, the postmaster's above all: not a relay
+        /// recipient - refused without authentication, or queued to be sent back to this server.
+        /// </summary>
+        private Boolean IsOwnAddressLiteral(String Domain)
+
+            => AddressLiteral.TryParse(Domain, out var address) &&
+               IsOwnAddress(address, _serverIp, config.ListenAddresses);
+
+        /// <summary>
+        /// Whether an address is one of this server's own: the one the connection came in on, or
+        /// one it is configured to listen on - but for the wildcards, which name no host. An IPv4
+        /// address and the same one mapped into IPv6 - "::ffff:192.0.2.1", as a dual-mode socket
+        /// sees an IPv4 client - are one address; so are an IPv6 address with a scope and without.
+        /// </summary>
+        /// <param name="Address">The address a domain literal names.</param>
+        /// <param name="ServerAddress">The address the client reached the server on, if known.</param>
+        /// <param name="ListenAddresses">The addresses the server is configured to listen on.</param>
+        internal static Boolean IsOwnAddress(System.Net.IPAddress               Address,
+                                             System.Net.IPAddress?              ServerAddress,
+                                             IEnumerable<System.Net.IPAddress>  ListenAddresses)
+        {
+
+            var address = Plain(Address);
+
+            if (address.Equals(System.Net.IPAddress.Any) || address.Equals(System.Net.IPAddress.IPv6Any))
+                return false;
+
+            return (ServerAddress is not null && Plain(ServerAddress).Equals(address)) ||
+                   ListenAddresses.Any(listening => Plain(listening).Equals(address));
+
+        }
+
+        private static System.Net.IPAddress Plain(System.Net.IPAddress Address)
+
+            => Address.IsIPv4MappedToIPv6
+                   ? Address.MapToIPv4()
+                   : new System.Net.IPAddress(Address.GetAddressBytes());
 
         // "postmaster@" any domain: the local part is compared without regard to case (RFC 5321
         // §4.5.1, "a case-insensitive local name"), and as the name it is, in whatever quoted
