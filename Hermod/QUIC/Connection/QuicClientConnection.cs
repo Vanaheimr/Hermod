@@ -65,7 +65,8 @@ public sealed class QuicClientConnection : QuicEndpoint
         ServerCertificate? clientCertificate = null,
         byte[]? addressValidationToken = null,
         int maxDatagramSizeCeiling = PathMtuDiscovery.DefaultSearchCeiling,
-        IReadOnlyList<Tls.Ech.EchConfig>? echConfigs = null)
+        IReadOnlyList<Tls.Ech.EchConfig>? echConfigs = null,
+        bool greaseEch = true)
         : base(transportParameters, version, timeProvider, qlog,
                maxDatagramSizeCeiling: maxDatagramSizeCeiling)
     {
@@ -87,7 +88,7 @@ public sealed class QuicClientConnection : QuicEndpoint
         _tls = new TlsClientHandshake(serverName, LocalParams.Encode(), certificateValidation: certificateValidation,
             cipherSuites: cipherSuites, keyShareGroups: keyExchangeGroups, supportedGroups: keyExchangeGroups,
             resumptionTicket: resumptionTicket, timeProvider: TimeProvider, keyLog: keyLog,
-            clientCertificate: clientCertificate, echConfigs: echConfigs);
+            clientCertificate: clientCertificate, echConfigs: echConfigs, greaseEch: greaseEch);
         TlsHandshake = _tls;
         InstallInitialKeys(_originalDcid);
     }
@@ -119,6 +120,12 @@ public sealed class QuicClientConnection : QuicEndpoint
     /// with on a new connection (RFC 9849 §6.1.6). Empty or <c>null</c>: it has ECH disabled.
     /// </summary>
     public IReadOnlyList<Tls.Ech.EchConfig>? EchRetryConfigs => _tls.EchRetryConfigs;
+
+    /// <summary>
+    /// Whether the ClientHello carried a GREASE encrypted_client_hello (RFC 9849 §6.2.1) for want
+    /// of a configuration: it looks like ECH, and is not.
+    /// </summary>
+    public bool EchGreased => _tls.EchGreased;
 
     /// <summary>
     /// <c>true</c> once a server HANDSHAKE_DONE has been received.

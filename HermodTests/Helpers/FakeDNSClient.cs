@@ -74,6 +74,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests
         public List<IPv6Address>              IPv6Addresses    { get; } = [];
 
         /// <summary>
+        /// HTTPS records (RFC 9460) to answer with, where they are asked for: by their own name, and
+        /// with the HTTPS type among those asked for.
+        /// </summary>
+        public List<Hermod.DNS.HTTPS>         HTTPSRecords     { get; } = [];
+
+        /// <summary>
+        /// Every type this client was asked for, together with the name.
+        /// </summary>
+        public List<(DNSServiceName Name, DNSResourceRecordTypes[] Types)>  Queries  { get; } = [];
+
+        /// <summary>
         /// How often this client was disposed of, synchronously or not - by
         /// whoever it was lent to as well, which is what that is not to do.
         /// </summary>
@@ -117,8 +128,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests
         {
 
             queriedNames.Add(DNSServiceName);
+            var types = ResourceRecordTypes.ToArray();
+            Queries.Add((DNSServiceName, types));
 
-            return Task.FromResult(Answer(DNSServiceName));
+            return Task.FromResult(Answer(DNSServiceName, types));
 
         }
 
@@ -126,10 +139,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests
 
         #region (private) Answer(DNSServiceName)
 
-        private DNSInfo Answer(DNSServiceName DNSServiceName)
+        private DNSInfo Answer(DNSServiceName DNSServiceName, DNSResourceRecordTypes[] Types)
         {
 
             var answers = new List<IDNSResourceRecord>();
+
+            if (Types.Contains(DNSResourceRecordTypes.HTTPS))
+                answers.AddRange(HTTPSRecords.Where(record => String.Equals(record.DomainName.FullName.TrimEnd('.'),
+                                                                            DNSServiceName.FullName.TrimEnd('.'),
+                                                                            StringComparison.OrdinalIgnoreCase)));
 
             foreach (var ipv4Address in IPv4Addresses)
                 answers.Add(new A   (DNSServiceName, DNSQueryClasses.IN, TimeSpan.FromMinutes(1), ipv4Address));

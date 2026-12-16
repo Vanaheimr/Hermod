@@ -21,6 +21,7 @@ using System.Net;
 using System.Net.Sockets;
 
 using org.GraphDefined.Vanaheimr.Hermod.DNS;
+using org.GraphDefined.Vanaheimr.Hermod.Quic.Tls.Ech;
 using org.GraphDefined.Vanaheimr.Hermod.Quic.Tls;
 using org.GraphDefined.Vanaheimr.Hermod.Quic.Tls.Handshake;
 
@@ -58,9 +59,12 @@ public sealed class Http3Client : IAsyncDisposable
     private readonly string _authority;
     private readonly IDNSClient? _dnsClient;
     private readonly TimeProvider _timeProvider;
-    private readonly Http3ClientConnection _connection;
+    private readonly string _serverName;
+    private readonly IReadOnlyList<EchConfig>? _echConfigs;
+    private readonly Func<IReadOnlyList<EchConfig>?, Http3ClientConnection> _newConnection;
+    private Http3ClientConnection _connection;
     private readonly SemaphoreSlim _mutex = new(1, 1);
-    private readonly CancellationTokenSource _cts = new();
+    private CancellationTokenSource _cts = new(); // the pump's, one for each connection attempt
     private readonly Dictionary<ulong, TaskCompletionSource<Http3Response>> _pending = [];
     private readonly UdpBatchSender _sender = new();
 
@@ -78,24 +82,46 @@ public sealed class Http3Client : IAsyncDisposable
                        ServerCertificate? clientCertificate = null,
                        IDNSClient? dnsClient = null,
                        string? serverName = null,
-                       IReadOnlyList<Quic.Tls.Ech.EchConfig>? echConfigs = null)
+                       IReadOnlyList<EchConfig>? echConfigs = null,
+                       bool greaseEch = true)
     {
         _host = host;
         _port = port ?? IPPort.HTTPS;
-        _authority = Authority(serverName ?? host, _port);
+        _serverName = serverName ?? host;
+        _authority = Authority(_serverName, _port);
         _dnsClient = dnsClient;
         _timeProvider = timeProvider ?? TimeProvider.System;
+        _echConfigs = echConfigs;
         // The name the server is asked for (SNI) and its certificate is held to: the host, unless
-        // the host is only where the server is found.
-        _connection = new Http3ClientConnection(serverName ?? host,
+        // the host is only where the server is found. A connection for each attempt: ECH may take
+        // a second one, with the configurations the server handed out (RFC 9849 §6.1.6).
+        _newConnection = configs => new Http3ClientConnection(_serverName,
             certificateValidation: certificateValidation,
             enableDatagrams: enableDatagrams,
             webTransportMaxSessions: webTransportMaxSessions,
             timeProvider: _timeProvider,
             keyLog: keyLog,
             clientCertificate: clientCertificate,
-            echConfigs: echConfigs);
+            echConfigs: configs,
+            greaseEch: greaseEch);
+        _connection = _newConnection(echConfigs);
     }
+
+    /// <summary>
+    /// How the connection came to be with Encrypted Client Hello (RFC 9849): the attempts
+    /// <see cref="ConnectAsync"/> took, the first one included - a second one with the
+    /// configurations a server that did not accept ECH handed out, or without ECH where it has it
+    /// disabled (§6.1.6). What became of ECH on the connection that stands is
+    /// <see cref="Http3ClientConnection.EchStatus"/> of <see cref="Connection"/>.
+    /// </summary>
+    public int ConnectionAttempts { get; private set; }
+
+    /// <summary>
+    /// The ECHConfigList found in the HTTPS record of the server (RFC 9460 §9, the "ech" SvcParam),
+    /// where <see cref="ConnectAsync"/> looked for one: with a DNS client and no configurations
+    /// given to the constructor. <c>null</c> where there was none, or none was looked for.
+    /// </summary>
+    public IReadOnlyList<EchConfig>? DiscoveredEchConfigs { get; private set; }
 
     /// <summary>
     /// The underlying connection. After <see cref="ConnectAsync"/> the background pump is running —
@@ -121,6 +147,15 @@ public sealed class Http3Client : IAsyncDisposable
     /// given to the constructor, never with the resolver of the operating system: an IP address or
     /// "localhost" needs none, and a host name without one is refused with a
     /// <see cref="NameResolutionException"/>.
+    /// <para>
+    /// Encrypted Client Hello (RFC 9849): without configurations given to the constructor, the
+    /// DNS client is asked for the HTTPS record of the server as well, and the ECHConfigList in it
+    /// is used (see <see cref="DiscoveredEchConfigs"/>); an empty list given there asks for none.
+    /// A server that does not accept ECH is retried once on a new connection to the same address
+    /// (§6.1.6): with the configurations it handed out, or - where it handed out none, and so has
+    /// ECH disabled - without ECH. A server that turns down the configurations it handed out
+    /// itself is not retried again: that fails, as a handshake that fails otherwise does.
+    /// </para>
     /// </summary>
     public async Task ConnectAsync(TimeSpan? timeout = null, CancellationToken cancellationToken = default)
     {
@@ -129,9 +164,61 @@ public sealed class Http3Client : IAsyncDisposable
             throw new InvalidOperationException("ConnectAsync has already been called.");
 
         // IPv4 first, as before, for a server listening on IPv4's any address.
+        Task<IReadOnlyList<EchConfig>?> discovery = _echConfigs is null
+                                                        ? DiscoverEchConfigsAsync(cancellationToken)
+                                                        : Task.FromResult<IReadOnlyList<EchConfig>?>(null);
         var addresses = await NameResolution.ResolveAsync(_host, _dnsClient, cancellationToken).ConfigureAwait(false);
         System.Net.IPAddress address = addresses.FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork)
                                     ?? addresses[0];
+
+        if (await discovery.ConfigureAwait(false) is { } discovered)
+        {
+            DiscoveredEchConfigs = discovered;
+            _connection.Dispose();
+            _connection = _newConnection(discovered);
+        }
+
+        bool retriedWithRetryConfigs = false;
+        while (true)
+        {
+            ConnectionAttempts++;
+            string? failure = await HandshakeAsync(address, timeout ?? TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
+            if (failure is null)
+                break;
+
+            // §6.1.6: a server that did not accept ECH, authenticated for the public name, after
+            // which this client ended the handshake with ech_required.
+            (bool echRequired, IReadOnlyList<EchConfig>? retryConfigs) = await QueryAsync(c =>
+                (c.EchStatus == EchStatus.Rejected &&
+                 c.Quic.LocalCloseErrorCode == 0x100UL + (ulong)Quic.Tls.TlsAlert.EchRequired,
+                 c.EchRetryConfigs), cancellationToken).ConfigureAwait(false);
+
+            IReadOnlyList<EchConfig>? next;
+            if (!echRequired)
+                throw new IOException($"QUIC/TLS handshake with {_host}:{_port} failed: {failure}");
+            else if (retryConfigs is not { Count: > 0 })
+                next = null;                            // ECH disabled: "SHOULD retry ... with ECH disabled"
+            else if (!retriedWithRetryConfigs)
+            {
+                next = retryConfigs;                    // "SHOULD retry ... using the retry configurations"
+                retriedWithRetryConfigs = true;
+            }
+            else                                        // "SHOULD NOT accept retry_config in response to a connection
+                throw new IOException(                  //  initiated in response to a retry_config"
+                    $"QUIC/TLS handshake with {_host}:{_port} failed: the server did not accept the ECH configurations it handed out itself.");
+
+            await StopAttemptAsync().ConfigureAwait(false);
+            _connection = _newConnection(next);
+        }
+        await PerformAsync(c => c.InitializeHttp3(), cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// One handshake of <see cref="ConnectAsync"/>: a socket to the address, the pump, and the
+    /// wait. <c>null</c> once it is confirmed; why not, where the connection was closed.
+    /// </summary>
+    private async Task<string?> HandshakeAsync(System.Net.IPAddress address, TimeSpan timeout, CancellationToken cancellationToken)
+    {
         _udp = new UdpClient(address.AddressFamily);
         DisableIcmpUnreachableException(_udp);
         _udp.Connect(new IPEndPoint(address, _port.ToInt32()));
@@ -148,20 +235,90 @@ public sealed class Http3Client : IAsyncDisposable
 
         // A handshake that fails closes the connection: that is not waited out, and it says why.
         if (!await WaitUntilAsync(c => c.HandshakeConfirmed || c.IsClosing || c.IsDraining || c.IsClosed,
-                                  timeout ?? TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false))
+                                  timeout, cancellationToken).ConfigureAwait(false))
             throw new TimeoutException($"QUIC/TLS handshake with {_host}:{_port} not completed.");
 
-        if (!await QueryAsync(c => c.HandshakeConfirmed, cancellationToken).ConfigureAwait(false))
+        if (await QueryAsync(c => c.HandshakeConfirmed, cancellationToken).ConfigureAwait(false))
+            return null;
+        return await QueryAsync(c => c.LocalCloseReason is { Length: > 0 } local
+                                         ? local
+                                         : c.PeerCloseFrame is { } peer
+                                               ? $"the server closed the connection: {peer.ReasonPhrase} (error {peer.ErrorCode})"
+                                               : "the connection was closed",
+                                cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Ends a connection attempt that failed: its pump, its socket - its CONNECTION_CLOSE went out
+    /// with the datagrams the pump sent last - and the connection itself.
+    /// </summary>
+    private async Task StopAttemptAsync()
+    {
+        _cts.Cancel();
+        if (_pumpTask is { } pump)
+            try { await pump.ConfigureAwait(false); } catch { /* pump shutdown */ }
+        _pumpTask = null;
+        _cts.Dispose();
+        _cts = new CancellationTokenSource();
+        _udp?.Dispose();
+        _udp = null;
+        _connection.Dispose();
+    }
+
+    /// <summary>
+    /// The ECHConfigList of the server's HTTPS record (RFC 9460 §9; the "ech" SvcParam, key 5):
+    /// asked of the DNS client - for the name the server is asked for, at
+    /// <c>_port._https.name</c> where the port is not 443 (§9.1) - of the ServiceMode records
+    /// whose target is that very name, the first by priority with a configuration this client can
+    /// use. <c>null</c> without a DNS client, for an address or "localhost", and where the DNS
+    /// gives none or fails: the connection goes on without ECH then.
+    /// </summary>
+    private async Task<IReadOnlyList<EchConfig>?> DiscoverEchConfigsAsync(CancellationToken cancellationToken)
+    {
+        if (_dnsClient is null || NameResolution.TryLiteral(_serverName, out _))
+            return null;
+
+        string origin = _serverName.Trim().TrimEnd('.');
+        string name = _port == IPPort.HTTPS ? origin : $"_{_port.ToInt32()}._https.{origin}";
+        if (!DNSServiceName.TryParse(name, out DNSServiceName? queryName, out _))
+            return null;
+
+        DNSInfo answer;
+        try
         {
-            string why = await QueryAsync(c => c.LocalCloseReason is { Length: > 0 } local
-                                                   ? local
-                                                   : c.PeerCloseFrame is { } peer
-                                                         ? $"the server closed the connection: {peer.ReasonPhrase} (error {peer.ErrorCode})"
-                                                         : "the connection was closed",
-                                          cancellationToken).ConfigureAwait(false);
-            throw new IOException($"QUIC/TLS handshake with {_host}:{_port} failed: {why}");
+            answer = await _dnsClient.Query(queryName, [DNSResourceRecordTypes.HTTPS],
+                                            CancellationToken: cancellationToken).ConfigureAwait(false);
         }
-        await PerformAsync(c => c.InitializeHttp3(), cancellationToken).ConfigureAwait(false);
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            return null;
+        }
+
+        foreach (HTTPS record in answer.Answers.OfType<HTTPS>()
+                                               .Where(record => record.Priority > 0 && TargetsOrigin(record.TargetName, origin))
+                                               .OrderBy(record => record.Priority))
+        {
+            if (record.SVCParameters.FirstOrDefault(parameter => parameter.Key == EchSvcParamKey).Value is { } list &&
+                EchConfigList.TryParse(list, out List<EchConfig> configs) &&
+                EchConfigList.SelectUsable(configs) is not null)
+                return configs;
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// The SvcParamKey of the ECHConfigList in SVCB and HTTPS records.
+    /// </summary>
+    private const ushort EchSvcParamKey = 5;
+
+    /// <summary>
+    /// Whether a ServiceMode record's target is the origin itself: "." (RFC 9460 §2.5.2) or its
+    /// very name. The configuration of another target is that target's, at its own addresses.
+    /// </summary>
+    private static bool TargetsOrigin(DomainName target, string origin)
+    {
+        string name = target.FullName.TrimEnd('.');
+        return name.Length == 0 || string.Equals(name, origin, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>

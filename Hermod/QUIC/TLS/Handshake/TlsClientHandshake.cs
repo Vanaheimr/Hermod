@@ -106,6 +106,11 @@ public sealed class TlsClientHandshake : ITlsHandshake
     private bool? _helloRetryRequestAcceptedEch;
     private List<EchConfig>? _receivedEchRetryConfigs; // taken only once the server is authenticated (§6.1.6)
 
+    // GREASE ECH (§6.2.1): where there is no configuration to offer, an encrypted_client_hello
+    // that looks like one - drawn for the first ClientHello and sent again as it is in the second.
+    private readonly bool _greaseEch;
+    private byte[]? _greaseEchExtension;
+
     /// <summary>
     /// The extensions the ClientHelloInner takes from the ClientHelloOuter (§5.1) rather than
     /// carry them twice: the key shares above all. Both hellos have them, together and in this order.
@@ -130,6 +135,14 @@ public sealed class TlsClientHandshake : ITlsHandshake
     /// it could be retried with: it has ECH disabled, and a retry goes without.
     /// </summary>
     public IReadOnlyList<EchConfig>? EchRetryConfigs { get; private set; }
+
+    /// <summary>
+    /// Whether the ClientHello carries a GREASE encrypted_client_hello (§6.2.1): one that looks
+    /// like ECH, from a client that had no configuration to offer. It is not ECH -
+    /// <see cref="EchStatus"/> stays <see cref="Ech.EchStatus.NotOffered"/> - and whatever the
+    /// server answers to it is checked for its syntax and otherwise left alone.
+    /// </summary>
+    public bool EchGreased => _greaseEchExtension is not null;
 
     /// <summary>
     /// The name the server's certificate is checked against: the name asked for, or - where the
@@ -213,7 +226,8 @@ public sealed class TlsClientHandshake : ITlsHandshake
         TimeProvider? timeProvider = null,
         KeyLog? keyLog = null,
         ServerCertificate? clientCertificate = null,
-        IReadOnlyList<EchConfig>? echConfigs = null)
+        IReadOnlyList<EchConfig>? echConfigs = null,
+        bool greaseEch = true)
     {
         _clientCertificate = clientCertificate;
 
@@ -227,6 +241,9 @@ public sealed class TlsClientHandshake : ITlsHandshake
             _echCipherSuite = echCipherSuite;
             EchStatus       = EchStatus.Offered;
         }
+        // A client without one SHOULD send a GREASE extension instead (§6.2.1), so that a
+        // ClientHello with ECH does not stand out among those without.
+        _greaseEch = greaseEch && _echConfig is null;
         _keyLog = keyLog;
         _serverName = serverName;
         _quicTransportParameters = quicTransportParameters;
@@ -593,6 +610,11 @@ public sealed class TlsClientHandshake : ITlsHandshake
         // ECH (§6.1.4): the HelloRetryRequest says whether the server decrypted the inner. If it
         // did, the transcript is the inner one from here on; if not, the outer one - and ECH is
         // rejected, whatever the ServerHello says.
+        // GREASE (§6.2.1): an encrypted_client_hello in the HelloRetryRequest is checked for its
+        // syntax - the eight bytes of a confirmation - and otherwise ignored.
+        if (EchGreased && sh.EchConfirmation is { Length: not EchCodec.ConfirmationLength })
+            throw new TlsHandshakeException(TlsAlert.DecodeError, "The encrypted_client_hello of the HelloRetryRequest is not a confirmation.");
+
         if (EchStatus == EchStatus.Offered)
         {
             _helloRetryRequestAcceptedEch = HelloRetryRequestAcceptsEch(hrr.Full.Span, sh);
@@ -647,7 +669,7 @@ public sealed class TlsClientHandshake : ITlsHandshake
             computeBinder = truncated => ks.FinishedVerifyData(binderKey, ks.TranscriptHash(truncated.Span));
         }
 
-        byte[] hello = ClientHello.Build(new ClientHelloOptions
+        byte[] Build(byte[]? encryptedClientHello) => ClientHello.Build(new ClientHelloOptions
         {
             Random = _clientRandom,
             ServerName = _serverName,
@@ -661,8 +683,14 @@ public sealed class TlsClientHandshake : ITlsHandshake
             OfferEarlyData = _earlyDataOffered,
             ServerCertificateTypes = _offeredServerCertificateTypes,
             ClientCertificateTypes = _offeredClientCertificateTypes,
-            EncryptedClientHello = _echConfig is null ? null : EchClientHelloExtension.InnerPayload,
+            EncryptedClientHello = encryptedClientHello,
         });
+
+        // GREASE (§6.2.1): sized from this very hello, as a ClientHelloInner would be.
+        if (_greaseEch && _greaseEchExtension is null)
+            _greaseEchExtension = GreaseEchExtension(Build(EchClientHelloExtension.InnerPayload));
+
+        byte[] hello = Build(_echConfig is not null ? EchClientHelloExtension.InnerPayload : _greaseEchExtension);
 
         if (_echConfig is not { } config)
             return _currentClientHello = hello;
@@ -671,6 +699,25 @@ public sealed class TlsClientHandshake : ITlsHandshake
         // encrypted into.
         _currentInner = hello;
         return _currentClientHello = BuildClientHelloOuter(config, shares);
+    }
+
+    /// <summary>
+    /// A GREASE encrypted_client_hello (§6.2.1): a random config_id, a cipher suite of those in
+    /// common use - HKDF-SHA256 with AES-128-GCM or ChaCha20-Poly1305, drawn anew for every
+    /// connection - an X25519 key for enc, as a real one would be, and a random payload as long as
+    /// the sealed EncodedClientHelloInner of <paramref name="asInner"/> would be: padded as §6.1.3
+    /// has it, plus the AEAD's tag.
+    /// </summary>
+    private static byte[] GreaseEchExtension(byte[] asInner)
+    {
+        byte[] encoded = EchCodec.EncodeInner(asInner, EchFromOuter, 0);
+        var suite = new HpkeSymmetricCipherSuite(HpkeKdfId.HkdfSha256,
+                                                 RandomNumberGenerator.GetInt32(2) == 0 ? HpkeAeadId.Aes128Gcm : HpkeAeadId.ChaCha20Poly1305);
+        using IKeyExchange enc = KeyExchange.Create(NamedGroup.X25519);
+        return EchClientHelloExtension.Outer(suite,
+                                             (byte)RandomNumberGenerator.GetInt32(256),
+                                             enc.PublicKey,
+                                             RandomNumberGenerator.GetBytes(encoded.Length + EchCodec.AeadTagLength));
     }
 
     /// <summary>
@@ -825,8 +872,9 @@ public sealed class TlsClientHandshake : ITlsHandshake
     /// <summary>
     /// The encrypted_client_hello of EncryptedExtensions (§5): the retry_configs of a server that
     /// did not accept ECH, which has to be an ECHConfigList (§6.1.6: decode_error otherwise), and
-    /// unsupported_extension from a server that did. Where ECH was not offered it is left alone,
-    /// as other extensions the client did not ask for are.
+    /// unsupported_extension from a server that did. After a GREASE extension it is checked as
+    /// well, and then ignored: its retry_configs are not kept (§6.2.1). Where nothing was offered
+    /// it is left alone, as other extensions the client did not ask for are.
     /// </summary>
     private void ProcessEchRetryConfigs(ReadOnlySpan<byte> data)
     {
@@ -839,6 +887,10 @@ public sealed class TlsClientHandshake : ITlsHandshake
                 if (!EchConfigList.TryParse(data, out List<EchConfig> configs))
                     throw new TlsHandshakeException(TlsAlert.DecodeError, "The retry_configs are not an ECHConfigList.");
                 _receivedEchRetryConfigs = configs;
+                break;
+            case EchStatus.NotOffered when EchGreased:
+                if (!EchConfigList.TryParse(data, out _))
+                    throw new TlsHandshakeException(TlsAlert.DecodeError, "The retry_configs are not an ECHConfigList.");
                 break;
         }
     }
