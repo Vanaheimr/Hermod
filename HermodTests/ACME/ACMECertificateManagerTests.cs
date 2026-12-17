@@ -537,8 +537,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
 
                 var timer = new SteppedTimer(this, Callback, State);
 
-                delays.Writer.TryWrite(DueTime);
+                // Among the timers before its delay is handed out: whoever
+                // waits for the delay moves the clock on at once, and the timer
+                // is to be there to be fired - not added after the move, due
+                // a whole delay after it.
                 timer.Change(DueTime, Period);
+                delays.Writer.TryWrite(DueTime);
 
                 return timer;
 
