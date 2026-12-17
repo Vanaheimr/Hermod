@@ -152,8 +152,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         /// <summary>
         /// While <see cref="DNSPushSubscriptionStates.Waiting"/>: whether its session
-        /// ended because the server sent a Retry Delay (RFC 8490 §6.6.1), which keeps
-        /// the client away from that server until <see cref="RetryAt"/>.
+        /// ended because the server sent a Retry Delay (RFC 8490 §6.6.1), or its last
+        /// attempt was kept back by one, which keeps the client away from that server
+        /// until <see cref="RetryAt"/>.
         /// </summary>
         internal Boolean                  RetryDelayed
         {
@@ -717,11 +718,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 var notSupported = establishment.Result is DSOEstablishmentResults.NotSupported
                                                         or DSOEstablishmentResults.KnownNotToSupport;
 
+                // Still inside a Retry Delay (RFC 8490 §6.6.1): the attempt never got to
+                // the server, and whoever uses the subscription knows it as RetryDelayed -
+                // as after the session the Retry Delay ended.
                 Failed(Subscription,
                        attempt,
                        establishment.ResponseCode,
                        establishment.Until,
-                       notSupported ? NotSupportedDelay : null);
+                       notSupported ? NotSupportedDelay : null,
+                       RetryDelayed: establishment.Result == DSOEstablishmentResults.RetryDelay);
 
                 return;
 
@@ -852,16 +857,18 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         #endregion
 
-        #region (private) Failed(Subscription, Attempt, ResponseCode, Until, Delay)
+        #region (private) Failed(Subscription, Attempt, ResponseCode, Until, Delay, RetryDelayed = false)
 
         /// <summary>
         /// An attempt did not lead to a subscription: wait, then try again.
         /// </summary>
+        /// <param name="RetryDelayed">Whether a Retry Delay of the server's kept the attempt from it.</param>
         private void Failed(DNSPushSubscription  Subscription,
                             Int64                Attempt,
                             DNSResponseCodes?    ResponseCode,
                             DateTimeOffset?      Until,
-                            TimeSpan?            Delay)
+                            TimeSpan?            Delay,
+                            Boolean              RetryDelayed   = false)
         {
 
             var notBefore = Later(dso.RetryNotBefore, dso.NotSupportedUntil);
@@ -873,7 +880,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                     return;
 
                 Subscription.responseCode = ResponseCode;
-                Subscription.retryDelayed = false;
+                Subscription.retryDelayed = RetryDelayed;
 
                 Wait(Subscription, Later(notBefore, Until), Delay);
 
