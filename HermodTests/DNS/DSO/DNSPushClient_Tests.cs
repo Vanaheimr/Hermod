@@ -955,6 +955,46 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
 
         }
 
+        /// <summary>
+        /// RFC 8490 §6.6.1: after a Retry Delay the client "MUST make note of the reconnect
+        /// delay for this server". A subscription asked for inside it never gets to the server,
+        /// and says why: it waits, RetryDelayed, until the delay is over - as the subscriptions
+        /// of the session that the delay ended do. DNSPushWatcher subscribes again at its end
+        /// on the strength of it, also when it woke a millisecond early by its own clock.
+        /// </summary>
+        [Test]
+        public async Task ASubscription_AskedForInsideARetryDelay_WaitsRetryDelayed()
+        {
+
+            using var server = new ScriptedServer();
+
+            await using var client = TCPClient(server);
+            await using var push   = new DNSPushClient(client);
+
+            var subscribing  = push.SubscribeAsync(Api, DNSResourceRecordTypes.A);
+
+            using var peer   = await Established(server);
+
+            await AnswerSubscribe(peer, Api, DNSResourceRecordTypes.A);
+
+            var first        = await subscribing.WaitAsync(Wait);
+
+            await Eventually(() => first.State == DNSPushSubscriptionStates.Subscribed, "subscribed");
+
+            await peer.SendAsync(DSOMessage.Unidirectional(new DSORetryDelayTLV(TimeSpan.FromSeconds(2)), DNSResponseCodes.ServerFailure));
+
+            var delayed      = DateTimeOffset.UtcNow;
+
+            await Eventually(() => first.RetryDelayed, "the session the Retry Delay ended leaves its subscription RetryDelayed");
+
+            var other        = await push.SubscribeAsync(Fresh, DNSResourceRecordTypes.A).WaitAsync(Wait);
+
+            Assert.That(other.State,         Is.EqualTo(DNSPushSubscriptionStates.Waiting), "kept back, not sent");
+            Assert.That(other.RetryDelayed,  Is.True,                                        "by the Retry Delay");
+            Assert.That(other.RetryAt,       Is.GreaterThanOrEqualTo(delayed + TimeSpan.FromMilliseconds(1_900)));
+
+        }
+
         #endregion
 
         #region The end of a session

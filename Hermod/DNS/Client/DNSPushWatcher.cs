@@ -1263,7 +1263,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
             logger.LogDebug("{Server} did not take the subscription to {Name}: {ResponseCode}", where, Watch.Name, subscription.ResponseCode);
 
-            Watch.notBefore[Key] = NotBefore(subscription.RetryAt);
+            var notBefore = NotBefore(subscription.RetryAt);
+
+            Watch.notBefore[Key] = notBefore;
+
+            // A Retry Delay (RFC 8490 §6.6.1) still kept the attempt from the server: the
+            // watch woke at the end of the delay by its own clock, which can run a tick or
+            // a millisecond ahead of the DSO channel's. The subscription is made again when
+            // the delay is over, as after the session that the delay ended - not only at the
+            // next query (DNS Push for OCPP, section 6.3).
+            if (subscription.RetryDelayed)
+                Watch.resubscribeAt = notBefore;
 
             var refusedWith = subscription.ResponseCode;
 
