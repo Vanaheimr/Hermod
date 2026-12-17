@@ -17,6 +17,7 @@
 
 #region Usings
 
+using System.Diagnostics;
 using System.Net;
 using System.Net.Http;
 using System.Net.Sockets;
@@ -1067,14 +1068,24 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
         // once a response has been sent, so a kept-alive connection serves
         // requests for longer than the deadline - and the next request's
         // header, dripped, is closed at its own deadline all the same.
+        //
+        // The pause between a response and the next request is what the
+        // deadline bounds, so it is the margin: 100 ms against 1 000 ms. With
+        // 200 ms against 500 ms this failed once under the load of other test
+        // hosts (2026-12-16). The requests go on until the connection is twice
+        // the deadline old rather than for a fixed count, so a connection-wide
+        // deadline fails here however slow the machine is.
         [Test]
         public async Task Each_Request_On_A_KeptAlive_Connection_Gets_Its_Own_Header_Deadline()
         {
 
+            var headerDeadline = TimeSpan.FromMilliseconds(1000);
+            var pause          = TimeSpan.FromMilliseconds(100);
+
             var server = CreateHTTPServer(
                              IPv4Address.Localhost,
                              ConnectionType.KeepAlive,
-                             HeaderReadTimeout: TimeSpan.FromMilliseconds(500)
+                             HeaderReadTimeout: headerDeadline
                          );
 
             try
@@ -1085,12 +1096,18 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
                                               server.TCPPort
                                           );
 
-                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
 
-                for (var i = 1; i <= 5; i++)
+                var connectionAge = Stopwatch.StartNew();
+                var sinceResponse = Stopwatch.StartNew();
+                var requests      = 0;
+
+                while (connectionAge.Elapsed <= 2 * headerDeadline)
                 {
 
-                    await Task.Delay(TimeSpan.FromMilliseconds(200), cts.Token);
+                    await Task.Delay(pause, cts.Token);
+
+                    requests++;
 
                     await rawClient.SendAsync(
                               "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n",
@@ -1105,10 +1122,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
                     }
                     catch (IOException e)
                     {
-                        Assert.Fail($"Request {i}, sent about {i * 200} ms after the connection was opened, found it closed with a header deadline of 500 ms: {e.Message}");
+                        Assert.Fail($"Request {requests}, sent {sinceResponse.ElapsedMilliseconds} ms after the previous response and {connectionAge.ElapsedMilliseconds} ms after the connection was opened, found it closed with a header deadline of {headerDeadline.TotalMilliseconds} ms: {e.Message}");
                     }
 
-                    Assert.That(okResponse!.StatusCode, Is.EqualTo(200), $"Request {i}");
+                    Assert.That(okResponse!.StatusCode, Is.EqualTo(200), $"Request {requests}");
+
+                    sinceResponse.Restart();
 
                 }
 
@@ -1126,7 +1145,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
                                                        50
                                                    );
 
-                Assert.That(closed, Is.True, $"The connection was still open after {bytesDripped} bytes, one every 100 ms, with a header deadline of 500 ms.");
+                Assert.That(closed, Is.True, $"The connection was still open after {bytesDripped} bytes, one every 100 ms, with a header deadline of {headerDeadline.TotalMilliseconds} ms.");
                 Assert.That(async () => await response, Throws.InstanceOf<IOException>());
 
             }
