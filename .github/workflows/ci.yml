@@ -74,6 +74,7 @@ jobs:
         with:
           repository: Vanaheimr/Styx
           path: Styx
+          submodules: true
 
       # The bare debian:13 container needs the .NET runtime prerequisites before
       # setup-dotnet installs the SDK: curl for the dotnet-install script itself,
