@@ -1040,7 +1040,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
             var (notify, orcpt) = DsnParser.ParseRcptToParams(parameters);
 
             // Check if this is a local or remote recipient
-            var isLocalRecipient = isOwnPostmaster || config.IsLocalDomain(recipientDomain) || IsOwnAddressLiteral(recipientDomain);
+            var isLocalRecipient = isOwnPostmaster || config.IsLocalDomain(recipientDomain) || IsOwnAddressLiteral(recipientDomain) ||
+                                   IsPostmasterOfThisServer(recipient, recipientDomain);
 
             if (!isLocalRecipient)
             {
@@ -2343,6 +2344,20 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
             return Encoding.Latin1.GetBytes(kept + text[(headerEnd + 2)..]);
 
         }
+
+        /// <summary>
+        /// RFC 5321 §4.5.1: "Any system that includes an SMTP server supporting mail relaying or
+        /// delivery MUST support the reserved mailbox "postmaster" as a case-insensitive local
+        /// name". "RCPT TO:&lt;Postmaster&gt;" is taken for postmaster@ this server's own name, and
+        /// stored for that address (above): written out - in any case, in any quoted form, the name
+        /// in U-labels or A-labels -, it is the same postmaster, this server's, not a relay
+        /// recipient to be refused, or queued to be relayed to this server. Other mailboxes at the
+        /// server's name are local only when the name is one of the local domains.
+        /// </summary>
+        private Boolean IsPostmasterOfThisServer(String Recipient, String Domain)
+
+            => IsPostmaster(Recipient) &&
+               Idna.SameDomain(Domain, config.Hostname);
 
         /// <summary>
         /// RFC 1123 §5.2.17: "An SMTP MUST accept and recognize a domain literal for any of its
