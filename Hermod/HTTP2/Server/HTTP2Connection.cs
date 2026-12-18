@@ -109,7 +109,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP2
         private readonly CancellationTokenSource  connectionCts;
         private readonly CancellationToken        cancellationToken;
 
-        private bool         goawaySent;
+        /// <summary>
+        /// Read by the frame loop, which ends once it is set, and set by tasks
+        /// beside it: hence volatile.
+        /// </summary>
+        private volatile bool  goawaySent;
+
+        /// <summary>
+        /// The GOAWAY that a task beside the frame loop is sending, published
+        /// before <see cref="goawaySent"/> is set: the frame loop may end as soon
+        /// as it sees that, and the connection's end waits for this before it
+        /// cancels everything — the GOAWAY's send with it.
+        /// </summary>
+        private          Task? goawayInFlight;
 
         /// <summary>
         /// Connection-level receive window we raise to at startup (above RFC 9113's
@@ -381,6 +393,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP2
             }
             finally
             {
+                // A GOAWAY sent beside the frame loop ends it, and may still be on
+                // its way: the frame loop stops as soon as it sees goawaySent, which
+                // is set before the frame is sent. Cancelling now would cancel that
+                // send, and the peer would see the connection close without being
+                // told why. Bounded as the drain after a GOAWAY is.
+                if (goawayInFlight is { } goaway)
+                {
+                    try { await goaway.WaitAsync(TimeSpan.FromMilliseconds(250)); }
+                    catch { /* best effort */ }
+                }
+
                 // Abort any in-flight request handler / response tasks
                 connectionCts.Cancel();
 
@@ -543,17 +566,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP2
             catch (TimeoutException)
             {
 
-                if (!goawaySent)
-                {
-                    goawaySent = true;
-                    try
-                    {
-                        await SendFrameAsync(HTTP2Frame.CreateGoAway(
-                            streamManager.LastPeerStreamId, HTTP2ErrorCode.SETTINGS_TIMEOUT,
-                            "SETTINGS ACK not received in time"));
-                    }
-                    catch { /* best-effort — connection may already be gone */ }
-                }
+                await SendGoAwayBesideTheFrameLoopAsync(HTTP2ErrorCode.SETTINGS_TIMEOUT,
+                                                        "SETTINGS ACK not received in time");
 
                 connectionCts.Cancel();
 
@@ -2851,17 +2865,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP2
                     frameWriter.AbandonBatch();
                 }
 
-                if (!goawaySent)
-                {
-                    goawaySent = true;
-                    try
-                    {
-                        await SendFrameAsync(HTTP2Frame.CreateGoAway(
-                            streamManager.LastPeerStreamId, HTTP2ErrorCode.INTERNAL_ERROR,
-                            "Internal server error"));
-                    }
-                    catch { /* best-effort — the transport may be what failed */ }
-                }
+                // Best effort: the transport may be what failed.
+                await SendGoAwayBesideTheFrameLoopAsync(HTTP2ErrorCode.INTERNAL_ERROR,
+                                                        "Internal server error");
 
                 connectionCts.Cancel();
 
@@ -4057,6 +4063,48 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP2
             catch
             {
                 // Best-effort — connection may already be dead
+            }
+
+        }
+
+        /// <summary>
+        /// Send a GOAWAY from a task beside the frame loop, such as the SETTINGS
+        /// ACK timeout or the DATA writer loop, unless one was sent already.
+        /// Write-only: the frame loop is still the transport's reader, and a
+        /// drain here would race it. Best effort — the connection may be gone.
+        ///
+        /// The frame loop ends once goawaySent is set, and with it the connection,
+        /// which cancels the frame writer's token: so the send is published as
+        /// <see cref="goawayInFlight"/> first, for the connection's end to wait
+        /// for. Without that, the frame loop could end and cancel the GOAWAY while
+        /// it waited for the transport, behind the SETTINGS ACK say, and the peer
+        /// saw the connection close without a GOAWAY.
+        /// </summary>
+        private async Task SendGoAwayBesideTheFrameLoopAsync(HTTP2ErrorCode ErrorCode, String DebugMessage)
+        {
+
+            if (goawaySent)
+                return;
+
+            var sent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            // Published before the flag, which is volatile: whoever sees the flag
+            // set sees this too.
+            goawayInFlight = sent.Task;
+            goawaySent     = true;
+
+            try
+            {
+                await SendFrameAsync(HTTP2Frame.CreateGoAway(
+                    streamManager.LastPeerStreamId, ErrorCode, DebugMessage));
+            }
+            catch
+            {
+                // Best effort — the connection may already be gone
+            }
+            finally
+            {
+                sent.TrySetResult();
             }
 
         }
