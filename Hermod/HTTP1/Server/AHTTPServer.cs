@@ -199,6 +199,18 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         public TimeSpan HeaderReadTimeout { get; }
 
         /// <summary>
+        /// How long the rest of a request body that its handler left unread may
+        /// take to arrive, to be thrown away and keep the connection: the receive
+        /// timeout, or <see cref="BodyReadTimeout"/> where that is shorter. Past
+        /// it the connection is closed once the response is sent.
+        /// </summary>
+        public TimeSpan DiscardTimeout
+            => ReceiveTimeout == Timeout.InfiniteTimeSpan ||
+               (BodyReadTimeout != Timeout.InfiniteTimeSpan && BodyReadTimeout < ReceiveTimeout)
+                   ? BodyReadTimeout
+                   : ReceiveTimeout;
+
+        /// <summary>
         /// The maximum time allowed to receive one complete HTTP request body.
         /// </summary>
         public TimeSpan BodyReadTimeout
@@ -1099,6 +1111,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                             // gigabytes, and reading them for nothing is not.
                             UInt64 discarded = 0;
 
+                            // Nor is waiting for them: the time a body may take
+                            // is for a handler that wants it - an upload may be
+                            // given hours -, and a client that sends what nobody
+                            // reads one byte a minute held the connection all
+                            // that time, without any answer. What is not there
+                            // within the receive timeout closes the connection.
+                            using var discardDeadline = CancellationTokenSource.CreateLinkedTokenSource(CancellationToken);
+                            discardDeadline.CancelAfter(DiscardTimeout);
+
                             try
                             {
                                 while (discarded <= MaxDiscardedHTTPBodySize &&
@@ -1106,7 +1127,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                                        (read = await bodyStream.ReadAsync(discardBuffer.AsMemory(0, MaxDiscardedHTTPBodySize - discarded >= (UInt64) discardBuffer.Length
                                                                                                         ? discardBuffer.Length
                                                                                                         : (Int32) (MaxDiscardedHTTPBodySize - discarded) + 1),
-                                                                          CancellationToken)) > 0)
+                                                                          discardDeadline.Token)) > 0)
                                 {
                                     discarded += (UInt64) read;
                                 }
@@ -1147,6 +1168,27 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                             {
                                 bodyStream.Dispose();
                                 httpResponse = CreateRequestTimeoutResponse(request);
+                            }
+                            catch (OperationCanceledException) when (discardDeadline.IsCancellationRequested &&
+                                                                     !CancellationToken.IsCancellationRequested &&
+                                                                     bodyReadTimeoutCancellation?.IsCancellationRequested == true)
+                            {
+                                // Both ran out - the body's own deadline is the
+                                // shorter one where it is all there is -, and that
+                                // is the body's own: a 408, as above.
+                                bodyStream.Dispose();
+                                httpResponse = CreateRequestTimeoutResponse(request);
+                            }
+                            catch (OperationCanceledException) when (discardDeadline.IsCancellationRequested &&
+                                                                     !CancellationToken.IsCancellationRequested)
+                            {
+                                // The answer stands - the handler is done -, and the
+                                // connection ends with it: the rest of the body may
+                                // still come, and nothing could tell it from the next
+                                // request.
+                                request.CloseConnectionAfterResponse = true;
+                                if (httpResponse.HTTPRequest is HTTPRequest answered)
+                                    answered.CloseConnectionAfterResponse = true;
                             }
 
                         }

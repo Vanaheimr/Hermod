@@ -79,15 +79,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
         private HTTPServer Start(UInt64?           MaxHTTPBodySize           = null,
                                  UInt64?           MaxBufferedHTTPBodySize   = null,
                                  Action<HTTPAPI>?  ConfigureSmall            = null,
-                                 UInt64?           MaxDiscardedHTTPBodySize  = null)
+                                 UInt64?           MaxDiscardedHTTPBodySize  = null,
+                                 TimeSpan?         ReceiveTimeout            = null,
+                                 TimeSpan?         BodyReadTimeout           = null)
         {
 
             server = new HTTPServer(
                          IPAddress:                 IPv4Address.Localhost,
                          TCPPort:                   IPPort.Zero,
                          AutoStart:                 true,
+                         ReceiveTimeout:            ReceiveTimeout,
                          MaxHTTPBodySize:           MaxHTTPBodySize,
                          MaxBufferedHTTPBodySize:   MaxBufferedHTTPBodySize,
+                         BodyReadTimeout:           BodyReadTimeout,
                          MaxDiscardedHTTPBodySize:  MaxDiscardedHTTPBodySize
                      );
 
@@ -420,6 +424,64 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
                 Assert.That(watch.Elapsed,   Is.LessThan(TimeSpan.FromSeconds(5)), "the connection ended at once, not after the read timeout");
                 Assert.That(started.MaxDiscardedHTTPBodySize, Is.EqualTo(1024));
             });
+
+        }
+
+        #endregion
+
+        #region A_Body_Left_Unread_Is_Not_Waited_For_Longer_Than_The_Receive_Timeout()
+
+        /// <summary>
+        /// A body that would be thrown away to keep the connection - a kilobyte -,
+        /// a server that gives a body an hour, as one for uploads does, and a
+        /// client that sends ten bytes of it and stops: the answer comes once the
+        /// receive timeout is up, with "Connection: close", not in an hour. A
+        /// client that trickles a body nobody reads holds the connection no longer.
+        /// </summary>
+        [Test]
+        [CancelAfter(30000)]
+        public async Task A_Body_Left_Unread_Is_Not_Waited_For_Longer_Than_The_Receive_Timeout()
+        {
+
+            var started  = Start(ReceiveTimeout:   TimeSpan.FromSeconds(1),
+                                 BodyReadTimeout:  TimeSpan.FromHours(1));
+
+            var watch    = System.Diagnostics.Stopwatch.StartNew();
+
+            var answer   = await Exchange(started.TCPPort,
+                                          Encoding.ASCII.GetBytes($"POST /ignore HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1024\r\n\r\n{new String('x', 10)}"),
+                                          CloseAfterSending: false);
+
+            Assert.Multiple(() => {
+                Assert.That(answer.Head,             Does.StartWith("HTTP/1.1 204"), answer.Head);
+                Assert.That(answer.Head,             Does.Contain("Connection: close").IgnoreCase);
+                Assert.That(watch.Elapsed,           Is.LessThan(TimeSpan.FromSeconds(10)), "waited for the rest of the body");
+                Assert.That(started.DiscardTimeout,  Is.EqualTo(TimeSpan.FromSeconds(1)));
+            });
+
+        }
+
+        #endregion
+
+        #region The_DiscardTimeout_Is_The_Shorter_Of_Receive_And_Body_Timeout()
+
+        [TestCase(30,   null, 30)]
+        [TestCase(30,   3600, 30)]
+        [TestCase(30,   5,    5)]
+        [TestCase(-1,   3600, 3600)]
+        [TestCase(30,   -1,   30)]
+        public void The_DiscardTimeout_Is_The_Shorter_Of_Receive_And_Body_Timeout(Int32 Receive, Int32? Body, Int32 Expected)
+        {
+
+            static TimeSpan Seconds(Int32 Value)
+                => Value < 0 ? Timeout.InfiniteTimeSpan : TimeSpan.FromSeconds(Value);
+
+            var httpServer = new HTTPServer(IPAddress:        IPv4Address.Localhost,
+                                            TCPPort:          IPPort.Zero,
+                                            ReceiveTimeout:   Seconds(Receive),
+                                            BodyReadTimeout:  Body is Int32 body ? Seconds(body) : null);
+
+            Assert.That(httpServer.DiscardTimeout, Is.EqualTo(Seconds(Expected)));
 
         }
 
