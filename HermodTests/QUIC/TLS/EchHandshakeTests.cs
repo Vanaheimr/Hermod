@@ -17,6 +17,7 @@
 
 #region Usings
 
+using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
@@ -123,6 +124,55 @@ public class EchHandshakeTests
         client.Start();
         Pump(client, server);
         return Assert.Throws<TlsHandshakeException>(() => Pump(server, client))!;
+    }
+
+    /// <summary>
+    /// Runs a handshake the server does not accept ECH in, with the retry_configs of its
+    /// EncryptedExtensions broken on the way, up to the alert the client ends it with.
+    /// </summary>
+    private static TlsHandshakeException RunHandshakeWithBrokenRetryConfigs(TlsClientHandshake client, TlsServerHandshake server)
+    {
+        client.Start();
+        Pump(client, server);
+        bool broken = false;
+        TlsHandshakeException alert = Assert.Throws<TlsHandshakeException>(() =>
+        {
+            while (server.TryGetOutgoingCrypto(out EncryptionLevel level, out byte[] data))
+            {
+                if (level == EncryptionLevel.Handshake && !broken)
+                    broken = BreakRetryConfigs(data);
+                client.ProvideCrypto(level, data);
+            }
+        })!;
+        Assert.That(broken, Is.True, "The server sent retry_configs to break.");
+        return alert;
+    }
+
+    /// <summary>
+    /// Raises the length of the ECHConfigList in the encrypted_client_hello of the
+    /// EncryptedExtensions a flight starts with by one, so that the list claims a byte more than
+    /// it holds. The lengths around it stay as they were: the extension still reads, its contents
+    /// are no ECHConfigList. False where the flight has no such extension.
+    /// </summary>
+    private static bool BreakRetryConfigs(byte[] flight)
+    {
+        if (flight[0] != (byte)HandshakeType.EncryptedExtensions)
+            return false;
+        int position = 4 + 2;   // the message header, the length of the extensions
+        int end      = position + BinaryPrimitives.ReadUInt16BigEndian(flight.AsSpan(4));
+        while (position + 4 <= end)
+        {
+            ushort type   = BinaryPrimitives.ReadUInt16BigEndian(flight.AsSpan(position));
+            ushort length = BinaryPrimitives.ReadUInt16BigEndian(flight.AsSpan(position + 2));
+            if (type == (ushort)ExtensionType.EncryptedClientHello)
+            {
+                Span<byte> listLength = flight.AsSpan(position + 4, 2);
+                BinaryPrimitives.WriteUInt16BigEndian(listLength, (ushort)(BinaryPrimitives.ReadUInt16BigEndian(listLength) + 1));
+                return true;
+            }
+            position += 4 + length;
+        }
+        return false;
     }
 
     private static bool Contains(byte[] haystack, string needle)
@@ -253,6 +303,25 @@ public class EchHandshakeTests
 
         Assert.That(client.EchRetryConfigs, Has.Count.EqualTo(1));
         Assert.That(client.EchRetryConfigs![0].Encoded.ToArray(), Is.EqualTo(current.Config.Encoded.ToArray()));
+    }
+
+    [Test]
+    public void RetryConfigsThatAreNotAnEchConfigList_AreDecodeError()
+    {
+        // The retry_configs of a server that did not accept ECH have to be an ECHConfigList; where
+        // they are not, the client aborts with decode_error (§6.1.6) and keeps nothing to retry with.
+        using ServerCertificate certificate = Certificate(SecretName, PublicName);
+        EchServerKey old = EchServerKey.Generate(7, PublicName);
+        EchServerKey current = EchServerKey.Generate(7, PublicName);
+        using TlsClientHandshake client = Client(certificate, [old.Config]);
+        using TlsServerHandshake server = Server(certificate, Options(current));
+
+        TlsHandshakeException alert = RunHandshakeWithBrokenRetryConfigs(client, server);
+
+        Assert.That(client.EchStatus, Is.EqualTo(EchStatus.Rejected));
+        Assert.That(alert.Alert, Is.EqualTo(TlsAlert.DecodeError));
+        Assert.That(alert.Message, Does.Contain("ECHConfigList"));
+        Assert.That(client.EchRetryConfigs, Is.Null);
     }
 
     [Test]
@@ -387,6 +456,25 @@ public class EchHandshakeTests
         Assert.That(client.EchRetryConfigs, Is.Null);
         Assert.That(server.EchAccepted, Is.False);
         Assert.That(server.ServerName, Is.EqualTo(SecretName));
+    }
+
+    [Test]
+    public void AGreasingClient_RefusesRetryConfigsThatAreNotAnEchConfigList()
+    {
+        // Ignored, the retry_configs that answer a GREASE extension are checked for their syntax
+        // all the same: where they are not an ECHConfigList, the client aborts with decode_error
+        // (§6.2.1), as it would after a real offer.
+        using ServerCertificate certificate = Certificate(SecretName, PublicName);
+        EchServerKey key = EchServerKey.Generate(7, PublicName);
+        using TlsClientHandshake client = Client(certificate, null);
+        using TlsServerHandshake server = Server(certificate, Options(key));
+
+        TlsHandshakeException alert = RunHandshakeWithBrokenRetryConfigs(client, server);
+
+        Assert.That(client.EchGreased, Is.True);
+        Assert.That(client.EchStatus, Is.EqualTo(EchStatus.NotOffered));
+        Assert.That(alert.Alert, Is.EqualTo(TlsAlert.DecodeError));
+        Assert.That(alert.Message, Does.Contain("ECHConfigList"));
     }
 
     [Test]
