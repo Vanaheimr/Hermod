@@ -1473,6 +1473,27 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                     return;
                 }
 
+                // RFC 6409 §4.2: "If the MSA examines or alters the message text in any way,
+                // except to add trace header fields [SMTP-MTA], it MUST ensure that all domains in
+                // address header fields are fully qualified"; §5.1: "it SHOULD reject messages with
+                // illegal address syntax in address header fields" - "reply code 554 [...] after
+                // end-of-data, if the message contains invalid addresses in the header". As it
+                // looks at the From and puts in a Date and a Message-ID, every address field -
+                // "To: <bob@intranet>", "To: bob@", "Cc: a@b@c" - is checked as the From is.
+                foreach (var name in MessageFields.AddressFieldNames)
+                {
+                    foreach (var value in FieldValues(message, name))
+                    {
+                        if (MessageFields.DomainsOfAddressField(name, value) is not { } domains || !domains.All(IsFullyQualified))
+                        {
+                            logger.Log(LogLevel.Warning, $"A message submitted by {_authManager.AuthenticatedUser} has a {name}: field of no RFC 5322 addresses at fully qualified domains; rejected");
+                            await SendResponseAsync(554, $"5.6.0 The {name}: field needs RFC 5322 addresses at fully qualified domains (RFC 5322 3.4, RFC 6409 4.2, 5.1)");
+                            ResetTransaction();
+                            return;
+                        }
+                    }
+                }
+
                 var completion = "";
                 var replaced   = new List<String>();
 

@@ -25,9 +25,10 @@ using System.Text.RegularExpressions;
 namespace org.GraphDefined.Vanaheimr.Hermod.SMTP;
 
 /// <summary>
-/// The Date and the Message-ID of a message as RFC 5322 has them - what the server, as the
-/// Message Submission Agent, keeps of what its client gave (RFC 6409 §8.2, §8.3) - and the
-/// header fields it takes out to put its own in their place.
+/// The Date, the Message-ID and the address fields of a message as RFC 5322 has them - what the
+/// server, as the Message Submission Agent, keeps of what its client gave (RFC 6409 §8.2, §8.3)
+/// and what it sends on (§4.2, §5.1) - and the header fields it takes out to put its own in
+/// their place.
 /// </summary>
 internal static class MessageFields
 {
@@ -127,6 +128,351 @@ internal static class MessageFields
     /// </summary>
     public static Boolean IsMessageId(String Value)
         => MsgIdSyntax.IsMatch(WithoutComments(Value));
+
+    #endregion
+
+    #region Address fields
+
+    /// <summary>
+    /// The address fields of RFC 5322 §3.6.2, §3.6.3 and §3.6.6 - originator, destination and
+    /// resent fields - each with how many addresses it holds: "Sender:" and "Resent-Sender:" one
+    /// mailbox, "Bcc:" and "Resent-Bcc:" an address-list or none, the others an address-list.
+    /// </summary>
+    public static readonly IReadOnlyList<String> AddressFieldNames = [ "From", "Sender", "Reply-To", "To", "Cc", "Bcc",
+                                                                       "Resent-From", "Resent-Sender", "Resent-To", "Resent-Cc", "Resent-Bcc" ];
+
+    /// <summary>
+    /// The domains of the addresses in the value of an address field, when the value is of the
+    /// syntax of RFC 5322 §3.4:
+    /// <code>
+    /// address-list = (address *("," address)) / obs-addr-list
+    /// address      = mailbox / group
+    /// mailbox      = name-addr / addr-spec
+    /// name-addr    = [display-name] angle-addr
+    /// angle-addr   = [CFWS] "&lt;" addr-spec "&gt;" [CFWS] / obs-angle-addr
+    /// group        = display-name ":" [group-list] ";" [CFWS]
+    /// addr-spec    = local-part "@" domain
+    /// </code>
+    /// with the obsolete forms of §4.4 a reader accepts - commas without an address between
+    /// them, a phrase with dots, a local-part of words, a source route - and the UTF-8 of
+    /// RFC 6532 §3.2. A group is let through in every field; a "Sender:" holds one address.
+    /// Null when the value is of no such syntax.
+    /// </summary>
+    public static IReadOnlyList<String>? DomainsOfAddressField(String Name, String Value)
+    {
+
+        var tokens = Tokenize(Value);
+        if (tokens is null)
+            return null;
+
+        var parser  = new AddressParser(tokens);
+        var domains = new List<String>();
+        var count   = 0;
+
+        while (true)
+        {
+
+            while (parser.Is(','))
+                parser.Next();
+
+            if (parser.AtEnd)
+                break;
+
+            if (!parser.Address(domains))
+                return null;
+
+            count++;
+
+            if (parser.AtEnd)
+                break;
+
+            if (!parser.Is(','))
+                return null;
+
+        }
+
+        var empty = Name.Equals("Bcc", StringComparison.OrdinalIgnoreCase) || Name.Equals("Resent-Bcc", StringComparison.OrdinalIgnoreCase);
+        var one   = Name.Equals("Sender", StringComparison.OrdinalIgnoreCase) || Name.Equals("Resent-Sender", StringComparison.OrdinalIgnoreCase);
+
+        return count == 0 && !empty || count > 1 && one
+                   ? null
+                   : domains;
+
+    }
+
+
+    private enum TokenKind { Atom, Quoted, Literal, Special }
+
+    private readonly record struct Token(TokenKind Kind, String Text);
+
+    /// <summary>
+    /// The lexical tokens of a structured field body (RFC 5322 §3.2): atoms (§3.2.3), quoted
+    /// strings (§3.2.4), domain literals (§3.4.1) and the specials between them - the white
+    /// space and the comments (§3.2.2) left out. Null when a quoted string, a comment or a
+    /// literal is not closed, or a character is none of these.
+    /// </summary>
+    private static List<Token>? Tokenize(String Value)
+    {
+
+        var tokens = new List<Token>();
+        var i      = 0;
+
+        while (i < Value.Length)
+        {
+
+            var c = Value[i];
+
+            if (c is ' ' or '\t')
+                i++;
+
+            else if (c == '(')
+            {
+                var depth = 0;
+                do
+                {
+                    if      (Value[i] == '\\')  i++;
+                    else if (Value[i] == '(')   depth++;
+                    else if (Value[i] == ')')   depth--;
+                    i++;
+                }
+                while (depth > 0 && i < Value.Length);
+
+                if (depth > 0)
+                    return null;
+            }
+
+            else if (c is '"' or '[')
+            {
+                var close = c == '"' ? '"' : ']';
+                var start = i++;
+                while (i < Value.Length && Value[i] != close)
+                {
+                    if (Value[i] == '\\')
+                        i++;
+                    else if (c == '[' && Value[i] == '[' || Value[i] is '\r' or '\n')
+                        return null;
+                    i++;
+                }
+
+                if (i >= Value.Length)
+                    return null;
+
+                tokens.Add(new Token(c == '"' ? TokenKind.Quoted : TokenKind.Literal, Value[start..++i]));
+            }
+
+            else if (c is '<' or '>' or '@' or ',' or ';' or ':' or '.')
+            {
+                tokens.Add(new Token(TokenKind.Special, c.ToString()));
+                i++;
+            }
+
+            else if (IsAtext(c))
+            {
+                var start = i;
+                while (i < Value.Length && IsAtext(Value[i]))
+                    i++;
+                tokens.Add(new Token(TokenKind.Atom, Value[start..i]));
+            }
+
+            else
+                return null;
+
+        }
+
+        return tokens;
+
+    }
+
+    private static Boolean IsAtext(Char c)
+        => c is >= 'A' and <= 'Z' or >= 'a' and <= 'z' or >= '0' and <= '9' or >= '\u0080' ||
+           "!#$%&'*+-/=?^_`{|}~".Contains(c);
+
+
+    /// <summary>
+    /// The grammar of RFC 5322 §3.4 over the tokens of a field body.
+    /// </summary>
+    private sealed class AddressParser(List<Token> Tokens)
+    {
+
+        private Int32 position;
+
+        public Boolean AtEnd
+            => position >= Tokens.Count;
+
+        public Boolean Is(Char Special)
+            => !AtEnd && Tokens[position].Kind == TokenKind.Special && Tokens[position].Text[0] == Special;
+
+        private Boolean IsWord
+            => !AtEnd && Tokens[position].Kind is TokenKind.Atom or TokenKind.Quoted;
+
+        public void Next()
+            => position++;
+
+        /// <summary>
+        /// address = mailbox / group
+        /// </summary>
+        public Boolean Address(List<String> Domains)
+            => Mailbox(Domains, GroupAllowed: true);
+
+        /// <summary>
+        /// mailbox = name-addr / addr-spec - and, where it may be, a group: display-name ":"
+        /// [group-list] ";" [CFWS], group-list = mailbox-list / CFWS / obs-group-list.
+        /// </summary>
+        private Boolean Mailbox(List<String> Domains, Boolean GroupAllowed)
+        {
+
+            if (Is('<'))
+                return AngleAddr(Domains);
+
+            // A phrase (display-name, obs-phrase = word *(word / "." / CFWS)) or a local-part
+            // (word *("." word)): which, the token after it tells.
+            var start = position;
+            while (IsWord || Is('.'))
+                Next();
+
+            if (position == start)
+                return false;
+
+            if (Is('@'))
+                return IsLocalPart(start, position) && AtDomain(Domains);
+
+            if (!IsPhrase(start, position))
+                return false;
+
+            if (Is('<'))
+                return AngleAddr(Domains);
+
+            if (!GroupAllowed || !Is(':'))
+                return false;
+
+            Next();
+
+            while (true)
+            {
+
+                while (Is(','))
+                    Next();
+
+                if (Is(';'))
+                {
+                    Next();
+                    return true;
+                }
+
+                if (AtEnd || !Mailbox(Domains, GroupAllowed: false))
+                    return false;
+
+                if (!Is(',') && !Is(';'))
+                    return false;
+
+            }
+
+        }
+
+        /// <summary>
+        /// angle-addr = [CFWS] "&lt;" addr-spec "&gt;" [CFWS] / obs-angle-addr, obs-angle-addr =
+        /// [CFWS] "&lt;" obs-route addr-spec "&gt;" [CFWS], obs-route = obs-domain-list ":".
+        /// </summary>
+        private Boolean AngleAddr(List<String> Domains)
+        {
+
+            Next();
+
+            if (Is('@') || Is(','))
+            {
+                var route = new List<String>();
+                while (Is(',') || Is('@'))
+                {
+                    if (Is('@') && !AtDomain(route))
+                        return false;
+                    else if (Is(','))
+                        Next();
+                }
+
+                if (!Is(':'))
+                    return false;
+
+                Next();
+            }
+
+            var start = position;
+            while (IsWord || Is('.'))
+                Next();
+
+            if (!IsLocalPart(start, position) || !Is('@') || !AtDomain(Domains) || !Is('>'))
+                return false;
+
+            Next();
+            return true;
+
+        }
+
+        /// <summary>
+        /// "@" domain, domain = dot-atom / domain-literal / obs-domain, obs-domain = atom *("." atom).
+        /// </summary>
+        private Boolean AtDomain(List<String> Domains)
+        {
+
+            Next();
+
+            if (!AtEnd && Tokens[position].Kind == TokenKind.Literal)
+            {
+                Domains.Add(Tokens[position].Text);
+                Next();
+                return true;
+            }
+
+            var labels = new List<String>();
+
+            while (!AtEnd && Tokens[position].Kind == TokenKind.Atom)
+            {
+                labels.Add(Tokens[position].Text);
+                Next();
+
+                if (!Is('.'))
+                    break;
+
+                Next();
+
+                if (AtEnd || Tokens[position].Kind != TokenKind.Atom)
+                    return false;
+            }
+
+            if (labels.Count == 0)
+                return false;
+
+            Domains.Add(String.Join('.', labels));
+            return true;
+
+        }
+
+        /// <summary>
+        /// local-part = dot-atom / quoted-string / obs-local-part, obs-local-part = word *("." word):
+        /// words with one dot between each two.
+        /// </summary>
+        private Boolean IsLocalPart(Int32 Start, Int32 End)
+        {
+
+            if (End == Start || (End - Start) % 2 == 0)
+                return false;
+
+            for (var i = Start; i < End; i++)
+                if ((i - Start) % 2 == 0
+                        ? Tokens[i].Kind is not (TokenKind.Atom or TokenKind.Quoted)
+                        : Tokens[i].Kind != TokenKind.Special)
+                    return false;
+
+            return true;
+
+        }
+
+        /// <summary>
+        /// display-name = phrase, phrase = 1*word / obs-phrase, obs-phrase = word *(word / "." / CFWS).
+        /// </summary>
+        private Boolean IsPhrase(Int32 Start, Int32 End)
+            => End > Start && Tokens[Start].Kind is TokenKind.Atom or TokenKind.Quoted;
+
+    }
 
     #endregion
 
