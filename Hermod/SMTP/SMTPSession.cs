@@ -1454,7 +1454,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
             // lets "one used as the target of SMTP as an initial posting (message submission)
             // protocol" add "a message-id field when none appears" and "a date, time, or time
             // zone when none appears" - and RFC 6409 §8.3: "The MSA SHOULD add or replace the
-            // 'Message-ID' field, if it lacks it". Not for mail from other servers: "These changes
+            // 'Message-ID' field, if it lacks it, or it is not valid syntax (as defined by
+            // [MESSAGE-FORMAT])"; §8.2: "The MSA MAY add a 'Date' field to the submitted message,
+            // if it lacks it, or correct the 'Date' field if it does not conform to
+            // [MESSAGE-FORMAT] syntax". Each of the two once (RFC 5322 §3.6), and in its syntax
+            // (§3.3, §3.6.4): a Date of ISO 8601, an empty one, a second one, a Message-ID without
+            // its angle brackets or its "@" is replaced - the time the message was taken, an
+            // identifier of the server's own. Not for mail from other servers: "These changes
             // MUST NOT be applied by an SMTP server that provides an intermediate relay function".
             if (ActsAsSubmissionAgent)
             {
@@ -1468,16 +1474,30 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                 }
 
                 var completion = "";
+                var replaced   = new List<String>();
 
-                if (!HasField(message, "Date"))
+                var dates      = FieldValues(message, "Date");
+                if (dates.Length != 1 || !MessageFields.IsDateTime(dates[0]))
+                {
                     completion += "Date: " + DateTimeOffset.UtcNow.ToString("ddd, dd MMM yyyy HH:mm:ss '+0000'", System.Globalization.CultureInfo.InvariantCulture) + "\r\n";
+                    if (dates.Length > 0)
+                        replaced.Add("Date");
+                }
 
-                if (!HasField(message, "Message-ID"))
+                var messageIds = FieldValues(message, "Message-ID");
+                if (messageIds.Length != 1 || !MessageFields.IsMessageId(messageIds[0]))
+                {
                     completion += $"Message-ID: <{UUIDv7.Generate().ToString("N")}@{config.Hostname}>\r\n";
+                    if (messageIds.Length > 0)
+                        replaced.Add("Message-ID");
+                }
+
+                if (replaced.Count > 0)
+                    logger.Log(LogLevel.Info, $"A message submitted by {_authManager.AuthenticatedUser}: its {String.Join(" and ", replaced)} - of no RFC 5322 syntax, or more than one - replaced by the server's own");
 
                 if (completion.Length > 0)
                 {
-                    rawBytes   = [ .. Encoding.ASCII.GetBytes(completion), .. rawBytes ];
+                    rawBytes   = [ .. Encoding.ASCII.GetBytes(completion), .. MessageFields.Without(rawBytes, replaced) ];
                     message    = EMailMessage.Parse(rawBytes);
                     rawMessage = message.RawMessage;
                 }
@@ -2226,8 +2246,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
             => Domain.StartsWith('[') && Domain.EndsWith(']') ||
                Domain.TrimEnd('.').Contains('.') && !Domain.StartsWith('.');
 
-        private static Boolean HasField(EMailMessage Message, String Name)
-            => Message.Headers.Any(header => header.Key.Equals(Name, StringComparison.OrdinalIgnoreCase));
+        private static String[] FieldValues(EMailMessage Message, String Name)
+            => [ .. Message.Headers.Where (header => header.Key.Equals(Name, StringComparison.OrdinalIgnoreCase)).
+                                    Select(header => header.Value) ];
 
         /// <summary>
         /// Whether the message has a From field whose every address is a mailbox at a fully

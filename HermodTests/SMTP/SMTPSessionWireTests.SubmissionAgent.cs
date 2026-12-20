@@ -217,6 +217,127 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
         }
 
+
+        private const String ServerDate       = @"^\w{3}, \d{2} \w{3} \d{4} \d{2}:\d{2}:\d{2} \+0000$";
+        private const String ServerMessageId  = @"^<[0-9a-f]{32}@mx\.hermod\.test>$";
+
+        /// <summary>
+        /// RFC 6409 §8.2: "The MSA MAY add a 'Date' field to the submitted message, if it lacks
+        /// it, or correct the 'Date' field if it does not conform to [MESSAGE-FORMAT] syntax" -
+        /// one Date (RFC 5322 §3.6), a date-time of §3.3.
+        /// </summary>
+        [TestCase("Date: 2026-11-26T10:00:00Z\r\n",                                          TestName = "A submitted Date in ISO 8601 is replaced")]
+        [TestCase("Date:\r\n",                                                               TestName = "An empty submitted Date is replaced")]
+        [TestCase("Date: Mon, 26 Nov 2026 10:00:00 +0000\r\n",                               TestName = "A submitted Date of a day of the week the date does not fall on is replaced")]
+        [TestCase("Date: Tue, 31 Nov 2026 10:00:00 +0000\r\n",                               TestName = "A submitted Date of the 31st of November is replaced")]
+        [TestCase("Date: 2026-11-26\r\n T10:00:00Z\r\n",                                     TestName = "A folded submitted Date of no RFC 5322 syntax is replaced with its folded line")]
+        [TestCase(SubmittedDate + "\r\n" + SubmittedDate + "\r\n",                            TestName = "Two submitted Dates are replaced by one")]
+        public async Task A_submitted_Date_of_no_RFC_5322_syntax_or_a_second_one_is_replaced(String Date)
+        {
+
+            await using var server = SubmissionAgent();
+
+            Assert.That((await SubmitAsync(server, "From: <alice@hermod.test>\r\n" + Date + "Message-ID: <given@client.example>\r\n")).Code, Is.EqualTo(250));
+
+            var stored = server.Storage.Messages.Single();
+
+            Assert.That(FieldsOf(stored, "Date"),        Has.Length.EqualTo(1).And.All.Match(ServerDate));
+            Assert.That(stored,                          Does.Not.Contain("2026-11-26").And.Not.Contain("T10:00:00Z").And.Not.Contain("Nov 2026 10:00:00"));
+            Assert.That(FieldsOf(stored, "Message-ID"),  Is.EqualTo(new[] { "<given@client.example>" }), "a valid Message-ID kept");
+
+        }
+
+
+        /// <summary>
+        /// RFC 6409 §8.3: "The MSA SHOULD add or replace the 'Message-ID' field, if it lacks it,
+        /// or it is not valid syntax (as defined by [MESSAGE-FORMAT])" - one Message-ID (RFC 5322
+        /// §3.6), a msg-id of §3.6.4.
+        /// </summary>
+        [TestCase("Message-ID: client-id@client.example\r\n",                                 TestName = "A submitted Message-ID without angle brackets is replaced")]
+        [TestCase("Message-ID: <client-id>\r\n",                                              TestName = "A submitted Message-ID without an at is replaced")]
+        [TestCase("Message-ID:\r\n",                                                          TestName = "An empty submitted Message-ID is replaced")]
+        [TestCase("Message-Id: <client-id@client.example>\r\nMessage-ID: <another-id@client.example>\r\n", TestName = "Two submitted Message-IDs are replaced by one")]
+        public async Task A_submitted_Message_ID_of_no_RFC_5322_syntax_or_a_second_one_is_replaced(String MessageId)
+        {
+
+            await using var server = SubmissionAgent();
+
+            Assert.That((await SubmitAsync(server, $"From: <alice@hermod.test>\r\n{SubmittedDate}\r\n" + MessageId)).Code, Is.EqualTo(250));
+
+            var stored = server.Storage.Messages.Single();
+
+            Assert.That(FieldsOf(stored, "Message-ID"),  Has.Length.EqualTo(1).And.All.Match(ServerMessageId));
+            Assert.That(stored,                          Does.Not.Contain("client-id").And.Not.Contain("another-id"));
+            Assert.That(FieldsOf(stored, "Date"),        Is.EqualTo(new[] { SubmittedDate[6..] }), "a valid Date kept");
+
+        }
+
+
+        [TestCase("Thu, 26 Nov 2026 11:00:00 +0100 (CET)",  "<0f3c2a@client.example>",   TestName = "A submitted Date with a comment and a Message-ID are kept")]
+        [TestCase("26 Nov 2026 10:00 -0500",                "<0f3c2a.1@client.example>", TestName = "A submitted Date without day of the week and seconds is kept")]
+        [TestCase("Thu, 26 Nov 2026 10:00:00 GMT",          "<0f3c2a@[192.0.2.1]>",      TestName = "A submitted Date of an obsolete zone and a Message-ID of a literal are kept")]
+        [TestCase("Thu, 26 Nov 2026 10:00:00 +0000",        "<\"a b\"@client.example>",  TestName = "A submitted Message-ID with a quoted id-left is kept")]
+        public async Task A_submitted_Date_and_Message_ID_of_RFC_5322_are_kept_as_they_are(String Date, String MessageId)
+        {
+
+            await using var server = SubmissionAgent();
+
+            Assert.That((await SubmitAsync(server, $"From: <alice@hermod.test>\r\nDate: {Date}\r\nMessage-ID: {MessageId}\r\n")).Code, Is.EqualTo(250));
+
+            var stored = server.Storage.Messages.Single();
+
+            Assert.That(FieldsOf(stored, "Date"),        Is.EqualTo(new[] { Date }));
+            Assert.That(FieldsOf(stored, "Message-ID"),  Is.EqualTo(new[] { MessageId }));
+
+        }
+
+
+        [Test]
+        public async Task The_body_of_a_submitted_message_is_not_touched_when_its_fields_are_replaced()
+        {
+
+            await using var server = SubmissionAgent();
+
+            var (wire, _) = await SecureAsync(server, server.SubmissionPort);
+
+            using (wire)
+            {
+                Assert.That(await wire.CommandAsync("AUTH PLAIN " + Plain("", "alice", "secret")), Is.EqualTo(235));
+                Assert.That(await wire.CommandAsync("MAIL FROM:<alice@hermod.test>"),             Is.EqualTo(250));
+                Assert.That(await wire.CommandAsync("RCPT TO:<bob@hermod.test>"),                 Is.EqualTo(250));
+                Assert.That(await wire.CommandAsync("DATA"),                                      Is.EqualTo(354));
+                await wire.SendAsync("From: <alice@hermod.test>\r\nDate: soon\r\nMessage-ID: none\r\n\r\nDate: soon\r\nMessage-ID: none\r\n.\r\n");
+                Assert.That((await wire.ReplyAsync()).Code, Is.EqualTo(250));
+            }
+
+            var stored = server.Storage.Messages.Single();
+
+            Assert.That(FieldsOf(stored, "Date"),        Has.Length.EqualTo(1).And.All.Match(ServerDate));
+            Assert.That(FieldsOf(stored, "Message-ID"),  Has.Length.EqualTo(1).And.All.Match(ServerMessageId));
+            Assert.That(stored,                          Does.EndWith("\r\n\r\nDate: soon\r\nMessage-ID: none\r\n"));
+
+        }
+
+
+        [Test]
+        public async Task A_message_from_another_server_keeps_a_Date_and_a_Message_ID_of_no_RFC_5322_syntax()
+        {
+
+            await using var server = new Server();
+            using var wire         = await server.ConnectAsync();
+
+            await OpenTransaction(wire);
+            Assert.That(await wire.CommandAsync("DATA"), Is.EqualTo(354));
+            await wire.SendAsync("From: <sender@client.example>\r\nDate: 2026-11-26T10:00:00Z\r\nMessage-ID: 0f3c2a\r\nSubject: relayed\r\n\r\nbody\r\n.\r\n");
+            Assert.That((await wire.ReplyAsync()).Code, Is.EqualTo(250));
+
+            var stored = server.Storage.Messages.Single();
+
+            Assert.That(FieldsOf(stored, "Date"),        Is.EqualTo(new[] { "2026-11-26T10:00:00Z" }), "RFC 5321 §6.4: not for mail from other servers");
+            Assert.That(FieldsOf(stored, "Message-ID"),  Is.EqualTo(new[] { "0f3c2a" }),               "RFC 5321 §6.4: not for mail from other servers");
+
+        }
+
     }
 
 }
