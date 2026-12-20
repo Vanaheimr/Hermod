@@ -1095,35 +1095,96 @@ namespace org.GraphDefined.Vanaheimr.Hermod
                         )
                     );
 
+                    // Each accept in a call of its own, and the loop only calls.
+                    // Hermod is built with runtime-async, and a method suspended
+                    // at an await keeps what it needs afterwards in one
+                    // continuation object, for as long as it runs. Unoptimised,
+                    // as in a Debug build, that is every local, the dead ones
+                    // included: the loop, waiting for its next client, still held
+                    // the last one it had accepted, long after that connection
+                    // had ended and its TcpClient had been disposed. On Linux a
+                    // disposed client still reaches its connection's token source,
+                    // through its socket's cached receive operation, and
+                    // WebSocketConnectionTokenTests found the last of 25 ended
+                    // connections reachable. A frame per accept ends with it.
                     async Task AcceptClientsAsync(Func<CancellationToken, ValueTask<TcpClient>> Accept)
                     {
 
                         while (!cts.IsCancellationRequested)
-                        {
-                            var     connectionSlotAcquired  = false;
-                            String? addressCounted          = null;
+                            await AcceptClientAsync(Accept);
 
-                            try
+                    }
+
+                    async Task AcceptClientAsync(Func<CancellationToken, ValueTask<TcpClient>> Accept)
+                    {
+
+                        var     connectionSlotAcquired  = false;
+                        String? addressCounted          = null;
+
+                        try
+                        {
+
+                            var client = await Accept(cts.Token);
+
+                            #region Check MaxClientConnections
+
+                            if (!await connectionSlots.WaitAsync(0, cts.Token).ConfigureAwait(false))
                             {
 
-                                var client = await Accept(cts.Token);
+                                var remoteIPEndPoint  = (client.Client.RemoteEndPoint as IPEndPoint)!;
+                                var remoteSocket      = IPSocket.FromAcceptedEndPoint(remoteIPEndPoint);
 
-                                #region Check MaxClientConnections
+                                // This will/might cause a TCP RST (Reset) packet being send!
+                                client.LingerState    = new LingerOption(false, 0);
 
-                                if (!await connectionSlots.WaitAsync(0, cts.Token).ConfigureAwait(false))
+                                client.Close();
+
+                                logger.LogWarning("Rejected TCP client {RemoteSocket}: maximum of {MaxClientConnections} concurrent connections reached.",
+                                                  remoteSocket,
+                                                  MaxClientConnections);
+
+                                await LogEvent(
+                                          OnNewTCPConnectionRejected,
+                                          loggingDelegate => loggingDelegate.Invoke(
+                                              this,
+                                              Timestamp.Now,
+                                              eventTrackingId,
+                                              remoteSocket,
+                                              ConnectionIdBuilder(this, Timestamp.Now, IPSocket, remoteSocket),
+                                              I18NString.Create($"Rejected new client connection due to maximum of {MaxClientConnections} concurrent connections reached!")
+                                          )
+                                      );
+
+                                return;
+
+                            }
+
+                            connectionSlotAcquired = true;
+
+                            #endregion
+
+                            #region Check MaxConnectionsPerAddress
+
+                            if (MaxConnectionsPerAddress is UInt32 maxPerAddress &&
+                                client.Client.RemoteEndPoint is IPEndPoint fromEndPoint)
+                            {
+
+                                var addressKey = SourceAddress.KeyOf(fromEndPoint.Address);
+
+                                if (!CountIn(addressKey, maxPerAddress))
                                 {
 
-                                    var remoteIPEndPoint  = (client.Client.RemoteEndPoint as IPEndPoint)!;
-                                    var remoteSocket      = IPSocket.FromAcceptedEndPoint(remoteIPEndPoint);
+                                    var remoteSocket      = IPSocket.FromAcceptedEndPoint(fromEndPoint);
 
                                     // This will/might cause a TCP RST (Reset) packet being send!
                                     client.LingerState    = new LingerOption(false, 0);
 
                                     client.Close();
 
-                                    logger.LogWarning("Rejected TCP client {RemoteSocket}: maximum of {MaxClientConnections} concurrent connections reached.",
+                                    logger.LogWarning("Rejected TCP client {RemoteSocket}: maximum of {MaxConnectionsPerAddress} concurrent connections from {Address} reached.",
                                                       remoteSocket,
-                                                      MaxClientConnections);
+                                                      maxPerAddress,
+                                                      addressKey);
 
                                     await LogEvent(
                                               OnNewTCPConnectionRejected,
@@ -1133,141 +1194,97 @@ namespace org.GraphDefined.Vanaheimr.Hermod
                                                   eventTrackingId,
                                                   remoteSocket,
                                                   ConnectionIdBuilder(this, Timestamp.Now, IPSocket, remoteSocket),
-                                                  I18NString.Create($"Rejected new client connection due to maximum of {MaxClientConnections} concurrent connections reached!")
+                                                  I18NString.Create($"Rejected new client connection due to maximum of {maxPerAddress} concurrent connections from {addressKey} reached!")
                                               )
                                           );
 
-                                    continue;
+                                    return;
 
                                 }
 
-                                connectionSlotAcquired = true;
-
-                                #endregion
-
-                                #region Check MaxConnectionsPerAddress
-
-                                if (MaxConnectionsPerAddress is UInt32 maxPerAddress &&
-                                    client.Client.RemoteEndPoint is IPEndPoint fromEndPoint)
-                                {
-
-                                    var addressKey = SourceAddress.KeyOf(fromEndPoint.Address);
-
-                                    if (!CountIn(addressKey, maxPerAddress))
-                                    {
-
-                                        var remoteSocket      = IPSocket.FromAcceptedEndPoint(fromEndPoint);
-
-                                        // This will/might cause a TCP RST (Reset) packet being send!
-                                        client.LingerState    = new LingerOption(false, 0);
-
-                                        client.Close();
-
-                                        logger.LogWarning("Rejected TCP client {RemoteSocket}: maximum of {MaxConnectionsPerAddress} concurrent connections from {Address} reached.",
-                                                          remoteSocket,
-                                                          maxPerAddress,
-                                                          addressKey);
-
-                                        await LogEvent(
-                                                  OnNewTCPConnectionRejected,
-                                                  loggingDelegate => loggingDelegate.Invoke(
-                                                      this,
-                                                      Timestamp.Now,
-                                                      eventTrackingId,
-                                                      remoteSocket,
-                                                      ConnectionIdBuilder(this, Timestamp.Now, IPSocket, remoteSocket),
-                                                      I18NString.Create($"Rejected new client connection due to maximum of {maxPerAddress} concurrent connections from {addressKey} reached!")
-                                                  )
-                                              );
-
-                                        continue;
-
-                                    }
-
-                                    addressCounted = addressKey;
-
-                                }
-
-                                #endregion
-
-                                // Nagle's algorithm off: HTTP writes a header and then a
-                                // body, a WebSocket frame its header and then its payload,
-                                // and with Nagle on the second write waited until the first
-                                // was acknowledged - which the other end, waiting for the
-                                // rest of the message with nothing to say, delays by 40 ms
-                                // on Linux. Every response with a body took that long more
-                                // there; Windows acknowledges at once on loopback and did
-                                // not show it.
-                                client.NoDelay = true;
-
-                                // Everything this connection needs doing goes to the thread
-                                // pool, and this loop goes straight back to accepting. An
-                                // async method runs on its caller's thread until its first
-                                // await that does not complete at once, so building the
-                                // connection and calling the handler here ran the whole
-                                // synchronous prefix of both on the accept loop - as far as
-                                // AuthenticateAsServer's first await.
-                                //
-                                // That prefix contains the TLS certificate context, and
-                                // building one is a certificate-chain build: native
-                                // CertGetCertificateChain, measured at 578 - 2621 ms on the
-                                // first connection of a process, with the thread pool idle
-                                // (PendingWorkItemCount = 0 - it was never a starvation).
-                                // For that long the loop did not reach AcceptTcpClientAsync
-                                // again and every other client sat in the listen backlog
-                                // behind it, which is the one thing AuthenticateAsServer's
-                                // own summary says must not happen. The prefix also contains
-                                // consumer code - ServerCertificateSelector,
-                                // ServerCertificateChainSelector, ConnectionIdBuilder - and
-                                // how long that takes is not ours to bound at all.
-                                var registered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-
-                                // Before the work starts, not after: a Stop() that comes
-                                // between this accept and the activeClients entry has to
-                                // find something to wait for.
-                                pendingClients.TryAdd(registered.Task, 0);
-
-                                // Not cts.Token: a cancelled token would stop the work from
-                                // running at all, and then nobody releases the connection
-                                // slot or closes this socket. The work asks cts itself.
-                                var counted = addressCounted;
-
-                                _ = Task.Run(
-                                        () => HandleAcceptedTCPClientAsync(client, registered, counted),
-                                        CancellationToken.None
-                                    );
-
-                                // The slot travels with the connection: the dispatched work
-                                // releases it, in HandleNewTCPClientAsync's finally or in its
-                                // own, so this loop's finally must not. The same for the
-                                // count of its address.
-                                connectionSlotAcquired = false;
-                                addressCounted         = null;
+                                addressCounted = addressKey;
 
                             }
-                            catch (OperationCanceledException) {
-                                // Graceful exit on cancel
-                            }
-                            catch (ObjectDisposedException) {
-                                // Expected when listener is stopped
-                            }
-                            catch (SocketException se) {
-                                await Log($"Socket error accepting client: {se.Message}");
-                            }
-                            catch (Exception e)
-                            {
-                                await Log($"Error accepting client: {e.Message}");
-                            }
-                            finally
-                            {
 
-                                if (addressCounted is not null)
-                                    CountOut(addressCounted);
+                            #endregion
 
-                                if (connectionSlotAcquired)
-                                    connectionSlots.Release();
+                            // Nagle's algorithm off: HTTP writes a header and then a
+                            // body, a WebSocket frame its header and then its payload,
+                            // and with Nagle on the second write waited until the first
+                            // was acknowledged - which the other end, waiting for the
+                            // rest of the message with nothing to say, delays by 40 ms
+                            // on Linux. Every response with a body took that long more
+                            // there; Windows acknowledges at once on loopback and did
+                            // not show it.
+                            client.NoDelay = true;
 
-                            }
+                            // Everything this connection needs doing goes to the thread
+                            // pool, and this loop goes straight back to accepting. An
+                            // async method runs on its caller's thread until its first
+                            // await that does not complete at once, so building the
+                            // connection and calling the handler here ran the whole
+                            // synchronous prefix of both on the accept loop - as far as
+                            // AuthenticateAsServer's first await.
+                            //
+                            // That prefix contains the TLS certificate context, and
+                            // building one is a certificate-chain build: native
+                            // CertGetCertificateChain, measured at 578 - 2621 ms on the
+                            // first connection of a process, with the thread pool idle
+                            // (PendingWorkItemCount = 0 - it was never a starvation).
+                            // For that long the loop did not reach AcceptTcpClientAsync
+                            // again and every other client sat in the listen backlog
+                            // behind it, which is the one thing AuthenticateAsServer's
+                            // own summary says must not happen. The prefix also contains
+                            // consumer code - ServerCertificateSelector,
+                            // ServerCertificateChainSelector, ConnectionIdBuilder - and
+                            // how long that takes is not ours to bound at all.
+                            var registered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+                            // Before the work starts, not after: a Stop() that comes
+                            // between this accept and the activeClients entry has to
+                            // find something to wait for.
+                            pendingClients.TryAdd(registered.Task, 0);
+
+                            // Not cts.Token: a cancelled token would stop the work from
+                            // running at all, and then nobody releases the connection
+                            // slot or closes this socket. The work asks cts itself.
+                            var counted = addressCounted;
+
+                            _ = Task.Run(
+                                    () => HandleAcceptedTCPClientAsync(client, registered, counted),
+                                    CancellationToken.None
+                                );
+
+                            // The slot travels with the connection: the dispatched work
+                            // releases it, in HandleNewTCPClientAsync's finally or in its
+                            // own, so the finally below must not. The same for the
+                            // count of its address.
+                            connectionSlotAcquired = false;
+                            addressCounted         = null;
+
+                        }
+                        catch (OperationCanceledException) {
+                            // Graceful exit on cancel
+                        }
+                        catch (ObjectDisposedException) {
+                            // Expected when listener is stopped
+                        }
+                        catch (SocketException se) {
+                            await Log($"Socket error accepting client: {se.Message}");
+                        }
+                        catch (Exception e)
+                        {
+                            await Log($"Error accepting client: {e.Message}");
+                        }
+                        finally
+                        {
+
+                            if (addressCounted is not null)
+                                CountOut(addressCounted);
+
+                            if (connectionSlotAcquired)
+                                connectionSlots.Release();
+
                         }
 
                     }
