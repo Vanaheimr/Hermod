@@ -80,6 +80,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// </summary>
         public DNSServerDelegate? Delegate   { get; private init; }
 
+        /// <summary>
+        /// The client certificate shown to a server asked over <see cref="DNSTransport.TLS"/>
+        /// that asks for one - the certificate with its private key first, then the
+        /// intermediate CAs it was issued through -, or null to show none: see
+        /// <see cref="WithTLSClientCertificate(IEnumerable{System.Security.Cryptography.X509Certificates.X509Certificate2})"/>.
+        /// Not part of what the server is: <see cref="Equals(DNSServerConfig)"/> leaves it out,
+        /// as it leaves out <see cref="SSH"/>.
+        /// </summary>
+        public IReadOnlyList<System.Security.Cryptography.X509Certificates.X509Certificate2>? TLSClientCertificateChain { get; private init; }
+
         #endregion
 
         #region Constructor(s)
@@ -318,6 +328,52 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             this.Port          = IPPort.Zero;
             this.QueryTimeout  = QueryTimeout;
             this.Delegate      = Delegate;
+
+        }
+
+        #endregion
+
+        #region WithTLSClientCertificate(ClientCertificateChain)
+
+        /// <summary>
+        /// The same server over TLS, showing the given client certificate to it where
+        /// it asks for one - a DNS over TLS service that names its clients by their
+        /// certificates. A resolver that asks it already makes a new connection for it
+        /// once <see cref="DNSClient.SetDNSServers"/> is given it.
+        /// </summary>
+        /// <param name="ClientCertificateChain">The client certificate with its private key, then the intermediate CAs it was issued through, if any.</param>
+        /// <exception cref="ArgumentException">This server is not asked over TLS, or the chain is empty.</exception>
+        public DNSServerConfig WithTLSClientCertificate(IEnumerable<System.Security.Cryptography.X509Certificates.X509Certificate2> ClientCertificateChain)
+        {
+
+            ArgumentNullException.ThrowIfNull(ClientCertificateChain);
+
+            if (Transport != DNSTransport.TLS)
+                throw new ArgumentException($"A client certificate is shown to a DNS server asked over TLS, not to '{this}' over {Transport}!", nameof(ClientCertificateChain));
+
+            var chain = ClientCertificateChain.ToArray();
+
+            if (chain.Length == 0)
+                throw new ArgumentException("A client certificate chain needs at least the client certificate!", nameof(ClientCertificateChain));
+
+            return new DNSServerConfig(this) {
+                       TLSClientCertificateChain = chain
+                   };
+
+        }
+
+        // The same server as the given one, everything it says kept.
+        private DNSServerConfig(DNSServerConfig Server)
+        {
+
+            this.DomainName    = Server.DomainName;
+            this.IPAddress     = Server.IPAddress;
+            this.Port          = Server.Port;
+            this.Transport     = Server.Transport;
+            this.QueryTimeout  = Server.QueryTimeout;
+            this.SSH           = Server.SSH;
+            this.Delegate      = Server.Delegate;
+            this.TLSClientCertificateChain = Server.TLSClientCertificateChain;
 
         }
 
