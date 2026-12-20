@@ -122,8 +122,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.TCP
                         "the third from 127.0.0.1");
 
             var (other,  otherFrom)  = await ConnectAsync(System.Net.IPAddress.IPv6Loopback);
-            // Its port only: an IPv6 loopback address is written "[[::1]]" there.
-            Assert.That(await accepted.Reader.ReadAsync(CancellationToken), Does.EndWith(otherFrom[otherFrom.LastIndexOf(':')..]), "one from ::1");
+            Assert.That(await accepted.Reader.ReadAsync(CancellationToken), Is.EqualTo(otherFrom),  "one from ::1");
 
             first.Dispose();
             Assert.That(await closed.Reader.ReadAsync(CancellationToken),   Is.EqualTo(firstFrom),  "the first, closed");
