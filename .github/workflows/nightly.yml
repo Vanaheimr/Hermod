@@ -38,8 +38,7 @@ jobs:
     container: ${{ matrix.container }}
     steps:
       # Before the checkouts: without git in the container, actions/checkout falls
-      # back to downloading a tarball through the REST API, which cannot fetch the
-      # Styx submodule libs/MetrologicalCBOR.NET. The bare debian:13 container also
+      # back to downloading a tarball through the REST API. The bare debian:13 container also
       # needs the .NET runtime prerequisites before setup-dotnet installs the SDK:
       # curl for the dotnet-install script itself,
       # ICU and tzdata for globalization, OpenSSL (3.5, which is what makes
@@ -60,7 +59,12 @@ jobs:
         with:
           repository: Vanaheimr/Styx
           path: Styx
-          submodules: true
+
+      # Styx's own sibling: Styx.csproj references ../../MetrologicalCBOR.NET.
+      - uses: actions/checkout@v7
+        with:
+          repository: Vanaheimr/MetrologicalCBOR.NET
+          path: MetrologicalCBOR.NET
 
       - uses: actions/setup-dotnet@v6
         with:
@@ -70,7 +74,7 @@ jobs:
         uses: actions/cache@v5
         with:
           path: ${{ github.workspace }}/.nuget/packages
-          key: ${{ matrix.leg }}-nuget-${{ hashFiles('Hermod/**/*.csproj', 'Styx/**/*.csproj') }}
+          key: ${{ matrix.leg }}-nuget-${{ hashFiles('Hermod/**/*.csproj', 'Styx/**/*.csproj', 'MetrologicalCBOR.NET/**/*.csproj') }}
           restore-keys: |
             ${{ matrix.leg }}-nuget-
 
