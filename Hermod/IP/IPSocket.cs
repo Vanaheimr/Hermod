@@ -498,13 +498,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod
         #region (override) ToString()
 
         /// <summary>
-        /// Returns a text representation of this object.
+        /// Returns a text representation of this object: "192.0.2.7:22", or
+        /// "[2001:db8::7]:22" - an IPv6 address in one pair of brackets, the
+        /// loopback "[::1]:22" as well, which once came out as "[[::1]]:22",
+        /// as its own text is bracketed already.
         /// </summary>
         public override String ToString()
 
-            => IPAddress.IsIPv6
-                   ? $"[{IPAddress}]:{Port}"
-                   : $"{IPAddress}:{Port}";
+            => $"{IPAddress.ToIPLiteral()}:{Port}";
 
         #endregion
 

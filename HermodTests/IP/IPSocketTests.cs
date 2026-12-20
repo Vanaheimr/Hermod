@@ -186,6 +186,30 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.IP
 
         #endregion
 
+        #region ToString_PutsAnIPv6AddressInOnePairOfBrackets(Socket, Expected)
+
+        /// <summary>
+        /// What a server logs as the peer of a connection: an IPv6 address in
+        /// one pair of brackets before the port, so that a filter such as
+        /// fail2ban's finds the address in it. The loopback and "any", whose
+        /// own text is bracketed already, once got a second pair.
+        /// </summary>
+        [TestCase("192.0.2.7",        22,   "192.0.2.7:22")]
+        [TestCase("127.0.0.1",        8022, "127.0.0.1:8022")]
+        [TestCase("::1",              8022, "[::1]:8022")]
+        [TestCase("::",               22,   "[::]:22")]
+        [TestCase("2001:db8::7",      22,   "[2001:0db8:0000:0000:0000:0000:0000:0007]:22")]
+        public void ToString_PutsAnIPv6AddressInOnePairOfBrackets(String Address, Int32 Port, String Expected)
+        {
+
+            var socket = new IPSocket(IPAddress.Parse(Address), IPPort.Parse((UInt16) Port));
+
+            Assert.That(socket.ToString(), Is.EqualTo(Expected));
+
+        }
+
+        #endregion
+
     }
 
 }
