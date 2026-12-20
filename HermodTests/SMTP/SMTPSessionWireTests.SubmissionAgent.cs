@@ -338,6 +338,77 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
         }
 
+
+        /// <summary>
+        /// RFC 6409 §4.2: "If the MSA examines or alters the message text in any way, except to add
+        /// trace header fields [SMTP-MTA], it MUST ensure that all domains in address header fields
+        /// are fully qualified"; §5.1: "it SHOULD reject messages with illegal address syntax in
+        /// address header fields" - with "reply code 554 [...] after end-of-data".
+        /// </summary>
+        [TestCase("To: <bob@intranet>\r\n",                                  TestName = "A submitted To at a single-label domain is 554")]
+        [TestCase("Cc: carol@intranet\r\n",                                  TestName = "A submitted Cc at a single-label domain is 554")]
+        [TestCase("To: <bob@remote.example>, <carol@intranet>\r\n",          TestName = "A submitted To with a second address at a single-label domain is 554")]
+        [TestCase("Reply-To: <alice@intranet>\r\n",                          TestName = "A submitted Reply-To at a single-label domain is 554")]
+        [TestCase("Sender: <alice@intranet>\r\n",                            TestName = "A submitted Sender at a single-label domain is 554")]
+        [TestCase("Bcc: dave@intranet\r\n",                                  TestName = "A submitted Bcc at a single-label domain is 554")]
+        [TestCase("Resent-To: erin@intranet\r\n",                            TestName = "A submitted Resent-To at a single-label domain is 554")]
+        [TestCase("To: bob@\r\n",                                            TestName = "A submitted To without a domain is 554")]
+        [TestCase("To: <bob@remote.example\r\n",                             TestName = "A submitted To without its closing angle bracket is 554")]
+        [TestCase("Cc: carol@remote.example@other.example\r\n",              TestName = "A submitted Cc with two at signs is 554")]
+        [TestCase("Reply-To: alice at hermod.test\r\n",                      TestName = "A submitted Reply-To without an at sign is 554")]
+        [TestCase("To:\r\n",                                                 TestName = "A submitted empty To is 554")]
+        [TestCase("From: <alice@hermod.test\r\n",                            TestName = "A submitted second From without its closing angle bracket is 554")]
+        public async Task A_submitted_address_field_at_a_single_label_domain_or_of_no_RFC_5322_syntax_is_554(String Field)
+        {
+
+            await using var server = SubmissionAgent();
+
+            Assert.That((await SubmitAsync(server, $"From: <alice@hermod.test>\r\n{SubmittedDate}\r\n" + Field)).Code, Is.EqualTo(554));
+            Assert.That(server.Storage.Messages, Is.Empty);
+
+        }
+
+
+        [TestCase("To: \"Bob, the Builder\" <bob@remote.example>",          TestName = "A submitted To with a comma in a quoted display name goes on")]
+        [TestCase("To: undisclosed-recipients:;",                            TestName = "A submitted To of an empty group goes on")]
+        [TestCase("Cc: Team: bob@remote.example, carol@remote.example;",     TestName = "A submitted Cc of a group goes on")]
+        [TestCase("Cc: carol@[192.0.2.1]",                                   TestName = "A submitted Cc at a domain literal goes on")]
+        [TestCase("Reply-To: alice@hermod.test (Alice)",                     TestName = "A submitted Reply-To with a comment goes on")]
+        [TestCase("Bcc:",                                                    TestName = "A submitted empty Bcc goes on")]
+        [TestCase("To: =?UTF-8?Q?B=C3=B6b?= <bob@remote.example>",           TestName = "A submitted To with an encoded word goes on")]
+        public async Task A_submitted_address_field_of_RFC_5322_goes_on_as_it_is(String Field)
+        {
+
+            await using var server = SubmissionAgent();
+
+            Assert.That((await SubmitAsync(server, $"From: <alice@hermod.test>\r\n{SubmittedDate}\r\n{Field}\r\n")).Code, Is.EqualTo(250));
+
+            var name = Field[..Field.IndexOf(':')];
+
+            Assert.That(FieldsOf(server.Storage.Messages.Single(), name), Is.EqualTo(new[] { Field[(name.Length + 1)..].Trim() }));
+
+        }
+
+
+        [Test]
+        public async Task A_message_from_another_server_is_not_refused_for_its_address_fields()
+        {
+
+            await using var server = new Server();
+            using var wire         = await server.ConnectAsync();
+
+            await OpenTransaction(wire);
+            Assert.That(await wire.CommandAsync("DATA"), Is.EqualTo(354));
+            await wire.SendAsync("From: <sender@client.example>\r\nTo: <bob@intranet>\r\nCc: carol@\r\nSubject: relayed\r\n\r\nbody\r\n.\r\n");
+            Assert.That((await wire.ReplyAsync()).Code, Is.EqualTo(250), "RFC 5321 §3.3: \"Server SMTP systems SHOULD NOT reject messages based on perceived defects in the RFC 822 or MIME (RFC 2045 [21]) message header section\"");
+
+            var stored = server.Storage.Messages.Single();
+
+            Assert.That(FieldsOf(stored, "To"),  Is.EqualTo(new[] { "<bob@intranet>" }));
+            Assert.That(FieldsOf(stored, "Cc"),  Is.EqualTo(new[] { "carol@" }));
+
+        }
+
     }
 
 }

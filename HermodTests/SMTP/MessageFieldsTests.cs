@@ -102,6 +102,57 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
             => Assert.That(MessageFields.IsMessageId(Value), Is.False);
 
 
+        [TestCase("To",        "bob@remote.example",                                       "remote.example")]
+        [TestCase("To",        "<bob@remote.example>",                                     "remote.example")]
+        [TestCase("To",        "Bob <bob@remote.example>",                                 "remote.example")]
+        [TestCase("To",        "\"Bob, the Builder\" <bob@remote.example>",                "remote.example")]
+        [TestCase("To",        "John Q. Public <jqp@remote.example>",                      "remote.example")]
+        [TestCase("To",        "=?UTF-8?Q?B=C3=B6b?= <bob@remote.example>",                "remote.example")]
+        [TestCase("To",        "bob@remote.example (Bob)",                                 "remote.example")]
+        [TestCase("To",        "(a (nested) note) bob@remote.example",                     "remote.example")]
+        [TestCase("To",        "\"a b\"@remote.example",                                   "remote.example")]
+        [TestCase("To",        "\"a<b\"@remote.example",                                   "remote.example")]
+        [TestCase("To",        "bob@[192.0.2.1]",                                          "[192.0.2.1]")]
+        [TestCase("To",        "<@relay.example,@other.example:bob@remote.example>",       "remote.example")]
+        [TestCase("To",        "grüße@bücher.example",                                     "bücher.example")]
+        [TestCase("To",        "bob @ remote . example",                                   "remote.example")]
+        [TestCase("To",        "a@one.example, b@two.example",                             "one.example two.example")]
+        [TestCase("To",        "a@one.example,, ,b@two.example,",                          "one.example two.example")]
+        [TestCase("To",        "undisclosed-recipients:;",                                 "")]
+        [TestCase("Cc",        "Team: a@one.example, b@two.example;, c@three.example",     "one.example two.example three.example")]
+        [TestCase("Bcc",       "",                                                         "")]
+        [TestCase("Bcc",       "(none)",                                                   "")]
+        [TestCase("Sender",    "Alice <alice@hermod.test>",                                "hermod.test")]
+        [TestCase("Reply-To",  "bob@intranet",                                             "intranet")]
+        public void The_domains_of_an_address_field_of_RFC_5322(String Name, String Value, String Domains)
+            => Assert.That(MessageFields.DomainsOfAddressField(Name, Value), Is.EqualTo(Domains.Split(' ', StringSplitOptions.RemoveEmptyEntries)));
+
+
+        [TestCase("To",        "",                                                         TestName = "An empty To")]
+        [TestCase("To",        "bob@",                                                     TestName = "An address without a domain")]
+        [TestCase("To",        "@remote.example",                                          TestName = "An address without a local part")]
+        [TestCase("To",        "bob",                                                      TestName = "A word without an at")]
+        [TestCase("To",        "alice at hermod.test",                                     TestName = "A phrase without an address")]
+        [TestCase("To",        "<bob@remote.example",                                      TestName = "An angle-addr without its closing bracket")]
+        [TestCase("To",        "bob@remote.example>",                                      TestName = "A closing bracket without an opening one")]
+        [TestCase("To",        "<bob@remote.example> <carol@remote.example>",              TestName = "Two angle-addrs without a comma")]
+        [TestCase("To",        "carol@remote.example@other.example",                       TestName = "Two at signs")]
+        [TestCase("To",        "bob@remote..example",                                      TestName = "A domain with two dots in a row")]
+        [TestCase("To",        "bob@remote.example.",                                      TestName = "A domain with a final dot")]
+        [TestCase("To",        ".bob@remote.example",                                      TestName = "A local part with a leading dot")]
+        [TestCase("To",        "bob smith@remote.example",                                 TestName = "A local part of two words")]
+        [TestCase("To",        "\"bob@remote.example",                                     TestName = "A quoted string that is not closed")]
+        [TestCase("To",        "bob@remote.example (note",                                 TestName = "A comment that is not closed")]
+        [TestCase("To",        "bob@[192.0.2.1",                                           TestName = "A domain literal that is not closed")]
+        [TestCase("To",        "bob@remote.example)",                                      TestName = "A closing parenthesis without an opening one")]
+        [TestCase("To",        "Team: a@one.example",                                      TestName = "A group without its semicolon")]
+        [TestCase("To",        "Outer: Inner: a@one.example;;",                            TestName = "A group in a group")]
+        [TestCase("To",        "Bob <bob@remote.example> extra",                           TestName = "Words after the angle-addr")]
+        [TestCase("To",        "bob@remote.example\u0001",                                 TestName = "A control character")]
+        [TestCase("Sender",    "a@one.example, b@two.example",                             TestName = "A Sender of two mailboxes")]
+        public void No_address_field_of_RFC_5322(String Name, String Value)
+            => Assert.That(MessageFields.DomainsOfAddressField(Name, Value), Is.Null);
+
         [Test]
         public void Without_takes_out_every_field_of_the_names_with_its_folded_lines_and_nothing_else()
         {
