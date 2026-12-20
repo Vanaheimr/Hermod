@@ -260,6 +260,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         // pushed by the same server again.
         internal volatile DNSPushServer?           subscribedAt;
         internal volatile DNSServerConfig?         subscribedAtNameServer;
+        // The key of <see cref="notBefore"/> the subscription is at: at a name server,
+        // its connection for queries or its port of DNS Push.
+        internal volatile String?                  subscribedKey;
 
         /// <summary>
         /// Whether the subscription brought its first PUSH, and until when it is due:
@@ -310,6 +313,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// given: they turned the subscription down or could not be reached.
         /// </summary>
         internal readonly Dictionary<String, Int64>  notBefore  = [];
+
+        /// <summary>
+        /// The name servers whose connection for queries takes no DSO session: what it
+        /// answered, NOTIMP or DSOTYPENI (RFC 8765 §6.1). While that answer holds the
+        /// connection back, its port of DNS Push is asked all the same, by holds of its
+        /// own (DNS Push for OCPP, decision Q3).
+        /// </summary>
+        internal readonly Dictionary<String, DNSResponseCodes>  withoutDSO  = [];
 
         /// <summary>
         /// When a server's Retry Delay that ended the session is over (Environment.TickCount64):
@@ -905,6 +916,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                         }
 
                         Watch.notBefore.Clear();
+                        Watch.withoutDSO.Clear();
                         nextPoll = null;
 
                     }
@@ -1074,22 +1086,46 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
                     var key = KeyOf(nameServer);
 
+                    DNSResponseCodes? responseCode;
+
                     if (Watch.notBefore.TryGetValue(key, out var notBefore) && Environment.TickCount64 < notBefore)
-                        continue;
-
-                    var session = await AcquireAsync(nameServer, CancellationToken).ConfigureAwait(false);
-
-                    if (session is null)
                     {
-                        Watch.notBefore[key] = Environment.TickCount64 + (Int64) RetryDelay.TotalMilliseconds;
-                        await TellAsync(nameServer, Watch, DNSPushAttemptResults.NotConnected, null).ConfigureAwait(false);
-                        continue;
+
+                        // Its connection for queries is held back. Where that is for want of
+                        // DSO on it, its port of DNS Push is not: that port has holds of its
+                        // own (DNS Push for OCPP, decision Q3).
+                        if (!Watch.withoutDSO.TryGetValue(key, out var without))
+                            continue;
+
+                        responseCode = without;
+
                     }
+                    else
+                    {
 
-                    var (taken, responseCode) = await TrySubscribeAtAsync(Watch, session, key, null, nameServer, CancellationToken).ConfigureAwait(false);
+                        var session = await AcquireAsync(nameServer, CancellationToken).ConfigureAwait(false);
 
-                    if (taken)
-                        return true;
+                        if (session is null)
+                        {
+                            Watch.notBefore[key] = Environment.TickCount64 + (Int64) RetryDelay.TotalMilliseconds;
+                            Watch.withoutDSO.Remove(key);
+                            await TellAsync(nameServer, Watch, DNSPushAttemptResults.NotConnected, null).ConfigureAwait(false);
+                            continue;
+                        }
+
+                        var (taken, answered) = await TrySubscribeAtAsync(Watch, session, key, null, nameServer, CancellationToken).ConfigureAwait(false);
+
+                        if (answered is DNSResponseCodes.NotImplemented or DNSResponseCodes.DSOTypeNotImplemented)
+                            Watch.withoutDSO[key] = answered.Value;
+                        else
+                            Watch.withoutDSO.Remove(key);
+
+                        if (taken)
+                            return true;
+
+                        responseCode = answered;
+
+                    }
 
                     // Its connection for queries does not take a DSO session: its port of
                     // DNS Push, where it has one (RFC 8765 §6.1).
@@ -1240,6 +1276,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 Watch.session                 = Session;
                 Watch.subscribedAt            = Server;
                 Watch.subscribedAtNameServer  = NameServer;
+                Watch.subscribedKey           = Key;
                 Watch.pushedYet               = false;
                 Watch.firstPushDue            = Environment.TickCount64 + (Int64) (QueryTimeout ?? resolver.QueryTimeout).TotalMilliseconds;
 
@@ -1299,17 +1336,21 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             var session      = Watch.session;
             var server       = Watch.subscribedAt;
             var nameServer   = Watch.subscribedAtNameServer;
+            var key          = Watch.subscribedKey;
 
             Watch.subscription            = null;
             Watch.session                 = null;
             Watch.subscribedAt            = null;
             Watch.subscribedAtNameServer  = null;
+            Watch.subscribedKey           = null;
 
             if (server is not null)
                 Watch.notBefore[KeyOf(server)] = NotBefore(RetryAt);
 
+            // At a name server: where the subscription was, on its connection for queries
+            // or on its port of DNS Push - a Retry Delay on that port holds that port.
             if (nameServer is not null)
-                Watch.notBefore[KeyOf(nameServer)] = NotBefore(RetryAt);
+                Watch.notBefore[key ?? KeyOf(nameServer)] = NotBefore(RetryAt);
 
             if (subscription is not null)
                 await subscription.DisposeAsync().ConfigureAwait(false);

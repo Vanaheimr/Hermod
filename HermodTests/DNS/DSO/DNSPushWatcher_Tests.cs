@@ -1023,7 +1023,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
         private sealed class Proxy : IDisposable
         {
 
-            private readonly System.Net.Sockets.TcpListener               listener = new (System.Net.IPAddress.Loopback, 0);
+            private readonly System.Net.Sockets.TcpListener               listener;
             private readonly IPPort                                        target;
             private readonly List<System.Net.Sockets.TcpClient>           open     = [];
             private          Int32                                         accepted;
@@ -1031,10 +1031,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
             public IPPort Port      { get; }
             public Int32  Accepted  => Volatile.Read(ref accepted);
 
-            public Proxy(IPPort Target)
+            public Proxy(IPPort Target, UInt16 ListenOn = 0)
             {
 
-                target = Target;
+                target   = Target;
+                listener = new (System.Net.IPAddress.Loopback, ListenOn);
                 listener.Start();
                 Port   = IPPort.Parse((UInt16) ((System.Net.IPEndPoint) listener.LocalEndpoint).Port);
 
@@ -1550,6 +1551,64 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
             }
             finally
             {
+                await push.   Stop();
+                await queries.Stop();
+                certificate.Dispose();
+            }
+
+        }
+
+        [Test]
+        public async Task ThePushPort_IsDialledAgain_WhileTheConnectionForQueriesIsHeldBack()
+        {
+
+            var certificate  = CertificateFor("ns.example.test");
+            var zone         = NewZone(ApiTTL: 1);
+            var queries      = await PushServer(zone, certificate, EnablePush: false);
+            var push         = await PushServer(zone, certificate);
+
+            // A port nobody listens on yet: the push port, at first not to be reached.
+            var reserved = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+            reserved.Start();
+            var pushPort = (UInt16) ((System.Net.IPEndPoint) reserved.LocalEndpoint).Port;
+            reserved.Stop();
+
+            var (resolver, nameServer) = OverTLS(TLSPort(queries));
+
+            await using var _        = resolver;
+            await using var watcher  = new DNSPushWatcher(resolver) {
+                                           Services    = [],
+                                           RetryDelay  = TimeSpan.FromMilliseconds(300),
+                                           PushPortOf  = candidate => candidate.Equals(nameServer) ? IPPort.Parse(pushPort) : null
+                                       };
+
+            var answers = Answers(watcher);
+
+            Proxy? proxy = null;
+
+            try
+            {
+
+                var watch = await watcher.WatchAsync(Api, DNSResourceRecordTypes.A);
+
+                Assert.That(watch.Mode, Is.EqualTo(DNSPushWatchModes.Polling));
+                Assert.That(answers.Select(answer => answer.Result),
+                            Is.EqualTo(new[] { DNSPushAttemptResults.NotSupported, DNSPushAttemptResults.NotConnected }));
+
+                // The push port comes up. The DSOTYPENI of the connection for queries holds
+                // that connection back for an hour (RFC 8765 §6.2.2); the push port's own
+                // hold, its retry delay, is over at once.
+                proxy = new Proxy(TLSPort(push), pushPort);
+
+                await Eventually(() => watch.Mode == DNSPushWatchModes.Pushed,
+                                 () => $"the push port is dialled again, asked for every second, within the hour of the connection for queries: {watch.Mode}, {proxy.Accepted} connection(s) to it");
+
+                Assert.That(watch.NameServer, Is.EqualTo(nameServer), "pushed for the DNS client's own name server");
+
+            }
+            finally
+            {
+                proxy?.Dispose();
                 await push.   Stop();
                 await queries.Stop();
                 certificate.Dispose();
