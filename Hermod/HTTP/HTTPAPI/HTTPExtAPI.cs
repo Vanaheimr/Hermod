@@ -2733,6 +2733,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
             => SourceAddress.KeyOf(Address);
 
+        /// <summary>
+        /// The clock the rations of password guesses refill by: the system's. A
+        /// test holds it still, so that a ration it has spent is still spent
+        /// when it asks again, however long a slow machine took for the guesses.
+        /// </summary>
+        internal TimeProvider RationClock { get; set; } = TimeProvider.System;
+
         internal HTTPResponse.Builder? CheckPasswordRateLimit(HTTPRequest                         Request,
                                                                String                             Endpoint,
                                                                InMemoryTokenBucketRateLimiter     ClientRateLimiter,
@@ -2755,8 +2762,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                                                InMemoryTokenBucketRateLimiter?   AccountRateLimiter)
         {
 
+            var now            = RationClock.GetUtcNow();
+
             var clientDecision = ClientRateLimiter.TryAcquire(
-                                     Endpoint + "|ip|" + ClientKey
+                                     Endpoint + "|ip|" + ClientKey,
+                                     now
                                  );
 
             if (!clientDecision.Allowed)
@@ -2778,7 +2788,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                                   );
 
                 var accountDecision = (AccountRateLimiter ?? passwordAccountRateLimiter).TryAcquire(
-                                           Endpoint + "|account|" + accountHash
+                                           Endpoint + "|account|" + accountHash,
+                                           now
                                        );
 
                 if (!accountDecision.Allowed)

@@ -160,6 +160,18 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
 
         }
 
+        /// <summary>
+        /// The rations of password guesses refill by a clock that stands still
+        /// from now on: a ration a test has spent is still spent when it asks
+        /// again. By the system's clock one guess came back every six seconds,
+        /// and on a slow runner the ten guesses before took that long - the right
+        /// password then got through where the test said it must not.
+        /// </summary>
+        private static void HoldTheRationsStill(HTTPExtAPI API)
+        {
+            API.RationClock = new FakeTimeProvider();
+        }
+
         private static async Task StopAsync(HTTPServer Server, HttpClient Client, String DataDirectory)
         {
 
@@ -829,6 +841,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
         {
 
             var (server, api, client, directory) = await StartAsync(WithTemplates: true);
+            HoldTheRationsStill(api);
 
             try
             {
@@ -866,6 +879,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
         {
 
             var (server, api, client, directory) = await StartAsync(WithTemplates: true);
+            HoldTheRationsStill(api);
 
             try
             {
@@ -973,6 +987,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
         {
 
             var (server, api, client, directory) = await StartAsync(WithTemplates: true);
+            HoldTheRationsStill(api);
 
             try
             {
@@ -1814,6 +1829,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
         {
 
             var (server, api, client, directory) = await StartAsync(PasskeysWithPassword: true);
+            HoldTheRationsStill(api);
 
             try
             {
@@ -1878,6 +1894,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
         {
 
             var (server, api, client, directory) = await StartAsync();
+            HoldTheRationsStill(api);
 
             try
             {

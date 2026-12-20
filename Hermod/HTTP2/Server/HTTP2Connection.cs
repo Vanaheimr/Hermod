@@ -1533,6 +1533,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP2
                     Stream.IsStreamingRequest = true;
                     Stream.RequestBodyChannel = Channel.CreateUnbounded<byte[]>();
 
+                    // A request its HEADERS end has ended the client's side before
+                    // anything is started for it. Ended only after the start, a
+                    // handler that answered at once could have its END_STREAM out
+                    // first: the stream then stood half-closed (local), as if the
+                    // client still sent, and was reset with RST_STREAM NO_ERROR
+                    // (see StopUnreadUploadAsync) - after a complete response to a
+                    // request that had no body to stop.
+                    if (EndStream)
+                    {
+                        Stream.CloseRemote();
+                        Stream.RequestBodyChannel.Writer.TryComplete();
+                    }
+
                     // The 421 check (see DispatchRequestAsync) has to happen on this
                     // path too — a streaming handler is dispatched here, at
                     // HEADERS-complete, and would otherwise never pass through it.
@@ -1552,10 +1565,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP2
                         StartStreamingHandler(Stream);
                 }
 
-                // Reached on the initial HEADERS (if END_STREAM: a bodyless request)
-                // or on a later trailers block (which the check above requires to
-                // set END_STREAM) — either way the peer's side is done, so end the body.
-                if (EndStream)
+                // A later trailers block, which the check above requires to set
+                // END_STREAM: the peer's side is done, so end the body.
+                else if (EndStream)
                 {
                     Stream.CloseRemote();
                     Stream.RequestBodyChannel!.Writer.TryComplete();
