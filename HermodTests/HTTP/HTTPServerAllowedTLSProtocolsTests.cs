@@ -148,7 +148,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
             {
                 Assert.Multiple(async () => {
                     Assert.That(await Handshake(httpServer.TCPPort, SslProtocols.Tls12), Is.EqualTo(SslProtocols.Tls12));
-                    Assert.That(await Handshake(httpServer.TCPPort, SslProtocols.Tls13), Is.EqualTo(SslProtocols.Tls13));
+
+                    // SslStream has no TLS 1.3 on macOS, neither as a client nor as a server.
+                    if (!OperatingSystem.IsMacOS())
+                        Assert.That(await Handshake(httpServer.TCPPort, SslProtocols.Tls13), Is.EqualTo(SslProtocols.Tls13));
+
                 });
             }
             finally
@@ -165,6 +169,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
         [Test]
         public async Task AServerAskedForTLS13AloneRefusesTLS12()
         {
+
+            if (OperatingSystem.IsMacOS())
+                Assert.Ignore("SslStream has no TLS 1.3 on macOS.");
 
             var httpServer = await HTTPServer.StartNew(
                                    ServerCertificateSelector:  (tcpServer, tcpClient) => certificate,

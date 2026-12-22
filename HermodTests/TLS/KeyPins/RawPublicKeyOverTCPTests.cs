@@ -633,6 +633,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.TLS.KeyPins
         public async Task WebSocket_AClientThatPrefersRawKeys_TakesTheCertificateOfAServerThatHasNone_ByItsPin()
         {
 
+            // Such a client speaks TLS 1.3 alone (see BouncyCastleTLS), and a server
+            // that shows no raw key is SslStream's.
+            if (OperatingSystem.IsMacOS())
+                Assert.Ignore("SslStream has no TLS 1.3 on macOS.");
+
             using var key         = ECDsa.Create(ECCurve.NamedCurves.nistP256);
             using var certificate = Carrier(key);
 

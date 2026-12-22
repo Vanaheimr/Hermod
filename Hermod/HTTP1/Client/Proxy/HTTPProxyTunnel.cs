@@ -202,7 +202,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                       new SslClientAuthenticationOptions {
                           TargetHost                           = Proxy.Host.Trim('[', ']'),
                           ApplicationProtocols                 = [ SslApplicationProtocol.Http11 ],
-                          EnabledSslProtocols                  = SslProtocols.Tls13,
+                          EnabledSslProtocols                  = TLSDefaults.ClientProtocols,
                           EncryptionPolicy                     = EncryptionPolicy.RequireEncryption,
                           RemoteCertificateValidationCallback  = Proxy.RemoteCertificateValidator
                       },

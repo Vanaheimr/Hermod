@@ -372,7 +372,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         /// <param name="ClientCertificates">Optional TLS client certificates to use for authentication. Ignored if ClientCertificateContext is provided.</param>
         /// <param name="ClientCertificateContext">An optional TLS client certificate context, including the client certificate and any intermediate CAs. If provided, this takes precedence over ClientCertificates.</param>
         /// <param name="ClientCertificateChain">An optional TLS client certificate chain, including the client certificate and any intermediate CAs.</param>
-        /// <param name="TLSProtocols">The TLS protocols to use. Defaults to TLS 1.3 if not specified.</param>
+        /// <param name="TLSProtocols">The TLS protocols to use. Defaults to TLS 1.3 if not specified, and on macOS to TLS 1.2 and 1.3.</param>
         /// <param name="CipherSuitesPolicy">The TLS cipher suites policy to use. If null, the system defaults will be used.</param>
         /// <param name="CertificateChainPolicy">An optional TLS certificate chain policy to use for validating the server's certificate chain.</param>
         /// <param name="CertificateRevocationCheckMode">An optional TLS certificate revocation check mode to use for validating the server's certificate.</param>
@@ -497,7 +497,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         /// <param name="ClientCertificates">Optional TLS client certificates to use for authentication. Ignored if ClientCertificateContext is provided.</param>
         /// <param name="ClientCertificateContext">An optional TLS client certificate context, including the client certificate and any intermediate CAs. If provided, this takes precedence over ClientCertificates.</param>
         /// <param name="ClientCertificateChain">An optional TLS client certificate chain, including the client certificate and any intermediate CAs.</param>
-        /// <param name="TLSProtocols">The TLS protocols to use. Defaults to TLS 1.3 if not specified.</param>
+        /// <param name="TLSProtocols">The TLS protocols to use. Defaults to TLS 1.3 if not specified, and on macOS to TLS 1.2 and 1.3.</param>
         /// <param name="CipherSuitesPolicy">The TLS cipher suites policy to use. If null, the system defaults will be used.</param>
         /// <param name="CertificateChainPolicy">An optional TLS certificate chain policy to use for validating the server's certificate chain.</param>
         /// <param name="CertificateRevocationCheckMode">An optional TLS certificate revocation check mode to use for validating the server's certificate.</param>
@@ -630,7 +630,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         /// <param name="ClientCertificates">Optional TLS client certificates to use for authentication. Ignored if ClientCertificateContext is provided.</param>
         /// <param name="ClientCertificateContext">An optional TLS client certificate context, including the client certificate and any intermediate CAs. If provided, this takes precedence over ClientCertificates.</param>
         /// <param name="ClientCertificateChain">An optional TLS client certificate chain, including the client certificate and any intermediate CAs.</param>
-        /// <param name="TLSProtocols">The TLS protocols to use. Defaults to TLS 1.3 if not specified.</param>
+        /// <param name="TLSProtocols">The TLS protocols to use. Defaults to TLS 1.3 if not specified, and on macOS to TLS 1.2 and 1.3.</param>
         /// <param name="CipherSuitesPolicy">The TLS cipher suites policy to use. If null, the system defaults will be used.</param>
         /// <param name="CertificateChainPolicy">An optional TLS certificate chain policy to use for validating the server's certificate chain.</param>
         /// <param name="CertificateRevocationCheckMode">An optional TLS certificate revocation check mode to use for validating the server's certificate.</param>
@@ -762,7 +762,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         /// <param name="ClientCertificates">Optional TLS client certificates to use for authentication. Ignored if ClientCertificateContext is provided.</param>
         /// <param name="ClientCertificateContext">An optional TLS client certificate context, including the client certificate and any intermediate CAs. If provided, this takes precedence over ClientCertificates.</param>
         /// <param name="ClientCertificateChain">An optional TLS client certificate chain, including the client certificate and any intermediate CAs.</param>
-        /// <param name="TLSProtocols">The TLS protocols to use. Defaults to TLS 1.3 if not specified.</param>
+        /// <param name="TLSProtocols">The TLS protocols to use. Defaults to TLS 1.3 if not specified, and on macOS to TLS 1.2 and 1.3.</param>
         /// <param name="CipherSuitesPolicy">The TLS cipher suites policy to use. If null, the system defaults will be used.</param>
         /// <param name="CertificateChainPolicy">An optional TLS certificate chain policy to use for validating the server's certificate chain.</param>
         /// <param name="CertificateRevocationCheckMode">An optional TLS certificate revocation check mode to use for validating the server's certificate.</param>

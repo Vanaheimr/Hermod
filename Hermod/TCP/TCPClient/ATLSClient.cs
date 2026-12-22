@@ -99,9 +99,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod
         public IEnumerable<X509Certificate2>                             ClientCertificateChain           { get; } = [];
 
         /// <summary>
-        /// The TLS protocols to use. Defaults to TLS 1.3 if not specified.
+        /// The TLS protocols to use. Defaults to <see cref="TLSDefaults.ClientProtocols"/>
+        /// if not specified: TLS 1.3, and on macOS TLS 1.2 as well.
         /// </summary>
-        public SslProtocols                                              TLSProtocols                     { get; } = SslProtocols.Tls13;
+        public SslProtocols                                              TLSProtocols                     { get; } = TLSDefaults.ClientProtocols;
 
         /// <summary>
         /// The TLS cipher suites policy to use.
@@ -318,7 +319,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod
             this.ClientCertificates              = ClientCertificates               ?? [];
             this.ClientCertificateContext        = ClientCertificateContext;
             this.ClientCertificateChain          = ClientCertificateChain           ?? [];
-            this.TLSProtocols                    = TLSProtocols                     ?? SslProtocols.Tls13;
+            this.TLSProtocols                    = TLSProtocols                     ?? TLSDefaults.ClientProtocols;
             this.CipherSuitesPolicy              = CipherSuitesPolicy;
             this.CertificateChainPolicy          = CertificateChainPolicy;
             this.CertificateRevocationCheckMode  = CertificateRevocationCheckMode;
@@ -389,7 +390,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod
             this.ClientCertificates              = ClientCertificates               ?? [];
             this.ClientCertificateContext        = ClientCertificateContext;
             this.ClientCertificateChain          = ClientCertificateChain           ?? [];
-            this.TLSProtocols                    = TLSProtocols                     ?? SslProtocols.Tls13;
+            this.TLSProtocols                    = TLSProtocols                     ?? TLSDefaults.ClientProtocols;
             this.CipherSuitesPolicy              = CipherSuitesPolicy;
             this.CertificateChainPolicy          = CertificateChainPolicy;
             this.CertificateRevocationCheckMode  = CertificateRevocationCheckMode;
@@ -462,7 +463,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod
             this.ClientCertificates              = ClientCertificates               ?? [];
             this.ClientCertificateContext        = ClientCertificateContext;
             this.ClientCertificateChain          = ClientCertificateChain           ?? [];
-            this.TLSProtocols                    = TLSProtocols                     ?? SslProtocols.Tls13;
+            this.TLSProtocols                    = TLSProtocols                     ?? TLSDefaults.ClientProtocols;
             this.CipherSuitesPolicy              = CipherSuitesPolicy;
             this.CertificateChainPolicy          = CertificateChainPolicy;
             this.CertificateRevocationCheckMode  = CertificateRevocationCheckMode;
