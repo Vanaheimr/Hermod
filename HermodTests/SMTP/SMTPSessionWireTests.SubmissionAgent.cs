@@ -409,6 +409,94 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
         }
 
+
+        /// <summary>
+        /// RFC 5322 §3.6: from, sender, reply-to, to, cc, bcc, in-reply-to, references and subject -
+        /// Max number 1; RFC 6409 §8: "Any message forwarded or delivered by the MSA MUST conform to
+        /// the requirements of [SMTP-MTA] and [MESSAGE-FORMAT]", §6.3: "Reply code 554 is used for
+        /// syntactic problems in the data".
+        /// </summary>
+        [TestCase("From: <alice@hermod.test>\r\n",                                                TestName = "A submission with two From fields is 554")]
+        [TestCase("Sender: <alice@hermod.test>\r\nSender: <carol@hermod.test>\r\n",               TestName = "A submission with two Sender fields is 554")]
+        [TestCase("Reply-To: <alice@hermod.test>\r\nReply-To: <carol@hermod.test>\r\n",           TestName = "A submission with two Reply-To fields is 554")]
+        [TestCase("To: <bob@hermod.test>\r\nto: <dave@hermod.test>\r\n",                          TestName = "A submission with two To fields, one in lower case, is 554")]
+        [TestCase("Cc: <bob@hermod.test>\r\nCc: <dave@hermod.test>\r\n",                          TestName = "A submission with two Cc fields is 554")]
+        [TestCase("Bcc: <bob@hermod.test>\r\nBcc:\r\n",                                           TestName = "A submission with two Bcc fields is 554")]
+        [TestCase("In-Reply-To: <1@client.example>\r\nIn-Reply-To: <2@client.example>\r\n",       TestName = "A submission with two In-Reply-To fields is 554")]
+        [TestCase("References: <1@client.example>\r\nReferences: <2@client.example>\r\n",         TestName = "A submission with two References fields is 554")]
+        [TestCase("Subject: another\r\n",                                                         TestName = "A submission with two Subject fields is 554")]
+        public async Task A_submission_with_two_of_a_field_RFC_5322_has_once_is_554(String Fields)
+        {
+
+            await using var server = SubmissionAgent();
+
+            Assert.That((await SubmitAsync(server, $"From: <alice@hermod.test>\r\n{SubmittedDate}\r\n" + Fields)).Code, Is.EqualTo(554));
+            Assert.That(server.Storage.Messages, Is.Empty);
+
+        }
+
+
+        /// <summary>
+        /// RFC 5322 §3.6.2: "If the from field contains more than one mailbox specification in the
+        /// mailbox-list, then the sender field, containing the field name "Sender" and a single
+        /// mailbox specification, MUST appear in the message."
+        /// </summary>
+        [TestCase("<alice@hermod.test>, <carol@hermod.test>",    "",                                 554,  TestName = "A submitted From of two mailboxes without a Sender is 554")]
+        [TestCase("Us: alice@hermod.test, carol@hermod.test;",   "",                                 554,  TestName = "A submitted From of a group of two without a Sender is 554")]
+        [TestCase("<alice@hermod.test>, <carol@hermod.test>",    "Sender: <alice@hermod.test>\r\n",  250,  TestName = "A submitted From of two mailboxes with a Sender goes on")]
+        [TestCase("\"Alice, and Carol\" <alice@hermod.test>",    "",                                 250,  TestName = "A submitted From of one mailbox with a comma in its name goes on without a Sender")]
+        public async Task A_submitted_From_of_more_than_one_mailbox_needs_a_Sender(String From, String Sender, Int32 Code)
+        {
+
+            await using var server = SubmissionAgent();
+
+            Assert.That((await SubmitAsync(server, $"From: {From}\r\n{Sender}{SubmittedDate}\r\n")).Code, Is.EqualTo(Code));
+
+            if (Code == 250)
+                Assert.That(FieldsOf(server.Storage.Messages.Single(), "From"), Is.EqualTo(new[] { From }));
+            else
+                Assert.That(server.Storage.Messages, Is.Empty);
+
+        }
+
+
+        [Test]
+        public async Task A_submission_with_two_of_a_field_RFC_5322_has_any_number_of_goes_on_as_it_is()
+        {
+
+            await using var server = SubmissionAgent();
+
+            Assert.That((await SubmitAsync(server, $"From: <alice@hermod.test>\r\n{SubmittedDate}\r\nComments: one\r\nComments: two\r\nKeywords: a\r\nKeywords: b\r\n" +
+                                                   "Resent-To: <bob@hermod.test>\r\nResent-To: <dave@hermod.test>\r\n")).Code, Is.EqualTo(250));
+
+            var stored = server.Storage.Messages.Single();
+
+            Assert.That(FieldsOf(stored, "Comments"),   Is.EqualTo(new[] { "one", "two" }));
+            Assert.That(FieldsOf(stored, "Keywords"),   Is.EqualTo(new[] { "a", "b" }));
+            Assert.That(FieldsOf(stored, "Resent-To"),  Is.EqualTo(new[] { "<bob@hermod.test>", "<dave@hermod.test>" }));
+
+        }
+
+
+        [Test]
+        public async Task A_message_from_another_server_is_not_refused_for_fields_given_twice()
+        {
+
+            await using var server = new Server();
+            using var wire         = await server.ConnectAsync();
+
+            await OpenTransaction(wire);
+            Assert.That(await wire.CommandAsync("DATA"), Is.EqualTo(354));
+            await wire.SendAsync("From: <sender@client.example>\r\nTo: <alice@hermod.test>\r\nTo: <bob@hermod.test>\r\nSubject: one\r\nSubject: two\r\n\r\nbody\r\n.\r\n");
+            Assert.That((await wire.ReplyAsync()).Code, Is.EqualTo(250), "RFC 5321 §3.3: \"Server SMTP systems SHOULD NOT reject messages based on perceived defects in the RFC 822 or MIME (RFC 2045 [21]) message header section\"");
+
+            var stored = server.Storage.Messages.Single();
+
+            Assert.That(FieldsOf(stored, "To"),       Has.Length.EqualTo(2));
+            Assert.That(FieldsOf(stored, "Subject"),  Has.Length.EqualTo(2));
+
+        }
+
     }
 
 }

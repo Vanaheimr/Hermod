@@ -476,6 +476,14 @@ internal static class MessageFields
 
     #endregion
 
+    /// <summary>
+    /// The fields RFC 5322 §3.6 has at most once in a message and that say what only its author
+    /// knows - not the Date and the Message-ID, which the server can give, and not the Resent-
+    /// fields, of which there may be a block for every time the message was sent again (§3.6.6).
+    /// </summary>
+    public static readonly IReadOnlyList<String> FieldNamesAtMostOnce = [ "From", "Sender", "Reply-To", "To", "Cc", "Bcc",
+                                                                          "In-Reply-To", "References", "Subject" ];
+
     #region Without(Message, Names)
 
     /// <summary>
