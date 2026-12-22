@@ -305,6 +305,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
                             String?                                                     TLSHostname                      = null,
                             RemoteTLSServerCertificateValidationHandler<DNSTLSClient>?  RemoteCertificateValidator       = null,
+                            LocalCertificateSelectionHandler?                           LocalCertificateSelector         = null,
+                            IEnumerable<X509Certificate2>?                              ClientCertificates               = null,
+                            SslStreamCertificateContext?                                ClientCertificateContext         = null,
+                            IEnumerable<X509Certificate2>?                              ClientCertificateChain           = null,
                             SslProtocols?                                               TLSProtocols                     = null,
                             CipherSuitesPolicy?                                         CipherSuitesPolicy               = null,
                             X509ChainPolicy?                                            CertificateChainPolicy           = null,
@@ -343,10 +347,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                                                policyErrors
                                            )
                        : null,
-                   null,
-                   null,
-                   null,
-                   null,
+                   // Shown to a server that asks for a client certificate - a node
+                   // whose DNS over TLS names its logins by theirs, say.
+                   LocalCertificateSelector,
+                   ClientCertificates,
+                   ClientCertificateContext,
+                   ClientCertificateChain,
                    TLSProtocols,
                    CipherSuitesPolicy,
                    CertificateChainPolicy,
@@ -394,6 +400,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
                             String?                                                     TLSHostname                      = null,
                             RemoteTLSServerCertificateValidationHandler<DNSTLSClient>?  RemoteCertificateValidator       = null,
+                            LocalCertificateSelectionHandler?                           LocalCertificateSelector         = null,
+                            IEnumerable<X509Certificate2>?                              ClientCertificates               = null,
+                            SslStreamCertificateContext?                                ClientCertificateContext         = null,
+                            IEnumerable<X509Certificate2>?                              ClientCertificateChain           = null,
                             SslProtocols?                                               TLSProtocols                     = null,
                             CipherSuitesPolicy?                                         CipherSuitesPolicy               = null,
                             X509ChainPolicy?                                            CertificateChainPolicy           = null,
@@ -433,10 +443,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                                                policyErrors
                                            )
                        : null,
-                   null,
-                   null,
-                   null,
-                   null,
+                   // Shown to a server that asks for a client certificate - a node
+                   // whose DNS over TLS names its logins by theirs, say.
+                   LocalCertificateSelector,
+                   ClientCertificates,
+                   ClientCertificateContext,
+                   ClientCertificateChain,
                    TLSProtocols,
                    CipherSuitesPolicy,
                    CertificateChainPolicy,

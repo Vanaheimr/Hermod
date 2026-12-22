@@ -530,6 +530,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
             }
 
+            // The same server, shown another client certificate from now on: the
+            // connection made with the one before goes, and the next shows the new one.
+            foreach (var newServer in newServers)
+            {
+                if (oldServers.FirstOrDefault(oldServer => oldServer.Equals(newServer)) is DNSServerConfig oldServer &&
+                    !SameTLSClientCertificate(oldServer, newServer))
+                {
+                    CloseConnection(newServer);
+                }
+            }
+
             // What was answered under the servers as they were is kept for later
             // no more than it is cached: RFC 8767 keeps an answer for when its
             // server does not answer, not for when it is no longer asked, nor for
@@ -655,6 +666,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                          Port,
                          QueryTimeout:                DNSServer.QueryTimeout ?? QueryTimeout,
                          RemoteCertificateValidator:  (sender, certificate, chain, client, policyErrors) => ValidateServerCertificate(DNSServer, certificate, chain, policyErrors),
+                         ClientCertificateChain:      DNSServer.TLSClientCertificateChain,
                          LoggerFactory:               loggerFactory
                      )
                    : null;
@@ -1661,6 +1673,20 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         #endregion
 
+        #region (private static) SameTLSClientCertificate(Before, Now)
+
+        /// <summary>
+        /// Whether a server is shown the same client certificate chain as before: the
+        /// same certificates, in the same order.
+        /// </summary>
+        private static Boolean SameTLSClientCertificate(DNSServerConfig  Before,
+                                                        DNSServerConfig  Now)
+
+            => (Before.TLSClientCertificateChain ?? []).Select(certificate => certificate.Thumbprint).
+                   SequenceEqual((Now.TLSClientCertificateChain ?? []).Select(certificate => certificate.Thumbprint), StringComparer.OrdinalIgnoreCase);
+
+        #endregion
+
         #region (private static) WithTheirSSH(DNSServers)
 
         /// <summary>
@@ -1916,6 +1942,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                             DNSServer.Port,
                             QueryTimeout:                Timeout,
                             RemoteCertificateValidator:  (sender, certificate, chain, client, policyErrors) => ValidateServerCertificate(DNSServer, certificate, chain, policyErrors),
+                            ClientCertificateChain:      DNSServer.TLSClientCertificateChain,
                             LoggerFactory:               loggerFactory
                         )
                     ),
