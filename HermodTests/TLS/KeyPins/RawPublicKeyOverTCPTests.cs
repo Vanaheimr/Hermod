@@ -920,9 +920,18 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.TLS.KeyPins
                 Assert.Multiple(() => {
                     Assert.That(response.HTTPStatusCode,   Is.Not.EqualTo(HTTPStatusCode.SwitchingProtocols));
                     Assert.That(client.TLSSession,         Is.Null);
-                    Assert.That(told.Outcomes,             Is.EqualTo(new[] { KeyPinOutcome.Refused }), "The right key, in a certificate.");
-                    Assert.That(told.Results.Single().CertificateType, Is.EqualTo(TLSCertificateType.X509));
                     Assert.That(served.Connections,        Is.Empty);
+
+                    // Such a client speaks TLS 1.3 alone, and a server that shows no raw key
+                    // is SslStream's, which has none on macOS: no certificate is shown there.
+                    if (OperatingSystem.IsMacOS())
+                        Assert.That(told.Outcomes,         Is.Empty);
+                    else
+                    {
+                        Assert.That(told.Outcomes,         Is.EqualTo(new[] { KeyPinOutcome.Refused }), "The right key, in a certificate.");
+                        Assert.That(told.Results.Single().CertificateType, Is.EqualTo(TLSCertificateType.X509));
+                    }
+
                 });
 
             }

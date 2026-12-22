@@ -133,6 +133,36 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Multicast
 
         }
 
+        /// <summary>
+        /// Ignore the test where macOS lets nobody send a multicast. It asks
+        /// every program for the permission to use the local network, and to one
+        /// that has none - on a CI machine there is nobody to give it - every
+        /// send fails with "No route to host". Asked with a socket of the test's
+        /// own, so that a transport that cannot send for a reason of its own is
+        /// still found.
+        /// </summary>
+        /// <param name="LocalAddress">An IPv4 address of the interface to send from.</param>
+        /// <param name="Port">The port to send to.</param>
+        private static void IgnoreWhereMulticastIsForbidden(System.Net.IPAddress LocalAddress, IPPort Port)
+        {
+
+            if (!OperatingSystem.IsMacOS())
+                return;
+
+            using var socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+
+            try
+            {
+                socket.SetSocketOption(SocketOptionLevel.IP, SocketOptionName.MulticastInterface, LocalAddress.GetAddressBytes());
+                socket.SendTo([ 0 ], new System.Net.IPEndPoint(System.Net.IPAddress.Parse("224.0.0.251"), Port.ToInt32()));
+            }
+            catch (SocketException e) when (e.SocketErrorCode == SocketError.HostUnreachable)
+            {
+                Assert.Ignore($"This machine lets no multicast be sent from {LocalAddress}: {e.Message}");
+            }
+
+        }
+
         private static IPPort TestPort()
             => IPPort.Parse((UInt16) (5400 + Random.Shared.Next(0, 100)));
 
@@ -172,6 +202,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Multicast
             await using var serverTransport = await StartTransportAsync(port);
             await using var clientTransport = await StartTransportAsync(port);
 
+            var address      = serverTransport.LocalAddresses.Select(address => address.Value).OfType<IPv4Address>().First();
+
+            IgnoreWhereMulticastIsForbidden(System.Net.IPAddress.Parse(address.ToString()), port);
+
             var responderOptions = new MulticastDNSResponderOptions {
                                        ProbeInterval               = TimeSpan.FromMilliseconds(50),
                                        MaxInitialProbeDelay        = TimeSpan.Zero,
@@ -198,7 +232,6 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Multicast
             await responder.StartAsync();
             await client.   StartAsync();
 
-            var address      = serverTransport.LocalAddresses.Select(address => address.Value).OfType<IPv4Address>().First();
             var publication  = await responder.PublishAsync(
                                    MulticastDNS_SmokeTests.ServiceRecords("mdnstest-host.local.", address.ToString(), IPPort.Parse(8443), "_mdnstest._tcp.local.")
                                );
@@ -262,6 +295,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Multicast
 
             var ipv4         = link.First(address => address.AddressFamily == AddressFamily.InterNetwork).GetAddressBytes();
             var port         = TestPort();
+
+            IgnoreWhereMulticastIsForbidden(new System.Net.IPAddress(ipv4), port);
+
             // A service type of this run's own: test runs in other processes on this machine may
             // have drawn the same port, and their queries come from the same IPv4 address. Counted,
             // they made 7 queries of 4; observed by the browser, they would stand in for its own.

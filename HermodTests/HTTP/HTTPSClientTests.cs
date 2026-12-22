@@ -69,11 +69,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTPS
                                              return TLSValidationResult.Failed("Is not: 'OU=GraphDefined PKI Services, O=GraphDefined GmbH, CN=AHTTPSServerTests Server Certificate'!");
                                          }
 
-                                         // Trust chain verification
+                                         // Trust chain verification. The root is what is trusted, rather
+                                         // than one more certificate and an unknown authority tolerated:
+                                         // macOS builds no chain up to a root nobody trusts.
                                          var certificateChain = new X509Chain();
-                                         certificateChain.ChainPolicy.ExtraStore.Add(rootCA);
-                                         certificateChain.ChainPolicy.ExtraStore.Add(serverCA);
-                                         certificateChain.ChainPolicy.VerificationFlags = X509VerificationFlags.AllowUnknownCertificateAuthority;
+                                         certificateChain.ChainPolicy.TrustMode         = X509ChainTrustMode.CustomRootTrust;
+                                         certificateChain.ChainPolicy.CustomTrustStore.Add(rootCA);
+                                         certificateChain.ChainPolicy.ExtraStore.      Add(serverCA);
                                          certificateChain.ChainPolicy.RevocationMode    = X509RevocationMode.   NoCheck;
 
                                          if (certificateChain.Build(certificate)      &&
