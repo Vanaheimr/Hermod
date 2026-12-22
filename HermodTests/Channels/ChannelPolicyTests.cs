@@ -90,7 +90,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.Channels
                                      Func<ChannelOptions, Boolean>?                     PendingWork      = null,
                                      ChannelSessionLimits?                              Limits           = null,
                                      WebSocketClientReconnectPolicy?                    Reconnect        = null,
-                                     Func<IChannel, CancellationToken, Task<String?>>?  Negotiate        = null)
+                                     Func<IChannel, CancellationToken, Task<String?>>?  Negotiate        = null,
+                                     TimeProvider?                                      Clock            = null)
         {
 
             var watched = new Watched(new ChannelSession(new ChannelSessionOptions {
@@ -100,7 +101,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.Channels
                                                              Negotiate       = Negotiate,
                                                              ReopenPolicyOf  = ReopenPolicyOf ?? ChannelReopenPolicy.ForClass,
                                                              PendingWork     = PendingWork,
-                                                             Limits          = Limits ?? ChannelSessionLimits.None
+                                                             Limits          = Limits ?? ChannelSessionLimits.None,
+                                                             TimeProvider    = Clock  ?? TimeProvider.System
                                                          }));
 
             watched.Session.OnStateChanged += (timestamp, session, before, now, why) => {
@@ -147,6 +149,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.Channels
 
             }
 
+        }
+
+        /// <summary>
+        /// Let time pass, and the session see it: it closed the channel, or waits again for its time to end.
+        /// </summary>
+        private static async Task Pass(ManualChannelClock Clock, TimeSpan Time, IChannel Channel)
+        {
+            Clock.Advance(Time);
+            await Eventually(() => Channel.Completion.IsCompleted || Clock.Waiting > 0, "the session looked at the clock");
         }
 
         private static Int32 OpeningsOf(FakeChannelBinding Binding, String Name)
@@ -821,9 +832,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.Channels
         public async Task AnIdleChannel_IsClosed_ButNotWhileItIsUsed_AndIsNotLost(CancellationToken CancellationToken)
         {
 
+            // By a clock that only moves when it is told to: by the real one, a machine that stands still
+            // for a moment lets the channel become idle, and rightly so.
+            var clock   = new ManualChannelClock();
             var idle    = TimeSpan.FromMilliseconds(300);
+            var step    = TimeSpan.FromMilliseconds(200);
             var binding = new FakeChannelBinding();
-            await using var watched = Watch(binding, PendingWork: _ => true);
+            await using var watched = Watch(binding, PendingWork: _ => true, Clock: clock);
             var session = watched.Session;
 
             await session.StartAsync(CancellationToken);
@@ -834,7 +849,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.Channels
             // Used for longer than its idle timeout: only sent to, then only received from.
             for (var i = 0; i < 6; i++)
             {
-                await Task.Delay(100, CancellationToken);
+                await Pass(clock, step, logs);
                 await logs.SendTextAsync($"chunk {i}", CancellationToken);
             }
 
@@ -842,28 +857,137 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.Channels
 
             for (var i = 0; i < 6; i++)
             {
-                await Task.Delay(100, CancellationToken);
+                await Pass(clock, step, logs);
                 transport.Deliver(ChannelMessage.FromText($"ack {i}"));
                 await logs.ReceiveAsync(CancellationToken);
             }
 
             Assert.That(logs.Completion.IsCompleted, Is.False, "Not idle while it is received from.");
 
-            var watch = Stopwatch.StartNew();
+            await Pass(clock, idle - TimeSpan.FromMilliseconds(1), logs);
+
+            Assert.That(logs.Completion.IsCompleted, Is.False, "Not idle for long enough.");
+
+            await Pass(clock, TimeSpan.FromMilliseconds(1), logs);
+
             var info  = await logs.Completion.WaitAsync(CancellationToken);
 
-            await Eventually(() => session.Channels.Count == 1, "logs gone");
+            await Eventually(() => session.Channels.Count == 1 && transport.IsDisposed, "logs gone");
+
+            // Were it to be opened again, then by now.
+            clock.Advance(TimeSpan.FromHours(1));
             await Task.Delay(200, CancellationToken);
 
             Assert.Multiple(() => {
                 Assert.That(info,                           Is.EqualTo(new ChannelCloseInfo(1000, $"The channel was idle for {idle}.", ChannelCloseScope.Channel, ClosedByPeer: false)));
-                Assert.That(watch.Elapsed,                  Is.GreaterThan(idle - TimeSpan.FromMilliseconds(150)));
                 Assert.That(transport.ClosedWith,           Is.EqualTo(((UInt16) 1000, $"The channel was idle for {idle}.")));
-                Assert.That(transport.IsDisposed,           Is.True);
                 Assert.That(session.LostChannels,           Is.Empty, "Closed by this end: not lost.");
                 Assert.That(session.State,                  Is.EqualTo(ChannelSessionState.Established));
                 Assert.That(binding.OpenedCount("logs"),    Is.EqualTo(1), "Not opened again, work pending or not.");
             });
+
+        }
+
+        #endregion
+
+        #region AClockThatIsSet_DoesNotChangeHowLongAChannelIsIdle(Hours)
+
+        [Test]
+        [CancelAfter(30000)]
+        public async Task AClockThatIsSet_DoesNotChangeHowLongAChannelIsIdle([Values(1, -1)] Int32  Hours,
+                                                                             CancellationToken      CancellationToken)
+        {
+
+            var clock   = new ManualChannelClock();
+            await using var watched = Watch(new FakeChannelBinding(), Clock: clock);
+
+            await watched.Session.StartAsync(CancellationToken);
+
+            var channel = await watched.Session.OpenChannelAsync(Bulk() with { IdleTimeout = TimeSpan.FromMinutes(5) },
+                                                                 CancellationToken);
+
+            await Pass(clock, TimeSpan.FromMinutes(2), channel);
+            await channel.SendTextAsync("still here", CancellationToken);
+
+            clock.SetTimeOfDay(TimeSpan.FromHours(Hours));
+
+            // Far enough for the session's timer to fire, so that it looks at the clock before the time is over.
+            await Pass(clock, TimeSpan.FromMinutes(4), channel);
+            Assert.That(channel.Completion.IsCompleted, Is.False, "Idle for 4 of 5 minutes.");
+
+            await Pass(clock, TimeSpan.FromMinutes(1), channel);
+            var info = await channel.Completion.WaitAsync(TimeSpan.FromSeconds(10), CancellationToken);
+
+            Assert.That(info.Reason, Is.EqualTo("The channel was idle for 00:05:00."));
+
+        }
+
+        #endregion
+
+        #region AClockThatIsSet_DoesNotChangeHowLongAChannelIsOpen(Hours)
+
+        [Test]
+        [CancelAfter(30000)]
+        public async Task AClockThatIsSet_DoesNotChangeHowLongAChannelIsOpen([Values(1, -1)] Int32  Hours,
+                                                                             CancellationToken      CancellationToken)
+        {
+
+            var clock   = new ManualChannelClock();
+            await using var watched = Watch(new FakeChannelBinding(), Clock: clock);
+
+            await watched.Session.StartAsync(CancellationToken);
+
+            var channel = await watched.Session.OpenChannelAsync(Privileged() with { IdleTimeout = TimeSpan.FromMinutes(4), MaxLifetime = TimeSpan.FromMinutes(5) },
+                                                                 CancellationToken);
+
+            await Pass(clock, TimeSpan.FromMinutes(2), channel);
+            await channel.SendTextAsync("still here", CancellationToken);
+
+            clock.SetTimeOfDay(TimeSpan.FromHours(Hours));
+
+            // Far enough for the session's timer to fire, so that it looks at the clock before the time is over.
+            await Pass(clock, TimeSpan.FromMinutes(2), channel);
+            Assert.That(channel.Completion.IsCompleted, Is.False, "Open for 4 of 5 minutes, idle for 2 of 4.");
+
+            await Pass(clock, TimeSpan.FromMinutes(1), channel);
+            var info = await channel.Completion.WaitAsync(TimeSpan.FromSeconds(10), CancellationToken);
+
+            Assert.That(info.Reason, Is.EqualTo("The channel was open for its maximum lifetime of 00:05:00."));
+
+        }
+
+        #endregion
+
+        #region AClockThatIsSet_DoesNotChangeThePauseBetweenTwoOpenings(Hours)
+
+        [Test]
+        [CancelAfter(30000)]
+        public async Task AClockThatIsSet_DoesNotChangeThePauseBetweenTwoOpenings([Values(1, -1)] Int32  Hours,
+                                                                                  CancellationToken      CancellationToken)
+        {
+
+            var clock   = new ManualChannelClock();
+            var binding = new FakeChannelBinding();
+            await using var watched = Watch(binding, Limits: new ChannelSessionLimits { MinOpenInterval = TimeSpan.FromSeconds(10) }, Clock: clock);
+            var session = watched.Session;
+
+            await session.StartAsync(CancellationToken);
+            await session.OpenChannelAsync(Realtime("a"), CancellationToken);
+
+            clock.SetTimeOfDay(TimeSpan.FromHours(Hours));
+
+            var second = session.OpenChannelAsync(Realtime("b"), CancellationToken);
+
+            await Eventually(() => second.IsCompleted || clock.Waiting > 0, "b waits for its turn");
+            Assert.That(binding.OpenedCount("b"), Is.Zero, "Not at once.");
+
+            clock.Advance(TimeSpan.FromSeconds(9));
+            Assert.That(clock.Waiting,            Is.EqualTo(1), "One second is left.");
+
+            clock.Advance(TimeSpan.FromSeconds(1));
+            await second.WaitAsync(TimeSpan.FromSeconds(10), CancellationToken);
+
+            Assert.That(binding.OpenedCount("b"), Is.EqualTo(1));
 
         }
 

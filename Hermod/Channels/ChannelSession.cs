@@ -144,7 +144,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Channels
         public ChannelSessionLimits                                   Limits          { get; init; } = ChannelSessionLimits.None;
 
         /// <summary>
-        /// The clock of the session's back-off and its timestamps.
+        /// The clock of the session's back-off and its timestamps. How long a channel is idle or open, and
+        /// the pause between two openings, are measured by its timestamps (<see cref="TimeProvider.GetTimestamp"/>),
+        /// not by its time of day: that one can be set, forwards and backwards.
         /// </summary>
         public TimeProvider                                           TimeProvider    { get; init; } = TimeProvider.System;
 
@@ -198,7 +200,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Channels
         private String?              sessionToken;
         private UInt64               incarnation;
         private Boolean              negotiated;
-        private DateTimeOffset?      lastOpenAt;
+        private Int64?               lastOpenAt;
         private ChannelCloseInfo?    closedBy;
         private Boolean              closing;
         private Task?                running;
@@ -1012,14 +1014,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Channels
             {
 
                 // Again until the time has come: a timer may fire a little ahead of the clock.
-                while (lastOpenAt is DateTimeOffset last &&
-                       last + interval - options.TimeProvider.GetUtcNow() is var wait &&
+                while (lastOpenAt is Int64 last &&
+                       interval - options.TimeProvider.GetElapsedTime(last) is var wait &&
                        wait > TimeSpan.Zero)
                 {
                     await Task.Delay(wait, options.TimeProvider, CancellationToken).ConfigureAwait(false);
                 }
 
-                lastOpenAt = options.TimeProvider.GetUtcNow();
+                lastOpenAt = options.TimeProvider.GetTimestamp();
 
             }
             finally
@@ -1402,11 +1404,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Channels
             }
 
             /// <summary>
-            /// The channel was used: a message sent, or one received taken.
+            /// The channel was used: a message sent, or one received taken. A timestamp, not the time of
+            /// day: a clock set forward would close a channel in use, one set back keep an idle one open.
             /// </summary>
             private void Touch()
 
-                => Interlocked.Exchange(ref lastActivity, Session.options.TimeProvider.GetUtcNow().UtcTicks);
+                => Interlocked.Exchange(ref lastActivity, Session.options.TimeProvider.GetTimestamp());
 
             /// <summary>
             /// Close the channel, with 1000, once it was idle for its <see cref="ChannelOptions.IdleTimeout"/>
@@ -1417,7 +1420,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Channels
             {
 
                 var clock     = Session.options.TimeProvider;
-                var openedAt  = clock.GetUtcNow();
+                var openedAt  = clock.GetTimestamp();
 
                 try
                 {
@@ -1425,13 +1428,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Channels
                     while (!completion.Task.IsCompleted)
                     {
 
-                        var       now    = clock.GetUtcNow();
+                        var       now    = clock.GetTimestamp();
                         TimeSpan? until  = null;
 
                         if (Options.MaxLifetime is TimeSpan lifetime)
                         {
 
-                            var left = openedAt + lifetime - now;
+                            var left = lifetime - clock.GetElapsedTime(openedAt, now);
 
                             if (left <= TimeSpan.Zero)
                             {
@@ -1446,7 +1449,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Channels
                         if (Options.IdleTimeout is TimeSpan idle)
                         {
 
-                            var left = new DateTimeOffset(Interlocked.Read(ref lastActivity), TimeSpan.Zero) + idle - now;
+                            var left = idle - clock.GetElapsedTime(Interlocked.Read(ref lastActivity), now);
 
                             if (left <= TimeSpan.Zero)
                             {
