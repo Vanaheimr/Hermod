@@ -82,7 +82,16 @@ public sealed class EMailMessage
             headerBodySplit = rawMessage.IndexOf("\n\n", StringComparison.Ordinal);
 
         string headerSection, bodySection;
-        if (headerBodySplit > 0)
+
+        // RFC 5322 §2.1: the body "is separated from the header section by an empty line (i.e., a
+        // line with nothing preceding the CRLF)" - where the message begins with that line, it has
+        // no header fields, and what reads like some below it is body.
+        if (rawMessage.StartsWith("\r\n", StringComparison.Ordinal) || rawMessage.StartsWith('\n'))
+        {
+            headerSection = "";
+            bodySection   = rawMessage[(rawMessage[0] == '\r' ? 2 : 1)..];
+        }
+        else if (headerBodySplit > 0)
         {
             headerSection = rawMessage[..headerBodySplit];
             bodySection = rawMessage[(headerBodySplit + (rawMessage[headerBodySplit] == '\r' ? 4 : 2))..];
