@@ -21,6 +21,8 @@ using System.Collections.Concurrent;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
 
+using Microsoft.Extensions.Logging;
+
 using NUnit.Framework;
 
 using org.GraphDefined.Vanaheimr.Hermod.DNS;
@@ -42,16 +44,80 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Multicast
 
         #region Helpers
 
+        #region (private) Notes
+
+        /// <summary>
+        /// What the transports logged, sends that failed included: a network
+        /// that takes no multicast is told of nowhere else, and a test only sees
+        /// that nothing came.
+        /// </summary>
+        private sealed class Notes : ILoggerFactory
+        {
+
+            private readonly ConcurrentQueue<String> notes = new();
+
+            public void Clear()
+                => notes.Clear();
+
+            public IEnumerable<String> All
+                => notes.ToArray();
+
+            public ILogger CreateLogger(String CategoryName)
+                => new Logger(notes);
+
+            public void AddProvider(ILoggerProvider Provider)
+            { }
+
+            public void Dispose()
+            { }
+
+            private sealed class Logger(ConcurrentQueue<String> Notes) : ILogger
+            {
+
+                public IDisposable? BeginScope<TState>(TState state)
+                    where TState : notnull
+                    => null;
+
+                public Boolean IsEnabled(LogLevel logLevel)
+                    => true;
+
+                public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, String> formatter)
+                    => Notes.Enqueue($"{DateTime.UtcNow:HH:mm:ss.fff} {logLevel}: {formatter(state, exception)}{(exception is null ? "" : $" ({exception.GetType().Name}: {exception.Message})")}");
+
+            }
+
+        }
+
+        private readonly Notes notes = new();
+
+        [SetUp]
+        public void ForgetTheNotesOfTheLastTest()
+            => notes.Clear();
+
+        [TearDown]
+        public void TellTheNotesOfAFailedTest()
+        {
+
+            if (TestContext.CurrentContext.Result.Outcome.Status != NUnit.Framework.Interfaces.TestStatus.Failed)
+                return;
+
+            foreach (var note in notes.All.Take(100))
+                TestContext.Out.WriteLine(note);
+
+        }
+
+        #endregion
+
         private static UDPMulticastDNSTransportOptions TransportOptions(IPPort Port)
             => new () {
                    Port         = Port,
                    EnableIPv6   = false
                };
 
-        private static async Task<UDPMulticastDNSTransport> StartTransportAsync(IPPort Port)
+        private async Task<UDPMulticastDNSTransport> StartTransportAsync(IPPort Port)
         {
 
-            var transport = new UDPMulticastDNSTransport(TransportOptions(Port));
+            var transport = new UDPMulticastDNSTransport(TransportOptions(Port), LoggerFactory: notes);
 
             try
             {
@@ -202,8 +268,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Multicast
             var serviceType  = DNSServiceName.Parse($"_own{Random.Shared.Next(0x10000):x4}._tcp.local.");
 
             // Default options: IPv6 on, link-local addresses left out of LocalAddresses.
-            await using var listener   = new UDPMulticastDNSTransport(new UDPMulticastDNSTransportOptions { Port = port });
-            await using var transport  = new UDPMulticastDNSTransport(new UDPMulticastDNSTransportOptions { Port = port });
+            await using var listener   = new UDPMulticastDNSTransport(new UDPMulticastDNSTransportOptions { Port = port }, LoggerFactory: notes);
+            await using var transport  = new UDPMulticastDNSTransport(new UDPMulticastDNSTransportOptions { Port = port }, LoggerFactory: notes);
 
             var queries = new ConcurrentQueue<MulticastDNSDatagram>();
             listener.OnDatagramReceived += (_, _, datagram, _) => {

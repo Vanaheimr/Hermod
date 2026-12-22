@@ -366,14 +366,18 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.TLS.KeyPins
 
             using var p256    = ServerCertificate.CreateSelfSigned       ("carrier.invalid");
             using var ed25519 = ServerCertificate.CreateSelfSignedEd25519("carrier.invalid");
-            using var mlDsa   = ServerCertificate.CreateSelfSignedMLDsa  ("carrier.invalid");
+
+            // Where the platform has it: with OpenSSL 3.5 and on newer Windows, not on macOS.
+            using var mlDsa   = MLDsa.IsSupported
+                                    ? ServerCertificate.CreateSelfSignedMLDsa("carrier.invalid")
+                                    : null;
 
             using var p384Key  = ECDsa.Create(ECCurve.NamedCurves.nistP384);
             using var p384Cert = new System.Security.Cryptography.X509Certificates.CertificateRequest("CN=carrier.invalid", p384Key, HashAlgorithmName.SHA384).
                                      CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(30));
             using var p384     = ServerCertificate.From(p384Cert);
 
-            foreach (var key in new[] { p256, p384, ed25519, mlDsa })
+            foreach (var key in new[] { p256, p384, ed25519, mlDsa }.OfType<ServerCertificate>())
             {
 
                 key.RawPublicKeys = RawPublicKeyMode.Require;

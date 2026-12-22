@@ -100,7 +100,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
         public async Task The_size_of_the_key_is_checked(Int32 Bits, ArcResult Expected)
         {
 
-            using var small = RSA.Create(Bits);
+            using var small = RSAKeys.CreateOrIgnore(Bits);
 
             var result = await Validate(HandSeal(Message(), 1, "none", Key: small),
                                         Convert.ToBase64String(small.ExportSubjectPublicKeyInfo()));

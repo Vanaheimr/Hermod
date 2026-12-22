@@ -17,6 +17,7 @@
 
 #region Usings
 
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
 using System.Net.NetworkInformation;
@@ -103,6 +104,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests
     /// again for some seconds, and what was on the port - bound sockets too,
     /// with the process they belong to - goes to the test's output, or into
     /// the exception if the port stays taken.
+    ///
+    /// None of this works on macOS. A connection to a port whose socket is bound
+    /// and does not listen is not refused there: the SYN is dropped, and the
+    /// connect gives up after some eight seconds. And a socket on [::] keeps
+    /// neither 127.0.0.1 nor [::1] from anybody, but 0.0.0.0 from the test's own
+    /// server. So on macOS nothing holds the port. It is chosen from below 49152
+    /// instead, where macOS starts handing ports out: whoever binds port 0 is
+    /// never given it, and only somebody who asks for this very port by its
+    /// number could take it. Handing it over is then nothing to do, and taking
+    /// it back is waiting until nobody is on it.
     /// </remarks>
     public sealed class ClosedPort : IDisposable
     {
@@ -130,6 +141,22 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests
         /// </summary>
         private static readonly TimeSpan  RetryEvery  = TimeSpan.FromMilliseconds(20);
 
+        /// <summary>
+        /// Whether a socket holds the port - anywhere but on macOS.
+        /// </summary>
+        private static readonly Boolean   HeldByASocket  = !OperatingSystem.IsMacOS();
+
+        /// <summary>
+        /// The ports this process has chosen itself where no socket holds them,
+        /// so that no two tests are given the same one.
+        /// </summary>
+        private static readonly ConcurrentDictionary<Int32, Boolean>  Chosen  = new();
+
+        /// <summary>
+        /// Whether the port was handed over and not taken back yet.
+        /// </summary>
+        private Boolean  handedOver;
+
         #endregion
 
         #region Properties
@@ -149,9 +176,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests
         public ClosedPort()
         {
 
+            if (!HeldByASocket)
+            {
+                Number  = Choose();
+                return;
+            }
+
             holder  = Bind(IPPort.Zero, Exclusively: true);
 
-            Number  = IPPort.Parse((UInt16) ((IPEndPoint) holder.LocalEndPoint!).Port);
+            Number  = IPPort.Parse((UInt16) ((IPEndPoint) holder!.LocalEndPoint!).Port);
 
         }
 
@@ -175,10 +208,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests
         public void HandOver(Boolean ForIPv6Any = false)
         {
 
-            if (holder is null)
+            if (handedOver)
                 return;
 
-            holder.Dispose();
+            handedOver = true;
+
+            if (!HeldByASocket)
+                return;
+
+            holder?.Dispose();
             holder = null;
 
             // Windows refuses a server on [::] the port for as long as the
@@ -204,13 +242,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests
         public void TakeBack()
         {
 
-            if (holder is not null)
+            if (!handedOver)
                 return;
 
             anchor?.Dispose();
             anchor = null;
 
             holder = Keep("taken back", Exclusively: true);
+
+            handedOver = false;
 
         }
 
@@ -224,8 +264,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests
         /// somebody be on it, try again until they have gone or the time is up.
         /// </summary>
         /// <exception cref="InvalidOperationException">The port stayed taken, or could not be bound for another reason.</exception>
-        private Socket Keep(String   What,
-                            Boolean  Exclusively)
+        private Socket? Keep(String   What,
+                             Boolean  Exclusively)
         {
 
             try
@@ -254,7 +294,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests
 
                         // netstat may only have looked once the port was bound
                         // again, and its own socket is not what was in the way.
-                        var own    = $"{socket.LocalEndPoint} BOUND by {ProcessName(Environment.ProcessId.ToString())}";
+                        var own    = $"{socket?.LocalEndPoint} BOUND by {ProcessName(Environment.ProcessId.ToString())}";
 
                         TestContext.Out.WriteLine($"Port {Number} was taken for {since.ElapsedMilliseconds} ms when it was to be {What}. {Describe(onThePort, bound, own)}");
 
@@ -293,11 +333,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests
         /// A socket bound to the port on [::] in dual mode, and not listening.
         /// Exclusively, no other socket can be bound to the port next to it;
         /// otherwise the test's own server can, on 127.0.0.1 and [::1]. Port 0
-        /// lets the operating system choose one.
+        /// lets the operating system choose one. Where no socket holds the port,
+        /// none is returned, once nobody was found on it.
         /// </summary>
-        private static Socket Bind(IPPort   Port,
-                                   Boolean  Exclusively)
+        /// <exception cref="SocketException">The port is taken.</exception>
+        private static Socket? Bind(IPPort   Port,
+                                    Boolean  Exclusively)
         {
+
+            if (!HeldByASocket)
+            {
+                BindEverywhere(Port.ToInt32());
+                return null;
+            }
 
             // Without IPv6 there is no dual-mode socket either, neither this one
             // nor another that could be bound next to it on [::].
@@ -329,6 +377,64 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests
             {
                 socket.Dispose();
                 throw;
+            }
+
+        }
+
+        #endregion
+
+        #region (private static) Choose()
+
+        /// <summary>
+        /// A port nobody is on, from where the operating system gives none to
+        /// those who ask for any.
+        /// </summary>
+        private static IPPort Choose()
+        {
+
+            for (var i = 0; i < 1000; i++)
+            {
+
+                var port = Random.Shared.Next(30000, 49152);
+
+                if (!Chosen.TryAdd(port, true))
+                    continue;
+
+                try
+                {
+                    BindEverywhere(port);
+                    return IPPort.Parse(port);
+                }
+                catch (SocketException)
+                { }
+
+            }
+
+            throw new InvalidOperationException("No free TCP port was found between 30000 and 49151.");
+
+        }
+
+        #endregion
+
+        #region (private static) BindEverywhere(Port)
+
+        /// <summary>
+        /// Bind the port on every address a test's server may be on, and let go
+        /// of it again, one after the other: a BSD refuses a bind only where the
+        /// very same address is taken.
+        /// </summary>
+        /// <exception cref="SocketException">Somebody is on the port.</exception>
+        private static void BindEverywhere(Int32 Port)
+        {
+
+            System.Net.IPAddress[] addresses = Socket.OSSupportsIPv6
+                                                   ? [ System.Net.IPAddress.Loopback, System.Net.IPAddress.Any, System.Net.IPAddress.IPv6Loopback, System.Net.IPAddress.IPv6Any ]
+                                                   : [ System.Net.IPAddress.Loopback, System.Net.IPAddress.Any ];
+
+            foreach (var address in addresses)
+            {
+                using var socket = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
+                socket.Bind(new IPEndPoint(address, Port));
             }
 
         }
@@ -481,6 +587,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests
 
             anchor?.Dispose();
             anchor = null;
+
+            if (!HeldByASocket)
+                Chosen.TryRemove(Number.ToInt32(), out _);
 
         }
 

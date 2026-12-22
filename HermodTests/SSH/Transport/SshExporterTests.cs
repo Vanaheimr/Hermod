@@ -362,7 +362,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
         public async Task TheEndOfTheConnection_WipesTheExporter(CancellationToken CancellationToken)
         {
 
-            var (client, server) = await HandshakeAsync(null, CancellationToken);
+            var (client, server) = await HandshakeAsync([ SshAlgorithmNames.Kex.Curve25519Sha256 ], CancellationToken);
 
             var exporter = server.Exporter!;
 

@@ -56,7 +56,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
 
                 // Both sides must agree on the session id (the exchange hash) and the algorithms.
                 Assert.That(client.SessionId,                    Is.EqualTo(server.SessionId));
-                Assert.That(client.SessionId.Length,             Is.EqualTo(32));   // SHA-256
+                Assert.That(client.SessionId.Length,             Is.EqualTo(SshKem.MlKem768IsSupported ? 32 : 64));   // SHA-256, or the SHA-512 of sntrup761
                 Assert.That(client.Algorithms.KeyExchange,       Is.EqualTo(KexInitMessage.DefaultKeyExchanges[0]));
                 Assert.That(client.Algorithms.HostKey,           Is.EqualTo(SshAlgorithmNames.HostKey.Ed25519));
                 Assert.That(client.Algorithms.CipherServerToClient, Is.EqualTo(SshAlgorithmNames.Cipher.ChaCha20Poly1305));

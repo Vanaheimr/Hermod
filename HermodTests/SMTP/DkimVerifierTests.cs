@@ -169,7 +169,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
         [TestCase(2048, true)]
         public async Task The_size_of_an_RSA_key(Int32 Bits, Boolean Verifies)
         {
-            using var key = RSA.Create(Bits);
+            using var key = RSAKeys.CreateOrIgnore(Bits);
             var (result, details) = await Verify(Sign(key, Usual), Record(key));
             Assert.That(result == DkimResult.Pass, Is.EqualTo(Verifies), details);
         }

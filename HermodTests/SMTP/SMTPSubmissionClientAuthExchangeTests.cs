@@ -70,9 +70,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
             san.AddIpAddress(System.Net.IPAddress.Loopback);
             request.CertificateExtensions.Add(san.Build());
             using var created = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddDays(1));
-            // SChannel takes no ephemeral key: on Windows the key goes to the user's key set
-            // (as in SunSpecModbusTLSTests), elsewhere it stays in memory.
-            return X509CertificateLoader.LoadPkcs12(created.Export(X509ContentType.Pfx), null, OperatingSystem.IsWindows() ? X509KeyStorageFlags.UserKeySet : X509KeyStorageFlags.EphemeralKeySet);
+            // SChannel takes no ephemeral key, and .NET on macOS loads none: there the key goes to
+            // the user's key set (as in SunSpecModbusTLSTests), on Linux it stays in memory.
+            return X509CertificateLoader.LoadPkcs12(created.Export(X509ContentType.Pfx), null, OperatingSystem.IsLinux() ? X509KeyStorageFlags.EphemeralKeySet : X509KeyStorageFlags.UserKeySet);
         }
 
         [SetUp]

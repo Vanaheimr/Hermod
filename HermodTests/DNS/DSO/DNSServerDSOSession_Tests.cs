@@ -194,11 +194,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
 
         }
 
+        /// <summary>
+        /// Whether the other side ended the connection with a reset. Who writes
+        /// to it then is told so on Windows and Linux, and on macOS that the pipe
+        /// is broken (EPIPE), which .NET calls SocketError.Shutdown.
+        /// </summary>
         internal static Boolean IsReset(Exception? Exception)
         {
 
             for (var e = Exception; e is not null; e = e.InnerException)
-                if (e is SocketException { SocketErrorCode: SocketError.ConnectionReset or SocketError.ConnectionAborted })
+                if (e is SocketException { SocketErrorCode: SocketError.ConnectionReset or SocketError.ConnectionAborted or SocketError.Shutdown })
                     return true;
 
             return false;

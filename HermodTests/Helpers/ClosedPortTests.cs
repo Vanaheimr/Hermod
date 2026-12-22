@@ -85,6 +85,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests
             if (family == AddressFamily.InterNetworkV6 && !Socket.OSSupportsIPv6)
                 Assert.Ignore("There is no IPv6 here to bind to.");
 
+            if (OperatingSystem.IsMacOS())
+                Assert.Ignore("On macOS nothing holds the port: it is one nobody is given who does not ask for it by its number.");
+
             using var port   = new ClosedPort();
             using var other  = new Socket(family, SocketType.Stream, ProtocolType.Tcp);
 

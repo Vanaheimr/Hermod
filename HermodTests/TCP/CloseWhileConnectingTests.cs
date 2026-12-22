@@ -53,13 +53,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.TCP
     /// resolved addresses just as the new one was choosing from them, the new
     /// one failed with "The given enumeration must not be null or empty!".
     ///
-    /// A connect stays pending here because nobody makes room for it: the
-    /// listener never accepts, and one connection fills its backlog of none.
-    /// Linux drops the SYN of every connect after that one, and the connect
-    /// waits for an answer until it gives up. Windows answers it
-    /// with a reset, and the connect tries again for about two seconds before
-    /// it reports the refusal - time enough, since every close here comes a
-    /// fifth of a second in. No address outside the machine is needed, and
+    /// A connect stays pending here because nobody makes room for it - see
+    /// FullListener. On Windows it does so for about two seconds only, before it
+    /// reports the refusal - time enough, since every close here comes a fifth
+    /// of a second in. No address outside the machine is needed, and
     /// none is reached. Where a connect has ended before its close all the
     /// same, the test is inconclusive rather than passed: what it could say
     /// then is about the platform, not about the close.
@@ -87,66 +84,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.TCP
 
         #endregion
 
-        #region (private) FullListener
+        #region (private static) URLOf(Listener)
 
-        /// <summary>
-        /// A listener on 127.0.0.1 that never accepts, with a backlog of none
-        /// that one connection fills. Every connect after that one stays
-        /// pending - see the remarks above.
-        /// </summary>
-        private sealed class FullListener : IDisposable
-        {
+        private static URL URLOf(FullListener Listener)
 
-            private readonly Socket  listener;
-            private readonly Socket  filler;
-
-            public URL  URL  { get; }
-
-            private FullListener(Socket  Listener,
-                                 Socket  Filler)
-            {
-
-                this.listener  = Listener;
-                this.filler    = Filler;
-                this.URL       = URL.Parse($"tcp://127.0.0.1:{((IPEndPoint) Listener.LocalEndPoint!).Port}");
-
-            }
-
-            public static async Task<FullListener> Start()
-            {
-
-                var listener  = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-                var filler    = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-
-                try
-                {
-
-                    listener.Bind(new IPEndPoint(System.Net.IPAddress.Loopback, 0));
-                    listener.Listen(0);
-
-                    // There is room for this one, on Windows and on Linux alike,
-                    // and none for any after it.
-                    await filler.ConnectAsync(listener.LocalEndPoint!).WaitAsync(Patience);
-
-                    return new FullListener(listener, filler);
-
-                }
-                catch
-                {
-                    filler.  Dispose();
-                    listener.Dispose();
-                    throw;
-                }
-
-            }
-
-            public void Dispose()
-            {
-                filler.  Dispose();
-                listener.Dispose();
-            }
-
-        }
+            => URL.Parse($"tcp://127.0.0.1:{Listener.Port}");
 
         #endregion
 
@@ -196,7 +138,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.TCP
             // Lent to the client: one it makes itself outlives it.
             await using var dnsClient  = new DNSClient(ManualDNSServers: []);
 
-            await using var client     = new TCPClient(listener.URL,
+            await using var client     = new TCPClient(URLOf(listener),
                                                        ConnectTimeout:  LongTimeout,
                                                        DNSClient:       dnsClient);
 
@@ -224,7 +166,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.TCP
 
             using       var listener   = await FullListener.Start();
             await using var dnsClient  = new DNSClient(ManualDNSServers: []);
-            await using var client     = new TCPClient(listener.URL,
+            await using var client     = new TCPClient(URLOf(listener),
                                                        ConnectTimeout:  LongTimeout,
                                                        DNSClient:       dnsClient);
 
@@ -254,7 +196,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.TCP
 
             using       var listener   = await FullListener.Start();
             await using var dnsClient  = new DNSClient(ManualDNSServers: []);
-            await using var client     = new TCPClient(listener.URL,
+            await using var client     = new TCPClient(URLOf(listener),
                                                        ConnectTimeout:  LongTimeout,
                                                        DNSClient:       dnsClient);
 
@@ -307,7 +249,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.TCP
 
             using       var listener   = await FullListener.Start();
             await using var dnsClient  = new DNSClient(ManualDNSServers: []);
-            await using var client     = new TCPClient(listener.URL,
+            await using var client     = new TCPClient(URLOf(listener),
                                                        ConnectTimeout:  connectTimeout,
                                                        DNSClient:       dnsClient);
 

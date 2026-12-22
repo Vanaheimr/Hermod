@@ -1032,7 +1032,7 @@ public class SunSpecModbusTLSTests
 
                 using var pem    = X509Certificate2.CreateFromPemFile(Path.Combine(pkiDirectory, "client-ReadOnlySunSpec.crt"),
                                                                       Path.Combine(pkiDirectory, "client-ReadOnlySunSpec.key"));
-                using var leaf   = X509CertificateLoader.LoadPkcs12(pem.Export(X509ContentType.Pkcs12), null, OperatingSystem.IsWindows() ? X509KeyStorageFlags.UserKeySet : X509KeyStorageFlags.EphemeralKeySet);
+                using var leaf   = X509CertificateLoader.LoadPkcs12(pem.Export(X509ContentType.Pkcs12), null, OperatingSystem.IsLinux() ? X509KeyStorageFlags.EphemeralKeySet : X509KeyStorageFlags.UserKeySet);
                 var intermediates = new X509Certificate2Collection();
                 intermediates.ImportFromPemFile(Path.Combine(pkiDirectory, "client-ReadOnlySunSpec.chain.crt"));
 

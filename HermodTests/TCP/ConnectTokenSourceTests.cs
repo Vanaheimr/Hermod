@@ -249,26 +249,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.TCP
         /// it, and every connect times out.
         /// </summary>
         /// <remarks>
-        /// The listener never accepts, and one connection fills its backlog of
-        /// none. Linux drops the SYN of every connect after that one; Windows
-        /// answers it with a reset, and the connect tries again for about two
-        /// seconds before it reports the refusal. Either way, the connect is
-        /// still pending when its timeout ends it.
+        /// See FullListener: whatever the platform does with such a connect, it
+        /// is still pending when its timeout ends it.
         /// </remarks>
         [Test]
         public async Task ConnectsThatTimeOutLeaveNothingRegisteredOnTheClientsTokenSource()
         {
 
-            using var listener  = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-            using var filler    = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+            using var listener = await FullListener.Start();
 
-            listener.Bind(new IPEndPoint(System.Net.IPAddress.Loopback, 0));
-            listener.Listen(0);
-
-            // There is room for this one, and none for any after it.
-            await filler.ConnectAsync(listener.LocalEndPoint!).WaitAsync(Patience);
-
-            var url = URL.Parse($"tcp://127.0.0.1:{((IPEndPoint) listener.LocalEndPoint!).Port}");
+            var url = URL.Parse($"tcp://127.0.0.1:{listener.Port}");
 
             await using var dnsClient  = new DNSClient(ManualDNSServers: []);
             await using var client     = new TokenSourceTCPClient(url, ShortTimeout, dnsClient);

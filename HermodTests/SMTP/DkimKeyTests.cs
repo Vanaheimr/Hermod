@@ -49,7 +49,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
         private static DkimConfig ConfigWith(Int32 Bits)
         {
-            using var rsa = RSA.Create(Bits);
+            using var rsa = RSAKeys.CreateOrIgnore(Bits);
             return new DkimConfig { Domain = "hermod.example", Selector = "test", PrivateKeyPem = rsa.ExportPkcs8PrivateKeyPem() };
         }
 
@@ -85,7 +85,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
         [Test(Description = "RFC 8301 §3.2: \"Signers MUST use RSA keys of at least 1024 bits for all keys\"")]
         public void The_signer_refuses_a_key_of_512_bits()
         {
-            Assert.That(() => new DkimSigner(ConfigWith(512), new QuietLogger()), Throws.InstanceOf<ArgumentException>());
+            // Outside of the assertion, as it ignores the test where there is no such key.
+            var config = ConfigWith(512);
+            Assert.That(() => new DkimSigner(config, new QuietLogger()), Throws.InstanceOf<ArgumentException>());
         }
 
         [Test(Description = "RFC 8301 §3.2: a key of 1024 bits signs")]
