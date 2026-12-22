@@ -484,6 +484,15 @@ internal static class MessageFields
     public static readonly IReadOnlyList<String> FieldNamesAtMostOnce = [ "From", "Sender", "Reply-To", "To", "Cc", "Bcc",
                                                                           "In-Reply-To", "References", "Subject" ];
 
+    /// <summary>
+    /// Whether the message begins with white space: with a line that is no header field (RFC 5322
+    /// §2.2: "Header fields are lines beginning with a field name") but would continue whatever
+    /// field is put above it (§2.2.3: "Unfolding is accomplished by simply removing any CRLF that
+    /// is immediately followed by WSP").
+    /// </summary>
+    public static Boolean BeginsWithAContinuation(Byte[] Message)
+        => Message.Length > 0 && Message[0] is (Byte) ' ' or (Byte) '\t';
+
     #region Without(Message, Names)
 
     /// <summary>

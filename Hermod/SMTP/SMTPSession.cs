@@ -1465,6 +1465,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
             if (ActsAsSubmissionAgent)
             {
 
+                // RFC 5322 §2.2: "Header fields are lines beginning with a field name". A first
+                // line that begins with white space continues no field of the client's: it would
+                // continue the Message-ID or the Received line this server puts above it.
+                if (MessageFields.BeginsWithAContinuation(rawBytes))
+                {
+                    logger.Log(LogLevel.Warning, $"A message submitted by {_authManager.AuthenticatedUser} begins with white space, not with a header field; rejected");
+                    await SendResponseAsync(554, "5.6.0 The message begins with white space, not with a header field (RFC 5322 2.2, RFC 6409 8)");
+                    ResetTransaction();
+                    return;
+                }
+
                 if (!HasFullyQualifiedAuthor(message))
                 {
                     logger.Log(LogLevel.Warning, $"A message submitted by {_authManager.AuthenticatedUser} has no From: address at a fully qualified domain; rejected");
@@ -1699,6 +1710,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
             // adding its own header fields" - and one of a version it does not know. Not before
             // the verification: a signature that covers such a field was made over it.
             rawBytes = AuthenticationResultsFields.WithoutForeign(rawBytes, config.Hostname);
+
+            // A first line that begins with white space would continue the last field put above it
+            // (RFC 5322 §2.2.3): its sender would write on in this server's Received line - whose
+            // date-time is the last of it (RFC 5321 §4.4: Stamp) - or behind the "true" of
+            // X-DMARC-Quarantine. It gets a field name of its own. Not refused: "Server SMTP
+            // systems SHOULD NOT reject messages based on perceived defects in the RFC 822 or MIME
+            // (RFC 2045 [21]) message header section or message body" (§3.3); and not left out: the
+            // octets that arrived stay as they are, the fields a signature covers among them.
+            if (MessageFields.BeginsWithAContinuation(rawBytes))
+                traceHeaders += "X-Stray-Line:\r\n";
 
             // The trace headers go in front of the octets that arrived, not of their decoding:
             // a body in ISO-8859-1 stays ISO-8859-1, and a signature over it stays valid.

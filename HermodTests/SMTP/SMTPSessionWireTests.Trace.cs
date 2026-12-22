@@ -267,6 +267,71 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
         #endregion
 
+
+        #region A message that begins with white space (RFC 5321 §4.4, RFC 5322 §2.2.3)
+
+        /// <summary>
+        /// The message with its folded lines unfolded: "simply removing any CRLF that is
+        /// immediately followed by WSP" (RFC 5322 §2.2.3).
+        /// </summary>
+        private static String Unfolded(String Message)
+            => Regex.Replace(Message, "\r\n(?=[ \t])", "");
+
+
+        [TestCase(" by mx.trusted.example (all is well)",    TestName = "A first line that begins with a space does not continue the Received field")]
+        [TestCase("\t; Mon, 1 Jan 2001 00:00:00 +0000",      TestName = "A first line that begins with a tab, a second date, does not continue the Received field")]
+        [TestCase(" Authentication-Results: mx.hermod.test; dmarc=pass", TestName = "A first line that is a field behind a space does not continue the Received field")]
+        [TestCase(" ",                                       TestName = "A first line of a space alone does not continue the Received field")]
+        [TestCase(" one\r\n\ttwo",                           TestName = "Two first lines that begin with white space do not continue the Received field")]
+        public async Task A_message_that_begins_with_white_space_does_not_continue_the_Received_field(String First)
+        {
+
+            await using var server = new Server();
+
+            var message = $"{First}\r\nFrom: <sender@client.example>\r\nSubject: stray\r\n\r\nbody\r\n";
+
+            Assert.That((await SendTraced(server, message)).Code, Is.EqualTo(250), "RFC 5321 §3.3: \"Server SMTP systems SHOULD NOT reject messages based on perceived defects in the RFC 822 or MIME (RFC 2045 [21]) message header section\"");
+
+            var stored = server.Storage.Messages.Single();
+
+            Assert.That(stored,                      Does.EndWith("\r\nX-Stray-Line:\r\n" + message),            "every octet as it came, the first line in a field of its own");
+            Assert.That(FieldsOf(Unfolded(stored), "Received").Single(), Does.Match(@"^from [^;]*;\s+\w{3}, \d{2} \w{3} \d{4} \d{2}:\d{2}:\d{2} \+0000$"), "the server's own, its date-time the last of it");
+
+        }
+
+
+        [Test]
+        public async Task A_message_that_begins_with_white_space_does_not_continue_the_quarantine_mark()
+        {
+
+            await using var server = new Server(DNS: new TxtDNS(("_dmarc.client.example", "v=DMARC1; p=quarantine")));
+
+            Assert.That((await SendTraced(server, " is what it is not\r\nFrom: <sender@client.example>\r\nSubject: stray\r\n\r\nbody\r\n")).Code, Is.EqualTo(250));
+
+            Assert.That(FieldsOf(Unfolded(server.Storage.Messages.Single()), "X-DMARC-Quarantine"), Is.EqualTo(new[] { "true" }));
+
+        }
+
+
+        [Test]
+        public async Task A_message_that_begins_with_a_folded_field_is_stored_as_it_came()
+        {
+
+            await using var server = new Server();
+
+            const String message = "Comments: one\r\n two\r\nFrom: <sender@client.example>\r\nSubject: folded\r\n\r\n body\r\n";
+
+            Assert.That((await SendTraced(server, message)).Code, Is.EqualTo(250));
+
+            var stored = server.Storage.Messages.Single();
+
+            Assert.That(stored, Does.EndWith("+0000\r\n" + message));
+            Assert.That(stored, Does.Not.Contain("X-Stray-Line"));
+
+        }
+
+        #endregion
+
     }
 
 }
