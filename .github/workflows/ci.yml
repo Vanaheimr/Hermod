@@ -41,10 +41,15 @@ jobs:
     #    X25519MlKem768 hybrid key exchange needs OpenSSL 3.5+ — on the SDK
     #    image the post-quantum tests could only be skipped, on trixie they
     #    actually run.
+    #  * macOS, because Hermod's users are there too, and nothing else tells
+    #    what it refuses: .NET has no ML-KEM there, and the socket calls are
+    #    those of a BSD. Both had broken the Mimir sync client - every SSH
+    #    connection, and every name asked for over UDP - and were found in its
+    #    CI, for want of a leg here.
     #
     # fail-fast is off on purpose: "red on exactly one platform" is the most
     # valuable signal this matrix produces, so one leg must not cancel the
-    # other.
+    # others.
     strategy:
       fail-fast: false
       matrix:
@@ -54,6 +59,8 @@ jobs:
           - os: ubuntu-latest
             container: debian:13
             leg: debian-13-container
+          - os: macos-latest
+            leg: macos-latest
     runs-on: ${{ matrix.os }}
     container: ${{ matrix.container }}
     steps:
@@ -67,6 +74,14 @@ jobs:
       - name: Install .NET prerequisites (Debian container)
         if: runner.os == 'Linux'
         run: apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git libicu76 libssl3t64 libstdc++6 tzdata
+
+      # Windows and Linux answer on all of 127.0.0.0/8, macOS on 127.0.0.1
+      # alone. Tests that need a second address on this machine - two name
+      # servers on one port, a client that is not the server - take one of
+      # 127.0.0.2 to 127.0.0.99, so those are added to the loopback interface.
+      - name: Add the loopback addresses the tests use (macOS)
+        if: runner.os == 'macOS'
+        run: for i in $(seq 2 99); do sudo ifconfig lo0 alias "127.0.0.$i" netmask 255.255.255.255; done
 
       # This repository cannot be built on its own: Hermod.csproj and
       # HermodTests.csproj reference ..\..\Styx\... — a SIBLING directory — and
