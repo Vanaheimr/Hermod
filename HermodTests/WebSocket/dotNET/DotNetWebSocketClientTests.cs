@@ -1368,7 +1368,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.WebSockets
 
             Assert.That(httpRequests.          Count, Is.EqualTo(2));
             Assert.That(httpResponses.         Count, Is.EqualTo(2));
-            Assert.That(webSocketServer.WebSocketConnections.Count(), Is.EqualTo(1));
+
+            // The server closes a refused connection only after it has reported its 401: until then it
+            // is still listed beside the one that was upgraded.
+            Assert.That(
+                SpinWait.SpinUntil(() => webSocketServer.WebSocketConnections.Count() == 1, TimeSpan.FromSeconds(5)),
+                Is.True,
+                $"The refused connection was never closed: {webSocketServer.WebSocketConnections.Count()} connections."
+            );
 
             var httpRequest1          = httpRequests.First();
             var request1              = httpRequest1.EntirePDU;
