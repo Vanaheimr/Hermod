@@ -96,12 +96,21 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         #region (static) CreateLocal(IsServer)
 
         /// <summary>
-        /// The default key-exchange preference list (most preferred first, without the markers).
+        /// The default key-exchange preference list (most preferred first, without the markers): what
+        /// this platform can do. ML-KEM is not offered where .NET does not have it: a peer that prefers
+        /// it, as OpenSSH does, would choose it, and the key exchange fail.
         /// </summary>
-        public static readonly String[] DefaultKeyExchanges =
+        public static readonly String[] DefaultKeyExchanges = DefaultKeyExchangesFor(SshKem.MlKem768IsSupported);
+
+        /// <summary>
+        /// The default key-exchange preference list of a platform with, or without, ML-KEM. Without it,
+        /// the other post-quantum hybrid comes first.
+        /// </summary>
+        /// <param name="WithMLKem">Whether the platform has ML-KEM.</param>
+        internal static String[] DefaultKeyExchangesFor(Boolean WithMLKem) =>
         [
             // Post-quantum hybrids first (OpenSSH's modern default preference).
-            SshAlgorithmNames.Kex.MlKem768X25519Sha256,
+            .. WithMLKem ? [ SshAlgorithmNames.Kex.MlKem768X25519Sha256 ] : Array.Empty<String>(),
             SshAlgorithmNames.Kex.SntruP761X25519Sha512,
             SshAlgorithmNames.Kex.SntruP761X25519Sha512LibSsh,
             SshAlgorithmNames.Kex.Curve25519Sha256,

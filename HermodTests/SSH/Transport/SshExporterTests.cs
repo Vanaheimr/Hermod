@@ -266,6 +266,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
         public async Task BothEnds_Agree(String KeyExchange, String Hash, CancellationToken CancellationToken)
         {
 
+            Assume.That(KeyExchange != SshAlgorithmNames.Kex.MlKem768X25519Sha256 || SshKem.MlKem768IsSupported,
+                        "ML-KEM is not supported by this platform's crypto library.");
+
             var (client, server) = await HandshakeAsync([ KeyExchange ], CancellationToken);
 
             using var _c = client;

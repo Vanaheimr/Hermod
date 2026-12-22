@@ -68,6 +68,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         #region (static) MlKem768() / SNtruP761()
 
         /// <summary>
+        /// Whether ML-KEM-768 can be used here: .NET takes it from the platform, and neither macOS nor
+        /// an OpenSSL before 3.5 has it. sntrup761 comes from BouncyCastle, and is there everywhere.
+        /// </summary>
+        public static Boolean MlKem768IsSupported
+            => BclMLKem.IsSupported;
+
+        /// <summary>
         /// ML-KEM-768 (FIPS 203), via the .NET BCL.
         /// </summary>
         public static SshKem MlKem768()

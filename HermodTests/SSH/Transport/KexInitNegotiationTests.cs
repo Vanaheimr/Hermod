@@ -76,12 +76,34 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
             var result  = AlgorithmNegotiation.Negotiate(client, server, WeAreServer: true);
 
             Assert.Multiple(() => {
-                Assert.That(result.KeyExchange,           Is.EqualTo(SshAlgorithmNames.Kex.MlKem768X25519Sha256));
+                Assert.That(result.KeyExchange,           Is.EqualTo(SshKem.MlKem768IsSupported
+                                                                         ? SshAlgorithmNames.Kex.MlKem768X25519Sha256
+                                                                         : SshAlgorithmNames.Kex.SntruP761X25519Sha512));
                 Assert.That(result.HostKey,               Is.EqualTo(SshAlgorithmNames.HostKey.Ed25519));
                 Assert.That(result.CipherClientToServer,  Is.EqualTo(SshAlgorithmNames.Cipher.ChaCha20Poly1305));
                 Assert.That(result.CipherServerToClient,  Is.EqualTo(SshAlgorithmNames.Cipher.ChaCha20Poly1305));
                 Assert.That(result.StrictKex,             Is.True);
                 Assert.That(result.ExtensionInfo,         Is.True);
+            });
+
+        }
+
+        /// <summary>
+        /// A platform without ML-KEM - macOS, or an OpenSSL before 3.5 - does not offer it, and loses
+        /// nothing else: with it on the list, the peer chose it and the key exchange failed.
+        /// </summary>
+        [Test]
+        public void WithoutMLKem_ItIsNotOffered_AndTheRestIsTheSame()
+        {
+
+            var with     = KexInitMessage.DefaultKeyExchangesFor(WithMLKem: true);
+            var without  = KexInitMessage.DefaultKeyExchangesFor(WithMLKem: false);
+
+            Assert.Multiple(() => {
+                Assert.That(with[0],                             Is.EqualTo(SshAlgorithmNames.Kex.MlKem768X25519Sha256));
+                Assert.That(without,                             Is.EqualTo(with.Skip(1)));
+                Assert.That(without[0],                          Is.EqualTo(SshAlgorithmNames.Kex.SntruP761X25519Sha512), "still post-quantum");
+                Assert.That(KexInitMessage.DefaultKeyExchanges,  Is.EqualTo(SshKem.MlKem768IsSupported ? with : without));
             });
 
         }

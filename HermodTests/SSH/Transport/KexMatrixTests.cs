@@ -49,6 +49,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
         public async Task Handshake_WithKex(String Kex, Int32 ExpectedSessionIdLength, CancellationToken CancellationToken)
         {
 
+            Assume.That(Kex != SshAlgorithmNames.Kex.MlKem768X25519Sha256 || SshKem.MlKem768IsSupported,
+                        "ML-KEM is not supported by this platform's crypto library.");
+
             var (clientPipe, serverPipe) = DuplexPipe.CreateConnectedPair();
             var hostKey = Ed25519KeyPair.Generate();
 
@@ -74,6 +77,37 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
             var got = await SshPacketFraming.ReadPacketAsync(serverPipe.Input, server.ReceiveCipher, 0, server.ReceiveMac, CancellationToken);
 
             Assert.That(got, Is.EqualTo(payload));
+
+        }
+
+        /// <summary>
+        /// A platform without ML-KEM on either end, or on both: they agree on the other post-quantum hybrid.
+        /// </summary>
+        [TestCase(false, true)]
+        [TestCase(true,  false)]
+        [TestCase(false, false)]
+        [CancelAfter(20000)]
+        public async Task Handshake_WithoutMLKem_IsStillPostQuantum(Boolean ClientHasMLKem, Boolean ServerHasMLKem, CancellationToken CancellationToken)
+        {
+
+            var (clientPipe, serverPipe) = DuplexPipe.CreateConnectedPair();
+
+            var clientTask = SshHandshake.ClientHandshakeAsync(clientPipe,
+                                                               KeyExchanges:       KexInitMessage.DefaultKeyExchangesFor(ClientHasMLKem),
+                                                               VerifyHostKey:      SshHostKeyVerification.AcceptAnyUnsafe,
+                                                               CancellationToken:  CancellationToken);
+            var serverTask = SshHandshake.ServerHandshakeAsync(serverPipe,
+                                                               Ed25519KeyPair.Generate(),
+                                                               KeyExchanges:       KexInitMessage.DefaultKeyExchangesFor(ServerHasMLKem),
+                                                               CancellationToken:  CancellationToken);
+
+            using var client = await clientTask;
+            using var server = await serverTask;
+
+            Assert.Multiple(() => {
+                Assert.That(client.Algorithms.KeyExchange, Is.EqualTo(SshAlgorithmNames.Kex.SntruP761X25519Sha512));
+                Assert.That(client.SessionId,              Is.EqualTo(server.SessionId));
+            });
 
         }
 

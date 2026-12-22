@@ -185,7 +185,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
             // wins, so the guess is wrong and the client must read and discard it.
             var listed  = KexInitMessage.CreateLocal(IsServer:      true,
                                                      KeyExchanges:  [ SshAlgorithmNames.Kex.Curve25519Sha256,
-                                                                      SshAlgorithmNames.Kex.MlKem768X25519Sha256 ],
+                                                                      SshAlgorithmNames.Kex.SntruP761X25519Sha512 ],
                                                      Initial:       false);
 
             var guessing = new KexInitMessage(listed.Cookie,

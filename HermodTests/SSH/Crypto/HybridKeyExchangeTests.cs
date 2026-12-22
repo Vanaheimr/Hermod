@@ -40,7 +40,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
 
         [Test]
         public void MlKem768_Encapsulate_Decapsulate_RoundTrip()
-            => AssertKemRoundTrip(SshKem.MlKem768(), 1184, 1088);
+        {
+            Assume.That(SshKem.MlKem768IsSupported, "ML-KEM is not supported by this platform's crypto library.");
+            AssertKemRoundTrip(SshKem.MlKem768(), 1184, 1088);
+        }
 
         [Test]
         public void SNtruP761_Encapsulate_Decapsulate_RoundTrip()
@@ -75,6 +78,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
         public void Hybrid_BothSides_DeriveSameSecret(String Kex, Int32 SecretLength, Int32 ClientPublicLength, Int32 ServerPublicLength)
         {
 
+            Assume.That(Kex != SshAlgorithmNames.Kex.MlKem768X25519Sha256 || SshKem.MlKem768IsSupported,
+                        "ML-KEM is not supported by this platform's crypto library.");
+
             using var client = SshKeyExchange.Create(Kex);
             using var server = SshKeyExchange.Create(Kex);
 
@@ -98,6 +104,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
         [Test]
         public void Hybrid_EncodesSharedSecretAsString_NotMpint()
         {
+
+            Assume.That(SshKem.MlKem768IsSupported, "ML-KEM is not supported by this platform's crypto library.");
 
             using var client = SshKeyExchange.Create(SshAlgorithmNames.Kex.MlKem768X25519Sha256);
             using var server = SshKeyExchange.Create(SshAlgorithmNames.Kex.MlKem768X25519Sha256);

@@ -7,7 +7,9 @@ hybrid key exchange, OpenSSH certificates, port forwarding and an SFTP subsystem
 not bolted on beside it.
 
 Dependencies are the BCL plus BouncyCastle, and BouncyCastle only for what .NET does not expose:
-X25519, Ed25519, sntrup761 and Poly1305. ML-KEM comes from the BCL. Everything that is a
+X25519, Ed25519, sntrup761 and Poly1305. ML-KEM comes from the BCL, and is offered only where the
+platform has it: not on macOS, nor with an OpenSSL before 3.5, where sntrup761 is the post-quantum
+hybrid instead. Everything that is a
 *construction* rather than a primitive — AES-CTR, `chacha20-poly1305@openssh.com`, `bcrypt_pbkdf`,
 the KDF, the exchange hash — is written here against official test vectors, because that is where
 the interesting mistakes live. The ChaCha20 core is ours too, and vectorised
