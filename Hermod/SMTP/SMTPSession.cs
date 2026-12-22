@@ -1494,6 +1494,35 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                     }
                 }
 
+                // RFC 5322 §3.6 has these fields at most once: which of two To: fields is meant, or
+                // which of two From: fields, only the client can say - a reader may show the one
+                // and answer the other. RFC 6409 §6.3: "Reply code 554 is used for syntactic
+                // problems in the data".
+                foreach (var name in MessageFields.FieldNamesAtMostOnce)
+                {
+                    if (FieldValues(message, name).Length > 1)
+                    {
+                        logger.Log(LogLevel.Warning, $"A message submitted by {_authManager.AuthenticatedUser} has more than one {name}: field; rejected");
+                        await SendResponseAsync(554, $"5.6.0 The message has more than one {name}: field (RFC 5322 3.6, RFC 6409 8)");
+                        ResetTransaction();
+                        return;
+                    }
+                }
+
+                // RFC 5322 §3.6.2: "If the from field contains more than one mailbox specification
+                // in the mailbox-list, then the sender field, containing the field name "Sender"
+                // and a single mailbox specification, MUST appear in the message." RFC 6409 §8.1
+                // lets the MSA add one "if the identity of the sender is known" - the server knows
+                // the name its client signed in with, not which mailbox that is.
+                if (FieldValues(message, "Sender").Length == 0 &&
+                    MessageFields.DomainsOfAddressField("From", FieldValues(message, "From")[0]) is { Count: > 1 })
+                {
+                    logger.Log(LogLevel.Warning, $"A message submitted by {_authManager.AuthenticatedUser} has a From: field of more than one mailbox and no Sender: field; rejected");
+                    await SendResponseAsync(554, "5.6.0 A From: field of more than one mailbox needs a Sender: field (RFC 5322 3.6.2, RFC 6409 8)");
+                    ResetTransaction();
+                    return;
+                }
+
                 var completion = "";
                 var replaced   = new List<String>();
 
