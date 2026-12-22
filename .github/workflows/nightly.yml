@@ -1,9 +1,10 @@
 name: Nightly
 
 # The counterpart to ci.yml. That workflow gates every push and deliberately
-# leaves the DNS tests out, because they query Cloudflare and Google for real
-# and a gate whose red can also mean "the network was slow" stops being read
-# as a gate. Those tests are still worth running — just not against a merge.
+# leaves the tests out that ask someone on the internet - Cloudflare and
+# Google for DNS, Let's Encrypt for ACME - because a gate whose red can also
+# mean "the network was slow" stops being read as a gate. Those tests are
+# still worth running — just not against a merge.
 #
 # Two things worth knowing about scheduled workflows: they only ever run on the
 # default branch, and GitHub disables them after 60 days without any repository
@@ -21,10 +22,11 @@ concurrency:
 
 jobs:
   full-suite:
-    # The same two-leg matrix as ci.yml: windows-latest, and Debian 13 in a
-    # bare debian:13 container. See ci.yml for why it is exactly these two —
-    # in short: Schannel/CryptoAPI vs OpenSSL chain building, and the SDK
-    # image being Debian-12-based with an OpenSSL too old for ML-KEM.
+    # The same three-leg matrix as ci.yml: windows-latest, Debian 13 in a bare
+    # debian:13 container, and macos-latest. See ci.yml for why it is exactly
+    # these — in short: Schannel/CryptoAPI vs OpenSSL chain building, the SDK
+    # image being Debian-12-based with an OpenSSL too old for ML-KEM, and
+    # macOS having neither ML-KEM nor TLS 1.3 in SslStream.
     strategy:
       fail-fast: false
       matrix:
@@ -34,6 +36,8 @@ jobs:
           - os: ubuntu-latest
             container: debian:13
             leg: debian-13-container
+          - os: macos-latest
+            leg: macos-latest
     runs-on: ${{ matrix.os }}
     container: ${{ matrix.container }}
     steps:
@@ -47,6 +51,12 @@ jobs:
       - name: Install .NET prerequisites (Debian container)
         if: runner.os == 'Linux'
         run: apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git libicu76 libssl3t64 libstdc++6 tzdata
+
+      # As in ci.yml: macOS answers on 127.0.0.1 alone, and some tests need a
+      # second address on this machine.
+      - name: Add the loopback addresses the tests use (macOS)
+        if: runner.os == 'macOS'
+        run: for i in $(seq 2 99); do sudo ifconfig lo0 alias "127.0.0.$i" netmask 255.255.255.255; done
 
       # Same side-by-side checkout as ci.yml: Hermod.csproj and
       # HermodTests.csproj reference ..\..\Styx\... — a SIBLING directory —
@@ -84,18 +94,18 @@ jobs:
           NUGET_PACKAGES: ${{ github.workspace }}/.nuget/packages
         run: dotnet build HermodTests/HermodTests.csproj --configuration Release -p:TreatWarningsAsErrors=true
 
-      # The same set the gate runs (ci.yml excludes Category "LiveDNS" too, so
-      # this is not a wider net any more). Repeating it here is still worth the
-      # minutes: it catches tests that only fail sometimes, and — because
+      # The same set the gate runs (ci.yml excludes the categories "LiveDNS" and
+      # "External" too, so this is not a wider net any more). Repeating it here
+      # is still worth the minutes: it catches tests that only fail sometimes, and — because
       # neither workflow pins Styx — it notices a breaking change in Styx master
       # on a day when nobody pushed to Hermod at all. Fatal: a red here is a
       # real regression.
-      - name: Test (everything except live DNS)
+      - name: Test (everything except live services)
         timeout-minutes: 90
         working-directory: Hermod
         env:
           NUGET_PACKAGES: ${{ github.workspace }}/.nuget/packages
-        run: dotnet test HermodTests/HermodTests.csproj --configuration Release --no-build --filter "TestCategory!=LiveDNS" --logger "console;verbosity=normal" --logger "trx;LogFileName=${{ matrix.leg }}.trx" --results-directory artifacts
+        run: dotnet test HermodTests/HermodTests.csproj --configuration Release --no-build --filter "TestCategory!=LiveDNS&TestCategory!=External" --logger "console;verbosity=normal" --logger "trx;LogFileName=${{ matrix.leg }}.trx" --results-directory artifacts
 
       # The live DNS probes (Category "LiveDNS"): real queries to Cloudflare,
       # Google and charging.cloud over UDP/TCP/TLS/HTTPS/JSON. Informational on
@@ -129,6 +139,34 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           exit 0
 
+      # Category "External": what asks another service on the internet than a
+      # name server - so far one test, which reads the directory of Let's
+      # Encrypt's staging environment and asks it for an account that does not
+      # exist. Informational for the same reason as the probes above, and a step
+      # of its own, as one red among theirs would never be noticed.
+      - name: Live services (informational)
+        continue-on-error: true
+        timeout-minutes: 10
+        working-directory: Hermod
+        env:
+          NUGET_PACKAGES: ${{ github.workspace }}/.nuget/packages
+        shell: bash
+        run: |
+          set +e
+          dotnet test HermodTests/HermodTests.csproj --configuration Release --no-build \
+            --filter "TestCategory=External" --logger "console;verbosity=normal" \
+            --logger "trx;LogFileName=${{ matrix.leg }}-external.trx" --results-directory artifacts 2>&1 | tee external.txt
+          {
+            echo '## Live services (informational, ${{ runner.os }})'
+            echo
+            echo "Let's Encrypt's staging environment: a failure here most likely means it could not be reached."
+            echo
+            echo '```'
+            grep -E "^  (Passed|Failed|Skipped) |Total tests|Passed:|Failed:" external.txt || tail -5 external.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit 0
+
       # Both the library's packages and the test project's, in one go: `dotnet
       # list package` reads the graph the build just restored, and
       # HermodTests.csproj is the wider of the two — it carries everything
@@ -143,8 +181,8 @@ jobs:
       # either way and Styx needs no scan of its own for them.
       #
       # One leg, because this is a property of the dependency graph and not of
-      # the operating system. Printing it on both would only make a night look
-      # like it had found two of everything.
+      # the operating system. Printing it on each would only make a night look
+      # like it had found three of everything.
       #
       # Informational, and that is the part worth insisting on: an advisory
       # published overnight is news about the world, not a regression in this
@@ -174,15 +212,16 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           exit 0
 
-      # Two .trx files per leg: the gated set and the live probes. The step summary
-      # above reduces the probes to five counters, which is the right amount to read
-      # every morning but the wrong amount when a night looks odd — it cannot say
-      # WHICH of the 115 failed, so "84 failed" and "84 different ones failed" are
-      # indistinguishable across two nights. The probe .trx names them, and keeping
-      # it makes the trend the comment above asks for actually checkable.
+      # Three .trx files per leg: the gated set, the live probes and the live
+      # services. The step summary above reduces the probes to five counters,
+      # which is the right amount to read every morning but the wrong amount when
+      # a night looks odd — it cannot say WHICH of the 115 failed, so "84 failed"
+      # and "84 different ones failed" are indistinguishable across two nights.
+      # The probe .trx names them, and keeping it makes the trend the comment
+      # above asks for actually checkable.
       #
-      # continue-on-error on the probe step means it counts as successful here, so
-      # !cancelled() collects both files even on a night the live probes went red.
+      # continue-on-error on the live steps means they count as successful here, so
+      # !cancelled() collects all files even on a night those went red.
       - name: Upload test results
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
