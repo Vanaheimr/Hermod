@@ -89,6 +89,7 @@ jobs:
             ${{ matrix.leg }}-nuget-
 
       - name: Build
+        id: build
         working-directory: Hermod
         env:
           NUGET_PACKAGES: ${{ github.workspace }}/.nuget/packages
@@ -116,7 +117,12 @@ jobs:
       # mean "the runner could not ask", which says nothing about our resolver,
       # so they must not be able to turn the night red. Read the numbers below
       # for a trend instead; a sudden 115/115 failure IS worth investigating.
+      #
+      # Whether or not the gated set passed: the two have nothing to do with each
+      # other, and one red test there must not cost the night these numbers. Only
+      # without a build is there nothing to run. The same holds for the step below.
       - name: Live DNS probes (informational)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         continue-on-error: true
         timeout-minutes: 30
         working-directory: Hermod
@@ -145,6 +151,7 @@ jobs:
       # exist. Informational for the same reason as the probes above, and a step
       # of its own, as one red among theirs would never be noticed.
       - name: Live services (informational)
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         continue-on-error: true
         timeout-minutes: 10
         working-directory: Hermod
