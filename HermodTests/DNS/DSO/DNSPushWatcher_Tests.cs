@@ -277,19 +277,29 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
         internal static Task Eventually(Func<Boolean> Condition, String Because, TimeSpan? Within = null)
             => Eventually(Condition, () => Because, Within);
 
+        /// <summary>
+        /// Look until the condition holds, every 20 milliseconds, as often as
+        /// that fits into the given time.
+        ///
+        /// The looks are counted, not the time: a runner that stands still for
+        /// ten seconds uses up one of them, and what was waited for has the rest
+        /// to happen in. By the clock, the time was up when it went on, and
+        /// nobody looked again.
+        /// </summary>
         /// <param name="Because">The message of the failure, made when it fails: it may tell how things stand then.</param>
         internal static async Task Eventually(Func<Boolean> Condition, Func<String> Because, TimeSpan? Within = null)
         {
 
-            var until = DateTime.UtcNow + (Within ?? Wait);
+            var pause = TimeSpan.FromMilliseconds(20);
+            var looks = (Within ?? Wait) / pause;
 
             while (!Condition())
             {
 
-                if (DateTime.UtcNow > until)
+                if (looks-- <= 0)
                     Assert.Fail(Because());
 
-                await Task.Delay(20);
+                await Task.Delay(pause);
 
             }
 

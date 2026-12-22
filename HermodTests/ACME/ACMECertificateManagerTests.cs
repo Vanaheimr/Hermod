@@ -431,22 +431,22 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
 
             await manager.StartAsync();
 
-            Assert.That(await clock.NextDelayAsync(), Is.EqualTo(TimeSpan.FromHours(1)));
+            Assert.That(await clock.NextDelayAsync(() => CourseOf(manager)), Is.EqualTo(TimeSpan.FromHours(1)));
 
             var asked = ca.RenewalInfoAsked.Count;
             clock.Advance(TimeSpan.FromHours(1));
 
-            Assert.That(await clock.NextDelayAsync(), Is.EqualTo(TimeSpan.FromHours(1)));
+            Assert.That(await clock.NextDelayAsync(() => CourseOf(manager)), Is.EqualTo(TimeSpan.FromHours(1)));
             Assert.That(ca.RenewalInfoAsked.Count,     Is.EqualTo(asked + 1));
 
             // Within reasonable limits: a second is a minute, a week a day.
             ca.RenewalRetryAfter = "1";
             clock.Advance(TimeSpan.FromHours(1));
-            Assert.That(await clock.NextDelayAsync(), Is.EqualTo(TimeSpan.FromMinutes(1)));
+            Assert.That(await clock.NextDelayAsync(() => CourseOf(manager)), Is.EqualTo(TimeSpan.FromMinutes(1)));
 
             ca.RenewalRetryAfter = "604800";
             clock.Advance(TimeSpan.FromMinutes(1));
-            Assert.That(await clock.NextDelayAsync(), Is.EqualTo(TimeSpan.FromDays(1)));
+            Assert.That(await clock.NextDelayAsync(() => CourseOf(manager)), Is.EqualTo(TimeSpan.FromDays(1)));
 
         }
 
@@ -469,13 +469,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
             await manager.StartAsync();
             var first = manager.Certificate!;
 
-            Assert.That(await clock.NextDelayAsync(), Is.EqualTo(manager.CheckInterval));
+            Assert.That(await clock.NextDelayAsync(() => CourseOf(manager)), Is.EqualTo(manager.CheckInterval));
 
             // The window moved into the past: the loop's next look renews.
             ca!.DueAtOnce[first.Certificate.Thumbprint] = 0;
             clock.Advance(manager.CheckInterval);
 
-            await clock.NextDelayAsync();
+            await clock.NextDelayAsync(() => CourseOf(manager));
 
             var second = manager.Certificate!;
 
@@ -486,6 +486,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
 
         #endregion
 
+
+        #region (private) CourseOf(Manager)
+
+        /// <summary>
+        /// How far the background loop came: whether its question for the window
+        /// reached the certificate authority, and what went wrong, if it says so.
+        /// </summary>
+        private String CourseOf(ACMECertificateManager Manager)
+            => $"renewal information asked for {ca!.RenewalInfoAsked.Count} times, " +
+               $"its window {(Manager.RenewalInfo is { } info ? $"{info.Start:u} - {info.End:u}, retry after {info.RetryAfter?.ToString() ?? "-"}" : "unknown")}, " +
+               $"last error: {Manager.LastError ?? "none"}";
+
+        #endregion
 
         #region (private) SteppedClock
 
@@ -509,8 +522,27 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
             }
 
             /// <summary>The next delay a timer was made with - waited for, in real time, for ten seconds at most.</summary>
-            public async Task<TimeSpan> NextDelayAsync()
-                => await delays.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+            /// <param name="Course">How things stand, for the message when there is none.</param>
+            public async Task<TimeSpan> NextDelayAsync(Func<String> Course)
+            {
+
+                try
+                {
+                    return await delays.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+                }
+                catch (TimeoutException)
+                {
+
+                    Int32 waiting;
+
+                    lock (gate)
+                        waiting = timers.Count;
+
+                    throw new TimeoutException($"No delay was asked for within ten seconds: {waiting} timers waiting, {Course()}");
+
+                }
+
+            }
 
             public void Advance(TimeSpan By)
             {

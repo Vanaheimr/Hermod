@@ -185,22 +185,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
 
         }
 
-        private static async Task Eventually(Func<Boolean> Condition, String Because)
-        {
-
-            var until = DateTime.UtcNow + Wait;
-
-            while (!Condition())
-            {
-
-                if (DateTime.UtcNow > until)
-                    Assert.Fail(Because);
-
-                await Task.Delay(20);
-
-            }
-
-        }
+        private static Task Eventually(Func<Boolean> Condition, String Because)
+            => DNSPushWatcher_Tests.Eventually(Condition, Because);
 
         /// <summary>
         /// The zone, and how many subscriptions it has right now.
