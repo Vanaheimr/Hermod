@@ -369,7 +369,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 // for SIG(0) the query as it went on the wire, signature and all.
                 var wire = TransactionSecurity.SignQuery(ms.ToArray(), out var requestMAC);
 
-                await socket.SendToAsync(wire, SocketFlags.None, remoteEndPoint, timeoutCTS.Token).
+                // Without naming the server again, as the socket is connected to it:
+                // macOS and the BSDs refuse an address on a connected socket with
+                // EISCONN, where Windows and Linux take it.
+                await socket.SendAsync(wire, SocketFlags.None, timeoutCTS.Token).
                              ConfigureAwait(false);
 
                 transmissions++;
@@ -404,7 +407,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                             // ask again. The same transaction id, so a late answer
                             // to any earlier transmission still counts - and every
                             // one of them is still checked below.
-                            await socket.SendToAsync(wire, SocketFlags.None, remoteEndPoint, timeoutCTS.Token).
+                            await socket.SendAsync(wire, SocketFlags.None, timeoutCTS.Token).
                                          ConfigureAwait(false);
 
                             transmissions++;
