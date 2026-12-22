@@ -1294,8 +1294,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.PKI
             certGen.SetPublicKey    (SubjectPublicKey);
 
             // Tolerate small clock skew!
-            certGen.SetNotBefore    (now.     DateTime.AddMinutes(-5).ToUniversalTime());
-            certGen.SetNotAfter     (notAfter.DateTime.               ToUniversalTime());
+            // UtcDateTime, as DateTime would be taken for local time further down.
+            certGen.SetNotBefore    (now.     UtcDateTime.AddMinutes(-5));
+            certGen.SetNotAfter     (notAfter.UtcDateTime);
 
             certGen.AddExtension(
                 X509Extensions.SubjectKeyIdentifier,
@@ -1914,7 +1915,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.PKI
                                      RevocationFlag               = X509RevocationFlag.   ExcludeRoot,
                                      DisableCertificateDownloads  = true,
                                      VerificationTimeIgnored      = false,
-                                     VerificationTime             = (VerificationTime ?? Timestamp.Now).DateTime,
+                                     VerificationTime             = (VerificationTime ?? Timestamp.Now).UtcDateTime,  // DateTime would be taken for local time
                                      //CertificatePolicy            = new System.Security.Cryptography.OidCollection(),
                                      UrlRetrievalTimeout          = TimeSpan.FromSeconds(10)
                                  };

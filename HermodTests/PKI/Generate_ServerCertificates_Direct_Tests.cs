@@ -66,7 +66,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.PKI
 
             Assert.That(ServerCertificate.NotBefore,                                        Is.GreaterThanOrEqualTo(IssuerCertificate.NotBefore),                  "The server certificate must not be valid before the issuer certificate!");
             Assert.That(ServerCertificate.NotAfter,                                         Is.LessThanOrEqualTo   (IssuerCertificate.NotAfter),                   "The server certificate must not be valid after the issuer certificate!");
-            ServerCertificate.CheckValidity(Timestamp.Now.DateTime.ToUniversalTime());
+            ServerCertificate.CheckValidity(Timestamp.Now.UtcDateTime);
 
             // Verify with the issuer public key
             ServerCertificate.Verify(IssuerCertificate.GetPublicKey());

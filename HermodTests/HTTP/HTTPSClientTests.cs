@@ -17,9 +17,8 @@
 
 #region Usings
 
-using System.Security.Cryptography.X509Certificates;
-
 using org.GraphDefined.Vanaheimr.Illias;
+using org.GraphDefined.Vanaheimr.Hermod.PKI;
 using org.GraphDefined.Vanaheimr.Hermod.HTTP;
 
 #endregion
@@ -69,30 +68,28 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTPS
                                              return TLSValidationResult.Failed("Is not: 'OU=GraphDefined PKI Services, O=GraphDefined GmbH, CN=AHTTPSServerTests Server Certificate'!");
                                          }
 
-                                         // Trust chain verification. The root is what is trusted, rather
-                                         // than one more certificate and an unknown authority tolerated:
-                                         // macOS builds no chain up to a root nobody trusts.
-                                         var certificateChain = new X509Chain();
-                                         certificateChain.ChainPolicy.TrustMode         = X509ChainTrustMode.CustomRootTrust;
-                                         certificateChain.ChainPolicy.CustomTrustStore.Add(rootCA);
-                                         certificateChain.ChainPolicy.ExtraStore.      Add(serverCA);
-                                         certificateChain.ChainPolicy.RevocationMode    = X509RevocationMode.   NoCheck;
+                                         // Trust chain verification: the root is what is trusted.
+                                         var chainReport = PKIFactory.ValidateServerChain(
+                                                               certificate,
+                                                               serverCA,
+                                                               rootCA
+                                                           );
 
-                                         if (certificateChain.Build(certificate)      &&
-                                             certificateChain.ChainElements.Count > 0 &&
-                                             certificateChain.ChainElements[^1].Certificate.Thumbprint == rootCA.Thumbprint)
+                                         if (chainReport.IsValid             &&
+                                             chainReport.Elements.Length > 0 &&
+                                             chainReport.Elements[^1].Certificate.Thumbprint == rootCA.Thumbprint)
                                          {
                                              return TLSValidationResult.Success();
                                          }
 
                                          // Collect status errors
                                          var errors = new List<Error>();
-                                         errors.AddRange(Errors.From(certificateChain.ChainStatus.Select(status => $"{status.Status} => '{status.StatusInformation}'!")));
+                                         errors.AddRange(Errors.From(chainReport.Status.Select(status => $"{status.Status} => '{status.StatusInformation}'!")));
 
-                                         foreach (var chainElement in certificateChain.ChainElements)
+                                         foreach (var (elementCertificate, elementStatus) in chainReport.Elements)
                                          {
-                                             foreach (var chainStatus in chainElement.ChainElementStatus)
-                                                 errors.AddRange(Error.Create($"{chainElement.Certificate.SubjectName} => '{chainStatus.StatusInformation}'!"));
+                                             foreach (var chainStatus in elementStatus)
+                                                 errors.AddRange(Error.Create($"{elementCertificate.Subject} => '{chainStatus.StatusInformation}'!"));
                                          }
 
                                          return TLSValidationResult.Failed(errors);

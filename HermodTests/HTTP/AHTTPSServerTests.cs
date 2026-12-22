@@ -42,23 +42,38 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTPS
         protected readonly HTTPServer                httpsServer;
         protected readonly HTTPAPI                        httpsAPI;
 
-        protected AsymmetricCipherKeyPair                 rootCA_RSAKeyPair;
+        protected AsymmetricCipherKeyPair                 rootCA_KeyPair;
         protected Org.BouncyCastle.X509.X509Certificate   rootCA_X509v3;
         protected X509Certificate2                        rootCA;
 
-        protected AsymmetricCipherKeyPair                 serverCA_RSAKeyPair;
+        protected AsymmetricCipherKeyPair                 serverCA_KeyPair;
         protected Org.BouncyCastle.X509.X509Certificate   serverCA_X509v3;
         protected X509Certificate2                        serverCA;
 
-        protected AsymmetricCipherKeyPair                 serverRSAKeyPair;
+        protected AsymmetricCipherKeyPair                 serverKeyPair;
         protected X509Certificate2                        serverCertificate;
 
-        protected AsymmetricCipherKeyPair                 clientCA_RSAKeyPair;
+        protected AsymmetricCipherKeyPair                 clientCA_KeyPair;
         protected Org.BouncyCastle.X509.X509Certificate   clientCA_X509v3;
         protected X509Certificate2                        clientCA;
 
-        protected AsymmetricCipherKeyPair                 clientRSAKeyPair;
+        protected AsymmetricCipherKeyPair                 clientKeyPair;
         protected X509Certificate2                        clientCertificate;
+
+        #endregion
+
+        #region (private static) NewKeyPair()
+
+        /// <summary>
+        /// RSA keys, and on macOS those of an elliptic curve: it found no way from
+        /// the server certificate to its issuer where RSA keys had signed both.
+        /// Which signatures it does follow, ChainsBySignature_Tests tells.
+        /// </summary>
+        private static AsymmetricCipherKeyPair NewKeyPair()
+
+            => OperatingSystem.IsMacOS()
+                   ? PKIFactory.GenerateECCKeyPair()
+                   : PKIFactory.GenerateRSAKeyPair(2048);
 
         #endregion
 
@@ -68,19 +83,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTPS
         {
 
             // Root CA
-            rootCA_RSAKeyPair           = PKIFactory.GenerateRSAKeyPair(2048);
+            rootCA_KeyPair              = NewKeyPair();
             rootCA_X509v3               = PKIFactory.CreateRootCACertificate(
                                               "AHTTPSServerTests Root CA",
-                                              rootCA_RSAKeyPair
+                                              rootCA_KeyPair
                                           );
             rootCA                      = rootCA_X509v3.ToDotNet()!;
 
             // Server CA
-            serverCA_RSAKeyPair         = PKIFactory.GenerateRSAKeyPair(2048);
+            serverCA_KeyPair            = NewKeyPair();
             serverCA_X509v3             = PKIFactory.CreateIntermediateCA(
                                               "AHTTPSServerTests Server CA",
-                                              serverCA_RSAKeyPair.Public,
-                                              rootCA_RSAKeyPair.Private,
+                                              serverCA_KeyPair.Public,
+                                              rootCA_KeyPair.Private,
                                               rootCA_X509v3
                                           );
             serverCA                    = serverCA_X509v3.ToDotNet()!;
@@ -90,36 +105,36 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTPS
             // validators below accept the name mismatch, and the server answered
             // anyway until it learned to refuse a request for an origin its
             // certificate does not cover (RFC 9110, Section 7.4).
-            serverRSAKeyPair            = PKIFactory.GenerateRSAKeyPair(2048);
+            serverKeyPair               = NewKeyPair();
             serverCertificate           = PKIFactory.SignServerCertificate(
                                               "AHTTPSServerTests Server Certificate",
                                               [
                                                   new GeneralName(GeneralName.IPAddress, "127.0.0.1"),
                                                   new GeneralName(GeneralName.DnsName,   "localhost")
                                               ],
-                                              serverRSAKeyPair.Public,
-                                              serverCA_RSAKeyPair.Private,
+                                              serverKeyPair.Public,
+                                              serverCA_KeyPair.Private,
                                               serverCA_X509v3
-                                          ).ToDotNet(serverRSAKeyPair.Private)!;
+                                          ).ToDotNet(serverKeyPair.Private)!;
 
             // Client CA
-            clientCA_RSAKeyPair         = PKIFactory.GenerateRSAKeyPair(2048);
+            clientCA_KeyPair            = NewKeyPair();
             clientCA_X509v3             = PKIFactory.CreateIntermediateCA(
                                               "AHTTPSServerTests Client CA",
-                                              clientCA_RSAKeyPair.Public,
-                                              rootCA_RSAKeyPair.Private,
+                                              clientCA_KeyPair.Public,
+                                              rootCA_KeyPair.Private,
                                               rootCA_X509v3
                                           );
             clientCA                    = clientCA_X509v3.ToDotNet()!;
 
-            clientRSAKeyPair            = PKIFactory.GenerateRSAKeyPair(2048);
+            clientKeyPair               = NewKeyPair();
             clientCertificate           = PKIFactory.SignServerCertificate(
                                               "AHTTPSServerTests Client Certificate",
                                               null,
-                                              clientRSAKeyPair.Public,
-                                              clientCA_RSAKeyPair.Private,
+                                              clientKeyPair.Public,
+                                              clientCA_KeyPair.Private,
                                               clientCA_X509v3
-                                          ).ToDotNet(clientRSAKeyPair.Private)!;
+                                          ).ToDotNet(clientKeyPair.Private)!;
 
             // HTTPS server configuration
             httpsServer                 = new HTTPServer(

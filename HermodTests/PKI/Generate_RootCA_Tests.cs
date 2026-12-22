@@ -61,7 +61,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.PKI
             Assert.That(serialUnsigned.Length,                                              Is.GreaterThan(0),                                                     "Serial must be positive!");
 
             Assert.That(RootCACertificate.NotAfter,                                         Is.GreaterThan(RootCACertificate.NotBefore),                           "Validity range must be sane!");
-            RootCACertificate.CheckValidity(Timestamp.Now.DateTime.ToUniversalTime());
+            RootCACertificate.CheckValidity(Timestamp.Now.UtcDateTime);
 
             // Verify with the subject/issuer (self-signed) public key
             RootCACertificate.Verify(publicKey);
