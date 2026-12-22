@@ -497,6 +497,25 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
         }
 
+
+        /// <summary>
+        /// RFC 5322 §2.2: "Header fields are lines beginning with a field name"; RFC 6409 §8: "Any
+        /// message forwarded or delivered by the MSA MUST conform to the requirements of [SMTP-MTA]
+        /// and [MESSAGE-FORMAT]" - with or without a Message-ID the server puts above it.
+        /// </summary>
+        [TestCase(" and more\r\n",   "",                                         TestName = "A submission that begins with a space is 554")]
+        [TestCase("\tand more\r\n",  "",                                         TestName = "A submission that begins with a tab is 554")]
+        [TestCase(" and more\r\n",   "Message-ID: <1@client.example>\r\n",       TestName = "A submission that begins with a space, with a Message-ID of its own, is 554")]
+        public async Task A_submission_that_begins_with_white_space_is_554(String First, String Fields)
+        {
+
+            await using var server = SubmissionAgent();
+
+            Assert.That((await SubmitAsync(server, $"{First}From: <alice@hermod.test>\r\n{SubmittedDate}\r\n{Fields}")).Code, Is.EqualTo(554));
+            Assert.That(server.Storage.Messages, Is.Empty);
+
+        }
+
     }
 
 }
