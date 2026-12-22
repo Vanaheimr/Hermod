@@ -141,11 +141,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP2
             }
         }
 
-        private async Task<String?> SendGetAndReadStatusAsync(SslStream ssl)
+        private async Task<String?> SendGetAndReadStatusAsync(SslStream ssl, IPPort? port = null)
         {
             var enc   = new HPACKEncoder();
             var block = enc.EncodeHeaderBlock(
-                [(":method", "GET"), (":scheme", "https"), (":authority", $"localhost:{srv.Port}"), (":path", "/")]);
+                [(":method", "GET"), (":scheme", "https"), (":authority", $"localhost:{port ?? srv.Port}"), (":path", "/")]);
             await ssl.WriteAsync(HTTP2Frame.CreateHeaders(1, block, EndStream: true, EndHeaders: true).Serialize());
             await ssl.FlushAsync();
 
@@ -205,8 +205,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP2
             await ssl.WriteAsync(HTTP2Frame.CreateHeaders(1, block, EndStream: false, EndHeaders: false).Serialize());
             await ssl.FlushAsync();
 
-            Assert.That(await clock.FireAsync(InProgress, since, Step), Is.True, "the server set its in-progress timeout");
-            Assert.That(await ClosesWithinAsync(ssl, Step),            Is.True, "connection closed after in-progress (header block) timeout");
+            // The first in-progress timeout is that of the payload of this HEADERS
+            // frame, the second that of the CONTINUATION. The first one, fired just
+            // as the server had read the payload, ended nothing: the connection
+            // stayed open.
+            Assert.That(await clock.FireAsync(InProgress, since, Step, Skip: 1), Is.True, "the server set its in-progress timeout for the CONTINUATION");
+            Assert.That(await ClosesWithinAsync(ssl, Step),                     Is.True, "connection closed after in-progress (header block) timeout");
         }
 
         #endregion
@@ -275,6 +279,43 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP2
             // Never start TLS — the handshake timeout must drop the raw TCP.
             Assert.That(await clock.FireAsync(Handshake, since, Step), Is.True, "the server set its handshake timeout");
             Assert.That(await ClosesWithinAsync(raw, Step),           Is.True, "raw TCP dropped after handshake timeout");
+        }
+
+        #endregion
+
+        #region ATimeoutThatFiresAsItsOperationEnds_ThrowsNothing()
+
+        /// <summary>
+        /// A timer that fires as the handshake or the read it bounds completes
+        /// runs its callback when both are over. It threw an
+        /// ObjectDisposedException then, on a thread of the pool: the end of
+        /// the process.
+        /// </summary>
+        [Test]
+        public async Task ATimeoutThatFiresAsItsOperationEnds_ThrowsNothing()
+        {
+
+            var idle       = TimeSpan.FromSeconds(7);
+            var lateClock  = new HeldTimeouts(Handshake, Preface, InProgress, idle);
+
+            await using (var server = await TestH2Server.StartAsync(Handler,
+                                                                    Timeouts: new HTTP2Timeouts {
+                                                                                  Handshake    = Handshake,
+                                                                                  Preface      = Preface,
+                                                                                  SettingsAck  = SettingsAck,
+                                                                                  Idle         = idle,
+                                                                                  InProgress   = InProgress,
+                                                                                  TimeProvider = lateClock
+                                                                              }))
+            {
+                using var ssl = await H2Raw.ConnectTlsAsync(server.Port);
+                await HandshakeAsync(ssl, ackServerSettings: true);
+                Assert.That(await SendGetAndReadStatusAsync(ssl, server.Port), Is.EqualTo("200"));
+            }
+
+            Assert.That(lateClock.Mark,               Is.GreaterThan(3), "handshake, preface and frames were bounded");
+            Assert.That(lateClock.RunEveryCallback,   Throws.Nothing);
+
         }
 
         #endregion

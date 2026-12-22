@@ -70,6 +70,33 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP2
         /// </summary>
         public static readonly HTTP2Timeouts Default = new();
 
+
+        /// <summary>
+        /// Cancel the given source once the given time is up on the
+        /// <see cref="TimeProvider"/>. Dispose of the timer when the operation
+        /// it bounds is over, and of the source after it.
+        ///
+        /// A timer does not wait for its callback when it is disposed of: one
+        /// that fires as the operation completes may still run once the source
+        /// is gone. There is nothing left to cancel then - and an exception
+        /// here is on a thread of the pool, where it ends the process.
+        /// </summary>
+        internal ITimer CancelAfter(CancellationTokenSource Source, TimeSpan Timeout)
+
+            => TimeProvider.CreateTimer(
+                   static state => {
+                       try
+                       {
+                           ((CancellationTokenSource) state!).Cancel();
+                       }
+                       catch (ObjectDisposedException)
+                       { }
+                   },
+                   Source,
+                   Timeout,
+                   System.Threading.Timeout.InfiniteTimeSpan
+               );
+
     }
 
 }

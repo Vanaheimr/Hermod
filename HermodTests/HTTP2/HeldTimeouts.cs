@@ -67,7 +67,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP2
         /// yet disposed of, once there is one; false if there is none within
         /// the timeout.
         /// </summary>
-        public async Task<Boolean> FireAsync(TimeSpan DueTime, Int32 Since, TimeSpan Timeout)
+        /// <param name="Skip">How many timers of that length since the mark are of an earlier step, and are left alone.</param>
+        public async Task<Boolean> FireAsync(TimeSpan DueTime, Int32 Since, TimeSpan Timeout, Int32 Skip = 0)
         {
 
             using var timeout = new CancellationTokenSource(Timeout);
@@ -80,7 +81,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP2
 
                 lock (sync)
                 {
-                    due  = [.. timers.Skip(Since).Where(timer => timer.DueTime == DueTime)];
+                    due  = [.. timers.Skip(Since).Where(timer => timer.DueTime == DueTime).Skip(Skip)];
                     next = changed.Task;
                 }
 
@@ -102,6 +103,25 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP2
                 }
 
             }
+
+        }
+
+        /// <summary>
+        /// Run the callback of every timer held so far on this thread, also of
+        /// those disposed of: a timer that fires as it is disposed of runs its
+        /// callback after that. What the callbacks throw is thrown here - on a
+        /// thread of the pool it would end the process.
+        /// </summary>
+        public void RunEveryCallback()
+        {
+
+            List<HeldTimer> all;
+
+            lock (sync)
+                all = [.. timers];
+
+            foreach (var timer in all)
+                timer.RunCallback();
 
         }
 
@@ -143,6 +163,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP2
                 return true;
 
             }
+
+            public void RunCallback()
+                => Callback(State);
 
             public Boolean Change(TimeSpan DueTime, TimeSpan Period)
                 => Volatile.Read(ref done) == 0;

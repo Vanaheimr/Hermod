@@ -626,11 +626,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP2
         {
 
             using var timeoutCts   = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            using var timeoutTimer = timeouts.TimeProvider.CreateTimer(
-                                         static state => ((CancellationTokenSource) state!).Cancel(),
-                                         timeoutCts,
-                                         Timeout,
-                                         System.Threading.Timeout.InfiniteTimeSpan);
+            using var timeoutTimer = timeouts.CancelAfter(timeoutCts, Timeout);
 
             var offset = 0;
 

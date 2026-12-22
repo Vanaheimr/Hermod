@@ -452,11 +452,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP2
                     {
 
                         using var handshakeCts   = CancellationTokenSource.CreateLinkedTokenSource(Token);
-                        using var handshakeTimer = timeouts.TimeProvider.CreateTimer(
-                                                       static state => ((CancellationTokenSource) state!).Cancel(),
-                                                       handshakeCts,
-                                                       timeouts.Handshake,
-                                                       Timeout.InfiniteTimeSpan);
+                        using var handshakeTimer = timeouts.CancelAfter(handshakeCts, timeouts.Handshake);
 
                         try
                         {
@@ -594,11 +590,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP2
                         // connection slot indefinitely (Slowloris at the TLS layer).
                         using (var handshakeCts = CancellationTokenSource.CreateLinkedTokenSource(Token))
                         {
-                            using var handshakeTimer = timeouts.TimeProvider.CreateTimer(
-                                                           static state => ((CancellationTokenSource) state!).Cancel(),
-                                                           handshakeCts,
-                                                           timeouts.Handshake,
-                                                           Timeout.InfiniteTimeSpan);
+                            using var handshakeTimer = timeouts.CancelAfter(handshakeCts, timeouts.Handshake);
                             try
                             {
                                 await sslStream.AuthenticateAsServerAsync(sslOptions, handshakeCts.Token);

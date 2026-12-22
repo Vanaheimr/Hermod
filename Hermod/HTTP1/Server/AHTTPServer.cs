@@ -712,6 +712,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         {
 
             CancellationTokenSource? bodyReadTimeoutCancellation   = null;
+            var                      bodyReadTimeout               = Timeout.InfiniteTimeSpan;
 
             // One deadline per request, not one per read: a timeout that
             // starts again with every read is kept open by a client sending
@@ -1052,15 +1053,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
                             if (bodyStream is not null)
                             {
+                                bodyReadTimeout             = BodyReadTimeout;
                                 bodyReadTimeoutCancellation = CreateReadTimeoutCancellationSource(
                                                                   CancellationToken,
-                                                                  BodyReadTimeout
+                                                                  bodyReadTimeout
                                                               );
 
                                 bodyStream = new DeadlineStream(
                                                  bodyStream,
                                                  bodyReadTimeoutCancellation.Token,
-                                                 BodyReadTimeout,
+                                                 bodyReadTimeout,
                                                  LeaveInnerStreamOpen: false
                                              );
                             }
@@ -1117,8 +1119,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                             // reads one byte a minute held the connection all
                             // that time, without any answer. What is not there
                             // within the receive timeout closes the connection.
+                            var       discardTimeout  = DiscardTimeout;
                             using var discardDeadline = CancellationTokenSource.CreateLinkedTokenSource(CancellationToken);
-                            discardDeadline.CancelAfter(DiscardTimeout);
+                            discardDeadline.CancelAfter(discardTimeout);
 
                             try
                             {
@@ -1171,11 +1174,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                             }
                             catch (OperationCanceledException) when (discardDeadline.IsCancellationRequested &&
                                                                      !CancellationToken.IsCancellationRequested &&
-                                                                     bodyReadTimeoutCancellation?.IsCancellationRequested == true)
+                                                                     (bodyReadTimeoutCancellation?.IsCancellationRequested == true ||
+                                                                      (bodyReadTimeout != Timeout.InfiniteTimeSpan &&
+                                                                       bodyReadTimeout <= discardTimeout)))
                             {
                                 // Both ran out - the body's own deadline is the
                                 // shorter one where it is all there is -, and that
-                                // is the body's own: a 408, as above.
+                                // is the body's own: a 408, as above. A body's
+                                // deadline that is no longer than this one began
+                                // before it and is over as well, whichever of the
+                                // two timers happened to fire first.
                                 bodyStream.Dispose();
                                 httpResponse = CreateRequestTimeoutResponse(request);
                             }
