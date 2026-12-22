@@ -183,6 +183,94 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.BouncyCastle
 
         }
 
+        #region The time of the literal data (RFC 9580 §5.9)
+
+        /// <summary>
+        /// The time a message says its content was last modified at, found under its
+        /// encryption, its compression and its one-pass signature.
+        /// </summary>
+        private static DateTimeOffset ModificationTimeOf(Byte[] Ciphertext)
+        {
+
+            using var decoder = PgpUtilities.GetDecoderStream(new MemoryStream(Ciphertext));
+
+            var encrypted   = ((PgpEncryptedDataList) new PgpObjectFactory(decoder).NextPgpObject()).
+                                  GetEncryptedDataObjects().
+                                  Cast<PgpPublicKeyEncryptedData>().
+                                  Single();
+
+            var privateKey  = OpenPGP.ReadSecretKeyRing(SecretKey).
+                                  GetSecretKey(encrypted.KeyId)!.
+                                  ExtractPrivateKey(Passphrase.ToCharArray());
+
+            var compressed  = (PgpCompressedData) new PgpObjectFactory(encrypted.GetDataStream(privateKey)).NextPgpObject();
+            var content     = new PgpObjectFactory(compressed.GetDataStream());
+
+            Assert.That(content.NextPgpObject(),  Is.InstanceOf<PgpOnePassSignatureList>());
+
+            return new DateTimeOffset(((PgpLiteralData) content.NextPgpObject()).ModificationTime);
+
+        }
+
+        /// <summary>
+        /// The message encrypted by EncryptSignAndZip, last modified at the given time.
+        /// </summary>
+        private static Byte[] EncryptModifiedAt(DateTimeOffset? LastModificationTime)
+        {
+
+            var plaintext   = Encoding.UTF8.GetBytes("When was this written?");
+            var encryption  = OpenPGP.ReadPublicKeyRing(PublicKey).GetPublicKeys().Cast<PgpPublicKey>().First(key => key.IsEncryptionKey);
+
+            using var ciphertext = new MemoryStream();
+
+            OpenPGP.EncryptSignAndZip(
+                new MemoryStream(plaintext),
+                (UInt64) plaintext.Length,
+                OpenPGP.ReadSecretKey(SecretKey)!,
+                Passphrase,
+                encryption,
+                ciphertext,
+                LastModificationTime: LastModificationTime
+            );
+
+            return ciphertext.ToArray();
+
+        }
+
+        /// <summary>
+        /// It was written as the clock on the wall showed it, and read as if that wall
+        /// stood where this machine does: a time in UTC was off by the machine's distance
+        /// from UTC. Of the zones below at least one is not this machine's, so this fails
+        /// on a machine in UTC as well.
+        /// </summary>
+        [TestCase( 0)]
+        [TestCase( 1)]
+        [TestCase( 9)]
+        [TestCase(-8)]
+        public void A_message_says_when_its_content_was_modified_whatever_the_time_zone(Int32 Hours)
+        {
+
+            var modified = new DateTimeOffset(2026, 7, 1, 12, 34, 56, TimeSpan.Zero);
+
+            Assert.That(ModificationTimeOf(EncryptModifiedAt(modified.ToOffset(TimeSpan.FromHours(Hours)))),
+                        Is.EqualTo(modified));
+
+        }
+
+        [Test]
+        public void A_message_whose_time_is_not_given_says_it_was_modified_now()
+        {
+
+            // The packet counts in whole seconds.
+            var before    = DateTimeOffset.UtcNow.AddSeconds(-1);
+            var modified  = ModificationTimeOf(EncryptModifiedAt(null));
+
+            Assert.That(modified,  Is.InRange(before, DateTimeOffset.UtcNow));
+
+        }
+
+        #endregion
+
 
         #region Integrity protection (RFC 9580 §5.7, §5.13.1)
 

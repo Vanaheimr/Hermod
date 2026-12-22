@@ -681,7 +681,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod
                                              PgpLiteralData.Binary,
                                              Name,
                                              (Int64) Length,
-                                             ModificationTime.DateTime);
+                                             ModificationTime.UtcDateTime);  // DateTime would be taken for local time
 
         }
 
