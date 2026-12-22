@@ -37,12 +37,18 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
         /// <summary>
         /// Split a raw message into its header block and body. The body excludes the blank
-        /// separator line. Line endings in the returned parts are normalized to CRLF.
+        /// separator line. Line endings in the returned parts are normalized to CRLF. A message
+        /// that begins with the empty line has no header fields (RFC 5322 §2.1): a signature below
+        /// it is text of its body, and signs nothing.
         /// </summary>
         public static (String Headers, String Body) Split(String message)
         {
 
             var norm = message.Replace("\r\n", "\n");
+
+            if (norm.StartsWith('\n'))
+                return ("", norm[1..].Replace("\n", "\r\n"));
+
             var idx  = norm.IndexOf("\n\n", StringComparison.Ordinal);
 
             if (idx < 0)

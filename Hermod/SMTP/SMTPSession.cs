@@ -2506,6 +2506,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
         // the headers-only body of a DMARC forensic (ARF) report.
         private static string ExtractHeaderBlock(string rawMessage)
         {
+
+            // A message that begins with the empty line has no header fields (RFC 5322 §2.1).
+            if (rawMessage.StartsWith("\r\n", StringComparison.Ordinal) || rawMessage.StartsWith('\n'))
+                return "";
+
             var split = rawMessage.IndexOf("\r\n\r\n", StringComparison.Ordinal);
             if (split < 0)
                 split = rawMessage.IndexOf("\n\n", StringComparison.Ordinal);
