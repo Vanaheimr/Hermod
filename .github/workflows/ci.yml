@@ -7,6 +7,10 @@ on:
     branches: [master]
   # Manual runs from the Actions tab ("Run workflow"), same as nightly.yml.
   workflow_dispatch:
+    inputs:
+      macos:
+        description: Leave empty. Set by the macos job, the commit to build on macOS only.
+        type: string
 
 concurrency:
   # Pull requests: one run per branch, newest wins — a run against a head
@@ -22,7 +26,7 @@ concurrency:
   # off, is what makes that hold for more than two pushes: a group keeps at
   # most one run *pending*, so a third push discards the second before it
   # ever starts.
-  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  group: ci-${{ inputs.macos && format('macos-{0}', inputs.macos) || github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -52,17 +56,17 @@ jobs:
     # fail-fast is off on purpose: "red on exactly one platform" is the most
     # valuable signal this matrix produces, so one leg must not cancel the
     # others.
+    #
+    # macOS is not part of a normal run. The macos job starts it as a run of its
+    # own, with the commit in inputs.macos.
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: windows-latest
-            leg: windows-latest
-          - os: ubuntu-latest
-            container: debian:13
-            leg: debian-13-container
-          - os: macos-latest
-            leg: macos-latest
+        include: >-
+          ${{ fromJSON(inputs.macos
+          && '[{ "os": "macos-latest",   "leg": "macos-latest" }]'
+          || '[{ "os": "windows-latest", "leg": "windows-latest" },
+               { "os": "ubuntu-latest",  "container": "debian:13", "leg": "debian-13-container" }]') }}
     runs-on: ${{ matrix.os }}
     container: ${{ matrix.container }}
     steps:
@@ -98,6 +102,8 @@ jobs:
       # That is arguably the honest signal, but it is a choice, not an accident.
       - uses: actions/checkout@v7
         with:
+          # Empty in a normal run, which means the commit of the run.
+          ref: ${{ inputs.macos }}
           path: Hermod
 
       - uses: actions/checkout@v7
@@ -171,3 +177,13 @@ jobs:
         with:
           name: test-results-${{ matrix.leg }}
           path: Hermod/artifacts/*.trx
+
+  macos:
+    # GitHub does not always have a macOS runner free. Then macOS is skipped with
+    # a warning; a macOS job that ran and failed fails this one.
+    if: ${{ !inputs.macos }}
+    permissions:
+      actions: write
+    uses: ./.github/workflows/macos-if-available.yml
+    with:
+      workflow: ci.yml

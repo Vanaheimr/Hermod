@@ -15,9 +15,13 @@ on:
     # runs by tens of minutes.
     - cron: '17 2 * * *'
   workflow_dispatch:
+    inputs:
+      macos:
+        description: Leave empty. Set by the macos job, the commit to build on macOS only.
+        type: string
 
 concurrency:
-  group: nightly-${{ github.ref }}
+  group: nightly-${{ inputs.macos && format('macos-{0}', inputs.macos) || github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -27,17 +31,17 @@ jobs:
     # these — in short: Schannel/CryptoAPI vs OpenSSL chain building, the SDK
     # image being Debian-12-based with an OpenSSL too old for ML-KEM, and
     # macOS having neither ML-KEM nor TLS 1.3 in SslStream.
+    #
+    # macOS is not part of a normal run. The macos job starts it as a run of its
+    # own, with the commit in inputs.macos.
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: windows-latest
-            leg: windows-latest
-          - os: ubuntu-latest
-            container: debian:13
-            leg: debian-13-container
-          - os: macos-latest
-            leg: macos-latest
+        include: >-
+          ${{ fromJSON(inputs.macos
+          && '[{ "os": "macos-latest",   "leg": "macos-latest" }]'
+          || '[{ "os": "windows-latest", "leg": "windows-latest" },
+               { "os": "ubuntu-latest",  "container": "debian:13", "leg": "debian-13-container" }]') }}
     runs-on: ${{ matrix.os }}
     container: ${{ matrix.container }}
     steps:
@@ -63,6 +67,8 @@ jobs:
       # and there is no submodule for it.
       - uses: actions/checkout@v7
         with:
+          # Empty in a normal run, which means the commit of the run.
+          ref: ${{ inputs.macos }}
           path: Hermod
 
       - uses: actions/checkout@v7
@@ -235,3 +241,13 @@ jobs:
         with:
           name: test-results-${{ matrix.leg }}
           path: Hermod/artifacts/*.trx
+
+  macos:
+    # GitHub does not always have a macOS runner free. Then macOS is skipped with
+    # a warning; a macOS job that ran and failed fails this one.
+    if: ${{ !inputs.macos }}
+    permissions:
+      actions: write
+    uses: ./.github/workflows/macos-if-available.yml
+    with:
+      workflow: nightly.yml
