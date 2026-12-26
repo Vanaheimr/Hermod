@@ -75,8 +75,13 @@ byte[]  payload   length - 1 bytes
 
      - `subprotocol` is the client's first choice that the server speaks. It is left out where the
        client offered none.
+     - A protocol of several versions can require a subprotocol, on either side (Hermod:
+       `RequireSubprotocol`, off by default; OCPP switches it on). The server then answers a HELLO
+       without `subprotocols` with REFUSED `unsupported-subprotocol`, and the client answers a WELCOME
+       without `subprotocol` with CLOSE `1002`.
      - A client that offered some, none of which the server speaks, gets REFUSED `unsupported-subprotocol`.
-     - A client checks that the subprotocol chosen is one it offered.
+     - A client checks that the subprotocol chosen is one it offered, and ends the connection with
+       CLOSE `1002` otherwise.
    - **REFUSED**, with a code such as `unsupported-subprotocol`, `invalid-hello`, or one of the
      application's. The server closes the channel after it.
      - A refusal is final: the client does not try again by itself.

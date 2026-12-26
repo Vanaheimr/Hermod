@@ -150,9 +150,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
         /// <summary>
         /// The subprotocols served. A client that offers some, and none of these, is refused; one that
-        /// offers none is served without one, unless <see cref="SshMessageServer.ValidateHello"/> says otherwise.
+        /// offers none is served without one, unless <see cref="RequireSubprotocol"/> or
+        /// <see cref="SshMessageServer.ValidateHello"/> says otherwise.
         /// </summary>
         public IReadOnlyList<String>         Subprotocols       { get; init; } = [];
+
+        /// <summary>
+        /// Whether a client that offers no subprotocol is refused with "unsupported-subprotocol": for a
+        /// protocol of several versions, such as OCPP, where neither side could know which one is spoken.
+        /// Not by default, as a subsystem such as "wwcp@open.charging.cloud" already says what is spoken.
+        /// </summary>
+        public Boolean                       RequireSubprotocol { get; init; }
 
         /// <summary>
         /// The largest message the server takes - told to every client in its WELCOME.
@@ -386,9 +394,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         /// <summary>
         /// A server of messages over the given subsystem.
         /// </summary>
+        /// <exception cref="ArgumentException">The options require a subprotocol, but name none.</exception>
         public SshMessageServer(SshMessageServerOptions Options)
         {
+
+            if (Options.RequireSubprotocol && Options.Subprotocols.Count == 0)
+                throw new ArgumentException("A subprotocol is required, but none is served.", nameof(Options));
+
             this.Options = Options;
+
         }
 
         #endregion
@@ -563,7 +577,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
             String? subprotocol = null;
 
-            if (hello.Subprotocols.Count > 0 && Options.Subprotocols.Count > 0)
+            if (Options.RequireSubprotocol ||
+               (hello.Subprotocols.Count > 0 && Options.Subprotocols.Count > 0))
             {
 
                 subprotocol = hello.Subprotocols.FirstOrDefault(offered => Options.Subprotocols.Contains(offered, StringComparer.Ordinal));
@@ -766,7 +781,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         /// version, say: it reads the HELLO, and hands the client to the first server that speaks the
         /// client's first choice it can serve, as that server would have chosen it. A client that offers
         /// none of them is refused with "unsupported-subprotocol", naming what they speak together; one
-        /// that offers none at all goes to the first server.
+        /// that offers none at all goes to the first server that does not require one
+        /// (<see cref="SshMessageServerOptions.RequireSubprotocol"/>), and is refused likewise where all do.
         /// </summary>
         /// <remarks>
         /// For "OCPP-over-SSH" a charging station's commissioning listener: OCPP 2.x and OCPP 1.6 are two
@@ -823,24 +839,21 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
                            var hello = SshMessageHello.Parse(frame.Payload);
 
-                           if (hello.Subprotocols.Count > 0)
+                           var serving = hello.Subprotocols.Count > 0
+                                             ? hello.Subprotocols.
+                                                     Select (offered => Servers.FirstOrDefault(server => server.Options.Subprotocols.Contains(offered, StringComparer.Ordinal))).
+                                                     FirstOrDefault(server => server is not null)
+                                             : Servers.FirstOrDefault(server => !server.Options.RequireSubprotocol);
+
+                           if (serving is null)
                            {
-
-                               var serving = hello.Subprotocols.
-                                                 Select (offered => Servers.FirstOrDefault(server => server.Options.Subprotocols.Contains(offered, StringComparer.Ordinal))).
-                                                 FirstOrDefault(server => server is not null);
-
-                               if (serving is null)
-                               {
-                                   await RefuseAsync(context.Channel,
-                                                     SshMessageRefusal.UnsupportedSubprotocol,
-                                                     $"This subsystem speaks {String.Join(", ", Servers.SelectMany(server => server.Options.Subprotocols).Distinct(StringComparer.Ordinal).Select(id => $"'{id}'"))}.").ConfigureAwait(false);
-                                   return;
-                               }
-
-                               chosen = serving;
-
+                               await RefuseAsync(context.Channel,
+                                                 SshMessageRefusal.UnsupportedSubprotocol,
+                                                 $"This subsystem speaks {String.Join(", ", Servers.SelectMany(server => server.Options.Subprotocols).Distinct(StringComparer.Ordinal).Select(id => $"'{id}'"))}.").ConfigureAwait(false);
+                               return;
                            }
+
+                           chosen = serving;
 
                        }
                        catch (SshMessageProtocolException)

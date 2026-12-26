@@ -104,6 +104,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         public IReadOnlyList<String>                     Subprotocols       { get; init; } = [];
 
         /// <summary>
+        /// Whether a server that welcomes the client without choosing one of its <see cref="Subprotocols"/>
+        /// is left again, with CLOSE 1002: for a protocol of several versions, such as OCPP, where neither
+        /// side could know which one is spoken. Not by default.
+        /// </summary>
+        public Boolean                                   RequireSubprotocol { get; init; }
+
+        /// <summary>
         /// What the HELLO tells besides the subprotocols and the limit.
         /// </summary>
         public JObject?                                  HelloProperties    { get; init; }
@@ -229,12 +236,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         /// <summary>
         /// A client of messages over the given SSH subsystem; <see cref="ConnectAsync"/> connects it.
         /// </summary>
-        /// <exception cref="ArgumentException">The options name neither an SSH login nor a connection to take.</exception>
+        /// <exception cref="ArgumentException">The options name neither an SSH login nor a connection to take, or require a subprotocol but offer none.</exception>
         public SshMessageClient(SshMessageClientOptions Options)
         {
 
             if (Options.Ssh is null && Options.Connection is null)
                 throw new ArgumentException("Neither an SSH login for a connection of its own, nor a connection to take.", nameof(Options));
+
+            if (Options.RequireSubprotocol && Options.Subprotocols.Count == 0)
+                throw new ArgumentException("A subprotocol is required, but none is offered.", nameof(Options));
 
             this.Options = Options;
 
@@ -252,7 +262,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         /// </summary>
         /// <exception cref="SshMessageRefusedException">The server answered REFUSED.</exception>
         /// <exception cref="SshAuthenticationException">The server took none of the credentials.</exception>
-        /// <exception cref="SshMessageProtocolException">The server answered with something else than WELCOME or REFUSED.</exception>
+        /// <exception cref="SshMessageProtocolException">The server answered with something else than WELCOME or REFUSED, or chose a subprotocol that was not offered, or none where one is required.</exception>
         public async Task<SshMessageConnection> ConnectAsync(CancellationToken CancellationToken = default)
         {
 
@@ -375,9 +385,31 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
                     var welcome = SshMessageWelcome.Parse(frame.Payload);
 
-                    // A server may choose none, but not one that was not offered.
-                    if (welcome.Subprotocol is String chosen && !hello.Subprotocols.Contains(chosen, StringComparer.Ordinal))
-                        throw new SshMessageProtocolException(MessageCloseCode.ProtocolError, $"The server chose the subprotocol '{chosen}', which was not offered.");
+                    // A server may choose none, unless one is required, but not one that was not offered.
+                    var wrong   = welcome.Subprotocol is String chosen
+                                      ? hello.Subprotocols.Contains(chosen, StringComparer.Ordinal)
+                                            ? null
+                                            : $"The server chose the subprotocol '{chosen}', which was not offered."
+                                      : Options.RequireSubprotocol
+                                            ? "The server chose no subprotocol."
+                                            : null;
+
+                    if (wrong is not null)
+                    {
+
+                        // The server takes the connection for made: it is told why it ends. The channel is closed
+                        // before the SSH connection is, which could otherwise overtake the CLOSE.
+                        try
+                        {
+                            await channel.SendDataAsync(SshMessageFraming.Encode(SshMessageFrameType.Close, SshMessageFraming.EncodeClose(MessageCloseCode.ProtocolError, wrong)), CancellationToken).ConfigureAwait(false);
+                            await channel.CloseAsync(CancellationToken).ConfigureAwait(false);
+                        }
+                        catch (Exception exception) when (exception is not OperationCanceledException)
+                        { }
+
+                        throw new SshMessageProtocolException(MessageCloseCode.ProtocolError, wrong);
+
+                    }
 
                     var made = new SshMessageConnection(
                                    this,

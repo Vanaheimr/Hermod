@@ -312,6 +312,95 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
 
         #endregion
 
+        #region RequiredSubprotocol_AClientThatOffersNoneIsRefused
+
+        /// <summary>
+        /// The case of "ocpp@open.charging.cloud": which version is spoken, nobody could know.
+        /// </summary>
+        [Test]
+        [CancelAfter(30000)]
+        public async Task RequiredSubprotocol_AClientThatOffersNoneIsRefused(CancellationToken CancellationToken)
+        {
+
+            await using var running = await StartAsync(CancellationToken, o => o with { RequireSubprotocol = true });
+            await using var silent  = Client(running, o => o with { Subprotocols = [] });
+            await using var client  = Client(running);
+
+            var refused    = await Assert.ThrowsAsync<SshMessageRefusedException>(async () => await silent.ConnectAsync(CancellationToken));
+            var connection = await client.ConnectAsync(CancellationToken);
+
+            Assert.Multiple(() => {
+                Assert.That(refused!.Code,           Is.EqualTo(SshMessageRefusal.UnsupportedSubprotocol));
+                Assert.That(refused.Description,     Does.Contain("'ocpp2.1'").And.Contain("'ocpp2.0.1'"));
+                Assert.That(connection.Subprotocol,  Is.EqualTo("ocpp2.1"));
+            });
+
+        }
+
+        #endregion
+
+        #region RequiredSubprotocol_AServerThatChoosesNoneIsLeft
+
+        /// <summary>
+        /// A client that requires a subprotocol leaves a server that chose none, or one it did not offer,
+        /// with CLOSE 1002; a client that does not require one stays with a server that chose none.
+        /// </summary>
+        [TestCase(null,      true,  true )]
+        [TestCase(null,      false, false)]
+        [TestCase("ocpp9.9", true,  true )]
+        [TestCase("ocpp9.9", false, true )]
+        [CancelAfter(30000)]
+        public async Task RequiredSubprotocol_AServerThatChoosesNoneIsLeft(String? Chosen, Boolean Required, Boolean Left, CancellationToken CancellationToken)
+        {
+
+            var next = new TaskCompletionSource<SshMessageFrame?>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            await using var rogue = new SshServer(new SshServerOptions {
+                                        HostKeys       = [ hostKey ],
+                                        Authenticator  = SshUserAuthenticator.ForAuthorizedKeys(stationKey.PublicKeyBlob),
+                                        Subsystems     = (session, name, ct) => ValueTask.FromResult<SshSubsystemHandler?>(async (context, token) => {
+                                                             await SshMessageFraming.ReadAsync(context.Channel.Input, 0, CancellationToken);
+                                                             await context.Channel.SendDataAsync(SshMessageFraming.Encode(SshMessageFrameType.Welcome, SshMessageWelcome.Create(Chosen, null).ToBytes()), CancellationToken);
+                                                             next.TrySetResult(await SshMessageFraming.ReadAsync(context.Channel.Input, 1024, CancellationToken));
+                                                         })
+                                    });
+
+            await rogue.StartAsync(new IPSocket(IPv4Address.Localhost, IPPort.Auto), CancellationToken);
+
+            await using var client = Client(new Running(rogue, rogue.LocalEndPoint.Port, null!, null!), o => o with { RequireSubprotocol = Required });
+
+            if (Left)
+            {
+
+                Assert.That((await Assert.ThrowsAsync<SshMessageProtocolException>(async () => await client.ConnectAsync(CancellationToken)))!.Message, Does.Contain(Chosen ?? "no subprotocol"));
+
+                var frame = await Within(next.Task, "The client's CLOSE");
+
+                Assert.That(frame?.Type,                                                  Is.EqualTo(SshMessageFrameType.Close));
+                Assert.That(SshMessageFraming.DecodeClose(frame!.Value.Payload).Code,     Is.EqualTo(MessageCloseCode.ProtocolError));
+
+            }
+
+            else
+                Assert.That((await client.ConnectAsync(CancellationToken)).Subprotocol, Is.Null);
+
+        }
+
+        #endregion
+
+        #region RequiredSubprotocol_WithoutAny_IsNoConfiguration
+
+        [Test]
+        public void RequiredSubprotocol_WithoutAny_IsNoConfiguration()
+        {
+            Assert.Multiple(() => {
+                Assert.That(() => new SshMessageServer(new SshMessageServerOptions { Subsystem = OCPP, RequireSubprotocol = true }), Throws.ArgumentException);
+                Assert.That(() => new SshMessageClient(new SshMessageClientOptions { Host = "127.0.0.1", Ssh = Login(), Subsystem = OCPP, RequireSubprotocol = true }), Throws.ArgumentException);
+            });
+        }
+
+        #endregion
+
         #region NoSubprotocolOffered_IsServedWithoutOne
 
         /// <summary>
@@ -935,6 +1024,59 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
                 Assert.That(refused!.Code,                  Is.EqualTo(SshMessageRefusal.UnsupportedSubprotocol));
                 Assert.That(refused.Description,            Does.Contain("'ocpp2.1'").And.Contain("'ocpp1.6'"));
             });
+
+        }
+
+        #endregion
+
+        #region RoutedBySubprotocol_AClientThatOffersNone
+
+        /// <summary>
+        /// A client that offers no subprotocol goes to the first server that does not require one; where
+        /// all do, it is refused with what they speak together.
+        /// </summary>
+        [TestCase(false)]
+        [TestCase(true)]
+        [CancelAfter(30000)]
+        public async Task RoutedBySubprotocol_AClientThatOffersNone(Boolean AllRequireOne, CancellationToken CancellationToken)
+        {
+
+            var twoX     = new SshMessageServer(new SshMessageServerOptions { Subsystem = OCPP, Subprotocols = [ "ocpp2.1" ], RequireSubprotocol = true });
+            var oneSix   = new SshMessageServer(new SshMessageServerOptions { Subsystem = OCPP, Subprotocols = [ "ocpp1.6" ], RequireSubprotocol = AllRequireOne });
+            var routed   = SshMessageServer.RoutedBySubprotocol(twoX, oneSix);
+
+            await using var server = new SshServer(new SshServerOptions {
+                                         HostKeys       = [ hostKey ],
+                                         Authenticator  = SshUserAuthenticator.ForAuthorizedKeys(stationKey.PublicKeyBlob),
+                                         Subsystems     = (session, name, ct) => ValueTask.FromResult<SshSubsystemHandler?>(name == OCPP ? routed : null)
+                                     });
+
+            await server.StartAsync(new IPSocket(IPv4Address.Localhost, IPPort.Auto), CancellationToken);
+
+            await using var client = Client(new Running(server, server.LocalEndPoint.Port, twoX, new CollectingAuditSink()), o => o with { Subprotocols = [] });
+
+            if (AllRequireOne)
+            {
+
+                var refused = await Assert.ThrowsAsync<SshMessageRefusedException>(async () => await client.ConnectAsync(CancellationToken));
+
+                Assert.Multiple(() => {
+                    Assert.That(refused!.Code,        Is.EqualTo(SshMessageRefusal.UnsupportedSubprotocol));
+                    Assert.That(refused.Description,  Does.Contain("'ocpp2.1'").And.Contain("'ocpp1.6'"));
+                });
+
+            }
+
+            else
+            {
+
+                await client.ConnectAsync(CancellationToken);
+
+                await Within(Task.Run(async () => { while (!oneSix.Connections.Any()) await Task.Delay(10); }), "The 1.6 server's connection");
+
+                Assert.That(twoX.Connections, Is.Empty);
+
+            }
 
         }
 
