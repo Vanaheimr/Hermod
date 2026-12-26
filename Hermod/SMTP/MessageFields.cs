@@ -493,6 +493,56 @@ internal static class MessageFields
     public static Boolean BeginsWithAContinuation(Byte[] Message)
         => Message.Length > 0 && Message[0] is (Byte) ' ' or (Byte) '\t';
 
+    #region FirstLineThatIsNoField(Message)
+
+    /// <summary>
+    /// The number of the first line in the header section of the message - it begins with 1 -
+    /// that is no header field and continues none, or null when every line is one. RFC 5322 §2.2:
+    /// "Header fields are lines beginning with a field name, followed by a colon (":")", and "a
+    /// field name MUST be composed of printable US-ASCII characters (i.e., characters that have
+    /// values between 33 and 126, inclusive), except colon" - with SMTPUTF8 as well (RFC 6532 §3).
+    /// White space between the name and the colon is obsolete (RFC 5322 §4.5.8), and is one that
+    /// "MUST be accepted and parsed" (§4). The header section ends at the first empty line (§2.1).
+    /// </summary>
+    public static Int32? FirstLineThatIsNoField(Byte[] Message)
+    {
+
+        var position = 0;
+
+        for (var number = 1; position < Message.Length; number++)
+        {
+
+            var lineFeed = Array.IndexOf(Message, (Byte) '\n', position);
+            var next     = lineFeed < 0 ? Message.Length : lineFeed + 1;
+            var line     = Message.AsSpan(position, next - position).TrimEnd("\r\n"u8);
+
+            if (line.IsEmpty)
+                return null;
+
+            // A folded field goes on (§2.2.3) - below a field: the first line continues none.
+            if (number == 1 || line[0] is not ((Byte) ' ' or (Byte) '\t'))
+            {
+
+                var colon = line.IndexOf((Byte) ':');
+                if (colon < 0)
+                    return number;
+
+                var name  = line[..colon].TrimEnd(" \t"u8);
+                if (name.IsEmpty || name.ContainsAnyExceptInRange((Byte) 33, (Byte) 126))
+                    return number;
+
+            }
+
+            position = next;
+
+        }
+
+        return null;
+
+    }
+
+    #endregion
+
     #region Without(Message, Names)
 
     /// <summary>

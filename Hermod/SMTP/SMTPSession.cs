@@ -1476,6 +1476,18 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                     return;
                 }
 
+                // Nor is any other line one that has no colon, or no field name of printable
+                // US-ASCII before it: "a field name MUST be composed of printable US-ASCII
+                // characters" (RFC 5322 §2.2). A reader that takes such a line for the end of the
+                // header section finds neither the From nor the Date below it that are checked here.
+                if (MessageFields.FirstLineThatIsNoField(rawBytes) is { } lineNumber)
+                {
+                    logger.Log(LogLevel.Warning, $"Line {lineNumber} of a message submitted by {_authManager.AuthenticatedUser} is in its header section and no header field; rejected");
+                    await SendResponseAsync(554, $"5.6.0 Line {lineNumber} of the message is in its header section and no header field (RFC 5322 2.2, RFC 6409 8)");
+                    ResetTransaction();
+                    return;
+                }
+
                 if (!HasFullyQualifiedAuthor(message))
                 {
                     logger.Log(LogLevel.Warning, $"A message submitted by {_authManager.AuthenticatedUser} has no From: address at a fully qualified domain; rejected");
