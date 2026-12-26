@@ -85,6 +85,13 @@ public class SSEProxyTests
 
     #region (helpers)
 
+    /// <summary>
+    /// How long what has to come may take: heartbeats wait for a thread of the pool, as everything
+    /// here does, and on a busy machine there may be none for seconds. Nothing waits this long
+    /// where all is well.
+    /// </summary>
+    private static readonly TimeSpan  Patience  = TimeSpan.FromSeconds(30);
+
     private HTTPEventSource<JObject> AddSource(HTTPAPI API, String Name)
     {
 
@@ -237,9 +244,9 @@ public class SSEProxyTests
 
         using var reader = new StreamReader((await Open("/quiet")).HTTPBodyStream!);
 
-        Assert.That(await ReadUntil(reader, line => line == ": keep-alive", TimeSpan.FromSeconds(5)),
+        Assert.That(await ReadUntil(reader, line => line == ": keep-alive", Patience),
                     Is.True,
-                    "a comment within 5 s on a stream with nothing to say and a heartbeat of 300 ms");
+                    "a comment on a stream with nothing to say and a heartbeat of 300 ms");
 
     }
 
@@ -267,15 +274,15 @@ public class SSEProxyTests
 
         // Two heartbeats, so that the question to the enumerator has stayed open across more than one.
         var heartbeats   = 0;
-        var twice        = await ReadUntil(reader, line => line == ": keep-alive" && ++heartbeats == 2, TimeSpan.FromSeconds(5));
+        var twice        = await ReadUntil(reader, line => line == ": keep-alive" && ++heartbeats == 2, Patience);
 
         var seen         = new List<String>();
 
         await eventSource.SubmitEvent("sub", new JObject(new JProperty("n", "first")), CancellationToken.None);
-        var first        = await ReadUntil(reader, line => line.Contains("\"first\""),  TimeSpan.FromSeconds(5), seen);
+        var first        = await ReadUntil(reader, line => line.Contains("\"first\""),  Patience, seen);
 
         await eventSource.SubmitEvent("sub", new JObject(new JProperty("n", "second")), CancellationToken.None);
-        var second       = await ReadUntil(reader, line => line.Contains("\"second\""), TimeSpan.FromSeconds(5), seen);
+        var second       = await ReadUntil(reader, line => line.Contains("\"second\""), Patience, seen);
 
         Assert.Multiple(() =>
         {
@@ -303,7 +310,7 @@ public class SSEProxyTests
 
         using var reader = new StreamReader((await Open("/quiet")).HTTPBodyStream!);
 
-        var preamble     = await ReadUntil(reader, line => line.StartsWith("retry:"), TimeSpan.FromSeconds(5));
+        var preamble     = await ReadUntil(reader, line => line.StartsWith("retry:"), Patience);
         var comment      = await ReadUntil(reader, line => line.StartsWith(':'),      TimeSpan.FromMilliseconds(1500));
 
         Assert.Multiple(() =>

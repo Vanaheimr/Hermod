@@ -148,6 +148,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.WebSockets
             await using var webSocketClient = new WebSocketClient(URL.Parse("ws://127.0.0.1:" + port));
             await webSocketClient.Connect();
 
+            // Raised after the 101 was sent, OnHTTPResponse before it: the client may be connected already.
+            await AsyncTestSync.WaitUntilAsync(() => newWebSocketConnection, FailureMessage: "WebSocket connection was not established.");
+
             Assert.That(validatedTCP,           Is.True);
             Assert.That(newTCPConnection,       Is.True);
             Assert.That(validatedWebSocket,     Is.True);
@@ -256,6 +259,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.WebSockets
 
             await using var webSocketClient = new WebSocketClient(URL.Parse("ws://127.0.0.1:" + port));
             await webSocketClient.Connect();
+
+            // Raised after the 101 was sent, OnHTTPResponse before it: the client may be connected already.
+            await AsyncTestSync.WaitUntilAsync(() => newWebSocketConnection, FailureMessage: "WebSocket connection was not established.");
 
             Assert.That(validatedTCP,           Is.True);
             Assert.That(newTCPConnection,       Is.True);

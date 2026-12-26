@@ -1407,6 +1407,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.WebSockets
             var thief          = ClientOver(WebSocketHTTPVersion.HTTP3);
             var (_, refused)   = await thief.Connect(HTTPRequestBuilder: request => request.TOTP = readOff);
 
+            Assert.That(SpinWait.SpinUntil(() => !accepted.IsEmpty, TimeSpan.FromSeconds(10)), Is.True,
+                        "The server never said that a WebSocket was opened.");
+
             Assert.Multiple(() => {
                 Assert.That(response.HTTPStatusCode,  Is.EqualTo(HTTPStatusCode.SwitchingProtocols));
                 Assert.That(readOff.Type,             Is.EqualTo(TOTPHTTPHeaderType.TLSChannelBinding));

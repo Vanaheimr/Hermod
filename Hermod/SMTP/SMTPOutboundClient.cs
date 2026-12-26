@@ -859,14 +859,18 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                                 // A rejected/mismatched certificate under enforced TLS (including a DANE
                                 // TLSA mismatch) must not be bypassed: defer instead of downgrading.
                                 var why = daneActive ? "DANE TLSA mismatch" : "certificate validation failed";
-                                RecordTls(false, daneActive ? "validation-failure" : certificateFailure ?? "certificate-not-trusted", certificateReason ?? ex.Message);
+                                // "Authentication failed, see inner exception." names nothing without it.
+                                var cause = ex.InnerException is null
+                                                ? ex.Message
+                                                : $"{ex.Message} ({ex.GetBaseException().Message})";
+                                RecordTls(false, daneActive ? "validation-failure" : certificateFailure ?? "certificate-not-trusted", certificateReason ?? cause);
 
                                 // RFC 8689 §4.2.1: "Unable to establish TLS-protected SMTP session: 5.7.10
                                 // Encryption needed" - this host; another MX host may do.
                                 if (tlsRequired)
-                                    return SendResult.PermFail(550, $"5.7.10 REQUIRETLS: TLS {why} for {mxHost}: {ex.Message}", mxHost) with { UnsuitableHost = true };
+                                    return SendResult.PermFail(550, $"5.7.10 REQUIRETLS: TLS {why} for {mxHost}: {cause}", mxHost) with { UnsuitableHost = true };
 
-                                return SendResult.TempFail(454, $"TLS {why} for {mxHost}: {ex.Message}", mxHost);
+                                return SendResult.TempFail(454, $"TLS {why} for {mxHost}: {cause}", mxHost);
                             }
 
                             // Whatever was read in cleartext behind the 220 is discarded (RFC 3207 §4.2).

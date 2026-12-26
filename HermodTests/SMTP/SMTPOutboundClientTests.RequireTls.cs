@@ -130,7 +130,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
                                                 },
                                                 null,
                                                 Dns,
-                                                new QuietLogger());
+                                                new TestOutputLogger());
 
             var result = await client.SendAsync(PolicyDomain, From, [ "you@next.example" ], Message, requireTls: RequireTls, ct: cts.Token);
 
@@ -300,6 +300,54 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
             Assert.That(result.Status,       Is.EqualTo(SendStatus.PermFail));
             Assert.That(result.ResponseText, Does.StartWith("5.7.30 "));
             Assert.That(Delivered(first) || Delivered(second), Is.False);
+
+        }
+
+        #endregion
+
+        #region A failed TLS handshake says why
+
+        /// <summary>
+        /// "Authentication failed, see inner exception." is all .NET says of a TLS handshake the
+        /// server ends with an internal_error alert: the result has what the inner exception
+        /// says as well, in brackets.
+        /// </summary>
+        [Test]
+        public async Task A_failed_TLS_handshake_says_what_the_inner_exception_says()
+        {
+
+            using var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+            listener.Start();
+
+            var nextHop = Task.Run(async () => {
+
+                using var client = await listener.AcceptTcpClientAsync();
+                var       stream = client.GetStream();
+                using var reader = new StreamReader(stream, leaveOpen: true);
+
+                await stream.WriteAsync("220 next.hop ESMTP\r\n"u8.ToArray());
+                await reader.ReadLineAsync();
+                await stream.WriteAsync("250-next.hop\r\n250 STARTTLS\r\n"u8.ToArray());
+                await reader.ReadLineAsync();
+                await stream.WriteAsync("220 2.0.0 Ready to start TLS\r\n"u8.ToArray());
+
+                // The ClientHello, answered with a fatal internal_error (80).
+                await stream.ReadAtLeastAsync(new Byte[16384], 1);
+                await stream.WriteAsync(new Byte[] { 0x15, 0x03, 0x03, 0x00, 0x02, 0x02, 0x50 });
+
+                // Until the client has closed: a reset would take the alert away.
+                try   { while (await stream.ReadAsync(new Byte[16384]) > 0) { } }
+                catch (IOException) { }
+
+            });
+
+            var result = await SendToMx(OneMx(), IPPort.Parse((UInt16) ((System.Net.IPEndPoint) listener.LocalEndpoint).Port));
+
+            await nextHop.WaitAsync(TimeSpan.FromSeconds(10));
+
+            Assert.That(result.Status,       Is.EqualTo(SendStatus.PermFail));
+            Assert.That(result.ResponseText, Does.StartWith("5.7.10 REQUIRETLS: TLS certificate validation failed for mail.next.example: "));
+            Assert.That(result.ResponseText, Does.Match(@" \(.+\)$"), "what the inner exception says");
 
         }
 
