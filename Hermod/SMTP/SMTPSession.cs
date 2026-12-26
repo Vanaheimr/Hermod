@@ -283,8 +283,46 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
 
                 connectionTracker?.UnregisterConnection(_clientIp);
                 _bdatBuffer.Dispose();
+
+                // After QUIT the client sends nothing more, and has its 221. In every other case
+                // it may still be sending.
+                if (_state != SMTPSessionState.Quit)
+                    await ReadUntilTheClientClosesAsync();
+
                 client.Close();
 
+            }
+        }
+
+        /// <summary>
+        /// How long a connection is read on after the last reply, for the client to close it.
+        /// </summary>
+        private static readonly TimeSpan ClosingTimeout = TimeSpan.FromSeconds(2);
+
+        /// <summary>
+        /// End the server's half of the connection, and read - and drop - what the client still
+        /// sends until it closes its own, for <see cref="ClosingTimeout"/> at most. A socket closed
+        /// with octets unread, or that more octets reach afterwards, resets the connection, and a
+        /// reset takes from a client on Windows what it has received but not read yet: the 421
+        /// that tells it why the connection ends.
+        /// </summary>
+        private async Task ReadUntilTheClientClosesAsync()
+        {
+            try
+            {
+
+                client.Client.Shutdown(SocketShutdown.Send);
+
+                using var cts  = new CancellationTokenSource(ClosingTimeout);
+                var buffer     = new Byte[16 * 1024];
+
+                while (await client.Client.ReceiveAsync(buffer, SocketFlags.None, cts.Token) > 0)
+                { }
+
+            }
+            catch
+            {
+                // the client is gone, or its time is up
             }
         }
 
