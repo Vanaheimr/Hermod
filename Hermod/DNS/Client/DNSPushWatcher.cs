@@ -570,7 +570,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         internal sealed class Session(String            Key,
                                       IAsyncDisposable  Transport,
                                       DNSPushClient     Push,
-                                      DNSServerConfig?  NameServer   = null)
+                                      DNSServerConfig?  NameServer   = null,
+                                      DNSServerConfig?  PushPortOf   = null)
         {
             public String            Key         { get; } = Key;
             public IAsyncDisposable  Transport   { get; } = Transport;
@@ -581,6 +582,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             /// not the watcher's to close.
             /// </summary>
             public DNSServerConfig?  NameServer  { get; } = NameServer;
+
+            /// <summary>
+            /// The name server whose port of DNS Push this is a connection to, as it was when
+            /// the connection was made: with the client certificate it shows.
+            /// </summary>
+            public DNSServerConfig?  PushPortOf  { get; } = PushPortOf;
 
             public Int32             Users       { get; set; }
 
@@ -908,9 +915,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
                         // A name server the DNS client no longer asks, or that is no longer
                         // to take subscriptions - also on a connection to its port of DNS
-                        // Push, which is the watcher's own.
+                        // Push, which is the watcher's own, and which goes, too, once the
+                        // client certificate it was made with is not the one shown any more.
                         if (Watch.subscribedAtNameServer is DNSServerConfig subscribedAt &&
-                            (!resolver.DNSServers.Contains(subscribedAt) || !TakesSubscriptions(subscribedAt)))
+                            (!resolver.DNSServers.Contains(subscribedAt) || !TakesSubscriptions(subscribedAt) ||
+                             (Watch.session?.PushPortOf is DNSServerConfig madeFor && !resolver.IsShownTheCertificateOf(madeFor))))
                         {
                             await DropSubscriptionAsync(Watch, Timestamp.Now).ConfigureAwait(false);
                         }
@@ -1580,16 +1589,27 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 {
                     if (sessions.TryGetValue(key, out var existing))
                     {
-                        existing.Users++;
-                        return existing;
+
+                        if (existing.PushPortOf is null || resolver.IsShownTheCertificateOf(existing.PushPortOf))
+                        {
+                            existing.Users++;
+                            return existing;
+                        }
+
+                        // Made with another client certificate than the server is shown now:
+                        // the watches still in it leave it as they notice.
+                        sessions.Remove(key);
+
                     }
                 }
+
+                var asked = resolver.AsAskedNow(NameServer);
 
                 DNSTLSClient? transport;
 
                 try
                 {
-                    transport = resolver.PushTransportOnPort(NameServer, PushPort);
+                    transport = resolver.PushTransportOnPort(asked, PushPort);
                 }
                 catch (Exception e)
                 {
@@ -1601,7 +1621,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                     return null;
 
                 // No name server of the session: the connection is the watcher's to close.
-                var session = new Session(key, transport, new DNSPushClient(transport, LoggerFactory: loggerFactory)) {
+                var session = new Session(key, transport, new DNSPushClient(transport, LoggerFactory: loggerFactory), PushPortOf: asked) {
                                   Users = 1
                               };
 

@@ -84,7 +84,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// The DNS servers this client asks, exchanged as a whole by
         /// <see cref="SetDNSServers"/> and never modified in place.
         /// </summary>
-        private volatile        IReadOnlySet<DNSServerConfig>                   currentDNSServers = new HashSet<DNSServerConfig>();
+        private volatile        HashSet<DNSServerConfig>                        currentDNSServers = [];
+
+        /// <summary>
+        /// Held while the servers are exchanged along with the connections pooled to them, and
+        /// while a connection is taken from the pool or made for it: what is made is made for
+        /// the servers as they are now.
+        /// </summary>
+        private readonly        Lock                                            transportClientsLock = new();
 
         /// <summary>
         /// The last good answer for a name and a type, and when its time to live ran out: kept for
@@ -519,27 +526,34 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         {
 
             var newServers  = new HashSet<DNSServerConfig>(WithTheirSSH(DNSServers));
-            var oldServers  = currentDNSServers;
+            var letGo       = new List<(DNSServerConfig Server, IDNSClientWithEDNS Client)>();
 
-            currentDNSServers = newServers;
-
-            foreach (var goneServer in oldServers.Where(server => !newServers.Contains(server)))
+            lock (transportClientsLock)
             {
 
-                CloseConnection(goneServer);
+                var oldServers = currentDNSServers;
 
-            }
+                currentDNSServers = newServers;
 
-            // The same server, shown another client certificate from now on: the
-            // connection made with the one before goes, and the next shows the new one.
-            foreach (var newServer in newServers)
-            {
-                if (oldServers.FirstOrDefault(oldServer => oldServer.Equals(newServer)) is DNSServerConfig oldServer &&
-                    !SameTLSClientCertificate(oldServer, newServer))
+                // Kept is the connection to a server asked before and still, and shown the same
+                // client certificate. One shown another from now on - or none - is asked on a
+                // new connection, and so is one that was not asked: what is pooled for it was
+                // made by a query still under way when it was let go of.
+                foreach (var server in oldServers.Union(newServers))
                 {
-                    CloseConnection(newServer);
+                    if (!(oldServers.TryGetValue(server, out var before) &&
+                          newServers.TryGetValue(server, out var now)    &&
+                          SameTLSClientCertificate(before, now)) &&
+                        transportClients.TryRemove(server, out var transportClient))
+                    {
+                        letGo.Add((server, transportClient));
+                    }
                 }
+
             }
+
+            foreach (var (server, transportClient) in letGo)
+                DisposeOf(server, transportClient);
 
             // What was answered under the servers as they were is kept for later
             // no more than it is cached: RFC 8767 keeps an answer for when its
@@ -572,9 +586,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             if (!transportClients.TryRemove(DNSServer, out var transportClient))
                 return false;
 
+            DisposeOf(DNSServer, transportClient);
+
+            return true;
+
+        }
+
+        private void DisposeOf(DNSServerConfig     DNSServer,
+                               IDNSClientWithEDNS  TransportClient)
+        {
+
             try
             {
-                (transportClient as IDisposable)?.Dispose();
+                (TransportClient as IDisposable)?.Dispose();
             }
             catch (Exception e)
             {
@@ -584,8 +608,6 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                     e.Message
                 );
             }
-
-            return true;
 
         }
 
@@ -653,7 +675,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// <summary>
         /// A connection of its own to the port of DNS Push of one of this client's name
         /// servers over TLS, whose certificate is checked as on the connection for queries;
-        /// null for another transport, or a server this client does not ask (any more).
+        /// null for another transport, or a server this client does not ask (any more). It
+        /// shows the client certificate of the configuration given: <see cref="AsAskedNow"/>
+        /// says which that is now.
         /// </summary>
         internal DNSTLSClient? PushTransportOnPort(DNSServerConfig  DNSServer,
                                                    IPPort           Port)
@@ -672,9 +696,25 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                    : null;
 
         /// <summary>
-        /// Whether the given connection is still the one this client asks the name server
-        /// on: not let go of by <see cref="SetDNSServers"/> or <see cref="CloseConnection"/>.
+        /// The given server as it is asked now. Which server it is says nothing of the client
+        /// certificate it is shown, nor of how its SSH connection is had: whoever took the
+        /// server from <see cref="DNSServers"/> before those were exchanged still has the ones
+        /// from before.
         /// </summary>
+        internal DNSServerConfig AsAskedNow(DNSServerConfig DNSServer)
+
+            => currentDNSServers.TryGetValue(DNSServer, out var now)
+                   ? now
+                   : DNSServer;
+
+        /// <summary>
+        /// Whether the given server is shown the client certificate it says, now: false once it
+        /// is shown another, or none.
+        /// </summary>
+        internal Boolean IsShownTheCertificateOf(DNSServerConfig DNSServer)
+
+            => SameTLSClientCertificate(DNSServer, AsAskedNow(DNSServer));
+
         /// <summary>
         /// Whether a DNS Push session can be had with the given name server: over TLS or SSH, or
         /// through a delegate that carries DSO.
@@ -684,6 +724,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             => DNSServer.Transport is DNSTransport.TLS or DNSTransport.SSH ||
                (DNSServer.Transport == DNSTransport.Delegated && DNSServer.Delegate?.DSO is not null);
 
+        /// <summary>
+        /// Whether the given connection is still the one this client asks the name server
+        /// on: not let go of by <see cref="SetDNSServers"/> or <see cref="CloseConnection"/>.
+        /// </summary>
         internal Boolean IsPooled(DNSServerConfig  DNSServer,
                                   Object           Transport)
 
@@ -1895,8 +1939,26 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// UDP clients are stateless and created per-query (caller is responsible for disposal).
         /// TCP, TLS, and HTTPS clients are connection-oriented and pooled for reuse.
         /// </summary>
+        /// <remarks>
+        /// A pooled one is made for the server as it is asked now, not as the caller knows it: a
+        /// query, or a subscription, that began before <see cref="SetDNSServers"/> would
+        /// otherwise put a connection with the client certificate from before into the pool,
+        /// just after the last one was let go of - and every later query would be asked on it.
+        /// </remarks>
         private IDNSClientWithEDNS GetOrCreateTransportClient(DNSServerConfig  DNSServer,
                                                               TimeSpan         Timeout)
+        {
+
+            if (DNSServer.Transport == DNSTransport.UDP)
+                return TransportClientFor(DNSServer, Timeout);
+
+            lock (transportClientsLock)
+                return TransportClientFor(AsAskedNow(DNSServer), Timeout);
+
+        }
+
+        private IDNSClientWithEDNS TransportClientFor(DNSServerConfig  DNSServer,
+                                                      TimeSpan         Timeout)
         {
 
             // Over SSH a server on somebody else's connection may be known by its
