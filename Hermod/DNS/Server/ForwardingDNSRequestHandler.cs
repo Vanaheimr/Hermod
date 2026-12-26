@@ -15,6 +15,12 @@
  * limitations under the License.
  */
 
+#region Usings
+
+using org.GraphDefined.Vanaheimr.Illias;
+
+#endregion
+
 namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 {
 
@@ -22,7 +28,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
     /// Answers DNS queries by asking a resolver further up - a forwarder, RFC 8499 §6:
     /// what a client asks is asked of the given DNS client, and what that one learns
     /// is handed back. Where a local handler is given, it is asked first, and only
-    /// what it refuses - names outside its zones - is passed on.
+    /// what it does not know is passed on: names outside its zones, names it has
+    /// delegated, and those an alias of its own leads to.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -31,6 +38,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
     /// and the additional records of the resolver further up. Its OPT record is not
     /// passed on: the EDNS of one hop is not that of the next (RFC 6891 §6.1.1), so a
     /// request with an OPT record gets this server's own.
+    /// </para>
+    /// <para>
+    /// Only a query with the RD bit is passed on: "the name server should never
+    /// perform recursive service unless asked via RD" (RFC 1034 §4.3.1). Without it a
+    /// client gets what the local handler holds, an alias or a referral as it is, and
+    /// REFUSED for everything else, with the extended error "Not Authoritative" (20)
+    /// that RFC 8914 §4.21 has for it. With it a client gets "either an error or the
+    /// answer, but never referrals".
+    /// </para>
+    /// <para>
+    /// What the resolver further up had in its cache is handed on with the time to
+    /// live it has left. DNSSEC records are taken out for a client that did not set
+    /// the DO bit (RFC 3225 §3), however the resolver further up was asked.
     /// </para>
     /// <para>
     /// The AD bit is never set: this server validates nothing itself, and RFC 4035
@@ -57,6 +77,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// </summary>
         public const UInt16 DefaultUDPPayloadSize = 1232;
 
+        /// <summary>
+        /// How many aliases of the local zones are followed for one query.
+        /// </summary>
+        private const Int32 MaxAliases = 16;
+
         private readonly Func<IDNSClient>  upstream;
 
         #endregion
@@ -71,7 +96,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         /// <summary>
         /// The handler asked first - with the zones this server answers itself -, or
-        /// null where everything is passed on.
+        /// null where everything is passed on. Its answers say that recursion is
+        /// available, whatever it says itself: this server offers it.
         /// </summary>
         public IDNSRequestHandler?  Local            { get; }
 
@@ -163,17 +189,83 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
             var question = questions[0];
 
+            // What the local zones have to say, and where an alias of theirs led to
+            // from there: the records on the way, and the name still to be asked for.
+            DNSResponse? local   = null;
+            var          aliases = new List<IDNSResourceRecord>();
+
             if (Local is not null)
             {
 
-                var local = await Local.ProcessDNSRequest(Request, CancellationToken).ConfigureAwait(false);
+                var visited = new HashSet<DNSServiceName> { question.DomainName };
 
-                // What the local zones answer - a name, the lack of one, an error - is
-                // the answer. Only a refusal says "not mine", RFC 1034 §4.3.2 step 2.
-                if (local is null || local.ResponseCode != DNSResponseCodes.Refused)
-                    return local;
+                while (true)
+                {
+
+                    var response = await Local.ProcessDNSRequest(
+                                             local is null
+                                                 ? Request
+                                                 : Request.WithQuestion(question),
+                                             CancellationToken
+                                         ).ConfigureAwait(false);
+
+                    if (response is null)
+                        return null;
+
+                    // RFC 1034 §4.3.1: without RD the zones' own answer is the
+                    // answer, a referral or an alias that leads out of them alike.
+                    // A refusal says "not mine", and nobody else is asked.
+                    if (!Request.RecursionDesired)
+                        return response.ResponseCode == DNSResponseCodes.Refused
+                                   ? Answer(Request, DNSResponseCodes.Refused, Error: ExtendedDNSErrorCode.NotAuthoritative)
+                                   : WithRecursionAvailable(Request, response);
+
+                    // "Not mine", §4.3.2 step 2, or "somebody else's", step 3b.
+                    if (response.ResponseCode == DNSResponseCodes.Refused || IsReferral(response))
+                    {
+                        local ??= response;
+                        break;
+                    }
+
+                    var target = OpenAlias(question, response);
+
+                    // The answer - a name, the lack of one, an error - where no
+                    // alias led here, as the local handler gave it.
+                    if (target is null && local is null)
+                        return WithRecursionAvailable(Request, response);
+
+                    local ??= response;
+
+                    // The end of an alias: its answer, or its lack of one.
+                    if (target is null)
+                        return Answer(
+                                   Request,
+                                   response.ResponseCode,
+                                   [ .. aliases, .. response.AnswerRRs ],
+                                   response.AuthorityRRs,
+                                   response.AdditionalRRs.Where(record => record is not OPT),
+                                   Local: local
+                               );
+
+                    aliases.AddRange(response.AnswerRRs);
+
+                    // An alias that leads back to where it came from, or on and on:
+                    // there is no answer, and what was found on the way is said.
+                    if (!visited.Add(target) || visited.Count > MaxAliases)
+                        return Answer(Request, DNSResponseCodes.NoError, aliases, Local: local);
+
+                    question = new DNSQuestion(
+                                   target,
+                                   question.QueryType,
+                                   question.QueryClass
+                               );
+
+                }
 
             }
+
+            else if (!Request.RecursionDesired)
+                return Answer(Request, DNSResponseCodes.Refused, Error: ExtendedDNSErrorCode.NotAuthoritative);
 
             // Nothing but the Internet class is asked further up: a resolver
             // further up answers no other class, and Chaos queries ask about this
@@ -211,14 +303,30 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             if (!info.IsValid)
                 return Answer(Request, DNSResponseCodes.ServerFailure, Error: ExtendedDNSErrorCode.NetworkError);
 
+            var now       = Timestamp.Now;
+            var dnssecOK  = requestOPT?.DnssecOK == true;
+
+            IEnumerable<IDNSResourceRecord> HandOn(IEnumerable<IDNSResourceRecord>  Records,
+                                                   Boolean                          Authority   = false)
+
+                => Records.
+                       Where (record => record is not OPT && (dnssecOK || !IsUnaskedDNSSEC(record, question.QueryType))).
+                       Select(record => WithTimeLeft(record, now, Authority));
+
             return Answer(
                        Request,
                        info.ResponseCode,
-                       info.Answers,
-                       info.Authorities,
-                       info.AdditionalRecords.Where(record => record is not OPT),
+                       [ .. aliases, .. HandOn(info.Answers) ],
+                       HandOn(info.Authorities, Authority: true),
+                       HandOn(info.AdditionalRecords),
                        info.IsStale
                            ? ExtendedDNSErrorCode.StaleAnswer
+                           : null,
+                       // Where an alias of the local zones led here, theirs is the
+                       // first owner name in the answer section, which is what AA is
+                       // about (RFC 1035 §4.1.1).
+                       aliases.Count > 0
+                           ? local
                            : null
                    );
 
@@ -226,34 +334,192 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         #endregion
 
-        #region (private) Answer(Request, ResponseCode, Answers = null, Authorities = null, Additionals = null)
 
+        #region (private static) IsReferral(Response)
+
+        /// <summary>
+        /// Whether a response points to other name servers instead of answering: no
+        /// answer and no SOA record, but NS records in its authority section (RFC 2308
+        /// §2.2 tells it from the lack of a record by them).
+        /// </summary>
+        private static Boolean IsReferral(DNSResponse Response)
+
+            =>  Response.ResponseCode == DNSResponseCodes.NoError &&
+               !Response.AuthoritativeAnswer                      &&
+               !Response.AnswerRRs.   Any()                       &&
+               !Response.AuthorityRRs.OfType<SOA>().Any()         &&
+                Response.AuthorityRRs.OfType<NS>(). Any();
+
+        #endregion
+
+        #region (private static) OpenAlias(Question, Response)
+
+        /// <summary>
+        /// The name the aliases in a response lead to, where the response has no
+        /// record of the type asked for at it; null where there is no alias, or it was
+        /// followed to its end.
+        /// </summary>
+        private static DNSServiceName? OpenAlias(DNSQuestion  Question,
+                                                 DNSResponse  Response)
+        {
+
+            // Both are answered by the alias itself.
+            if (Response.ResponseCode != DNSResponseCodes.NoError ||
+                Question.QueryType is DNSResourceRecordTypes.CNAME or
+                                      DNSResourceRecordTypes.Any)
+            {
+                return null;
+            }
+
+            var answers  = Response.AnswerRRs.ToArray();
+            var visited  = new HashSet<DNSServiceName>();
+            var name     = Question.DomainName;
+
+            while (visited.Add(name))
+            {
+
+                if (answers.Any(record => record.Type == Question.QueryType && record.DomainName == name))
+                    return null;
+
+                var alias = answers.OfType<CNAME>().FirstOrDefault(cname => cname.DomainName == name);
+
+                if (alias is null)
+                    return name == Question.DomainName
+                               ? null
+                               : name;
+
+                name = DNSServiceName.Parse(alias.CName.FullName);
+
+            }
+
+            // A loop within the response: it leads nowhere, and is handed back as it is.
+            return null;
+
+        }
+
+        #endregion
+
+        #region (private static) IsUnaskedDNSSEC(Record, QueryType)
+
+        /// <summary>
+        /// Whether a record is one of those a client without the DO bit must not be
+        /// sent: a DNSSEC record it did not ask for by its type, or by ANY (RFC 3225 §3,
+        /// RFC 4035 §3.2.1).
+        /// </summary>
+        private static Boolean IsUnaskedDNSSEC(IDNSResourceRecord      Record,
+                                               DNSResourceRecordTypes  QueryType)
+
+            => Record.Type is DNSResourceRecordTypes.RRSIG  or
+                              DNSResourceRecordTypes.SIG    or
+                              DNSResourceRecordTypes.DNSKEY or
+                              DNSResourceRecordTypes.DS     or
+                              DNSResourceRecordTypes.NSEC   or
+                              DNSResourceRecordTypes.NSEC3  &&
+               Record.Type != QueryType                     &&
+               QueryType   != DNSResourceRecordTypes.Any;
+
+        #endregion
+
+        #region (private static) WithTimeLeft(Record, Now)
+
+        /// <summary>
+        /// A record with what is left of its time to live: "the time interval that the
+        /// resource record may be cached before the source of the information should
+        /// again be consulted" (RFC 1035 §3.2.1) began when it arrived here. An SOA
+        /// record in the authority section tells how long the lack of a record may be
+        /// cached, which is no longer than its MINIMUM field says (RFC 2308 §5).
+        /// </summary>
+        private static IDNSResourceRecord WithTimeLeft(IDNSResourceRecord  Record,
+                                                       DateTimeOffset      Now,
+                                                       Boolean             Authority)
+        {
+
+            // Whole seconds, rounded up: a record that has just arrived has all of it.
+            var left  = Math.Ceiling((Record.EndOfLife - Now).TotalSeconds);
+            var spent = Math.Max(0, Record.TimeToLive.TotalSeconds - left);
+            var whole = Authority && Record is SOA soa && soa.Minimum < soa.TimeToLive
+                            ? soa.Minimum.     TotalSeconds
+                            : Record.TimeToLive.TotalSeconds;
+
+            return ADNSResourceRecord.WithTimeToLive(
+                       Record,
+                       TimeSpan.FromSeconds(Math.Max(0, whole - spent))
+                   );
+
+        }
+
+        #endregion
+
+        #region (private static) WithRecursionAvailable(Request, Response)
+
+        /// <summary>
+        /// An answer of the local handler with the RA bit set: it "is true if the name
+        /// server is willing to provide recursive service for the client, regardless of
+        /// whether the client requested recursive service" (RFC 1034 §4.3.1).
+        /// </summary>
+        private static DNSResponse WithRecursionAvailable(DNSPacket    Request,
+                                                          DNSResponse  Response)
+
+            => Response.RecursionAvailable
+                   ? Response
+                   : new DNSResponse(
+                         Response.Request ?? Request,
+                         Response.TransactionId,
+                         Response.QueryOrResponse,
+                         Response.Opcode,
+                         Response.AuthoritativeAnswer,
+                         Response.Truncation,
+                         Response.RecursionDesired,
+                         RecursionAvailable: true,
+                         Response.ResponseCode,
+                         Response.Questions,
+                         Response.AnswerRRs,
+                         Response.AuthorityRRs,
+                         Response.AdditionalRRs,
+                         Response.AuthenticData,
+                         Response.CheckingDisabled
+                     ) {
+                         ContinuationResponses = [.. Response.ContinuationResponses.Select(next => WithRecursionAvailable(Request, next))]
+                     };
+
+        #endregion
+
+        #region (private) Answer(Request, ResponseCode, Answers = null, Authorities = null, Additionals = null, Error = null, Local = null)
+
+        /// <summary>
+        /// An answer of this server's own.
+        /// </summary>
+        /// <param name="Local">The answer of the local handler this one begins with, if any: with its AA bit, and the options of its OPT record.</param>
         private DNSResponse Answer(DNSPacket                         Request,
                                    DNSResponseCodes                  ResponseCode,
                                    IEnumerable<IDNSResourceRecord>?  Answers       = null,
                                    IEnumerable<IDNSResourceRecord>?  Authorities   = null,
                                    IEnumerable<IDNSResourceRecord>?  Additionals   = null,
-                                   ExtendedDNSErrorCode?             Error         = null)
+                                   ExtendedDNSErrorCode?             Error         = null,
+                                   DNSResponse?                      Local         = null)
         {
 
             var additionals = new List<IDNSResourceRecord>(Additionals ?? []);
 
             // RFC 6891 §7: a request with an OPT record gets one back, which carries
             // the upper eight bits of an extended response code.
-            if (Request.AdditionalRRs.OfType<OPT>().Any())
+            if (Request.AdditionalRRs.OfType<OPT>().FirstOrDefault() is OPT requestOPT)
                 additionals.Add(new OPT(
                                     UDPPayloadSize:  UDPPayloadSize,
                                     ExtendedRCODE:   (Byte) ((Int32) ResponseCode >> 4),
                                     Version:         0,
-                                    Flags:           0,
-                                    Options:         Error.HasValue
-                                                         ? [ new EDNSExtendedDNSError(Error.Value) ]
-                                                         : null
+                                    Flags:           requestOPT.ResponseFlags,
+                                    Options:         [
+                                                         .. Local?.AdditionalRRs.OfType<OPT>().FirstOrDefault()?.Options ?? [],
+                                                         .. Error.HasValue
+                                                                ? new EDNSOption[] { new EDNSExtendedDNSError(Error.Value) }
+                                                                : []
+                                                     ]
                                 ));
 
             return Request.CreateResponse(
                        Opcode:               Request.Opcode,
-                       AuthoritativeAnswer:  false,
+                       AuthoritativeAnswer:  Local?.AuthoritativeAnswer ?? false,
                        Truncation:           false,
                        // RFC 1035 §4.1.1 copies RD into the response - for a QUERY,
                        // and not for an opcode this server does not implement.

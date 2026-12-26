@@ -300,12 +300,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
             var additionals = new List<IDNSResourceRecord>();
 
-            if (Request.AdditionalRRs.OfType<OPT>().Any())
+            if (Request.AdditionalRRs.OfType<OPT>().FirstOrDefault() is OPT requestOPT)
                 additionals.Add(new OPT(
                                     UDPPayloadSize:  ForwardingDNSRequestHandler.DefaultUDPPayloadSize,
                                     ExtendedRCODE:   (Byte) ((Int32) ResponseCode >> 4),
                                     Version:         0,
-                                    Flags:           0,
+                                    Flags:           requestOPT.ResponseFlags,
                                     Options:         Error.HasValue
                                                          ? [ new EDNSExtendedDNSError(Error.Value) ]
                                                          : null

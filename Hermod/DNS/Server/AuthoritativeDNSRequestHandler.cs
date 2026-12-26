@@ -141,14 +141,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                                       DNSResponseCodes  ResponseCode)
         {
 
-            if (!Request.AdditionalRRs.OfType<OPT>().Any())
+            var requestOPT = Request.AdditionalRRs.OfType<OPT>().FirstOrDefault();
+
+            if (requestOPT is null)
                 return null;
 
             return new OPT(
                        UDPPayloadSize:  UDPPayloadSize,
                        ExtendedRCODE:   (Byte) ((Int32) ResponseCode >> 4),
                        Version:         0,
-                       Flags:           0,
+                       Flags:           requestOPT.ResponseFlags,
                        Options:         BuildResponseCookie(Request) is { } cookie ? [ cookie ] : null
                    );
 

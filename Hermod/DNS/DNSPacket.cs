@@ -293,6 +293,43 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         #endregion
 
 
+        #region (internal) WithQuestion(Question)
+
+        /// <summary>
+        /// This request with another question, and everything else as it is: what a
+        /// server asks itself when it goes "back to step 1" with the name an alias
+        /// led to (RFC 1034 §4.3.2, step 3a).
+        /// </summary>
+        /// <param name="Question">The question to ask instead.</param>
+        internal DNSPacket WithQuestion(DNSQuestion Question)
+
+            => new (TransactionId,
+                    QueryOrResponse,
+                    Opcode,
+                    AuthoritativeAnswer,
+                    Truncation,
+                    RecursionDesired,
+                    RecursionAvailable,
+                    ResponseCode,
+                    [ Question ],
+                    AnswerRRs,
+                    AuthorityRRs,
+                    AdditionalRRs,
+                    AuthenticData,
+                    CheckingDisabled,
+                    LocalSocket,
+                    RemoteSocket) {
+
+                   ReceivedViaMulticast  = ReceivedViaMulticast,
+                   ClientIdentity        = ClientIdentity,
+                   OverStream            = OverStream,
+                   OverHTTP              = OverHTTP,
+                   TSIGKeyName           = TSIGKeyName
+
+               };
+
+        #endregion
+
         #region Query(DomainName, UDPPayloadSize = DefaultUDPPayloadSize)
 
         /// <summary>

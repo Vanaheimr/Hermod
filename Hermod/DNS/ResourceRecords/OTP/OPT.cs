@@ -57,7 +57,21 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// clear MUST leave them out.
         /// </summary>
         public Boolean                  DnssecOK
-            => (Flags & 0x8000) != 0;
+            => (Flags & DnssecOKFlag) != 0;
+
+        /// <summary>
+        /// The "DNSSEC OK" bit within <see cref="Flags"/>.
+        /// </summary>
+        public const UInt16             DnssecOKFlag      = 0x8000;
+
+        /// <summary>
+        /// The flags of the OPT record a response carries, where this one came with
+        /// the request: "The DO bit of the query MUST be copied in the response"
+        /// (RFC 3225 §3). The other bits are reserved, and are sent as zero (RFC 6891 §6.1.4).
+        /// </summary>
+        public UInt16                   ResponseFlags
+            => (UInt16) (Flags & DnssecOKFlag);
+
         public IEnumerable<EDNSOption>  Options           { get; } = [];
 
 

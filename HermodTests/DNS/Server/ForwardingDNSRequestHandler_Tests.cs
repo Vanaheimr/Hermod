@@ -29,7 +29,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Server
 
     /// <summary>
     /// <see cref="ForwardingDNSRequestHandler"/>: what a client asks is asked further up,
-    /// what the local zones answer is answered from them, and only their refusals go on.
+    /// what the local zones answer is answered from them, and only what they do not know goes on.
     /// </summary>
     [TestFixture]
     public class ForwardingDNSRequestHandler_Tests
@@ -379,6 +379,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Server
 
             Assert.That(own!.AnswerRRs.OfType<A>().Single().IPv4Address,     Is.EqualTo(IPv4Address.Parse("10.0.0.7")));
             Assert.That(own.AuthoritativeAnswer,                             Is.True);
+            Assert.That(own.RecursionAvailable,                              Is.True, "RFC 1034 §4.3.1: in all responses");
 
             // A name of its own zone that is not there is not there: no question further up.
             Assert.That(missing!.ResponseCode,                               Is.EqualTo(DNSResponseCodes.NameError));
@@ -388,6 +389,280 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Server
 
             Assert.That(upstream.Asked.Select(asked => asked.Name.FullName), Has.Exactly(1).StartsWith("csms.example.org"));
             Assert.That(upstream.Asked,                                      Has.Count.EqualTo(1));
+
+        }
+
+        #endregion
+
+        #region (private) LocalZoneWithAliases(), ErrorOf(Response)
+
+        /// <summary>
+        /// The local zone with aliases that lead within it, out of it and in a circle, and
+        /// with a name that is delegated.
+        /// </summary>
+        private static AuthoritativeDNSRequestHandler LocalZoneWithAliases()
+
+            => new (LocalZone().Add(DNSZoneFile.Parse(
+                        """
+                        $ORIGIN lc.example.test.
+                        $TTL 300
+                        inside   IN  CNAME  csms
+                        nowhere  IN  CNAME  missing
+                        notype   IN  CNAME  csms
+                        outside  IN  CNAME  csms.example.org.
+                        twice    IN  CNAME  outside
+                        round    IN  CNAME  about
+                        about    IN  CNAME  round
+                        cut      IN  NS     ns.cut
+                        ns.cut   IN  A      10.0.0.8
+                        tocut    IN  CNAME  www.cut
+                        """,
+                        DomainName.Parse("lc.example.test.")
+                    )));
+
+        private static ExtendedDNSErrorCode? ErrorOf(DNSResponse Response)
+
+            => Response.AdditionalRRs.OfType<OPT>().Single().Options.OfType<EDNSExtendedDNSError>().SingleOrDefault()?.InfoCode;
+
+        #endregion
+
+        #region Asks_Nobody_Without_The_RD_Bit(WithLocal)
+
+        /// <summary>
+        /// RFC 1034 §4.3.1: "the name server should never perform recursive service unless asked
+        /// via RD"; RFC 8914 §4.21 has the extended error for the refusal.
+        /// </summary>
+        [TestCase(false)]
+        [TestCase(true)]
+        public async Task Asks_Nobody_Without_The_RD_Bit(Boolean WithLocal)
+        {
+
+            var upstream = new ScriptedUpstream((name, type) => Found(AnA(name.FullName, "192.0.2.99")));
+            var handler  = new ForwardingDNSRequestHandler(upstream, WithLocal ? LocalZoneWithAliases() : null);
+
+            var response = (await handler.ProcessDNSRequest(QueryFor("csms.example.org.", DNSResourceRecordTypes.A, WithOPT: true, RecursionDesired: false)))!;
+
+            Assert.That(upstream.Asked,                Is.Empty);
+            Assert.That(response.ResponseCode,         Is.EqualTo(DNSResponseCodes.Refused));
+            Assert.That(response.RecursionAvailable,   Is.True);
+            Assert.That(response.RecursionDesired,     Is.False);
+            Assert.That(ErrorOf(response),             Is.EqualTo(ExtendedDNSErrorCode.NotAuthoritative));
+
+        }
+
+        #endregion
+
+        #region Follows_An_Alias_Of_Its_Own_Zone(Alias, ...)
+
+        /// <summary>
+        /// RFC 1034 §4.3.1: with recursion "the answer to the query, possibly preface by one or
+        /// more CNAME RRs", or "a name error [...] This may include CNAME RRs". A name of the own
+        /// zone is asked for there, and never further up.
+        /// </summary>
+        [TestCase("inside",   1, "10.0.0.7",    null)]
+        [TestCase("outside",  1, "192.0.2.99",  "csms.example.org")]
+        [TestCase("twice",    2, "192.0.2.99",  "csms.example.org")]
+        [TestCase("tocut",    1, "192.0.2.99",  "www.cut.lc.example.test")]
+        [TestCase("nowhere",  1, null,          null)]
+        public async Task Follows_An_Alias_Of_Its_Own_Zone(String Alias, Int32 Aliases, String? Address, String? AskedFor)
+        {
+
+            var upstream = new ScriptedUpstream((name, type) => Found(AnA(name.FullName, "192.0.2.99")));
+            var handler  = new ForwardingDNSRequestHandler(upstream, LocalZoneWithAliases());
+
+            var response = (await handler.ProcessDNSRequest(QueryFor(Alias + ".lc.example.test.", DNSResourceRecordTypes.A)))!;
+
+            Assert.That(response.ResponseCode,                                                Is.EqualTo(Address is null ? DNSResponseCodes.NameError : DNSResponseCodes.NoError));
+            Assert.That(response.AnswerRRs.OfType<CNAME>().Count(),                           Is.EqualTo(Aliases));
+            Assert.That(response.AnswerRRs.OfType<A>().Select(a => a.IPv4Address.ToString()), Is.EqualTo(Address is null ? [] : new[] { Address }));
+            Assert.That(response.AuthorityRRs.OfType<SOA>().Any(),                            Is.EqualTo(Address is null), "the lack of a name is said with the SOA record");
+            Assert.That(response.AuthoritativeAnswer,                                         Is.True, "the first owner name in the answer section is this server's (RFC 1035 §4.1.1)");
+            Assert.That(response.RecursionAvailable,                                          Is.True);
+            Assert.That(response.Questions.Single().DomainName.FullName,                      Does.StartWith(Alias), "the question stays the one that was asked");
+            Assert.That(upstream.Asked.Select(asked => asked.Name.FullName.TrimEnd('.')),     Is.EqualTo(AskedFor is null ? [] : new[] { AskedFor }));
+
+        }
+
+        #endregion
+
+        #region An_Alias_To_A_Name_Without_The_Type_Is_No_Data()
+
+        [Test]
+        public async Task An_Alias_To_A_Name_Without_The_Type_Is_No_Data()
+        {
+
+            var upstream = new ScriptedUpstream((name, type) => Found(AnA(name.FullName, "192.0.2.99")));
+            var response = (await new ForwardingDNSRequestHandler(upstream, LocalZoneWithAliases()).
+                                      ProcessDNSRequest(QueryFor("notype.lc.example.test.", DNSResourceRecordTypes.TXT)))!;
+
+            Assert.That(response.ResponseCode,                      Is.EqualTo(DNSResponseCodes.NoError));
+            Assert.That(response.AnswerRRs.Single(),                Is.InstanceOf<CNAME>());
+            Assert.That(response.AuthorityRRs.OfType<SOA>().Any(),  Is.True);
+            Assert.That(upstream.Asked,                             Is.Empty);
+
+        }
+
+        #endregion
+
+        #region An_Alias_Asked_For_Itself_Is_The_Answer()
+
+        [Test]
+        public async Task An_Alias_Asked_For_Itself_Is_The_Answer()
+        {
+
+            var upstream = new ScriptedUpstream((name, type) => Found(AnA(name.FullName, "192.0.2.99")));
+            var response = (await new ForwardingDNSRequestHandler(upstream, LocalZoneWithAliases()).
+                                      ProcessDNSRequest(QueryFor("outside.lc.example.test.", DNSResourceRecordTypes.CNAME)))!;
+
+            Assert.That(response.AnswerRRs.Single(),                Is.InstanceOf<CNAME>());
+            Assert.That(upstream.Asked,                             Is.Empty);
+
+        }
+
+        #endregion
+
+        #region Aliases_In_A_Circle_Come_To_An_End()
+
+        [Test, CancelAfter(10_000)]
+        public async Task Aliases_In_A_Circle_Come_To_An_End(CancellationToken CancellationToken)
+        {
+
+            var upstream = new ScriptedUpstream((name, type) => Found(AnA(name.FullName, "192.0.2.99")));
+            var response = (await new ForwardingDNSRequestHandler(upstream, LocalZoneWithAliases()).
+                                      ProcessDNSRequest(QueryFor("round.lc.example.test.", DNSResourceRecordTypes.A), CancellationToken))!;
+
+            Assert.That(response.AnswerRRs.OfType<A>(),             Is.Empty);
+            Assert.That(response.AnswerRRs.Count(),                 Is.LessThanOrEqualTo(4));
+            Assert.That(upstream.Asked,                             Is.Empty);
+
+        }
+
+        #endregion
+
+        #region An_Alias_Whose_Target_Nobody_Answers_For_Is_A_Server_Failure()
+
+        [Test]
+        public async Task An_Alias_Whose_Target_Nobody_Answers_For_Is_A_Server_Failure()
+        {
+
+            var upstream = new ScriptedUpstream((name, type) => throw new InvalidOperationException("no way up"));
+            var response = (await new ForwardingDNSRequestHandler(upstream, LocalZoneWithAliases()).
+                                      ProcessDNSRequest(QueryFor("outside.lc.example.test.", DNSResourceRecordTypes.A, WithOPT: true)))!;
+
+            Assert.That(response.ResponseCode,                      Is.EqualTo(DNSResponseCodes.ServerFailure));
+            Assert.That(response.AnswerRRs,                         Is.Empty);
+            Assert.That(ErrorOf(response),                          Is.EqualTo(ExtendedDNSErrorCode.NetworkError));
+
+        }
+
+        #endregion
+
+        #region A_Delegated_Name_Is_Asked_For_Further_Up(RecursionDesired)
+
+        /// <summary>
+        /// RFC 1034 §4.3.1: in recursive mode a server "returns either an error or the answer, but
+        /// never referrals" - and a referral is what it returns without.
+        /// </summary>
+        [TestCase(true)]
+        [TestCase(false)]
+        public async Task A_Delegated_Name_Is_Asked_For_Further_Up(Boolean RecursionDesired)
+        {
+
+            var upstream = new ScriptedUpstream((name, type) => Found(AnA(name.FullName, "192.0.2.99")));
+            var response = (await new ForwardingDNSRequestHandler(upstream, LocalZoneWithAliases()).
+                                      ProcessDNSRequest(QueryFor("www.cut.lc.example.test.", DNSResourceRecordTypes.A, RecursionDesired: RecursionDesired)))!;
+
+            Assert.That(response.AnswerRRs.OfType<A>().Count(),     Is.EqualTo(RecursionDesired ? 1 : 0));
+            Assert.That(response.AuthorityRRs.OfType<NS>().Any(),   Is.EqualTo(!RecursionDesired));
+            Assert.That(response.AuthoritativeAnswer,               Is.False);
+            Assert.That(upstream.Asked,                             Has.Count.EqualTo(RecursionDesired ? 1 : 0));
+
+        }
+
+        #endregion
+
+        #region Hands_On_DNSSEC_Records_Only_Where_They_Were_Asked_For(Type, DnssecOK, Expected)
+
+        /// <summary>
+        /// RFC 3225 §3: without the DO bit DNSSEC records "MUST NOT be returned in the response
+        /// (unless DNSSEC security RRs are explicitly queried for)" - by their type, or by ANY.
+        /// </summary>
+        [TestCase(DNSResourceRecordTypes.A,      false, 1)]
+        [TestCase(DNSResourceRecordTypes.A,      true,  2)]
+        [TestCase(DNSResourceRecordTypes.DNSKEY, false, 1)]
+        [TestCase(DNSResourceRecordTypes.Any,    false, 2)]
+        public async Task Hands_On_DNSSEC_Records_Only_Where_They_Were_Asked_For(DNSResourceRecordTypes Type, Boolean DnssecOK, Int32 Expected)
+        {
+
+            using var key = DNSSECSigningKey.Generate(DomainName.Parse("example.org."), 13);
+
+            var zone      = new InMemoryDNSZone().Add(DNSZoneFile.Parse(
+                                """
+                                $ORIGIN example.org.
+                                $TTL 300
+                                @  IN  SOA  ns hostmaster 1 7200 3600 1209600 300
+                                @  IN  NS   ns
+                                @  IN  A    192.0.2.99
+                                """,
+                                DomainName.Parse("example.org.")
+                            )).Sign([ key ]);
+
+            var first     = Type == DNSResourceRecordTypes.DNSKEY ? DNSResourceRecordTypes.DNSKEY : DNSResourceRecordTypes.A;
+            var signed    = (await zone.Lookup(new DNSQuestion(DNSServiceName.Parse("example.org."), first, DNSQueryClasses.IN), DNSSECOK: true)).AnswerRRs.ToArray();
+
+            Assert.That(signed.Select(record => record.Type),       Is.EquivalentTo(new[] { first, DNSResourceRecordTypes.RRSIG }), "what the resolver further up answers");
+
+            var request   = new DNSPacket(4716, DNSQueryResponse.Query, 0, false, false, true, false, DNSResponseCodes.NoError,
+                                          [ new DNSQuestion(DNSServiceName.Parse("example.org."), Type, DNSQueryClasses.IN) ],
+                                          [], [], [ new OPT(UDPPayloadSize: 1232, ExtendedRCODE: 0, Version: 0, Flags: (UInt16) (DnssecOK ? 0xFFFF : 0x7FFF)) ]);
+
+            var response  = (await new ForwardingDNSRequestHandler(new ScriptedUpstream((name, type) => Found(signed))).ProcessDNSRequest(request))!;
+
+            Assert.That(response.AnswerRRs.Count(),                           Is.EqualTo(Expected));
+            Assert.That(response.AnswerRRs.First().Type,                      Is.EqualTo(first));
+
+            // RFC 3225 §3: the DO bit is copied; RFC 6891 §6.1.4: every other one is sent as zero.
+            Assert.That(response.AdditionalRRs.OfType<OPT>().Single().Flags,  Is.EqualTo(DnssecOK ? 0x8000 : 0));
+
+        }
+
+        #endregion
+
+        #region Hands_On_What_Is_Left_Of_A_TTL()
+
+        /// <summary>
+        /// RFC 1035 §3.2.1: the TTL began when the record arrived. RFC 2308 §5: the lack of a record
+        /// may be cached for the SOA's MINIMUM or its TTL, whichever is less - an SOA record asked
+        /// for by its type is a record like any other.
+        /// </summary>
+        [Test]
+        public async Task Hands_On_What_Is_Left_Of_A_TTL()
+        {
+
+            var a        = AnA("csms.example.org.", "192.0.2.10");
+            var soa      = new SOA(DomainName.Parse("example.org."), DNSQueryClasses.IN, TimeSpan.FromMinutes(5),
+                                   DomainName.Parse("ns.example.org."), SimpleEMailAddress.Parse("hostmaster@example.org"),
+                                   1, TimeSpan.FromHours(1), TimeSpan.FromMinutes(10), TimeSpan.FromDays(1), TimeSpan.FromMinutes(1));
+
+            var handler  = new ForwardingDNSRequestHandler(new ScriptedUpstream((name, type) => type switch {
+                               DNSResourceRecordTypes.A    => Found(a),
+                               DNSResourceRecordTypes.SOA  => Found(soa),
+                               _                           => NoSuchName(soa)
+                           }));
+
+            async Task<Double[]> Ask()
+                => [ (await handler.ProcessDNSRequest(QueryFor("csms.example.org.", DNSResourceRecordTypes.A)))!.  AnswerRRs.   Single().TimeToLive.TotalSeconds,
+                     (await handler.ProcessDNSRequest(QueryFor("example.org.",      DNSResourceRecordTypes.SOA)))!.AnswerRRs.   Single().TimeToLive.TotalSeconds,
+                     (await handler.ProcessDNSRequest(QueryFor("csms.example.org.", DNSResourceRecordTypes.TXT)))!.AuthorityRRs.Single().TimeToLive.TotalSeconds ];
+
+            var first    = await Ask();
+            await Task.Delay(TimeSpan.FromSeconds(2.2));
+            var second   = await Ask();
+
+            Assert.That(first,         Is.EqualTo(new[] { 300.0, 300.0, 60.0 }).Within(1));
+            Assert.That(second[0],     Is.InRange(first[0] - 10, first[0] - 2));
+            Assert.That(second[1],     Is.InRange(first[1] - 10, first[1] - 2));
+            Assert.That(second[2],     Is.InRange(first[2] - 10, first[2] - 2));
 
         }
 
