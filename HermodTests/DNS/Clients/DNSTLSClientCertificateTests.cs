@@ -24,6 +24,7 @@ using NUnit.Framework;
 
 using org.GraphDefined.Vanaheimr.Hermod;
 using org.GraphDefined.Vanaheimr.Hermod.DNS;
+using org.GraphDefined.Vanaheimr.Hermod.Mail;
 
 #endregion
 
@@ -86,6 +87,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Clients
                                    EnableUDPMulticast             = false,
                                    EnableTCPUnicast               = false,
                                    EnableTLSUnicast               = true,
+                                   EnableDNSPush                  = false,
                                    TLSUnicastSocket               = new IPSocket(IPv4Address.Localhost, IPPort.Parse(0)),
                                    TLSServerCertificate           = certificate,
                                    TLSClientCertificateRequired   = true,
@@ -318,6 +320,152 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Clients
 
             Assert.That(await Answers(resolver), Is.EqualTo(new[] { "127.0.0.42" }));
             Assert.That(Shown,                   Is.EqualTo(new[] { clientA.Thumbprint, clientB.Thumbprint }), "the new certificate was not shown");
+
+        }
+
+        #endregion
+
+        #region An_attempt_from_before_the_change_does_not_bring_the_old_certificate_back
+
+        /// <summary>
+        /// A subscription, or a query, that took the server from the resolver before it was
+        /// given another client certificate, and makes its connection after: the connection is
+        /// everybody's from then on, and shows the certificate the server is shown now - a new
+        /// one, one switched on again, and none where it was switched off.
+        /// </summary>
+        [TestCase("A",  "B")]
+        [TestCase(null, "A")]
+        [TestCase("A",  null)]
+        public async Task An_attempt_from_before_the_change_does_not_bring_the_old_certificate_back(String? Before, String? Now)
+        {
+
+            using var resolver  = Resolver(Showing(Before));
+
+            var before          = resolver.DNSServers.Single();
+
+            resolver.SetDNSServers([ Showing(Now) ]);
+
+            // What the attempt under way does next.
+            var connection      = resolver.PushTransportFor(before);
+
+            Assert.That(connection,               Is.Not.Null);
+            Assert.That(await Answers(resolver),  Is.EqualTo(Now is null ? [] : new[] { "127.0.0.42" }));
+            Assert.That(Shown,                    Is.Not.Empty);
+            Assert.That(Shown,                    Is.All.EqualTo(CertificateNamed(Now)?.Thumbprint), "shown the certificate from before");
+
+        }
+
+        private X509Certificate2? CertificateNamed(String? Name)
+
+            => Name switch {
+                   "A"  => clientA,
+                   "B"  => clientB,
+                   _    => null
+               };
+
+        private DNSServerConfig Showing(String? Name)
+
+            => CertificateNamed(Name) is X509Certificate2 shown
+                   ? nameServer.WithTLSClientCertificate([ shown ])
+                   : nameServer;
+
+        #endregion
+
+        #region A_subscription_on_the_port_of_DNS_Push_goes_with_its_certificate
+
+        /// <summary>
+        /// A subscription on the name server's port of DNS Push has a connection of its own: it
+        /// is let go of, too, once the server is shown another client certificate, and made
+        /// again with that one.
+        /// </summary>
+        [Test]
+        public async Task A_subscription_on_the_port_of_DNS_Push_goes_with_its_certificate()
+        {
+
+            var shownThere  = new List<String?>();
+
+            // The server for queries takes no subscriptions; this one is its port of DNS Push.
+            var push        = new DNSServer(
+                                  new AuthoritativeDNSRequestHandler(
+                                      new InMemoryDNSZone().
+                                          Add(new SOA(
+                                                  DomainName. Parse("example.test."),
+                                                  DNSQueryClasses.IN,
+                                                  TimeSpan.   FromMinutes(5),
+                                                  DomainName. Parse("ns.example.test."),
+                                                  SimpleEMailAddress.Parse("hostmaster@example.test"),
+                                                  1,
+                                                  TimeSpan.   FromHours(1),
+                                                  TimeSpan.   FromMinutes(10),
+                                                  TimeSpan.   FromDays(7),
+                                                  TimeSpan.   FromMinutes(5)
+                                              )).
+                                          Add(new A(
+                                                  DomainName. Parse("api.example.test."),
+                                                  DNSQueryClasses.IN,
+                                                  TimeSpan.   FromMinutes(5),
+                                                  IPv4Address.Parse("127.0.0.42")
+                                              ))
+                                  ),
+                                  new DNSServerOptions {
+                                      EnableUDPUnicast               = false,
+                                      EnableUDPMulticast             = false,
+                                      EnableTCPUnicast               = false,
+                                      EnableTLSUnicast               = true,
+                                      EnableDNSPush                  = true,
+                                      TLSUnicastSocket               = new IPSocket(IPv4Address.Localhost, IPPort.Parse(0)),
+                                      TLSServerCertificate           = certificate,
+                                      TLSClientCertificateRequired   = true,
+                                      TLSClientCertificateValidator  = (_, clientCertificate, _, _) => {
+                                                                           lock (shownThere)
+                                                                               shownThere.Add(clientCertificate?.GetCertHashString());
+                                                                           return clientCertificate is not null;
+                                                                       }
+                                  }
+                              );
+
+            await push.Start();
+
+            try
+            {
+
+                await using var resolver  = Resolver(nameServer.WithTLSClientCertificate([ clientA ]));
+
+                await using var watcher   = new DNSPushWatcher(resolver) {
+                                                Services    = [],
+                                                PushPortOf  = _ => push.ActiveTLSUnicastSocket!.Value.Port
+                                            };
+
+                String?[] ShownThere()
+                {
+                    lock (shownThere)
+                        return [.. shownThere];
+                }
+
+                var watch = await watcher.WatchAsync(DNSServiceName.Parse("api.example.test."), DNSResourceRecordTypes.A);
+
+                Assert.That(watch.NameServer,  Is.EqualTo(nameServer), "not subscribed");
+                Assert.That(ShownThere(),      Is.EqualTo(new[] { clientA.Thumbprint }));
+
+                resolver.SetDNSServers([ nameServer.WithTLSClientCertificate([ clientB ]) ]);
+                watcher. Reconsider();
+
+                var deadline = DateTimeOffset.UtcNow + Patience;
+
+                while ((ShownThere().Length < 2 || watch.NameServer is null) && DateTimeOffset.UtcNow < deadline)
+                    await Task.Delay(20);
+
+                Assert.Multiple(() => {
+                    Assert.That(ShownThere(),      Is.EqualTo(new[] { clientA.Thumbprint, clientB.Thumbprint }), "the subscription stayed on the connection with the certificate from before");
+                    Assert.That(watch.NameServer,  Is.EqualTo(nameServer), "not subscribed again");
+                    Assert.That(watcher.Sessions,  Is.EqualTo(1));
+                });
+
+            }
+            finally
+            {
+                await push.Stop();
+            }
 
         }
 
