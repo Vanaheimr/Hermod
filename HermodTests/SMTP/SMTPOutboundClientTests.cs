@@ -75,6 +75,18 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
             public void Log(LogLevel level, String message) { }
         }
 
+        /// <summary>
+        /// Warnings and errors go to the output of the test, which is shown when it fails.
+        /// </summary>
+        private sealed class TestOutputLogger : ILogger
+        {
+            public void Log(LogLevel level, String message)
+            {
+                if (level is LogLevel.Warning or LogLevel.Error)
+                    TestContext.Out.WriteLine($"{level}: {message}");
+            }
+        }
+
 
         /// <summary>
         /// A next hop with scripted replies. A reply may have several lines ("\r\n" inside it).
@@ -256,9 +268,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
                     }
 
                 }
-                catch
+                catch (Exception e)
                 {
-                    // the client hung up
+                    // The client hung up, or the TLS handshake failed: shown when the test fails.
+                    TestContext.Out.WriteLine($"Next hop, after {String.Join(" | ", Commands)}: {e.GetType().Name}: {e.GetBaseException().Message}");
                 }
             }
 
