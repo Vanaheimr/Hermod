@@ -27,6 +27,7 @@ using org.GraphDefined.Vanaheimr.Hermod;
 using org.GraphDefined.Vanaheimr.Hermod.SSH;
 using org.GraphDefined.Vanaheimr.Hermod.SSH.Client;
 using org.GraphDefined.Vanaheimr.Hermod.SSH.Server;
+using org.GraphDefined.Vanaheimr.Hermod.Tests.Channels;
 
 #endregion
 
@@ -235,7 +236,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
 
         /// <summary>
         /// A keyboard-interactive prompt answered after the connect timeout has long passed: the timeout
-        /// bounds the connection and the key exchange, never a person typing.
+        /// bounds the connection and the key exchange, never a person typing. The clock of the timeout is
+        /// moved by hand: half a second of the real one was too short for a key exchange on a busy machine.
         /// </summary>
         [Test]
         [CancelAfter(25000)]
@@ -245,17 +247,25 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
             var policy = new SshAuthenticationPolicy()
                              .WithKeyboardInteractive(_ => new OneQuestion());
 
+            var clock  = new ManualChannelClock();
+            var timers = -1;
+
             await WithServerAsync(policy, async (port, verify) => {
 
                 await using var client = await SSHClient.Connect("127.0.0.1", port, new SSHClientOptions {
                     Username             = User_Id.Parse("achim"),
                     VerifyHostKey        = verify,
-                    ConnectTimeout       = TimeSpan.FromMilliseconds(500),
-                    KeyboardInteractive  = async (challenge, ct) => {
-                                               await Task.Delay(TimeSpan.FromSeconds(2), ct);
-                                               return [ "424242" ];
+                    ConnectTimeout       = TimeSpan.FromSeconds(30),
+                    ConnectClock         = clock,
+                    KeyboardInteractive  = (challenge, ct) => {
+                                               timers = clock.Waiting;
+                                               clock.Advance(TimeSpan.FromHours(1));
+                                               ct.ThrowIfCancellationRequested();
+                                               return ValueTask.FromResult<String[]>([ "424242" ]);
                                            }
                 }, CancellationToken);
+
+                Assert.That(timers, Is.Zero, "The connect timeout still ran while a person was asked.");
 
                 var result = await client.Execute("whoami", CancellationToken);
                 Assert.That(result.StandardOutput, Is.EqualTo("ran: whoami\n"));

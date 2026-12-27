@@ -118,6 +118,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Client
         public TimeSpan?                          ConnectTimeout     { get; init; }
 
         /// <summary>
+        /// The clock <see cref="ConnectTimeout"/> goes by: the system's, unless a test lets the time pass
+        /// itself.
+        /// </summary>
+        internal TimeProvider                     ConnectClock       { get; init; } = TimeProvider.System;
+
+        /// <summary>
         /// Refuse a server that does not signal strict KEX (<c>kex-strict-s-v00@openssh.com</c>), the
         /// protection against Terrapin (CVE-2023-48795): connecting then fails with an
         /// <see cref="SshStrictKexRequiredException"/> after the first key exchange, before anything is
@@ -456,11 +462,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Client
             IDuplexPipe?  pipe = null;
             SshTransport  transport;
 
-            using (var connecting = CancellationTokenSource.CreateLinkedTokenSource(CancellationToken))
+            using (var limit      = new CancellationTokenSource(Options.ConnectTimeout ?? Timeout.InfiniteTimeSpan, Options.ConnectClock))
+            using (var connecting = CancellationTokenSource.CreateLinkedTokenSource(CancellationToken, limit.Token))
             {
-
-                if (Options.ConnectTimeout is TimeSpan limit)
-                    connecting.CancelAfter(limit);
 
                 try
                 {

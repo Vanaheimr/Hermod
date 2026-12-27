@@ -29,6 +29,7 @@ using Org.BouncyCastle.Crypto;
 using org.GraphDefined.Vanaheimr.Illias;
 using org.GraphDefined.Vanaheimr.Hermod.HTTP;
 using org.GraphDefined.Vanaheimr.Hermod.PKI;
+using org.GraphDefined.Vanaheimr.Hermod.Tests.Channels;
 
 #endregion
 
@@ -1069,24 +1070,26 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
         // requests for longer than the deadline - and the next request's
         // header, dripped, is closed at its own deadline all the same.
         //
-        // The pause between a response and the next request is what the
-        // deadline bounds, so it is the margin: 100 ms against 1 000 ms. With
-        // 200 ms against 500 ms this failed once under the load of other test
-        // hosts (2026-12-16). The requests go on until the connection is twice
-        // the deadline old rather than for a fixed count, so a connection-wide
-        // deadline fails here however slow the machine is.
+        // The server's clock is moved by hand. The pause between a response and
+        // the next request is what the deadline bounds, and on the real clock
+        // that pause is as long as the machine makes it: 100 ms against a
+        // deadline of 1 000 ms failed twice, after everything had stood still
+        // for seconds.
         [Test]
         public async Task Each_Request_On_A_KeptAlive_Connection_Gets_Its_Own_Header_Deadline()
         {
 
-            var headerDeadline = TimeSpan.FromMilliseconds(1000);
-            var pause          = TimeSpan.FromMilliseconds(100);
+            var headerDeadline = TimeSpan.FromSeconds(10);
+            var pause          = TimeSpan.FromSeconds(9);
+            var clock          = new ManualChannelClock();
 
             var server = CreateHTTPServer(
                              IPv4Address.Localhost,
                              ConnectionType.KeepAlive,
                              HeaderReadTimeout: headerDeadline
                          );
+
+            server.ReadTimeoutClock = clock;
 
             try
             {
@@ -1098,16 +1101,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
 
                 using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
 
-                var connectionAge = Stopwatch.StartNew();
-                var sinceResponse = Stopwatch.StartNew();
-                var requests      = 0;
-
-                while (connectionAge.Elapsed <= 2 * headerDeadline)
+                // Each within its own deadline, and all of them far beyond one of
+                // the connection's.
+                for (var request = 1; request <= 5; request++)
                 {
 
-                    await Task.Delay(pause, cts.Token);
-
-                    requests++;
+                    // Not before the server waits for this request, and its
+                    // deadline runs.
+                    await UntilWaiting(clock, cts.Token);
+                    clock.Advance(pause);
 
                     await rawClient.SendAsync(
                               "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n",
@@ -1122,14 +1124,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
                     }
                     catch (IOException e)
                     {
-                        Assert.Fail($"Request {requests}, sent {sinceResponse.ElapsedMilliseconds} ms after the previous response and {connectionAge.ElapsedMilliseconds} ms after the connection was opened, found it closed with a header deadline of {headerDeadline.TotalMilliseconds} ms: {e.Message}");
+                        Assert.Fail($"Request {request}, sent {pause.TotalSeconds} s after the previous response, found the connection closed with a header deadline of {headerDeadline.TotalSeconds} s: {e.Message}");
                     }
 
-                    Assert.That(okResponse!.StatusCode, Is.EqualTo(200), $"Request {requests}");
-
-                    sinceResponse.Restart();
+                    Assert.That(okResponse!.StatusCode, Is.EqualTo(200), $"Request {request}");
 
                 }
+
+                await UntilWaiting(clock, cts.Token);
 
                 await rawClient.SendAsync(
                           "GET / HTTP/1.1\r\nHost: localhost\r\nX-Drip: ",
@@ -1138,15 +1140,23 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
 
                 var response = rawClient.ReadResponseAsync(CancellationToken: cts.Token);
 
-                var (closed, bytesDripped) = await DripUntilClosed(
-                                                       rawClient,
-                                                       response,
-                                                       TimeSpan.FromMilliseconds(100),
-                                                       50
-                                                   );
+                // A byte a second of the server's clock, each with real time to
+                // be read before the next.
+                for (var second = 1; second < headerDeadline.TotalSeconds; second++)
+                {
 
-                Assert.That(closed, Is.True, $"The connection was still open after {bytesDripped} bytes, one every 100 ms, with a header deadline of {headerDeadline.TotalMilliseconds} ms.");
-                Assert.That(async () => await response, Throws.InstanceOf<IOException>());
+                    clock.Advance(TimeSpan.FromSeconds(1));
+                    await rawClient.SendAsync("a", cts.Token);
+
+                    Assert.That(await Task.WhenAny(response, Task.Delay(20, cts.Token)), Is.Not.SameAs(response),
+                                $"The connection was closed after {second} s, with a header deadline of {headerDeadline.TotalSeconds} s.");
+
+                }
+
+                clock.Advance(TimeSpan.FromSeconds(1));
+
+                Assert.That(async () => await response, Throws.InstanceOf<IOException>(),
+                            $"The connection was still open after {headerDeadline.TotalSeconds} s, one byte every second.");
 
             }
             finally
@@ -1154,6 +1164,62 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
                 await server.DisposeAsync();
             }
 
+        }
+
+        // A server going away does not wait for the next request of a connection
+        // that has all the time it wants: the wait ends with the token.
+        [Test]
+        public async Task Waiting_For_A_Request_Ends_With_The_Servers_Token([Values] Boolean WithADeadline)
+        {
+
+            var server = CreateHTTPServer(
+                             IPv4Address.Localhost,
+                             HeaderReadTimeout: WithADeadline
+                                                    ? TimeSpan.FromHours(1)
+                                                    : Timeout.InfiniteTimeSpan
+                         );
+
+            using var listener = new TcpListener(System.Net.IPAddress.Loopback, 0);
+
+            try
+            {
+
+                listener.Start();
+
+                using var client   = new TcpClient();
+                await client.ConnectAsync((IPEndPoint) listener.LocalEndpoint);
+                using var accepted = await listener.AcceptTcpClientAsync();
+
+                using var goingAway = new CancellationTokenSource();
+
+                var handling = server.HandleHTTPStreamAsync(
+                                   accepted.GetStream(),
+                                   IPSocket.Zero,
+                                   IPSocket.Zero,
+                                   CancellationToken: goingAway.Token
+                               );
+
+                Assert.That(handling.IsCompleted, Is.False, "Nobody has asked anything yet.");
+
+                await goingAway.CancelAsync();
+                await handling.WaitAsync(TimeSpan.FromSeconds(20));
+
+            }
+            finally
+            {
+                await server.DisposeAsync();
+            }
+
+        }
+
+        /// <summary>
+        /// Wait until the server waits for a request, and its deadline runs.
+        /// </summary>
+        private static async Task UntilWaiting(ManualChannelClock  Clock,
+                                               CancellationToken   CancellationToken)
+        {
+            while (Clock.Waiting == 0)
+                await Task.Delay(1, CancellationToken);
         }
 
         [Test]

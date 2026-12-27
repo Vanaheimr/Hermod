@@ -199,6 +199,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         public TimeSpan HeaderReadTimeout { get; }
 
         /// <summary>
+        /// The clock <see cref="HeaderReadTimeout"/> and <see cref="BodyReadTimeout"/> go by: the
+        /// system's, unless a test lets the time pass itself.
+        /// </summary>
+        internal TimeProvider ReadTimeoutClock { get; set; } = TimeProvider.System;
+
+        /// <summary>
         /// How long the rest of a request body that its handler left unread may
         /// take to arrive, to be thrown away and keep the connection: the receive
         /// timeout, or <see cref="BodyReadTimeout"/> where that is shorter. Past
@@ -1613,16 +1619,49 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
             }
         }
 
-        private static CancellationTokenSource CreateReadTimeoutCancellationSource(
+        private CancellationTokenSource CreateReadTimeoutCancellationSource(
                                          CancellationToken CancellationToken,
                                          TimeSpan          Timeout)
+
+            => new ReadTimeoutSource(
+                   CancellationToken,
+                   Timeout,
+                   ReadTimeoutClock
+               );
+
+        /// <summary>
+        /// Cancelled once the timeout is over, or with the given token. (A linked token source
+        /// takes no clock.)
+        /// </summary>
+        private sealed class ReadTimeoutSource : CancellationTokenSource
         {
-            var cancellationSource = CancellationTokenSource.CreateLinkedTokenSource(CancellationToken);
 
-            if (Timeout != System.Threading.Timeout.InfiniteTimeSpan)
-                cancellationSource.CancelAfter(Timeout);
+            private readonly CancellationTokenRegistration registration;
 
-            return cancellationSource;
+            public ReadTimeoutSource(CancellationToken  CancellationToken,
+                                     TimeSpan           Timeout,
+                                     TimeProvider       Clock)
+
+                : base(Timeout, Clock)
+
+            {
+                this.registration = CancellationToken.UnsafeRegister(
+                                        static source => ((ReadTimeoutSource) source!).Cancel(),
+                                        this
+                                    );
+            }
+
+            protected override void Dispose(Boolean Disposing)
+            {
+
+                // First, as it waits for a cancellation that is under way.
+                if (Disposing)
+                    registration.Dispose();
+
+                base.Dispose(Disposing);
+
+            }
+
         }
 
         #region (protected static) WithErrorContent (Response, Error)
