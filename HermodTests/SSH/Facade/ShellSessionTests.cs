@@ -699,8 +699,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
 
             await client.DisposeAsync();
 
-            var until = DateTime.UtcNow.AddSeconds(5);
-            while (running.Audit.Events.OfType<ConnectionClosedEvent>().Any() == false && DateTime.UtcNow < until)
+            // Of both: the session is served beside its connection, and may be recorded as closed after it.
+            var until = DateTime.UtcNow.AddSeconds(15);
+            while ((running.Audit.Events.OfType<ConnectionClosedEvent>().Any() == false ||
+                    running.Audit.Events.OfType<SessionClosedEvent>().   Any() == false) && DateTime.UtcNow < until)
                 await Task.Delay(50, CancellationToken);
 
             var disconnected = running.Audit.Events.OfType<DisconnectedEvent>().ToArray();
