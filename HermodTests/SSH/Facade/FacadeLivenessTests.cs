@@ -18,6 +18,7 @@
 #region Usings
 
 using System.Diagnostics;
+using System.IO.Pipelines;
 
 using NUnit.Framework;
 
@@ -82,6 +83,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
             private readonly SshTcpListener           listener;
             private readonly CancellationTokenSource  cts = new ();
             private readonly Task                     serving;
+
+            // Held here for as long as the server lives. A silent one has no use for its connection any more,
+            // so nothing else need refer to it - and one that the garbage collector finds is closed, which
+            // is a reset to the client and not silence.
+            private          IDuplexPipe?             connection;
+
             private          Int32                    keepAlives;
 
             public ISshHostKey  HostKey     { get; } = SshHostKey.GenerateEd25519();
@@ -103,6 +110,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
                 {
 
                     var pipe      = await listener.AcceptAsync(cts.Token);
+                    connection    = pipe;
+
                     var transport = await SshTransport.ServerHandshakeAsync(pipe, HostKey, CancellationToken: cts.Token);
 
                     await UserAuthentication.ServerAuthenticateAsync(transport, SshUserAuthenticator.ForAuthorizedKeys(ClientKey.PublicKeyBlob), CancellationToken: cts.Token);
@@ -133,6 +142,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
             {
                 await cts.CancelAsync();
                 try { await serving; } catch { }
+                (connection as DuplexPipe)?.Abort?.Invoke();
                 listener.Dispose();
                 cts.Dispose();
             }
