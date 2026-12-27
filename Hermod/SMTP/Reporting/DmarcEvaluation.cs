@@ -58,8 +58,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         // What a failure report names (RFC 7489 §7.3.1: SPF-DNS; DKIM-Domain, DKIM-Identity, DKIM-Selector)
         String?           SpfRecord           = null,    // the SPF record evaluated for SpfDomain, if there was one
         IReadOnlyList<DkimSignatureOutcome>?  DkimSignatures  = null,  // every DKIM signature tried; none: not signed, or not known
-        IReadOnlyList<SpfRecordUsed>?         SpfRecordsLedTo = null   // the SPF records SpfRecord led to through include: and redirect=,
+        IReadOnlyList<SpfRecordUsed>?         SpfRecordsLedTo = null,  // the SPF records SpfRecord led to through include: and redirect=,
                                                                        // each used to obtain the result as well (RFC 6591 §3.2.6)
+
+        // The receiver did something else with the message than the policy asks: Disposition says what
+        // (RFC 7489 Appendix C, PolicyOverrideType: "local_policy")
+        Boolean           ExemptedByLocalPolicy = false
 
     )
     {

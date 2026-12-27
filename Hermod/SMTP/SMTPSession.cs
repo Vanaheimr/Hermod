@@ -1624,6 +1624,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
             var senderDomain   = mailFromDomain.Length > 0 ? mailFromDomain : heloDomain;
             DnsVerificationResult? verification = null;
             var dmarcQuarantine = false;
+
+            // Mail for the postmaster - of this server, or of a domain it delivers for - and for
+            // nobody else. RFC 5321 §4.5.1: "SMTP systems are expected to make every reasonable
+            // effort to accept mail directed to Postmaster from any other system on the Internet."
+            // A domain whose SPF record leaves out one of its servers, or whose signatures broke, has
+            // its mail refused here, and it is from there that somebody writes to ask why: this
+            // mail is taken, whatever SPF and DMARC say of it, and says so in its
+            // Authentication-Results. One message has one reply to its end of data: with another
+            // recipient beside the postmaster, it is judged as that one's mail.
+            var onlyForPostmaster = _remoteRcptTo.Count == 0 &&
+                                    _localRcptTo. Count >  0 &&
+                                    _localRcptTo.All(IsPostmaster);
+
             IReadOnlyList<DnsBlocklisting> blocklistings = [];
 
             if (!_authManager.IsAuthenticated)
@@ -1649,6 +1662,18 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                 if (blocklistings.Count > 0)
                     verification = verification with { Blocklists = [.. blocklistings.Select(listing => listing.Zone)] };
 
+                // What is done with the postmaster's mail is what the storage and the aggregate
+                // report are told, not the policy it was exempted from: under "reject" it is
+                // treated as though "quarantine" applied, as a message the pct= tag spares is
+                // (RFC 7489 §6.6.4).
+                if (onlyForPostmaster && verification.DmarcDetail is { Disposition: DmarcDisposition.Reject } spared)
+                    verification = verification with {
+                                       DmarcDetail = spared with {
+                                                         Disposition            = DmarcDisposition.Quarantine,
+                                                         ExemptedByLocalPolicy  = true
+                                                     }
+                                   };
+
                 message.Verification = verification;
 
                 LogVerificationResult(verification);
@@ -1659,7 +1684,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                 // which decides by fo= (RFC 7489 §6.3) - fo=1, d and s report messages that
                 // passed DMARC too. Done here so it runs on all paths, including the
                 // reject/quarantine early-returns below. The disposition is already baked into
-                // the evaluation by the verifier.
+                // the evaluation by the verifier, or for the postmaster's mail above.
                 if (verification.DmarcDetail is { } dmarcEval)
                 {
                     dmarcReportService?.RecordInbound(dmarcEval, _clientIp);
@@ -1679,19 +1704,23 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                 // forwarded fails SPF for the domain of its envelope, while the author's own
                 // DKIM signature still holds and DMARC passes on it - rejected on SPF first,
                 // it would never get there (RFC 7489 §10.1). Without such a signature, "-all"
-                // means what it says (RFC 7208 §8.4).
+                // means what it says (RFC 7208 §8.4) - but to the postmaster.
                 if (verification.Spf == SPFResult.Fail)
                 {
 
-                    if (!verification.DkimAligned)
+                    if (verification.DkimAligned)
+                        logger.Log(LogLevel.Info, $"SPF hard-fail for {_mailFrom} from {_clientIp}, but the author's DKIM signature ({verification.DkimDomain}) holds - forwarded, not rejected");
+
+                    else if (onlyForPostmaster)
+                        logger.Log(LogLevel.Info, $"SPF hard-fail for {_mailFrom} from {_clientIp}, but for the postmaster - not rejected");
+
+                    else
                     {
                         logger.Log(LogLevel.Warning, $"SPF hard-fail for {_mailFrom} from {_clientIp}");
                         await SendResponseAsync(550, $"5.7.23 SPF validation failed: {senderDomain} does not authorize {_clientIp}");
                         ResetTransaction();
                         return;
                     }
-
-                    logger.Log(LogLevel.Info, $"SPF hard-fail for {_mailFrom} from {_clientIp}, but the author's DKIM signature ({verification.DkimDomain}) holds - forwarded, not rejected");
 
                 }
 
@@ -1711,26 +1740,39 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                 if (verification.Dmarc == DmarcResult.Fail)
                 {
 
-                    var dmarcPolicy = verification.DmarcPolicy?.ToLowerInvariant() ?? "none";
+                    var dmarcPolicy  = verification.DmarcPolicy?.ToLowerInvariant() ?? "none";
+
+                    // The domain whose policy it is: the author's, or its organizational domain
+                    // (RFC 7489 §6.6.3) - not the reverse-path's, which may be another one. It
+                    // comes from the From: field, and is named in a reply only if it is a name.
+                    var policyDomain = AuthenticationResultsFields.DomainPvalue(verification.DmarcDetail?.PolicyDomain) ?? "the author's domain";
 
                     switch (dmarcPolicy)
                     {
 
+                        // RFC 7489 §6.7: "Mail Receivers MAY choose to accept email that fails the
+                        // DMARC mechanism check even if the Domain Owner has published a "reject"
+                        // policy."
+                        case "reject" when onlyForPostmaster:
+                            logger.Log(LogLevel.Info, $"DMARC reject policy of {policyDomain}, but for the postmaster - marking as suspicious, not rejected");
+                            dmarcQuarantine = true;
+                            break;
+
                         case "reject":
-                            logger.Log(LogLevel.Warning, $"DMARC reject policy for {senderDomain}");
-                            await SendResponseAsync(550, $"5.7.1 DMARC policy violation: {senderDomain} has p=reject");
+                            logger.Log(LogLevel.Warning, $"DMARC reject policy of {policyDomain}");
+                            await SendResponseAsync(550, $"5.7.1 DMARC policy violation: the policy of {policyDomain} is reject");
                             ResetTransaction();
                             return;
 
                         case "quarantine":
-                            logger.Log(LogLevel.Warning, $"DMARC quarantine policy for {senderDomain} - marking as suspicious");
+                            logger.Log(LogLevel.Warning, $"DMARC quarantine policy of {policyDomain} - marking as suspicious");
                             dmarcQuarantine = true;
                             break;
 
                         case "none":
                         default:
                             // Log but deliver
-                            logger.Log(LogLevel.Info, $"DMARC failed but policy is {dmarcPolicy} for {senderDomain}");
+                            logger.Log(LogLevel.Info, $"DMARC failed but the policy of {policyDomain} is {dmarcPolicy}");
                             break;
 
                     }
