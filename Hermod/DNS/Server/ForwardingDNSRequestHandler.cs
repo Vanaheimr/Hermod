@@ -217,7 +217,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                     // A refusal says "not mine", and nobody else is asked.
                     if (!Request.RecursionDesired)
                         return response.ResponseCode == DNSResponseCodes.Refused
-                                   ? Answer(Request, DNSResponseCodes.Refused, Error: ExtendedDNSErrorCode.NotAuthoritative)
+                                   ? Answer(Request, DNSResponseCodes.Refused, Error: ExtendedDNSErrorCode.NotAuthoritative, Local: response)
                                    : WithRecursionAvailable(Request, response);
 
                     // "Not mine", §4.3.2 step 2, or "somebody else's", step 3b.
@@ -271,7 +271,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             // further up answers no other class, and Chaos queries ask about this
             // server, which has nothing to say about itself.
             if (question.QueryClass != DNSQueryClasses.IN)
-                return Answer(Request, DNSResponseCodes.Refused);
+                return Answer(Request, DNSResponseCodes.Refused, Local: local);
 
             DNSInfo info;
 
@@ -294,14 +294,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             }
             catch (Exception)
             {
-                return Answer(Request, DNSResponseCodes.ServerFailure, Error: ExtendedDNSErrorCode.NetworkError);
+                return Answer(Request, DNSResponseCodes.ServerFailure, Error: ExtendedDNSErrorCode.NetworkError, Local: local);
             }
 
             if (info.IsTimeout)
-                return Answer(Request, DNSResponseCodes.ServerFailure, Error: ExtendedDNSErrorCode.NoReachableAuthority);
+                return Answer(Request, DNSResponseCodes.ServerFailure, Error: ExtendedDNSErrorCode.NoReachableAuthority, Local: local);
 
             if (!info.IsValid)
-                return Answer(Request, DNSResponseCodes.ServerFailure, Error: ExtendedDNSErrorCode.NetworkError);
+                return Answer(Request, DNSResponseCodes.ServerFailure, Error: ExtendedDNSErrorCode.NetworkError, Local: local);
 
             var now       = Timestamp.Now;
             var dnssecOK  = requestOPT?.DnssecOK == true;
@@ -324,10 +324,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                            : null,
                        // Where an alias of the local zones led here, theirs is the
                        // first owner name in the answer section, which is what AA is
-                       // about (RFC 1035 §4.1.1).
-                       aliases.Count > 0
-                           ? local
-                           : null
+                       // about (RFC 1035 §4.1.1). A refusal and a referral say AA 0.
+                       local
                    );
 
         }
@@ -489,7 +487,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// <summary>
         /// An answer of this server's own.
         /// </summary>
-        /// <param name="Local">The answer of the local handler this one begins with, if any: with its AA bit, and the options of its OPT record.</param>
+        /// <param name="Local">
+        /// What the local handler said, if there is one and it was asked: its AA bit is
+        /// this answer's, and so are the options of its OPT record - its DNS Cookie, which
+        /// RFC 7873 §5.2.3 wants in every answer to a query that brought one, whoever knew
+        /// the answer -, but for an extended error, which is about its own answer alone.
+        /// </param>
         private DNSResponse Answer(DNSPacket                         Request,
                                    DNSResponseCodes                  ResponseCode,
                                    IEnumerable<IDNSResourceRecord>?  Answers       = null,
@@ -510,7 +513,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                                     Version:         0,
                                     Flags:           requestOPT.ResponseFlags,
                                     Options:         [
-                                                         .. Local?.AdditionalRRs.OfType<OPT>().FirstOrDefault()?.Options ?? [],
+                                                         .. Local?.AdditionalRRs.OfType<OPT>().FirstOrDefault()?.Options.Where(option => option is not EDNSExtendedDNSError) ?? [],
                                                          .. Error.HasValue
                                                                 ? new EDNSOption[] { new EDNSExtendedDNSError(Error.Value) }
                                                                 : []

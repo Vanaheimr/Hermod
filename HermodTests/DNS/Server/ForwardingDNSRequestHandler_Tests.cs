@@ -400,7 +400,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Server
         /// The local zone with aliases that lead within it, out of it and in a circle, and
         /// with a name that is delegated.
         /// </summary>
-        private static AuthoritativeDNSRequestHandler LocalZoneWithAliases()
+        private static AuthoritativeDNSRequestHandler LocalZoneWithAliases(Byte[]? CookieSecret = null)
 
             => new (LocalZone().Add(DNSZoneFile.Parse(
                         """
@@ -418,7 +418,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Server
                         tocut    IN  CNAME  www.cut
                         """,
                         DomainName.Parse("lc.example.test.")
-                    )));
+                    )),
+                    DNSCookieSecret: CookieSecret);
 
         private static ExtendedDNSErrorCode? ErrorOf(DNSResponse Response)
 
@@ -623,6 +624,50 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Server
 
             // RFC 3225 §3: the DO bit is copied; RFC 6891 §6.1.4: every other one is sent as zero.
             Assert.That(response.AdditionalRRs.OfType<OPT>().Single().Flags,  Is.EqualTo(DnssecOK ? 0x8000 : 0));
+
+        }
+
+        #endregion
+
+        #region Hands_Back_The_Cookie_Of_The_Local_Handler(Name, RecursionDesired, WayUp, Expected)
+
+        /// <summary>
+        /// RFC 7873 §5.2.3: a server that answers a query with a client cookie "SHALL generate its
+        /// own COOKIE option", and §5.3 has a client that expects one discard an answer without -
+        /// whoever knew the answer, and whether there was one.
+        /// </summary>
+        [TestCase("csms.lc.example.test.",    true,  true,   DNSResponseCodes.NoError)]
+        [TestCase("outside.lc.example.test.", true,  true,   DNSResponseCodes.NoError)]
+        [TestCase("www.cut.lc.example.test.", true,  true,   DNSResponseCodes.NoError)]
+        [TestCase("csms.example.org.",        true,  true,   DNSResponseCodes.NoError)]
+        [TestCase("csms.example.org.",        true,  false,  DNSResponseCodes.ServerFailure)]
+        [TestCase("csms.example.org.",        false, true,   DNSResponseCodes.Refused)]
+        public async Task Hands_Back_The_Cookie_Of_The_Local_Handler(String Name, Boolean RecursionDesired, Boolean WayUp, DNSResponseCodes Expected)
+        {
+
+            var clientCookie  = Convert.FromHexString("a1a2a3a4a5a6a7a8");
+            var upstream      = new ScriptedUpstream((name, type) => WayUp
+                                                                         ? Found(AnA(name.FullName, "192.0.2.99"))
+                                                                         : throw new InvalidOperationException("no way up"));
+
+            var request       = new DNSPacket(4717, DNSQueryResponse.Query, 0, false, false, RecursionDesired, false, DNSResponseCodes.NoError,
+                                              [ new DNSQuestion(DNSServiceName.Parse(Name), DNSResourceRecordTypes.A, DNSQueryClasses.IN) ],
+                                              [], [], [ new OPT(UDPPayloadSize: 1232, ExtendedRCODE: 0, Version: 0, Flags: 0, Options: [ new EDNSCookieOption(clientCookie) ]) ],
+                                              LocalSocket:   new IPSocket(IPv4Address.Localhost, IPPort.Parse(53)),
+                                              RemoteSocket:  new IPSocket(IPv4Address.Localhost, IPPort.Parse(40000)));
+
+            var response      = (await new ForwardingDNSRequestHandler(
+                                           upstream,
+                                           LocalZoneWithAliases(Convert.FromHexString("0123456789abcdef0123456789abcdef"))
+                                       ).ProcessDNSRequest(request))!;
+
+            var cookie        = response.AdditionalRRs.OfType<OPT>().Single().Options.OfType<EDNSCookieOption>().SingleOrDefault();
+
+            Assert.That(response.ResponseCode,         Is.EqualTo(Expected));
+            Assert.That(cookie,                        Is.Not.Null);
+            Assert.That(cookie!.ClientCookie,          Is.EqualTo(clientCookie));
+            Assert.That(cookie.ServerCookie,           Is.Not.Null);
+            Assert.That(response.AuthoritativeAnswer,  Is.EqualTo(Name.StartsWith("csms.lc") || Name.StartsWith("outside")));
 
         }
 
