@@ -183,8 +183,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                                                : [ new DkimAuthState { Domain = eval.DkimDomain, Result = DkimStr(eval.DkimResult) } ],
                     // RFC 7489 §7.2: "The policy requested by the Domain Owner and the policy actually
                     // applied (if different)" - Appendix C: "sampled_out: The message was exempted from
-                    // application of policy by the "pct" setting in the DMARC policy record".
-                    Reason         = eval.SampledOut ? "sampled_out" : null,
+                    // application of policy by the "pct" setting in the DMARC policy record", and
+                    // "local_policy: The Mail Receiver's local policy exempted the message from being
+                    // subjected to the Domain Owner's requested policy action."
+                    Reason         = eval.ExemptedByLocalPolicy ? "local_policy"
+                                   : eval.SampledOut            ? "sampled_out"
+                                                                : null,
                     Count          = 1
                 };
 

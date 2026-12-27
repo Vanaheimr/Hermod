@@ -223,6 +223,30 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
         }
 
+
+        [TestCase("",        TestName = "A message the receiver exempted from p=reject has the reason local_policy")]
+        [TestCase("pct=50; ", TestName = "A message the pct selected and the receiver exempted has the reason local_policy")]
+        [Description("RFC 7489 Appendix C: \"local_policy: The Mail Receiver's local policy exempted the message from being subjected to the Domain Owner's requested policy action.\"")]
+        public async Task A_message_the_receiver_exempted_has_the_reason_local_policy(String Pct)
+        {
+
+            using var reporter = new Reporter($"v=DMARC1; p=reject; {Pct}rua=mailto:dmarc@client.example");
+
+            // The pct= tag selects at random: until it has selected one for "reject".
+            DmarcEvaluation failing;
+            do
+                failing = await reporter.Evaluate(Letter(), Client: elsewhere);
+            while (failing.Disposition != DmarcDisposition.Reject);
+
+            var record = Xml((await reporter.Aggregate(failing with { Disposition = DmarcDisposition.Quarantine, ExemptedByLocalPolicy = true })).Single()).Root?.Element("record");
+
+            Assert.Multiple(() => {
+                Assert.That(Value(record, "row/policy_evaluated/disposition"), Is.EqualTo("quarantine"), record?.ToString());
+                Assert.That(ReasonTypes(record),                               Is.EqualTo(new[] { "local_policy" }), record?.ToString());
+            });
+
+        }
+
         #endregion
 
         #region The aggregator's state
