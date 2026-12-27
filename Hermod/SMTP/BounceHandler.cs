@@ -288,7 +288,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                    QueuedAt        = Timestamp.Now,
                    NextRetry       = Timestamp.Now,
                    RequireTls      = requireTls,
-                   Priority        = priority
+                   Priority        = priority,
+                   IsReport        = true
                }, ct);
 
         // RFC 3461 §6.1: a report has a null reverse-path, and goes to the reverse-path of the
@@ -305,7 +306,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                    QueuedAt        = Timestamp.Now,
                    NextRetry       = Timestamp.Now,
                    RequireTls      = requireTls,
-                   Priority        = priority
+                   Priority        = priority,
+                   IsReport        = true
                }, ct);
 
         /// <summary>

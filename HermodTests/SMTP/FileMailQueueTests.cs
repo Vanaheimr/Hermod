@@ -102,6 +102,22 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
         }
 
+        [Test(Description = "A report is one after a restart as well: a server that takes less than it needs gets it converted (D-22, D-23)")]
+        public async Task The_queue_keeps_what_is_a_report()
+        {
+
+            var logger = new RecordingLogger();
+
+            using (var queue = new FileMailQueue(dir, logger))
+                await new BounceHandler(new SMTPServerConfig { Hostname = "relay.hermod.test" }, queue, logger).
+                          SendBounceAsync(Mail(), SendResult.PermFail(550, "5.1.1 No such user"));
+
+            using var reopened = new FileMailQueue(dir, logger);
+
+            Assert.That((await reopened.GetPendingAsync()).Select(mail => (mail.EnvelopeFrom, mail.IsReport)), Is.EqualTo(new[] { ("", true) }));
+
+        }
+
         [Test]
         public void Temporary_files_a_crash_left_are_removed_when_the_queue_opens()
         {
