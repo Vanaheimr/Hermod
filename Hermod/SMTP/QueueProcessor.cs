@@ -326,7 +326,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                     mail.Priority,
                     ct,
                     mail.RecipientDsns,
-                    mail.MessageOctets
+                    mail.MessageOctets,
+                    mail.SmtpUtf8
                 );
 
                 await HandleDeliveryResultAsync(mail, result, ct, DeliveredHere: local is not null);
@@ -566,6 +567,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                    TargetDomain    = mail.TargetDomain,
                    QueuedAt        = mail.QueuedAt,
                    RequireTls      = mail.RequireTls,
+                   SmtpUtf8        = mail.SmtpUtf8,
                    Notify          = mail.Notify,
                    Ret             = mail.Ret,
                    EnvId           = mail.EnvId,

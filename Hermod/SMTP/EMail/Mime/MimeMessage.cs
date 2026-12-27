@@ -488,6 +488,70 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
 
         #endregion
 
+        #region (internal static) HasUtf8InPartHeaders(Raw)
+
+        /// <summary>
+        /// Whether a part of the message has 8-bit UTF-8 in its header. RFC 6532 §3.7 has two
+        /// kinds of internationalized message: "it contains 8-bit UTF-8 header values", and "it
+        /// contains 8-bit UTF-8 values in the header fields of body parts" - this is the second;
+        /// the header of the message itself is not looked at.
+        /// </summary>
+        /// <remarks>
+        /// UTF-8, not any octet above 127: a file name written in ISO-8859-1 is wrong, but no
+        /// UTF-8. Not into the parts of an embedded message, which is one thing of its own, and
+        /// no deeper and no further than <see cref="Parse(ReadOnlyMemory{Byte})"/> reads. Nothing
+        /// is decoded or copied but the header blocks.
+        /// </remarks>
+        /// <param name="Raw">The message as it is sent.</param>
+        internal static Boolean HasUtf8InPartHeaders(ReadOnlyMemory<Byte> Raw)
+        {
+
+            if (!MessageOctets.Has8Bit(Raw.Span))
+                return false;
+
+            var (headers, body) = SplitEntity(Raw);
+
+            return HasUtf8InPartHeaders(body, ContentTypeOf(headers, MimeContentType.TextPlain), 0, new ParseState());
+
+        }
+
+        private static Boolean HasUtf8InPartHeaders(ReadOnlyMemory<Byte>  Body,
+                                                    MimeContentType       ContentType,
+                                                    Int32                 Depth,
+                                                    ParseState            State)
+        {
+
+            if (Depth >= MaxDepth || !ContentType.IsMultipart || ContentType.Boundary is not { Length: > 0 } boundary)
+                return false;
+
+            foreach (var part in SplitMultipart(Body, boundary))
+            {
+
+                if (++State.Parts >= MaxParts)
+                    return false;
+
+                // Nothing above 127 in it: nothing in its header, nor in a part of it.
+                if (!MessageOctets.Has8Bit(part.Span))
+                    continue;
+
+                var (headers, body) = SplitEntity(part);
+
+                // A line that is no field - the text of a part whose empty line is missing - is no
+                // header field with UTF-8 in it.
+                if ((headers.Any(header => header.Name.Any(c => c > 127) || header.Value.Any(c => c > 127)) && System.Text.Unicode.Utf8.IsValid(part.Span[..^body.Length])) ||
+                    HasUtf8InPartHeaders(body, ContentTypeOf(headers, MimeContentType.TextPlain), Depth + 1, State))
+                {
+                    return true;
+                }
+
+            }
+
+            return false;
+
+        }
+
+        #endregion
+
         #region (private static) ParseEntity(...)
 
         private static MimePart ParseEntity(ReadOnlyMemory<Byte>  Raw,

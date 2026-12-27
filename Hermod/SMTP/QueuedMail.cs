@@ -55,6 +55,11 @@ public sealed class QueuedMail
     public String?            RemoteResponse    { get; set;  }
     public Boolean            RequireTls        { get; init; } = false;  // RFC 8689
 
+    // Whether its sender said that it needs SMTPUTF8 (RFC 6531 §3.6: the parameter "asserts that a
+    // message is an internationalized message or the message being sent needs the SMTPUTF8 support"):
+    // MAIL had the parameter, or - for a message of our own (MailSender) - it does need it.
+    public Boolean            SmtpUtf8          { get; init; } = false;
+
     // DSN request (RFC 3461) attached by the sender; carried onto the outbound MAIL FROM / RCPT TO
     // (if the remote advertises DSN) and used to decide whether to emit a success DSN on delivery.
     public DsnNotify          Notify            { get; init; } = DsnNotify.Never;

@@ -624,7 +624,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         /// <summary>
         /// Whether this transaction needs SMTPUTF8 (RFC 6531): an envelope address with UTF-8 in
         /// it - a local-part, or a domain in U-labels -, or a header field with UTF-8 in it (§3.7.4,
-        /// RFC 6532). Not the body: 8-bit content in the body is BODY=8BITMIME's (RFC 6152), and
+        /// RFC 6532), of the message or of one of its parts: RFC 6532 §3.7 counts "8-bit UTF-8 values
+        /// in the header fields of body parts" as well, the file name of an attachment written as it
+        /// is. Not the content: 8-bit content in the body is BODY=8BITMIME's (RFC 6152), and
         /// "if the SMTPUTF8-aware SMTP client is aware that neither the envelope nor the message
         /// being sent requires any of the SMTPUTF8 extension capabilities, it SHOULD NOT supply the
         /// SMTPUTF8 parameter" (§3.4).
@@ -640,8 +642,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                 EMailEnvelop.RcptTo.  Any(a => NonAscii(a.Address.ToString())))
                 return true;
 
+            var lines = MessageLines as IReadOnlyCollection<String> ?? [.. MessageLines];
+
+            if (!lines.Any(NonAscii))
+                return false;
+
             // The header section ends with the first empty line (RFC 5322 §2.1).
-            return MessageLines.TakeWhile(line => line.Length > 0).Any(NonAscii);
+            return lines.TakeWhile(line => line.Length > 0).Any(NonAscii) ||
+                   MimeMessage.HasUtf8InPartHeaders(Encoding.UTF8.GetBytes(String.Join("\r\n", lines)));
 
         }
 

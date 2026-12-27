@@ -22,6 +22,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 
 using org.GraphDefined.Vanaheimr.Illias;
+using org.GraphDefined.Vanaheimr.Hermod.Mail;
 
 #endregion
 
@@ -153,7 +154,7 @@ public sealed partial class DsnGenerator
                            String                       OriginalMessage,
                            IReadOnlyList<DsnRecipient>  Recipients)
     {
-        var (before, original, after) = Parts(OriginalFrom, EnvId, Ret, ArrivalDate, OriginalMessage, Recipients);
+        var (before, original, after) = Parts(OriginalFrom, EnvId, Ret, ArrivalDate, OriginalMessage, Encoding.UTF8.GetBytes, Recipients);
         return before + original + after;
     }
 
@@ -169,19 +170,20 @@ public sealed partial class DsnGenerator
                                  Byte[]                       OriginalOctets,
                                  IReadOnlyList<DsnRecipient>  Recipients)
     {
-        var (before, original, after) = Parts(OriginalFrom, EnvId, Ret, ArrivalDate, MessageOctets.ToText(OriginalOctets), Recipients);
+        var (before, original, after) = Parts(OriginalFrom, EnvId, Ret, ArrivalDate, MessageOctets.ToText(OriginalOctets), MessageOctets.ToOctets, Recipients);
         return [ .. Encoding.UTF8.GetBytes(before), .. MessageOctets.ToOctets(original), .. Encoding.UTF8.GetBytes(after) ];
     }
 
     /// <summary>
     /// The report in three: what comes before what is returned of the message, that,
-    /// and what comes after.
+    /// and what comes after. The message is text here; OctetsOf makes it the octets it is.
     /// </summary>
     private (String Before, String Original, String After) Parts(String                       OriginalFrom,
                                                                  String?                      EnvId,
                                                                  DsnRet?                      Ret,
                                                                  DateTimeOffset               ArrivalDate,
                                                                  String                       OriginalMessage,
+                                                                 Func<String, Byte[]>         OctetsOf,
                                                                  IReadOnlyList<DsnRecipient>  Recipients)
     {
 
@@ -240,12 +242,15 @@ public sealed partial class DsnGenerator
         // Part 3: the message, or its header (RFC 3461 §4.3, §6.2; RFC 6522 §4): the whole message
         // for a failure unless RET=HDRS asked otherwise, or it is too large; else the header.
         // RFC 6532 §3.7: a message with "8-bit UTF-8 header values" is a message/global message -
-        // returned as message/global, its header as message/global-headers (RFC 6533 §4).
+        // returned as message/global, its header as message/global-headers (RFC 6533 §4) - and so is
+        // one with "8-bit UTF-8 values in the header fields of body parts", when it is returned with
+        // its parts: its own header alone is ASCII.
         var message      = CrLf(OriginalMessage);
         var headerEnd    = message.IndexOf("\r\n\r\n", StringComparison.Ordinal);
         var header       = headerEnd >= 0 ? message[..(headerEnd + 2)] : message.EndsWith("\r\n", StringComparison.Ordinal) ? message : message + "\r\n";
         var wholeMessage = failed && Ret != DsnRet.Hdrs && message.Length <= MaxReturnedMessageSize;
-        var utf8Header   = header.Any(c => c > '\x7F');
+        var utf8Header   = header.Any(c => c > '\x7F') ||
+                           wholeMessage && message.Any(c => c > '\x7F') && MimeMessage.HasUtf8InPartHeaders(OctetsOf(message));
 
         Line($"--{boundary}");
         Line((wholeMessage, utf8Header) switch {

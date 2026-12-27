@@ -2151,6 +2151,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                    // free to deliver it without TLS.
                    RequireTls     = _requireTls,
 
+                   // RFC 6531 §3.6: what the client said the message is.
+                   SmtpUtf8       = _smtpUtf8,
+
                    // RFC 3461 §5.2.1: ENVID and RET "MUST also appear on the MAIL command with
                    // which the message is relayed", NOTIFY and ORCPT on each relayed RCPT.
                    EnvId          = _dsnEnvId,
