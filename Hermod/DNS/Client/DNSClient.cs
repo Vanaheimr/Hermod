@@ -1306,8 +1306,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                             // zero answers too, and kept as NODATA it would answer for a name
                             // whose data is merely served elsewhere - since the NODATA cache
                             // answers on its own, without the entry for the name the cache
-                            // never made of a response without an SOA.
-                            else if (firstResponse.Authorities.OfType<SOA>().Any())
+                            // never made of a response without an SOA. And one that was
+                            // truncated does not say that there was no answer.
+                            else if (!firstResponse.IsTruncated &&
+                                     firstResponse.Authorities.OfType<SOA>().Any())
                             {
 
                                 // Cached per (domain, type), so that a NODATA for AAAA does not

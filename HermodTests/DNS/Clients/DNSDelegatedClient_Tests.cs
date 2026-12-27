@@ -297,6 +297,86 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Clients
 
         }
 
+        /// <summary>
+        /// RFC 1035 §7.4: a possibly partial set of resource records is not cached.
+        /// </summary>
+        [TestCase(true)]
+        [TestCase(false)]
+        public async Task Caches_No_Truncated_Answer(Boolean Truncated)
+        {
+
+            // The first answer is made for a query offering 512 octets: some of
+            // the 60 addresses, and TC. The complete one is the control: it is
+            // cached, and asked for once.
+            var farEnd = new FarEnd();
+            var asked  = 0;
+
+            using var client = new DNSClient(
+                                   [ DNSServerConfig.Delegated(
+                                         "lc1",
+                                         (queries, timeout, context, cancellationToken) =>
+                                             farEnd.Send(Interlocked.Increment(ref asked) == 1 && Truncated
+                                                             ? [ QueryFor("big.example.test", DNSResourceRecordTypes.A, PayloadSize: 512) ]
+                                                             : queries,
+                                                         timeout, context, cancellationToken),
+                                         TimeSpan.FromSeconds(5)
+                                     ) ],
+                                   QueryTimeout: TimeSpan.FromSeconds(5)
+                               ) {
+                                   MaxRetries = 0
+                               };
+
+            var first  = await client.Query(DomainName.Parse("big.example.test"), [ DNSResourceRecordTypes.A ]);
+            var second = await client.Query(DomainName.Parse("big.example.test"), [ DNSResourceRecordTypes.A ]);
+
+            Assert.That(first.IsTruncated,       Is.EqualTo(Truncated));
+            Assert.That(first.Answers.Count(),   Truncated ? Is.InRange(1, 59) : Is.EqualTo(60));
+            Assert.That(asked,                   Is.EqualTo(Truncated ? 2 : 1));
+            Assert.That(second.IsTruncated,      Is.False);
+            Assert.That(second.Answers.Count(),  Is.EqualTo(60));
+
+        }
+
+        /// <summary>
+        /// Nor is a truncated response without an answer a NODATA to be remembered.
+        /// </summary>
+        [TestCase(true)]
+        [TestCase(false)]
+        public async Task Keeps_No_Truncated_Answer_As_A_NODATA(Boolean Truncated)
+        {
+
+            var zone  = Zone();
+            var asked = 0;
+
+            using var client = new DNSClient(
+                                   [ DNSServerConfig.Delegated(
+                                         "lc1",
+                                         async (queries, timeout, context, cancellationToken) => {
+
+                                             var answers = await new DNSBatchResponder(new AuthoritativeDNSRequestHandler(zone)).
+                                                                     AnswerAsync(queries, timeout, CancellationToken: cancellationToken);
+
+                                             // TC, in the third octet of the header.
+                                             if (Interlocked.Increment(ref asked) == 1 && Truncated)
+                                                 answers[0][2] |= 0x02;
+
+                                             return answers;
+
+                                         },
+                                         TimeSpan.FromSeconds(5)
+                                     ) ],
+                                   QueryTimeout: TimeSpan.FromSeconds(5)
+                               ) {
+                                   MaxRetries = 0
+                               };
+
+            await client.Query(DomainName.Parse("host0.example.test"), [ DNSResourceRecordTypes.AAAA ]);
+            await client.Query(DomainName.Parse("host0.example.test"), [ DNSResourceRecordTypes.AAAA ]);
+
+            Assert.That(asked, Is.EqualTo(Truncated ? 2 : 1));
+
+        }
+
         [Test]
         public void Is_A_Server_Of_Its_Own_Name()
         {

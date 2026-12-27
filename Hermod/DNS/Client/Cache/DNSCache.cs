@@ -207,12 +207,21 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// Add the given DNS information to the DNS cache.
         /// Supports negative caching (NXDOMAIN) and merging of answers
         /// when an entry for the same domain already exists.
+        /// A truncated response (TC 1) is not added.
         /// </summary>
         /// <param name="DomainName">The domain name.</param>
         /// <param name="DNSInformation">The DNS information to add.</param>
         public DNSCache Add(DNSServiceName  DomainName,
                             DNSInfo         DNSInformation)
         {
+
+            // RFC 1035 §7.4: "When a response is truncated, and a resolver doesn't know
+            // whether it has a complete set, it should not cache a possibly partial set
+            // of RRs." An RRset kept in part would answer for the whole of it until its
+            // TTL is over - also a caller who saw TC and asks again for the rest. What
+            // the cache already holds stays: it is no worse for the truncated response.
+            if (DNSInformation.IsTruncated)
+                return this;
 
             #region Negative caching (NXDOMAIN, NODATA, Refused)
 
