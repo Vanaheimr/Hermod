@@ -268,7 +268,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
             var lines    = 50;
             var start    = new Barrier(writers);
 
-            var tasks    = Enumerable.Range(0, writers).Select(writer => Task.Run(async () => {
+            // Threads of their own: waiting for each other on the thread pool's, they
+            // would keep them from every other test.
+            var tasks    = Enumerable.Range(0, writers).Select(writer => Task.Factory.StartNew(async () => {
 
                                start.SignalAndWait();
 
@@ -282,7 +284,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
                                              EventTracking_Id.New
                                          );
 
-                           })).ToArray();
+                           }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap()).ToArray();
 
             await Task.WhenAll(tasks);
 

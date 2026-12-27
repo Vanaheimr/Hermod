@@ -150,15 +150,19 @@ public class SSEStreamStartTests
         // one submitter those are always equal; with several they are equal only by luck, and the
         // wire value is the one a client resumes from.
         //
-        // Task.Run, not a bare Select: SubmitEvent assigns the id synchronously, before its first
+        // Tasks of their own, not a bare Select: SubmitEvent assigns the id synchronously, before its first
         // await, so `Select(i => SubmitEvent(i))` would run all 200 assignments back to back on the
         // calling thread and never overlap at all. That version of this test passed against the bug.
+        //
+        // And threads of their own, not the thread pool's: that has as many to begin with as are
+        // waited for here, and hands out more only slowly. Waiting on its threads, this test had all
+        // of them for 16 to 22 s, and whatever else ran in that time stood still and failed.
         var barrier = new Barrier(Environment.ProcessorCount);
-        await Task.WhenAll(Enumerable.Range(0, Environment.ProcessorCount).Select(_ => Task.Run(async () => {
+        await Task.WhenAll(Enumerable.Range(0, Environment.ProcessorCount).Select(_ => Task.Factory.StartNew(async () => {
             barrier.SignalAndWait();   // release them together, into the same few instructions
             for (var i = 0; i < 500; i++)
                 await eventSource.SubmitEvent("sub", new JObject(new JProperty("i", i)), CancellationToken.None);
-        })));
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap()));
 
         var expected = Environment.ProcessorCount * 500;
 
