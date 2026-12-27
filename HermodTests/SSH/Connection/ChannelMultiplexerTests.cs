@@ -19,6 +19,7 @@
 
 using System.Buffers;
 using System.Buffers.Binary;
+using System.IO.Pipelines;
 using System.Text;
 
 using NUnit.Framework;
@@ -523,6 +524,72 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
                 await SshSessionChannel.ExecuteAsync(clientMux, "forbidden", CancellationToken));
 
             await serverRun;
+
+        }
+
+        #endregion
+
+        #region AConnectionGivenUp_KeepsItsReason_WhenTheSocketFailsNext
+
+        /// <summary>
+        /// A connection given up - a keepalive nobody answered - ends for that reason, also where its socket
+        /// fails at the same moment: whoever asks later learns why it was given up, not what came of it.
+        /// </summary>
+        [Test]
+        [CancelAfter(20000)]
+        public async Task AConnectionGivenUp_KeepsItsReason_WhenTheSocketFailsNext(CancellationToken CancellationToken)
+        {
+
+            var (clientPipe, serverPipe) = DuplexPipe.CreateConnectedPair();
+
+            var clientTask = SshTransport.ClientHandshakeAsync(new DuplexPipe(new ResetWhenCancelled(clientPipe.Input), clientPipe.Output),
+                                                               VerifyHostKey: SshHostKeyVerification.AcceptAnyUnsafe, CancellationToken: CancellationToken);
+            var serverTask = SshTransport.ServerHandshakeAsync(serverPipe, Ed25519KeyPair.Generate(), CancellationToken: CancellationToken);
+
+            using var client = await clientTask;
+            using var server = await serverTask;
+
+            await using var mux = new SshChannelMultiplexer(client) { RekeyLimits = null }.Start();
+
+            var waiting = mux.OpenChannelAsync("session", CancellationToken: CancellationToken).AsTask();
+            await server.ReceivePacketAsync(CancellationToken);   // its CHANNEL_OPEN, never answered
+
+            var reason  = new TimeoutException("No answer.");
+            mux.Abort(reason);
+            await mux.Completion.WaitAsync(CancellationToken);
+
+            Assert.Multiple(() => {
+                Assert.That(async () => await waiting,                                                                  Throws.Exception.SameAs(reason), "What waited.");
+                Assert.That(mux.EndReason,                                                                              Is.SameAs(reason));
+                Assert.That(async () => await mux.OpenChannelAsync("session",     CancellationToken: CancellationToken), Throws.Exception.SameAs(reason), "What comes after.");
+                Assert.That(async () => await mux.SendGlobalRequestAsync("any@hermod", true, [],     CancellationToken), Throws.Exception.SameAs(reason), "What comes after.");
+            });
+
+        }
+
+        /// <summary>
+        /// The reader of a socket that is reset in the moment the read is cancelled.
+        /// </summary>
+        private sealed class ResetWhenCancelled(PipeReader Inner) : PipeReader
+        {
+
+            public override async ValueTask<ReadResult> ReadAsync(CancellationToken cancellationToken = default)
+            {
+                try
+                {
+                    return await Inner.ReadAsync(cancellationToken);
+                }
+                catch (OperationCanceledException)
+                {
+                    throw new IOException("Connection reset by peer.");
+                }
+            }
+
+            public override Boolean TryRead(out ReadResult result)                                => Inner.TryRead(out result);
+            public override void    AdvanceTo(SequencePosition consumed)                          => Inner.AdvanceTo(consumed);
+            public override void    AdvanceTo(SequencePosition consumed, SequencePosition examined) => Inner.AdvanceTo(consumed, examined);
+            public override void    CancelPendingRead()                                           => Inner.CancelPendingRead();
+            public override void    Complete(Exception? exception = null)                         => Inner.Complete(exception);
 
         }
 

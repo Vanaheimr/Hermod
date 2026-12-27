@@ -112,7 +112,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
         /// <summary>
         /// Why the connection ended, once it has: the receive loop is gone, and nothing will ever answer
-        /// a channel opened from now on.
+        /// a channel opened from now on. The first reason stays: what fails after it is its consequence, as
+        /// the socket that is cut once a keepalive went unanswered.
         /// </summary>
         private volatile Exception?                              ended;
 
@@ -687,12 +688,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
             return r.ReadUInt32();
         }
 
+        // Why the connection ended: the given reason, unless there was one before.
+        private Exception EndWith(Exception Reason)
+            => Interlocked.CompareExchange(ref ended, Reason, null) ?? Reason;
+
         private void FaultAll(Exception Exception)
         {
-            ended = Exception;
-            foreach (var ch in channels.Values) ch.Fault(Exception);
-            DrainGlobalReplies(Exception);
-            accepted.Writer.TryComplete(Exception);
+            var reason = EndWith(Exception);
+            foreach (var ch in channels.Values) ch.Fault(reason);
+            DrainGlobalReplies(reason);
+            accepted.Writer.TryComplete(reason);
         }
 
         /// <summary>
@@ -707,10 +712,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
         private void CompleteAll()
         {
-            var closed = new SshChannelClosedException();
-            ended ??= closed;
-            foreach (var ch in channels.Values) ch.Fault(ended);
-            DrainGlobalReplies(ended);
+            var reason = EndWith(new SshChannelClosedException());
+            foreach (var ch in channels.Values) ch.Fault(reason);
+            DrainGlobalReplies(reason);
             accepted.Writer.TryComplete();
             try { endedCts.Cancel(); } catch (ObjectDisposedException) { }
             completion.TrySetResult();
