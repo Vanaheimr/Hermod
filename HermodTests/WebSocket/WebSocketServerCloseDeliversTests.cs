@@ -222,6 +222,60 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.WebSockets
         #endregion
 
 
+        #region TheFirstCloseIsTheClose_WhenItWaitsForThe101()
+
+        /// <summary>
+        /// A close that waits for the 101 to be sent is the close all the same:
+        /// one that comes after it, and need not wait any more, does not take
+        /// its place - neither its code nor its reason.
+        /// </summary>
+        /// <remarks>
+        /// A client reads its 101 before the server knows it sent. The test
+        /// above came into that moment once, on Debian in CI, and was told
+        /// "second". Here it is made: many times, as which of the two went on
+        /// first was a matter of threads.
+        /// </remarks>
+        [Test]
+        public async Task TheFirstCloseIsTheClose_WhenItWaitsForThe101([Values] Boolean TheSecondHasAFrame)
+        {
+
+            for (var i = 1; i <= 100; i++)
+            {
+
+                var stream      = new MemoryStream();
+                var connection  = new WebSocketServerConnection(server!, stream, IPSocket.Zero, IPSocket.Zero) {
+                                      CloseHandshakeTimeout = TimeSpan.Zero
+                                  };
+
+                connection.AnsweringUpgrade();
+
+                var first   = connection.Close(WebSocketFrame.ClosingStatusCode.PolicyViolation, "first");
+
+                Assert.That(first.IsCompleted, Is.False, "The first close did not wait for the 101.");
+
+                connection.UpgradeAnswered();
+
+                var second  = TheSecondHasAFrame
+                                  ? connection.Close(WebSocketFrame.ClosingStatusCode.GoingAway, "second")
+                                  : connection.Close();
+
+                await Task.WhenAll(first, second).WaitAsync(TimeSpan.FromSeconds(10));
+
+                var frames  = Frames(stream.ToArray());
+
+                Assert.That(frames.Select(frame => $"{frame.Opcode} {frame.GetClosingStatusCode()} {frame.GetClosingReason()}"),
+                            Is.EqualTo(new[] { "Close PolicyViolation first" }),
+                            $"Round {i}");
+
+                Assert.That(connection.IsClosed, Is.True);
+
+            }
+
+        }
+
+        #endregion
+
+
         #region (private) ConnectAndUpgrade(CloseHandshakeTimeout = null)
 
         /// <summary>

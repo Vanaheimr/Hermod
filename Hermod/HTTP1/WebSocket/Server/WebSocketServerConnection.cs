@@ -1084,28 +1084,6 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
             if (IsClosed)
                 return;
 
-            // A 101 on its way out may have been read already, and its client is
-            // owed the close frame - which this would leave out while
-            // switchedProtocols is not yet set. So a close that has a frame to
-            // send waits for that send to end - for no longer than it would
-            // wait to send the close frame itself - and decides after it.
-            if ((StatusCode.HasValue || Reason is not null) &&
-                answeringUpgrade &&
-                !upgradeSendEnded.Task.IsCompleted)
-            {
-
-                try
-                {
-                    await upgradeSendEnded.Task.WaitAsync(DefaultCloseTimeout, CancellationToken);
-                }
-                catch
-                { }
-
-                if (IsClosed)
-                    return;
-
-            }
-
             if (Interlocked.Exchange(ref closeStarted, 1) != 0)
             {
 
@@ -1120,6 +1098,28 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
                 { }
 
                 return;
+
+            }
+
+            // A 101 on its way out may have been read already, and its client is
+            // owed the close frame - which this would leave out while
+            // switchedProtocols is not yet set. So a close that has a frame to
+            // send waits for that send to end - for no longer than it would
+            // wait to send the close frame itself - and decides after it. It is the
+            // close already while it waits: one that came after it, and found the
+            // 101 sent, would otherwise be the close in its place, and the client
+            // be told another reason, or none.
+            if ((StatusCode.HasValue || Reason is not null) &&
+                answeringUpgrade &&
+                !upgradeSendEnded.Task.IsCompleted)
+            {
+
+                try
+                {
+                    await upgradeSendEnded.Task.WaitAsync(DefaultCloseTimeout, CancellationToken);
+                }
+                catch
+                { }
 
             }
 
