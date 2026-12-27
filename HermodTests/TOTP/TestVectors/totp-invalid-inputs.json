@@ -142,7 +142,7 @@
     },
     {
       "id": "length-fractional",
-      "description": "A non-integer token length is rejected. (Unrepresentable in the C# API: the parameter is a UInt32.)",
+      "description": "A non-integer token length is rejected. (Unrepresentable in the C# and Rust APIs: the parameter is an unsigned 32 bit integer.)",
       "input": {
         "unixTimestampMillis": 1716423785000,
         "sharedSecret": "secure!Charging!",
@@ -150,7 +150,8 @@
       },
       "expectedError": "The expected length of the TOTP must be between 4 and 255 characters!",
       "notApplicable": [
-        "hermod"
+        "hermod",
+        "totp.rs"
       ]
     },
     {
@@ -165,13 +166,16 @@
     },
     {
       "id": "validity-negative",
-      "description": "A negative validity time is rejected.",
+      "description": "A negative validity time is rejected. (Unrepresentable in the Rust API: a Duration has no sign.)",
       "input": {
         "unixTimestampMillis": 1716423785000,
         "sharedSecret": "secure!Charging!",
         "validityTimeSeconds": -30
       },
-      "expectedError": "The validity time must be a positive integer number of seconds!"
+      "expectedError": "The validity time must be a positive integer number of seconds!",
+      "notApplicable": [
+        "totp.rs"
+      ]
     },
     {
       "id": "validity-fractional",
