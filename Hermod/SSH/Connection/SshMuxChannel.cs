@@ -438,6 +438,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
             await CompleteDataAsync().ConfigureAwait(false);
             requests.Writer.TryComplete();   // no more inbound requests once the channel closes
             DrainRequestReplies(new SshChannelClosedException());
+
+            // No window update follows a CLOSE. A writer waiting for one looks again,
+            // and finds the channel closed.
+            TaskCompletionSource? grew;
+            lock (sync) { grew = windowGrew; windowGrew = null; }
+            grew?.TrySetResult();
+
             closeTcs.TrySetResult();
             mux.Remove(LocalId);
         }

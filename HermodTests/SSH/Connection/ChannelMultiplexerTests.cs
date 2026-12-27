@@ -427,6 +427,56 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
 
         #endregion
 
+        #region AChannelClosed_ReleasesAWriterWaitingForTheWindow(ClosedByThePeer)
+
+        /// <summary>
+        /// The peer does not read, and a writer waits for the window (RFC 4254, section 5.2). No update
+        /// comes after a CLOSE, whoever sent the first: the writer is told, and does not wait on.
+        /// </summary>
+        [TestCase(true)]
+        [TestCase(false)]
+        [CancelAfter(20000)]
+        public async Task AChannelClosed_ReleasesAWriterWaitingForTheWindow(Boolean ClosedByThePeer, CancellationToken CancellationToken)
+        {
+
+            var (clientPipe, serverPipe) = DuplexPipe.CreateConnectedPair();
+            var hostKey  = Ed25519KeyPair.Generate();
+            var userKey  = SshHostKey.GenerateEd25519();
+
+            var serving  = Task.Run(async () => {
+                               var transport = await SshTransport.ServerHandshakeAsync(serverPipe, hostKey, CancellationToken: CancellationToken);
+                               await UserAuthentication.ServerAuthenticateAsync(transport, SshUserAuthenticator.ForAuthorizedKeys(userKey.PublicKeyBlob), CancellationToken: CancellationToken);
+                               return transport;
+                           }, CancellationToken);
+
+            using var client  = await SshTransport.ClientHandshakeAsync(clientPipe, VerifyHostKey: SshHostKeyVerification.AcceptAnyUnsafe, CancellationToken: CancellationToken);
+            await UserAuthentication.ClientPublicKeyAuthenticateAsync(client, User_Id.Parse("achim"), userKey, CancellationToken: CancellationToken);
+            using var server  = await serving;
+
+            await using var clientMux = new SshChannelMultiplexer(client).Start();
+            await using var serverMux = new SshChannelMultiplexer(server).Start();
+
+            var accepting = serverMux.AcceptChannelAsync(CancellationToken).AsTask();
+            var channel   = await clientMux.OpenChannelAsync("session", CancellationToken: CancellationToken);
+            var peer      = await accepting;
+
+            // All of the window, and then one octet more.
+            await channel.SendDataAsync(new Byte[SshChannelMultiplexer.InitialWindow], CancellationToken);
+
+            var waiting   = channel.SendDataAsync(new Byte[1], CancellationToken).AsTask();
+
+            await Task.Delay(100, CancellationToken);
+            Assert.That(waiting.IsCompleted, Is.False, "control: the writer waits for the window");
+
+            await (ClosedByThePeer ? peer : channel).CloseAsync(CancellationToken);
+
+            await Assert.ThrowsAsync<SshChannelClosedException>(() => waiting.WaitAsync(TimeSpan.FromSeconds(5), CancellationToken));
+
+        }
+
+        #endregion
+
+
         #region ReceiveWindowOverflow_FaultsConnection
 
         /// <summary>
