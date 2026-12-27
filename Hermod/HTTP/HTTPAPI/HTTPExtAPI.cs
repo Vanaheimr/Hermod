@@ -4112,6 +4112,49 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
         #endregion
 
+        #region (private) MayAdministrate(User, Organization)
+
+        /// <summary>
+        /// Whether the given user may say who is in the given organization, and whether there is
+        /// such an organization at all: its admins may, those of an organization above it, and
+        /// the admins of this API.
+        /// </summary>
+        /// <param name="User">A user.</param>
+        /// <param name="Organization">An organization.</param>
+        private Boolean MayAdministrate(IUser          User,
+                                        IOrganization  Organization)
+
+            => User.HasAccessToOrganization(Access_Levels.Admin, Organization, Recursive: true) ||
+               IsAdmin(User) == Access_Levels.ReadWrite;
+
+        #endregion
+
+        #region (private) NotAnAdminOf(Request, AllowedMethods)
+
+        /// <summary>
+        /// The answer to a request only an admin of the organization may make.
+        /// </summary>
+        /// <param name="Request">An HTTP request.</param>
+        /// <param name="AllowedMethods">The HTTP methods of the resource.</param>
+        private HTTPResponse NotAnAdminOf(HTTPRequest              Request,
+                                          IEnumerable<HTTPMethod>  AllowedMethods)
+
+            => new HTTPResponse.Builder(Request) {
+                   HTTPStatusCode              = HTTPStatusCode.Forbidden,
+                   Server                      = HTTPServer?.HTTPServerName,
+                   Date                        = Timestamp.Now,
+                   AccessControlAllowOrigin    = "*",
+                   AccessControlAllowMethods   = AllowedMethods,
+                   AccessControlAllowHeaders   = [ "Content-Type", "Accept", "Authorization" ],
+                   ContentType                 = HTTPContentType.Application.JSON_UTF8,
+                   Content                     = JSONObject.Create(
+                                                     new JProperty("description",  "Only an admin of this organization may do this!")
+                                                 ).ToUTF8Bytes(),
+                   Connection                  = ConnectionType.KeepAlive
+               }.AsImmutable;
+
+        #endregion
+
         #region TryGetSuperUser(Request, User, Organizations, ErrorResponseBuilder, AccessLevel = ReadOnly, Recursive = false)
 
         public Boolean TryGetSuperUser(HTTPRequest                                     Request,
@@ -10146,9 +10189,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                                                                                   ).ToUTF8Bytes()
                                                  }.AsImmutable;
 
-                                  #endregion
+                                  // A member may write to the organization, but not delete it.
+                                  if (!MayAdministrate(httpUser, organization))
+                                      return NotAnAdminOf(Request, [ HTTPMethod.GET, HTTPMethod.SET, HTTPMethod.DELETE ]);
 
-                                  //ToDo: Check admin!
+                                  #endregion
 
 
                                   var result = await DeleteOrganization(organization,
@@ -10222,6 +10267,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                                   {
                                       return HTTPResponse.AsImmutable;
                                   }
+
+                                  #endregion
+
+                                  #region Check access rights
+
+                                  // So far it is the admin of some organization, not yet of this one.
+                                  if (!MayAdministrate(HTTPUser, Organization))
+                                      return NotAnAdminOf(Request, [ HTTPMethod.ADD, HTTPMethod.DELETE ]);
 
                                   #endregion
 
@@ -10326,6 +10379,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
                                   #endregion
 
+                                  #region Check access rights
+
+                                  // So far it is the admin of some organization, not yet of this one.
+                                  if (!MayAdministrate(HTTPUser, Organization))
+                                      return NotAnAdminOf(Request, [ HTTPMethod.ADD, HTTPMethod.DELETE ]);
+
+                                  #endregion
+
                                   #region Get UserId URL parameter
 
                                   if (!Request.TryGetURLParameter(HTTPExtAPIExtensions.UserIdParameter, out var userIdText))
@@ -10424,6 +10485,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                                   {
                                       return HTTPResponse.AsImmutable;
                                   }
+
+                                  #endregion
+
+                                  #region Check access rights
+
+                                  // So far it is the admin of some organization, not yet of this one.
+                                  if (!MayAdministrate(HTTPUser, Organization))
+                                      return NotAnAdminOf(Request, [ HTTPMethod.ADD, HTTPMethod.DELETE ]);
 
                                   #endregion
 
@@ -10528,6 +10597,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
                                   #endregion
 
+                                  #region Check access rights
+
+                                  // So far it is the admin of some organization, not yet of this one.
+                                  if (!MayAdministrate(HTTPUser, Organization))
+                                      return NotAnAdminOf(Request, [ HTTPMethod.ADD, HTTPMethod.DELETE ]);
+
+                                  #endregion
+
                                   #region Get UserId URL parameter
 
                                   if (!Request.TryGetURLParameter(HTTPExtAPIExtensions.UserIdParameter, out var userIdText))
@@ -10625,6 +10702,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                                   {
                                       return HTTPResponse.AsImmutable;
                                   }
+
+                                  #endregion
+
+                                  #region Check access rights
+
+                                  // So far it is the admin of some organization, not yet of this one.
+                                  if (!MayAdministrate(HTTPUser, Organization))
+                                      return NotAnAdminOf(Request, [ HTTPMethod.ADD, HTTPMethod.DELETE ]);
 
                                   #endregion
 
@@ -10729,6 +10814,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
                                   #endregion
 
+                                  #region Check access rights
+
+                                  // So far it is the admin of some organization, not yet of this one.
+                                  if (!MayAdministrate(HTTPUser, Organization))
+                                      return NotAnAdminOf(Request, [ HTTPMethod.ADD, HTTPMethod.DELETE ]);
+
+                                  #endregion
+
                                   #region Get UserId URL parameter
 
                                   if (!Request.TryGetURLParameter(HTTPExtAPIExtensions.UserIdParameter, out var userIdText))
@@ -10827,6 +10920,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                                   {
                                       return HTTPResponse.AsImmutable;
                                   }
+
+                                  #endregion
+
+                                  #region Check access rights
+
+                                  // So far it is the admin of some organization, not yet of this one.
+                                  if (!MayAdministrate(HTTPUser, Organization))
+                                      return NotAnAdminOf(Request, [ HTTPMethod.ADD, HTTPMethod.DELETE ]);
 
                                   #endregion
 

@@ -2094,6 +2094,153 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
 
         #endregion
 
+        #region An_Organization_Is_Deleted_By_Its_Admins_Only()
+
+        /// <summary>
+        /// A member may write to its organization and to those below it, but
+        /// deleting one is for the admins of it, or of one above it.
+        /// </summary>
+        [Test]
+        public async Task An_Organization_Is_Deleted_By_Its_Admins_Only()
+        {
+
+            var (server, api, client, directory) = await StartAsync(WithTemplates: true);
+
+            try
+            {
+
+                var hank   = new Browser(client);
+                var paula  = new Browser(client);
+
+                Assert.That((await SignUp(hank,  "hank")).Status,   Is.EqualTo(HttpStatusCode.Created));
+                Assert.That((await SignUp(paula, "paula")).Status,  Is.EqualTo(HttpStatusCode.Created));
+
+                var acme  = new Organization(Organization_Id.Parse("acme"),     I18NString.Create("ACME"));
+                var lab   = new Organization(Organization_Id.Parse("acme-lab"), I18NString.Create("ACME Lab"));
+
+                Assert.That((await api.AddOrganization(acme)).Result,       Is.EqualTo(CommandResult.Success));
+                Assert.That((await api.AddOrganization(lab, acme)).Result,  Is.EqualTo(CommandResult.Success));
+                Assert.That((await api.AddUserToOrganization(UserOf(api, User_Id.Parse("hank")),  User2OrganizationEdgeLabel.IsMember, acme)).IsSuccess,  Is.True);
+                Assert.That((await api.AddUserToOrganization(UserOf(api, User_Id.Parse("paula")), User2OrganizationEdgeLabel.IsAdmin,  acme)).IsSuccess,  Is.True);
+
+                Assert.That((await hank. Call(HttpMethod.Delete, "accounts/organizations/acme-lab")).Status,  Is.EqualTo(HttpStatusCode.Forbidden),  hank.LastBody);
+                Assert.That(api.TryGetOrganization(lab.Id, out _),                                            Is.True);
+
+                Assert.That((await paula.Call(HttpMethod.Delete, "accounts/organizations/acme-lab")).Status,  Is.EqualTo(HttpStatusCode.OK),         paula.LastBody);
+                Assert.That(api.TryGetOrganization(lab.Id, out _),                                            Is.False);
+
+            }
+            finally
+            {
+                await StopAsync(server, client, directory);
+            }
+
+        }
+
+        #endregion
+
+        #region Who_Is_In_An_Organization_Is_For_Its_Own_Admins_To_Say()
+
+        /// <summary>
+        /// Being the admin of some organization gives no say in another one:
+        /// neither to make oneself its admin, nor to throw its own out.
+        /// </summary>
+        [Test]
+        public async Task Who_Is_In_An_Organization_Is_For_Its_Own_Admins_To_Say()
+        {
+
+            var (server, api, client, directory) = await StartAsync(WithTemplates: true);
+
+            try
+            {
+
+                var mallory  = new Browser(client);
+                var paula    = new Browser(client);
+
+                Assert.That((await SignUp(mallory, "mallory")).Status,  Is.EqualTo(HttpStatusCode.Created));
+                Assert.That((await SignUp(paula,   "paula")).Status,    Is.EqualTo(HttpStatusCode.Created));
+
+                var acme     = new Organization(Organization_Id.Parse("acme"),     I18NString.Create("ACME"));
+                var lab      = new Organization(Organization_Id.Parse("acme-lab"), I18NString.Create("ACME Lab"));
+                var other    = new Organization(Organization_Id.Parse("other"),    I18NString.Create("Other"));
+
+                Assert.That((await api.AddOrganization(acme)).Result,       Is.EqualTo(CommandResult.Success));
+                Assert.That((await api.AddOrganization(lab, acme)).Result,  Is.EqualTo(CommandResult.Success));
+                Assert.That((await api.AddOrganization(other)).Result,      Is.EqualTo(CommandResult.Success));
+                Assert.That((await api.AddUserToOrganization(UserOf(api, User_Id.Parse("paula")),   User2OrganizationEdgeLabel.IsAdmin, acme)). IsSuccess,  Is.True);
+                Assert.That((await api.AddUserToOrganization(UserOf(api, User_Id.Parse("mallory")), User2OrganizationEdgeLabel.IsAdmin, other)).IsSuccess,  Is.True);
+
+                foreach (var (method, path) in new[] {
+                                                   ("ADD",    "admins/mallory"),
+                                                   ("ADD",    "members/mallory"),
+                                                   ("ADD",    "guests/mallory"),
+                                                   ("DELETE", "admins/paula"),
+                                                   ("DELETE", "members/paula"),
+                                                   ("DELETE", "guests/paula"),
+                                                   ("DELETE", "_all/paula")
+                                               })
+                {
+                    Assert.That((await mallory.Call(new HttpMethod(method), $"accounts/organizations/acme/{path}")).Status,  Is.EqualTo(HttpStatusCode.Forbidden),  $"{method} {path}: {mallory.LastBody}");
+                }
+
+                Assert.That(api.TryGetOrganization(acme.Id, out var organization),       Is.True);
+                Assert.That(organization?.Admins. Select(admin  => admin. Id.ToString()),  Is.EqualTo(new[] { "paula" }));
+                Assert.That(organization?.Members.Select(member => member.Id.ToString()),  Has.None.EqualTo("mallory"));
+
+                // Her own organization, and the one below it, are hers to say.
+                Assert.That((await paula.Call(new HttpMethod("ADD"),    "accounts/organizations/acme/guests/mallory")).    Status,  Is.EqualTo(HttpStatusCode.OK),  paula.LastBody);
+                Assert.That((await paula.Call(new HttpMethod("DELETE"), "accounts/organizations/acme/guests/mallory")).    Status,  Is.EqualTo(HttpStatusCode.OK),  paula.LastBody);
+                Assert.That((await paula.Call(new HttpMethod("ADD"),    "accounts/organizations/acme-lab/admins/mallory")).Status,  Is.EqualTo(HttpStatusCode.OK),  paula.LastBody);
+
+            }
+            finally
+            {
+                await StopAsync(server, client, directory);
+            }
+
+        }
+
+        #endregion
+
+        #region The_Admins_Of_The_API_Have_A_Say_In_Every_Organization()
+
+        /// <summary>
+        /// The admins of the admins' organization run the API: they may say who
+        /// is in an organization they are not in themselves.
+        /// </summary>
+        [Test]
+        public async Task The_Admins_Of_The_API_Have_A_Say_In_Every_Organization()
+        {
+
+            var (server, api, client, directory) = await StartAsync(WithTemplates: true);
+
+            try
+            {
+
+                var root = new Browser(client);
+
+                Assert.That((await SignUp(root,                "root1")).Status,  Is.EqualTo(HttpStatusCode.Created));
+                Assert.That((await SignUp(new Browser(client), "paula")).Status,  Is.EqualTo(HttpStatusCode.Created));
+
+                var admins  = await api.CreateOrganizationIfNotExists(api.AdminOrganizationId, I18NString.Create("Admins"))
+                                  ?? throw new InvalidOperationException("The admins' organization was not created!");
+                var acme    = new Organization(Organization_Id.Parse("acme"), I18NString.Create("ACME"));
+
+                Assert.That((await api.AddOrganization(acme)).Result,                                                                                      Is.EqualTo(CommandResult.Success));
+                Assert.That((await api.AddUserToOrganization(UserOf(api, User_Id.Parse("root1")), User2OrganizationEdgeLabel.IsAdmin, admins)).IsSuccess,  Is.True);
+
+                Assert.That((await root.Call(new HttpMethod("ADD"), "accounts/organizations/acme/admins/paula")).Status,  Is.EqualTo(HttpStatusCode.OK),  root.LastBody);
+
+            }
+            finally
+            {
+                await StopAsync(server, client, directory);
+            }
+
+        }
+
+        #endregion
+
         #region Disabling_An_Account_Closes_Every_Door()
 
         /// <summary>
