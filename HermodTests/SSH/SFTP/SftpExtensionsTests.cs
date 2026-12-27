@@ -444,8 +444,196 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
 
         #endregion
 
+        #region CopyData_WithinOneFile_IsRefused
+
+        /// <summary>
+        /// A file is not copied into itself through two handles either: nothing of it changes. Before, a
+        /// copy to the end of the file, placed behind that end, read what it had just written and never
+        /// ended - one request filled the disk. OpenSSH refuses it since 10.4.
+        /// </summary>
+        [TestCase("/f.bin",   0UL)]
+        [TestCase("f.bin",    0UL)]
+        [TestCase("/f.bin",   UInt64.MaxValue)]
+        [CancelAfter(20000)]
+        public async Task CopyData_WithinOneFile_IsRefused(String OtherName, UInt64 Length, CancellationToken CancellationToken)
+        {
+
+            var fs = new InMemorySftpFileSystem();
+            var (sftp, client, server) = await ConnectAsync(fs, Bounded, CancellationToken);
+
+            await sftp.UploadAsync("/f.bin", new Byte[1000], CancellationToken);
+
+            var source      = await sftp.OpenFileAsync("/f.bin",  SftpOpenFlags.Read,  CancellationToken);
+            var destination = await sftp.OpenFileAsync(OtherName, SftpOpenFlags.Write, CancellationToken);
+
+            var refused     = await Assert.ThrowsAsync<SftpException>(async () =>
+                                  await sftp.CopyDataAsync(source, 0, Length, destination, 1000, CancellationToken));
+
+            Assert.That(refused!.Code,                                                 Is.EqualTo(SftpStatusCode.OpUnsupported));
+            Assert.That((await sftp.StatAsync("/f.bin", CancellationToken)).Size,      Is.EqualTo(1000), "nothing was written");
+
+            await sftp.DisposeAsync();
+            using (client) { }
+            await server;
+
+        }
+
+        #endregion
+
+        #region CopyData_EndsWhereTheSourceEndedWhenItBegan
+
+        /// <summary>
+        /// A file system that does not know that two names are one file - a hard link, or a store of the
+        /// application's own - still ends the copy: it takes what the source held when it began, and not
+        /// what it wrote itself. A definite length beyond that end is an error, as for any short source.
+        /// </summary>
+        [TestCase(0UL,             SftpStatusCode.Ok)]
+        [TestCase(UInt64.MaxValue, SftpStatusCode.Eof)]
+        [CancelAfter(20000)]
+        public async Task CopyData_EndsWhereTheSourceEndedWhenItBegan(UInt64 Length, SftpStatusCode Expected, CancellationToken CancellationToken)
+        {
+
+            var fs = new HardLinkFileSystem(new InMemorySftpFileSystem());
+            var (sftp, client, server) = await ConnectAsync(fs, Bounded, CancellationToken);
+
+            await sftp.UploadAsync("/f.bin", new Byte[100_000], CancellationToken);
+
+            var source      = await sftp.OpenFileAsync("/f.bin",    SftpOpenFlags.Read,  CancellationToken);
+            var destination = await sftp.OpenFileAsync("/link.bin", SftpOpenFlags.Write, CancellationToken);
+
+            var answer      = SftpStatusCode.Ok;
+            try
+            {
+                await sftp.CopyDataAsync(source, 0, Length, destination, 100_000, CancellationToken);
+            }
+            catch (SftpException e)
+            {
+                answer = e.Code;
+            }
+
+            Assert.That(answer,                                                        Is.EqualTo(Expected));
+            Assert.That((await sftp.StatAsync("/f.bin", CancellationToken)).Size,      Is.EqualTo(200_000), "what it held when the copy began, once");
+
+            await sftp.DisposeAsync();
+            using (client) { }
+            await server;
+
+        }
+
+        #endregion
+
+        #region CopyData_OnTheLocalFileSystem
+
+        /// <summary>
+        /// The same on the disk: two handles of one file are refused, and a copy between two files, a
+        /// range past the end included, is what it was.
+        /// </summary>
+        [Test]
+        [CancelAfter(20000)]
+        public async Task CopyData_OnTheLocalFileSystem(CancellationToken CancellationToken)
+        {
+
+            var root = Path.Combine(Path.GetTempPath(), $"hermod-copydata-{Guid.NewGuid():N}");
+
+            try
+            {
+
+                using var fs = new LocalSftpFileSystem(root);
+                var (sftp, client, server) = await ConnectAsync(fs, Bounded, CancellationToken);
+
+                var payload     = Enumerable.Range(0, 100_000).Select(i => (Byte) i).ToArray();
+                await sftp.UploadAsync("/f.bin", payload, CancellationToken);
+
+                var source      = await sftp.OpenFileAsync("/f.bin",      SftpOpenFlags.Read,  CancellationToken);
+                var destination = await sftp.OpenFileAsync("/./f.bin",    SftpOpenFlags.Write, CancellationToken);
+                var refused     = await Assert.ThrowsAsync<SftpException>(async () =>
+                                      await sftp.CopyDataAsync(source, 0, 0, destination, 100_000, CancellationToken));
+                Assert.That(refused!.Code,                               Is.EqualTo(SftpStatusCode.OpUnsupported));
+                Assert.That(new FileInfo(Path.Combine(root, "f.bin")).Length, Is.EqualTo(100_000));
+
+                await sftp.CopyAsync("/f.bin", "/copy.bin", CancellationToken);
+                Assert.That(await sftp.DownloadAsync("/copy.bin", CancellationToken), Is.EqualTo(payload));
+
+                await sftp.CopyAsync("/f.bin", "/past.bin", CancellationToken, SourceOffset: 200_000);
+                Assert.That(await sftp.DownloadAsync("/past.bin", CancellationToken), Is.Empty);
+
+                await sftp.CloseAsync(source,      CancellationToken);
+                await sftp.CloseAsync(destination, CancellationToken);
+                await sftp.DisposeAsync();
+                using (client) { }
+                await server;
+
+            }
+            finally
+            {
+                try { Directory.Delete(root, recursive: true); } catch { }
+            }
+
+        }
+
+        #endregion
+
+        #region Copy_OntoItself_IsRefused_AndTheFileKept
+
+        /// <summary>
+        /// The client does not copy a file onto itself: opening the destination would have emptied it.
+        /// </summary>
+        [Test]
+        [CancelAfter(20000)]
+        public async Task Copy_OntoItself_IsRefused_AndTheFileKept(CancellationToken CancellationToken)
+        {
+
+            var (sftp, client, server) = await ConnectAsync(new InMemorySftpFileSystem(), null, CancellationToken);
+
+            var payload = Encoding.UTF8.GetBytes("0123456789");
+            await sftp.UploadAsync("/f.bin", payload, CancellationToken);
+
+            await Assert.ThrowsAsync<ArgumentException>(async () => await sftp.CopyAsync("/f.bin", "/f.bin", CancellationToken));
+
+            Assert.That(await sftp.DownloadAsync("/f.bin", CancellationToken), Is.EqualTo(payload));
+
+            await sftp.DisposeAsync();
+            using (client) { }
+            await server;
+
+        }
+
+        #endregion
+
 
         #region (private) test doubles
+
+        /// <summary>
+        /// Ends a copy that does not end by itself, before it fills the memory or the disk.
+        /// </summary>
+        private static SftpLimits Bounded
+            => new () { MaxFileSize = 4 * 1024 * 1024 };
+
+        /// <summary>
+        /// "/link.bin" is "/f.bin" by another name, and nobody is told so: neither
+        /// <see cref="ISftpFileSystem.IsSameFileAsync"/> nor <see cref="ISftpFileSystem.LengthAsync"/> is
+        /// implemented, as in a file system written before there were the two.
+        /// </summary>
+        private sealed class HardLinkFileSystem(ISftpFileSystem Inner) : ISftpFileSystem
+        {
+
+            private static String Target(String Path)
+                => Path == "/link.bin" ? "/f.bin" : Path;
+
+            public ValueTask<String> OpenAsync(String Path, SftpOpenFlags Flags, CancellationToken CancellationToken = default) => Inner.OpenAsync(Target(Path), Flags, CancellationToken);
+            public ValueTask<Byte[]> ReadAsync(String Handle, Int64 Offset, Int32 Length, CancellationToken CancellationToken = default) => Inner.ReadAsync(Handle, Offset, Length, CancellationToken);
+            public ValueTask WriteAsync(String Handle, Int64 Offset, ReadOnlyMemory<Byte> Data, CancellationToken CancellationToken = default) => Inner.WriteAsync(Handle, Offset, Data, CancellationToken);
+            public ValueTask CloseAsync(String Handle, CancellationToken CancellationToken = default) => Inner.CloseAsync(Handle, CancellationToken);
+            public ValueTask<String> OpenDirectoryAsync(String Path, CancellationToken CancellationToken = default) => Inner.OpenDirectoryAsync(Path, CancellationToken);
+            public ValueTask<IReadOnlyList<SftpDirectoryEntry>> ReadDirectoryAsync(String Handle, CancellationToken CancellationToken = default) => Inner.ReadDirectoryAsync(Handle, CancellationToken);
+            public ValueTask<SftpFileAttributes> StatAsync(String Path, CancellationToken CancellationToken = default) => Inner.StatAsync(Target(Path), CancellationToken);
+            public ValueTask MakeDirectoryAsync(String Path, CancellationToken CancellationToken = default) => Inner.MakeDirectoryAsync(Path, CancellationToken);
+            public ValueTask RemoveAsync(String Path, CancellationToken CancellationToken = default) => Inner.RemoveAsync(Target(Path), CancellationToken);
+            public ValueTask RemoveDirectoryAsync(String Path, CancellationToken CancellationToken = default) => Inner.RemoveDirectoryAsync(Path, CancellationToken);
+            public ValueTask RenameAsync(String OldPath, String NewPath, CancellationToken CancellationToken = default) => Inner.RenameAsync(OldPath, NewPath, CancellationToken);
+            public ValueTask<String> RealPathAsync(String Path, CancellationToken CancellationToken = default) => Inner.RealPathAsync(Path, CancellationToken);
+
+        }
 
         /// <summary>
         /// Passes everything through, but records which handles were asked to flush.

@@ -154,6 +154,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
             return ValueTask.CompletedTask;
         }
 
+        /// <summary>
+        /// The length of the file behind the handle, whatever its name has become since it was opened.
+        /// </summary>
+        public ValueTask<Int64?> LengthAsync(String Handle, CancellationToken CancellationToken = default)
+            => ValueTask.FromResult<Int64?>(RandomAccess.GetLength(File(Handle).Handle));
+
+        /// <summary>
+        /// Whether both handles were opened at the same path, symbolic links followed. Two hard links to
+        /// one file are not recognised: .NET does not tell the identity of a file.
+        /// </summary>
+        public ValueTask<Boolean> IsSameFileAsync(String Handle, String OtherHandle, CancellationToken CancellationToken = default)
+            => ValueTask.FromResult(String.Equals(File(Handle).VirtualPath, File(OtherHandle).VirtualPath, PathComparison));
+
         public ValueTask CloseAsync(String Handle, CancellationToken CancellationToken = default)
         {
             lock (gate)
