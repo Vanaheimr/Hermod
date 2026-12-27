@@ -84,7 +84,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod
 
         /// <summary>
         /// What the token format specification calls whitespace (section 3): trimmed
-        /// from both ends of a shared secret and of an alphabet, rejected within.
+        /// from both ends of a shared secret, of an alphabet and of a login.
         /// </summary>
         /// <remarks>
         /// Not String.Trim() and Char.IsWhiteSpace(): those take U+0085 for whitespace
@@ -103,6 +103,20 @@ namespace org.GraphDefined.Vanaheimr.Hermod
         /// they stand.
         /// </summary>
         private static readonly Char[] ambiguousWhitespace = [ '\u0085', '\uFEFF' ];
+
+        #endregion
+
+        #region (internal) TrimWhitespace             (Text)
+
+        /// <summary>
+        /// The given text without the whitespace around it, as the token format
+        /// specification lists it. The login of "Authorization: TOTP" is trimmed
+        /// the same way.
+        /// </summary>
+        /// <param name="Text">A text.</param>
+        internal static String TrimWhitespace(String Text)
+
+            => Text.Trim(whitespace);
 
         #endregion
 
@@ -217,11 +231,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod
 
             #region Initial Checks
 
-            SharedSecret    = SharedSecret.Trim(whitespace);
+            SharedSecret    = TrimWhitespace(SharedSecret);
             ValidityTime  ??= TimeSpan.FromSeconds(30);
             TOTPLength    ??= 12;
             Alphabet      ??= "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
-            Alphabet        = Alphabet.Trim(whitespace);
+            Alphabet        = TrimWhitespace(Alphabet);
             HashAlgorithm ??= TOTPHashAlgorithm.SHA256;
 
             if (String.IsNullOrEmpty(SharedSecret))
@@ -346,11 +360,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod
 
             #region Initial Checks
 
-            SharedSecret    = SharedSecret.Trim(whitespace);
+            SharedSecret    = TrimWhitespace(SharedSecret);
             ValidityTime  ??= TimeSpan.FromSeconds(30);
             TOTPLength    ??= 12;
             Alphabet      ??= "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
-            Alphabet        = Alphabet.Trim(whitespace);
+            Alphabet        = TrimWhitespace(Alphabet);
             HashAlgorithm ??= TOTPHashAlgorithm.SHA256;
 
             if (String.IsNullOrEmpty(SharedSecret))

@@ -55,6 +55,41 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.TOTP
 
         #endregion
 
+        #region ALoginWithAmbiguousWhitespace_IsRejected
+
+        /// <summary>
+        /// U+0085 and U+FEFF are whitespace to some languages and ordinary
+        /// characters to others: refused wherever they stand in a login, not
+        /// trimmed. What a header that arrives has in it is up to the vectors.
+        /// </summary>
+        [Test]
+        public void ALoginWithAmbiguousWhitespace_IsRejected([Values('\u0085', '\uFEFF')] Char Character)
+        {
+
+            Assert.Multiple(() => {
+
+                foreach (var login in new[] { $"{Character}", $"{Character}station-1", $"station-1{Character}", $" {Character} station-1", $"station{Character}-1" })
+                {
+
+                    Assert.That(HTTPTOTPAuthentication.TryCreate(login, "CN63y502maVh", out _),
+                                Is.False,
+                                $"a password, position {login.IndexOf(Character)}");
+
+                    Assert.That(HTTPTOTPAuthentication.TryCreate(login, new TOTPConfig("secure!Charging!"), out _),
+                                Is.False,
+                                $"a configuration, position {login.IndexOf(Character)}");
+
+                }
+
+                Assert.That(HTTPTOTPAuthentication.Create("\u00A0station-1\u3000", "CN63y502maVh").Login,
+                            Is.EqualTo("station-1"));
+
+            });
+
+        }
+
+        #endregion
+
         #region Create_SaysNothingOfTheBinding
 
         /// <summary>

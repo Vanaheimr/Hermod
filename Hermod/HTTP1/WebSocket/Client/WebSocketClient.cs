@@ -1463,8 +1463,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
         private String? WhyTheTOTPCannotBeSent()
         {
 
-            if (TOTPLogin is not null && TOTPLogin.Trim().Length == 0)
-                return "An empty TOTP login was given; a one-time password needs a login to go in the Authorization header under.";
+            if (TOTPLogin is not null && HTTPTOTPAuthentication.WhyNotALogin(TOTPLogin) is String whyNot)
+                return $"The TOTP login given is none, {whyNot}; a one-time password needs a login to go in the Authorization header under.";
 
             if (TOTPLogin is not null && TOTPConfig is null)
                 return $"A TOTP login ('{TOTPLogin}') was given without a TOTP configuration to make its one-time password from.";
@@ -1510,7 +1510,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
             var totp = await TOTPOfThisAttempt(TOTPConfig).ConfigureAwait(false);
 
             return HTTPTOTPAuthentication.Create(
-                       TOTPLogin.Trim(),
+                       TOTPLogin,
                        totp
                    );
 

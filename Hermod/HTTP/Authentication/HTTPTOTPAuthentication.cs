@@ -101,6 +101,35 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         #endregion
 
 
+        #region (internal static) WhyNotALogin(Login)
+
+        /// <summary>
+        /// Why the given text cannot be the login of an "Authorization: TOTP"
+        /// header, or null when it can (section 5.1 of the TOTP HTTP
+        /// authentication specification).
+        /// </summary>
+        /// <remarks>
+        /// U+0085 and U+FEFF are whitespace to some languages and ordinary
+        /// characters to others: trimmed on one side only, they made two logins
+        /// out of one. So they are not trimmed, but refused wherever they stand.
+        /// </remarks>
+        /// <param name="Login">A login, whitespace around it included.</param>
+        internal static String? WhyNotALogin(String Login)
+        {
+
+            if (TOTPGenerator.TrimWhitespace(Login).Length == 0)
+                return "it is empty";
+
+            if (TOTPGenerator.ContainsAmbiguousWhitespace(Login))
+                return "it contains a next line character (U+0085) or a byte order mark (U+FEFF)";
+
+            return null;
+
+        }
+
+        #endregion
+
+
         #region (static) Create    (Login, TOTP)
 
         /// <summary>
@@ -164,10 +193,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
             TOTPAuthentication = null;
 
-            Login = Login.Trim();
-
-            if (Login.IsNullOrEmpty())
+            if (WhyNotALogin(Login) is not null)
                 return false;
+
+            Login = TOTPGenerator.TrimWhitespace(Login);
 
             TOTPAuthentication = new HTTPTOTPAuthentication(
                                      Login,
@@ -245,10 +274,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
             TOTPAuthentication = null;
 
-            Login = Login.Trim();
-
-            if (Login.IsNullOrEmpty())
+            if (WhyNotALogin(Login) is not null)
                 return false;
+
+            Login = TOTPGenerator.TrimWhitespace(Login);
 
             TOTPAuthentication = new HTTPTOTPAuthentication(
                                      Login,
@@ -441,7 +470,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
             TOTPAuthentication = null;
 
-            Text = Text.Trim();
+            Text = TOTPGenerator.TrimWhitespace(Text);
 
             if (Text.IsNullOrEmpty())
                 return false;

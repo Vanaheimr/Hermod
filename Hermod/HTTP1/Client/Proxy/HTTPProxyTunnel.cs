@@ -258,7 +258,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                            totpConfig.HashAlgorithm
                        ).Current;
 
-            return HTTPTOTPAuthentication.Create(totpLogin.Trim(), totp).HTTPText;
+            return HTTPTOTPAuthentication.Create(totpLogin, totp).HTTPText;
 
         }
 

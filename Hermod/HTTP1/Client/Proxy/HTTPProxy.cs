@@ -148,8 +148,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         public String? WhyItCannotBeUsed()
         {
 
-            if (TOTPLogin is not null && TOTPLogin.Trim().Length == 0)
-                return "An empty TOTP login was given for the proxy; a one-time password goes in Proxy-Authorization under a login.";
+            if (TOTPLogin is not null && HTTPTOTPAuthentication.WhyNotALogin(TOTPLogin) is String whyNot)
+                return $"The TOTP login given for the proxy is none, {whyNot}; a one-time password goes in Proxy-Authorization under a login.";
 
             if (TOTPLogin is not null && TOTPConfig is null)
                 return $"A TOTP login ('{TOTPLogin}') was given for the proxy without a TOTP configuration to make its one-time password from.";

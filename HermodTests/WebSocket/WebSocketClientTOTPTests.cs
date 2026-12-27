@@ -394,6 +394,31 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.WebSockets
 
         #endregion
 
+        #region ATOTPLoginThatIsNoneIsRefused(TOTPLogin)
+
+        /// <summary>
+        /// An empty login, and one with a character in it that only some
+        /// languages trim (U+0085, U+FEFF): refused before anything is sent,
+        /// and not sent without that character.
+        /// </summary>
+        [Test]
+        public async Task ATOTPLoginThatIsNoneIsRefused([Values("  ", "station\u0085", "\uFEFFstation")] String TOTPLogin)
+        {
+
+            client = new WebSocketClient(
+                         URL.Parse("ws://127.0.0.1:9"),
+                         TOTPConfig:  new TOTPConfig("secure!Charging!"),
+                         TOTPLogin:   TOTPLogin
+                     );
+
+            var refused = await Assert.ThrowsAsync<InvalidOperationException>(async () => await client.Connect());
+
+            Assert.That(refused?.Message, Does.Contain("TOTP login"));
+
+        }
+
+        #endregion
+
         #region ATOTPLoginBesideAnotherAuthenticationIsRefused()
 
         /// <summary>

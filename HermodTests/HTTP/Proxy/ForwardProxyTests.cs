@@ -375,6 +375,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.Proxy
                                            new HTTPProxy(URL.Parse("http://127.0.0.1:3128"))  { TOTPConfig = Bound,   TOTPLogin = Login },
                                            new HTTPProxy(URL.Parse("https://127.0.0.1:3128")) { TOTPConfig = Bound,   TOTPLogin = Login },
                                            new HTTPProxy(URL.Parse("http://127.0.0.1:3128"))  { TOTPConfig = Unbound },
+                                           new HTTPProxy(URL.Parse("http://127.0.0.1:3128"))  { TOTPConfig = Unbound, TOTPLogin = Login + "\u0085" },
+                                           new HTTPProxy(URL.Parse("http://127.0.0.1:3128"))  { TOTPConfig = Unbound, TOTPLogin = "\uFEFF" + Login },
                                            new HTTPProxy(URL.Parse("http://127.0.0.1:3128"))  { TOTPConfig = Unbound, TOTPLogin = Login, Authentication = HTTPBasicAuthentication.Create("a", "b") }
                                        })
             {

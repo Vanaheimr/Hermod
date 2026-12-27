@@ -152,6 +152,15 @@
         "login": "chargingstation-0001",
         "totp": "CN63y502maVh"
       }
+    },
+    {
+      "id": "login-surrounding-whitespace",
+      "description": "Whitespace around the login is not part of it: every character that section 3 of the token format specification lists.",
+      "header": "TOTP login=\"CQoLDA0gwqDhmoDigIDigIHigILigIPigITigIXigIbigIfigIjigInigIrigKjigKnigK/igZ/jgIBjaGFyZ2luZ3N0YXRpb24tMDAwMQkKCwwNIMKg4ZqA4oCA4oCB4oCC4oCD4oCE4oCF4oCG4oCH4oCI4oCJ4oCK4oCo4oCp4oCv4oGf44CA\", totp=\"Q042M3k1MDJtYVZo\"",
+      "expected": {
+        "login": "chargingstation-0001",
+        "totp": "CN63y502maVh"
+      }
     }
   ],
   "invalidHeaders": [
@@ -169,6 +178,46 @@
       "id": "empty-login",
       "description": "An empty login is rejected.",
       "header": "TOTP login=\"\", totp=\"Q042M3k1MDJtYVZo\""
+    },
+    {
+      "id": "login-whitespace-only",
+      "description": "A login of nothing but whitespace is an empty one.",
+      "header": "TOTP login=\"CQoLDA0gwqDhmoDigIDigIHigILigIPigITigIXigIbigIfigIjigInigIrigKjigKnigK/igZ/jgIA=\", totp=\"Q042M3k1MDJtYVZo\""
+    },
+    {
+      "id": "login-leading-byte-order-mark",
+      "description": "U+FEFF (byte order mark) is whitespace to some languages and a character to others: it is not trimmed, and a login that contains it is rejected.",
+      "header": "TOTP login=\"77u/Y2hhcmdpbmdzdGF0aW9uLTAwMDE=\", totp=\"Q042M3k1MDJtYVZo\""
+    },
+    {
+      "id": "login-trailing-byte-order-mark",
+      "description": "The same at the end of the login.",
+      "header": "TOTP login=\"Y2hhcmdpbmdzdGF0aW9uLTAwMDHvu78=\", totp=\"Q042M3k1MDJtYVZo\""
+    },
+    {
+      "id": "login-inner-byte-order-mark",
+      "description": "The same within the login.",
+      "header": "TOTP login=\"Y2hhcmdpbmfvu79zdGF0aW9uLTAwMDE=\", totp=\"Q042M3k1MDJtYVZo\""
+    },
+    {
+      "id": "login-byte-order-mark-only",
+      "description": "A byte order mark alone is no login either.",
+      "header": "TOTP login=\"77u/\", totp=\"Q042M3k1MDJtYVZo\""
+    },
+    {
+      "id": "login-leading-next-line",
+      "description": "U+0085 (next line) is the other character languages disagree about.",
+      "header": "TOTP login=\"woVjaGFyZ2luZ3N0YXRpb24tMDAwMQ==\", totp=\"Q042M3k1MDJtYVZo\""
+    },
+    {
+      "id": "login-trailing-next-line",
+      "description": "The same at the end of the login.",
+      "header": "TOTP login=\"Y2hhcmdpbmdzdGF0aW9uLTAwMDHChQ==\", totp=\"Q042M3k1MDJtYVZo\""
+    },
+    {
+      "id": "login-inner-next-line",
+      "description": "The same within the login.",
+      "header": "TOTP login=\"Y2hhcmdpbmfChXN0YXRpb24tMDAwMQ==\", totp=\"Q042M3k1MDJtYVZo\""
     },
     {
       "id": "duplicate-login",
