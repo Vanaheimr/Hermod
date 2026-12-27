@@ -80,6 +80,56 @@ namespace org.GraphDefined.Vanaheimr.Hermod
         public const Int32  TLSExporterLength = 32;
 
 
+        #region (private)  Whitespace
+
+        /// <summary>
+        /// What the token format specification calls whitespace (section 3): trimmed
+        /// from both ends of a shared secret and of an alphabet, rejected within.
+        /// </summary>
+        /// <remarks>
+        /// Not String.Trim() and Char.IsWhiteSpace(): those take U+0085 for whitespace
+        /// and U+FEFF for a character like any other, JavaScript has it the other way
+        /// round - and one shared secret yielded two different tokens.
+        /// </remarks>
+        private static readonly Char[] whitespace = [
+            '\u0009', '\u000A', '\u000B', '\u000C', '\u000D', '\u0020', '\u00A0', '\u1680',
+            '\u2000', '\u2001', '\u2002', '\u2003', '\u2004', '\u2005', '\u2006', '\u2007', '\u2008', '\u2009', '\u200A',
+            '\u2028', '\u2029', '\u202F', '\u205F', '\u3000'
+        ];
+
+        /// <summary>
+        /// Whitespace to some languages and an ordinary character to others: the next
+        /// line character and the byte order mark. Never trimmed, but rejected wherever
+        /// they stand.
+        /// </summary>
+        private static readonly Char[] ambiguousWhitespace = [ '\u0085', '\uFEFF' ];
+
+        #endregion
+
+        #region (internal) ContainsAmbiguousWhitespace(Text)
+
+        /// <summary>
+        /// Whether the given text contains a character that is whitespace to some languages
+        /// and an ordinary character to others (U+0085, U+FEFF). For whoever reads a shared
+        /// secret and trims it before the generator sees it.
+        /// </summary>
+        /// <param name="Text">A text.</param>
+        internal static Boolean ContainsAmbiguousWhitespace(String Text)
+
+            => Text.IndexOfAny(ambiguousWhitespace) >= 0;
+
+        #endregion
+
+        #region (private)  ContainsWhitespace         (Text)
+
+        private static Boolean ContainsWhitespace(String Text)
+
+            => Text.IndexOfAny(whitespace) >= 0 ||
+               ContainsAmbiguousWhitespace(Text);
+
+        #endregion
+
+
         #region (private) CalcTOTPSlot(CurrentSlot, TOTPLength, Alphabet, HMAC, HashAlgorithm, TLSExporterMaterial = null)
 
         private static String CalcTOTPSlot(UInt64             CurrentSlot,
@@ -167,18 +217,18 @@ namespace org.GraphDefined.Vanaheimr.Hermod
 
             #region Initial Checks
 
-            SharedSecret    = SharedSecret.Trim();
+            SharedSecret    = SharedSecret.Trim(whitespace);
             ValidityTime  ??= TimeSpan.FromSeconds(30);
             TOTPLength    ??= 12;
             Alphabet      ??= "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
-            Alphabet        = Alphabet.Trim();
+            Alphabet        = Alphabet.Trim(whitespace);
             HashAlgorithm ??= TOTPHashAlgorithm.SHA256;
 
             if (String.IsNullOrEmpty(SharedSecret))
                 throw new ArgumentNullException(nameof(SharedSecret),
                                                 "The given shared secret must not be null or empty!");
 
-            if (SharedSecret.Any(Char.IsWhiteSpace))
+            if (ContainsWhitespace(SharedSecret))
                 throw new ArgumentException    ("The given shared secret must not contain any whitespace characters!",
                                                 nameof(SharedSecret));
 
@@ -210,11 +260,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod
                 throw new ArgumentException    ("The given alphabet must contain at least 4 characters!",
                                                 nameof(Alphabet));
 
+            // A token is made of UTF-16 code units: it would contain halves of such a character.
+            if (Alphabet.Any(Char.IsSurrogate))
+                throw new ArgumentException    ("The given alphabet must not contain any characters outside the Basic Multilingual Plane!",
+                                                nameof(Alphabet));
+
             if (Alphabet.Length != Alphabet.Distinct().Count())
                 throw new ArgumentException    ("The given alphabet must not contain duplicate characters!",
                                                 nameof(Alphabet));
 
-            if (Alphabet.Any(Char.IsWhiteSpace))
+            if (ContainsWhitespace(Alphabet))
                 throw new ArgumentException    ("The given alphabet must not contain any whitespace characters!",
                                                 nameof(Alphabet));
 
@@ -291,18 +346,18 @@ namespace org.GraphDefined.Vanaheimr.Hermod
 
             #region Initial Checks
 
-            SharedSecret    = SharedSecret.Trim();
+            SharedSecret    = SharedSecret.Trim(whitespace);
             ValidityTime  ??= TimeSpan.FromSeconds(30);
             TOTPLength    ??= 12;
             Alphabet      ??= "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
-            Alphabet        = Alphabet.Trim();
+            Alphabet        = Alphabet.Trim(whitespace);
             HashAlgorithm ??= TOTPHashAlgorithm.SHA256;
 
             if (String.IsNullOrEmpty(SharedSecret))
                 throw new ArgumentNullException(nameof(SharedSecret),
                                                 "The given shared secret must not be null or empty!");
 
-            if (SharedSecret.Any(Char.IsWhiteSpace))
+            if (ContainsWhitespace(SharedSecret))
                 throw new ArgumentException    ("The given shared secret must not contain any whitespace characters!",
                                                 nameof(SharedSecret));
 
@@ -334,11 +389,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod
                 throw new ArgumentException    ("The given alphabet must contain at least 4 characters!",
                                                 nameof(Alphabet));
 
+            // A token is made of UTF-16 code units: it would contain halves of such a character.
+            if (Alphabet.Any(Char.IsSurrogate))
+                throw new ArgumentException    ("The given alphabet must not contain any characters outside the Basic Multilingual Plane!",
+                                                nameof(Alphabet));
+
             if (Alphabet.Length != Alphabet.Distinct().Count())
                 throw new ArgumentException    ("The given alphabet must not contain duplicate characters!",
                                                 nameof(Alphabet));
 
-            if (Alphabet.Any(Char.IsWhiteSpace))
+            if (ContainsWhitespace(Alphabet))
                 throw new ArgumentException    ("The given alphabet must not contain any whitespace characters!",
                                                 nameof(Alphabet));
 

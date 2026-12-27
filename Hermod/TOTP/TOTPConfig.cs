@@ -220,6 +220,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod
                     return false;
                 }
 
+                // ParseMandatoryText() trims, and String.Trim() removes a U+0085 that
+                // TOTP.ts keys its HMAC with: look at what the JSON really says.
+                if (TOTPGenerator.ContainsAmbiguousWhitespace(JSON["sharedSecret"]?.Value<String>() ?? ""))
+                {
+                    ErrorResponse = "The given shared secret must not contain any whitespace characters!";
+                    return false;
+                }
+
                 #endregion
 
                 #region Parse Validity Time        [optional]

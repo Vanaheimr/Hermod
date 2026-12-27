@@ -113,9 +113,11 @@ it has checked — within the previous/current/next window a token is good more 
 ## Input validation
 
 Shared secret: at least 16 characters after trimming, no whitespace, keyed as raw UTF-8
-without Unicode normalization. Token length: 4…255 — but positions beyond the hash length
+without Unicode normalization. Whitespace is the list of the specification (section 3), not
+what `String.Trim()` takes for it; U+0085 and U+FEFF, the byte order mark, are never trimmed
+but rejected wherever they stand, since other languages disagree about them. Token length: 4…255 — but positions beyond the hash length
 (32/48/64 bytes) repeat, so longer buys nothing. Alphabet: at least 4 unique
-non-whitespace characters; sizes that divide 256 (16/32/64) have zero modulo bias.
+non-whitespace characters of the Basic Multilingual Plane; sizes that divide 256 (16/32/64) have zero modulo bias.
 Validity time: a positive integer number of seconds. Timestamps: none before the Unix
 epoch. Violations throw with the same error messages TOTP.ts uses — the conformance suite
 holds both sides to them.

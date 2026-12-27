@@ -378,6 +378,31 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.TOTP
 
         #endregion
 
+        #region TOTPConfig_AmbiguousWhitespaceInTheSecret
+
+        /// <summary>
+        /// U+0085 and U+FEFF are whitespace to one language and an ordinary
+        /// character to another: a configuration with one of them in its shared
+        /// secret is refused, not trimmed on its way to the generator.
+        /// </summary>
+        [TestCase("\u0085secure!Charging!")]
+        [TestCase("secure!Charging!\u0085")]
+        [TestCase("\uFEFFsecure!Charging!")]
+        [TestCase("secure!Charging!\uFEFF")]
+        public void TOTPConfig_AmbiguousWhitespaceInTheSecret(String SharedSecret)
+        {
+
+            var json = new JObject(new JProperty("sharedSecret", SharedSecret));
+
+            Assert.Multiple(() => {
+                Assert.That(TOTPConfig.TryParse(json, out _, out var errorResponse), Is.False);
+                Assert.That(errorResponse, Is.EqualTo("The given shared secret must not contain any whitespace characters!"));
+            });
+
+        }
+
+        #endregion
+
         #region TOTPConfig_LegacyTOTPLength
 
         /// <summary>

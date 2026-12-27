@@ -40,6 +40,87 @@
       "expectedError": "The given shared secret must not contain any whitespace characters!"
     },
     {
+      "id": "secret-inner-no-break-space",
+      "description": "Whitespace is more than ASCII: a no-break space (U+00A0) inside the shared secret is rejected.",
+      "input": {
+        "unixTimestampMillis": 1716423785000,
+        "sharedSecret": "secure!\u00a0Charging!"
+      },
+      "expectedError": "The given shared secret must not contain any whitespace characters!"
+    },
+    {
+      "id": "secret-leading-byte-order-mark",
+      "description": "A byte order mark (U+FEFF) before the shared secret, as a file saved as \"UTF-8 with BOM\" has it, is rejected and not trimmed.",
+      "input": {
+        "unixTimestampMillis": 1716423785000,
+        "sharedSecret": "\ufeffsecure!Charging!"
+      },
+      "expectedError": "The given shared secret must not contain any whitespace characters!"
+    },
+    {
+      "id": "secret-trailing-byte-order-mark",
+      "description": "A U+FEFF after the shared secret is rejected and not trimmed.",
+      "input": {
+        "unixTimestampMillis": 1716423785000,
+        "sharedSecret": "secure!Charging!\ufeff"
+      },
+      "expectedError": "The given shared secret must not contain any whitespace characters!"
+    },
+    {
+      "id": "secret-inner-byte-order-mark",
+      "description": "A U+FEFF inside the shared secret is rejected.",
+      "input": {
+        "unixTimestampMillis": 1716423785000,
+        "sharedSecret": "secure!\ufeffCharging!"
+      },
+      "expectedError": "The given shared secret must not contain any whitespace characters!"
+    },
+    {
+      "id": "secret-byte-order-mark-only",
+      "description": "A U+FEFF is not trimmed, so a shared secret of nothing else is not empty: it is rejected for the character.",
+      "input": {
+        "unixTimestampMillis": 1716423785000,
+        "sharedSecret": "\ufeff"
+      },
+      "expectedError": "The given shared secret must not contain any whitespace characters!"
+    },
+    {
+      "id": "secret-leading-next-line",
+      "description": "A next line character (U+0085) before the shared secret is rejected and not trimmed.",
+      "input": {
+        "unixTimestampMillis": 1716423785000,
+        "sharedSecret": "\u0085secure!Charging!"
+      },
+      "expectedError": "The given shared secret must not contain any whitespace characters!"
+    },
+    {
+      "id": "secret-trailing-next-line",
+      "description": "A U+0085 after the shared secret is rejected and not trimmed.",
+      "input": {
+        "unixTimestampMillis": 1716423785000,
+        "sharedSecret": "secure!Charging!\u0085"
+      },
+      "expectedError": "The given shared secret must not contain any whitespace characters!"
+    },
+    {
+      "id": "secret-inner-next-line",
+      "description": "A U+0085 inside the shared secret is rejected.",
+      "input": {
+        "unixTimestampMillis": 1716423785000,
+        "sharedSecret": "secure!\u0085Charging!"
+      },
+      "expectedError": "The given shared secret must not contain any whitespace characters!"
+    },
+    {
+      "id": "secret-byte-order-mark-behind-whitespace",
+      "description": "Trimming stops at a U+FEFF: whitespace around it does not hide it.",
+      "input": {
+        "unixTimestampMillis": 1716423785000,
+        "sharedSecret": " \ufeff secure!Charging!"
+      },
+      "expectedError": "The given shared secret must not contain any whitespace characters!"
+    },
+    {
       "id": "length-3",
       "description": "A token length below 4 is rejected.",
       "input": {
@@ -180,6 +261,56 @@
         "alphabet": "ab cdef"
       },
       "expectedError": "The given alphabet must not contain any whitespace characters!"
+    },
+    {
+      "id": "alphabet-leading-byte-order-mark",
+      "description": "A byte order mark (U+FEFF) before the alphabet is rejected and not trimmed.",
+      "input": {
+        "unixTimestampMillis": 1716423785000,
+        "sharedSecret": "secure!Charging!",
+        "alphabet": "\ufeff0123456789"
+      },
+      "expectedError": "The given alphabet must not contain any whitespace characters!"
+    },
+    {
+      "id": "alphabet-trailing-next-line",
+      "description": "A next line character (U+0085) after the alphabet is rejected and not trimmed.",
+      "input": {
+        "unixTimestampMillis": 1716423785000,
+        "sharedSecret": "secure!Charging!",
+        "alphabet": "0123456789\u0085"
+      },
+      "expectedError": "The given alphabet must not contain any whitespace characters!"
+    },
+    {
+      "id": "alphabet-outside-bmp",
+      "description": "An alphabet with a character outside the Basic Multilingual Plane is rejected: a token would be made of halves of it.",
+      "input": {
+        "unixTimestampMillis": 1716423785000,
+        "sharedSecret": "secure!Charging!",
+        "alphabet": "0123456789\ud83d\ude97"
+      },
+      "expectedError": "The given alphabet must not contain any characters outside the Basic Multilingual Plane!"
+    },
+    {
+      "id": "alphabet-outside-bmp-only",
+      "description": "Two characters outside the Basic Multilingual Plane are four UTF-16 code units, all different - and rejected all the same.",
+      "input": {
+        "unixTimestampMillis": 1716423785000,
+        "sharedSecret": "secure!Charging!",
+        "alphabet": "\ud83d\ude00\ud83e\udd00"
+      },
+      "expectedError": "The given alphabet must not contain any characters outside the Basic Multilingual Plane!"
+    },
+    {
+      "id": "alphabet-outside-bmp-shared-surrogate",
+      "description": "Two characters outside the Basic Multilingual Plane that share their high surrogate are no duplicates: the plane is checked first.",
+      "input": {
+        "unixTimestampMillis": 1716423785000,
+        "sharedSecret": "secure!Charging!",
+        "alphabet": "\ud83d\ude00\ud83d\ude01"
+      },
+      "expectedError": "The given alphabet must not contain any characters outside the Basic Multilingual Plane!"
     }
   ]
 }

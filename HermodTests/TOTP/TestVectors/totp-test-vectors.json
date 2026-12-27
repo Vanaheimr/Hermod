@@ -515,6 +515,52 @@
       }
     },
     {
+      "id": "secret-surrounding-unicode-whitespace",
+      "description": "Every whitespace character of spec section 3 is trimmed from both ends of the shared secret.",
+      "input": {
+        "sharedSecret": "\t\n\u000b\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000secure!Charging!\t\n\u000b\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000",
+        "unixTimestampMillis": 1716423785000
+      },
+      "expected": {
+        "previous": "MdPU0jCm5tXz",
+        "current": "CN63y502maVh",
+        "next": "dI54vnA25m2h",
+        "remainingTimeSeconds": 25,
+        "endTimeUnixSeconds": 1716423810
+      }
+    },
+    {
+      "id": "alphabet-surrounding-unicode-whitespace",
+      "description": "Every whitespace character of spec section 3 is trimmed from both ends of the alphabet.",
+      "input": {
+        "sharedSecret": "secure!Charging!",
+        "unixTimestampMillis": 1716423785000,
+        "alphabet": "\t\n\u000b\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u30000123456789\t\n\u000b\f\r \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
+      },
+      "expected": {
+        "previous": "233045043555",
+        "current": "894361286613",
+        "next": "545817627227",
+        "remainingTimeSeconds": 25,
+        "endTimeUnixSeconds": 1716423810
+      }
+    },
+    {
+      "id": "secret-surrounding-non-whitespace",
+      "description": "Characters outside the list of spec section 3 are no whitespace and stay part of the shared secret: U+001C to U+001F, U+180E and U+200B, which some languages trim.",
+      "input": {
+        "sharedSecret": "\u001c\u001d\u001e\u001f\u180e\u200bsecure!Charging!\u200b\u180e\u001f\u001e\u001d\u001c",
+        "unixTimestampMillis": 1716423785000
+      },
+      "expected": {
+        "previous": "m7OvuEJSnWvG",
+        "current": "MT4BiKpcSlzm",
+        "next": "c67NQcHzXSNA",
+        "remainingTimeSeconds": 25,
+        "endTimeUnixSeconds": 1716423810
+      }
+    },
+    {
       "id": "ocpp-v1-length-8",
       "description": "OCPP 2.1 C25 'TOTP algorithm, version 1' with the example token length 8 of WebPaymentsCtrlr.Length.",
       "input": {
