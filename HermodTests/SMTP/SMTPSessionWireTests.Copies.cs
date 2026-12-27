@@ -73,6 +73,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
         }
 
 
+        [TestCase(true)]
+        [TestCase(false)]
+        [Test(Description = "RFC 6531 §3.6: \"The MAIL command parameter SMTPUTF8 asserts that a message is an internationalized message or the message being sent needs the SMTPUTF8 support\" - the queue keeps whether the client said so (O-40)")]
+        public async Task The_queue_keeps_whether_MAIL_had_SMTPUTF8(Boolean SmtpUtf8)
+        {
+
+            var queued = await RelayTo(SmtpUtf8, "a@remote.example");
+
+            Assert.That(queued.Single().SmtpUtf8, Is.EqualTo(SmtpUtf8));
+
+        }
+
+
         [Test]
         public async Task Recipients_at_two_domains_get_two_copies()
         {

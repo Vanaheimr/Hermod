@@ -25,6 +25,7 @@ using System.Security.Cryptography.X509Certificates;
 
 using org.GraphDefined.Vanaheimr.Illias;
 using org.GraphDefined.Vanaheimr.Hermod.DNS;
+using org.GraphDefined.Vanaheimr.Hermod.Mail;
 
 #endregion
 
@@ -98,7 +99,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                                                   SByte              priority     = 0,
                                                   CancellationToken  ct           = default,
                                                   IReadOnlyCollection<RecipientDsn>? recipientDsns = null,
-                                                  Byte[]?            messageOctets = null)
+                                                  Byte[]?            messageOctets = null,
+                                                  Boolean            smtpUtf8      = false)
         {
 
             var startTime = Timestamp.Now;
@@ -387,6 +389,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                                                recipients,
                                                messageContent,
                                                messageOctets,
+                                               smtpUtf8,
                                                enforceTls,
                                                requireTls,
                                                tlsOptional,
@@ -481,6 +484,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             }
         }
 
+        /// <param name="smtpUtf8">Whether the sender said that the message needs SMTPUTF8 (RFC 6531 §3.6).</param>
         /// <param name="nextHopDomain">The recipient domain: with an MX host from a "secure" MX lookup, a reference identifier of DANE (RFC 7672 §3.2.2).</param>
         /// <param name="secureMx">Whether the MX lookup the host came from was "secure", or there was none (RFC 7672 §3.2.2).</param>
         /// <param name="policyDomain">The Policy Domain of MTA-STS (RFC 8461 §3.4) - the smart host's through one - and so
@@ -493,6 +497,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                                                         String[]            recipients,
                                                         String              messageContent,
                                                         Byte[]?             messageOctets,
+                                                        Boolean             smtpUtf8,
                                                         Boolean             enforceTls,
                                                         Boolean             requireTls,
                                                         Boolean             tlsOptional,
@@ -973,7 +978,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                     // What the message needs of the next hop, and whether it offers it. A message it
                     // cannot take is not handed over in a form it did not ask for: no 7-bit conversion,
                     // which would break DKIM and OpenPGP signatures over the content.
-                    var needsSmtpUtf8  = NeedsSmtpUtf8(envelopeFrom, recipients, messageOctets is not null ? MessageOctets.ToText(MessageOctets.Header(messageOctets)) : messageContent);
+                    //
+                    // UTF-8 in the header of a part - the file name of an attachment - makes it an
+                    // internationalized message as well (RFC 6532 §3.7), and one that came with SMTPUTF8
+                    // goes on with it or not at all (RFC 6531 §3.4, §3.5). Programs that know nothing of
+                    // SMTPUTF8 write such names too: nobody said of their messages that they need it,
+                    // and §3.6 "does not require that the SMTPUTF8-aware SMTP client or server inspects
+                    // the message". Such a message goes with SMTPUTF8 where the next hop offers it, and
+                    // where it does not, the way it came - not back to a sender who can do nothing about it.
+                    var needsSmtpUtf8  = NeedsSmtpUtf8(envelopeFrom, recipients, messageOctets is not null ? MessageOctets.ToText(MessageOctets.Header(messageOctets)) : messageContent) ||
+                                         ((smtpUtf8 || extensions.ContainsKey("SMTPUTF8")) && HasUtf8InPartHeaders(messageContent, messageOctets));
                     var has8Bit        = messageOctets is not null ? MessageOctets.Has8Bit(messageOctets) : messageContent.Any(c => c > '\x7F');
 
                     // RFC 3030 §3: binary data - a line of more than 998 octets, a NUL (RFC 2045 §2.7 to
@@ -1470,7 +1484,30 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
         /// <summary>
         /// Whether the message needs SMTPUTF8 (RFC 6531): a non-ASCII envelope address, or a
-        /// non-ASCII header field - the header section of an internationalized message is UTF-8.
+        /// non-ASCII header field, of the message or of one of its parts (RFC 6532 §3.7).
+        /// </summary>
+        /// <param name="envelopeFrom">The reverse-path.</param>
+        /// <param name="recipients">The forward-paths.</param>
+        /// <param name="messageContent">The message as text.</param>
+        /// <param name="messageOctets">The message as octets, when it was given as octets: then this is what is sent.</param>
+        internal static Boolean NeedsSmtpUtf8(String envelopeFrom, IEnumerable<String> recipients, String messageContent, Byte[]? messageOctets)
+
+            => NeedsSmtpUtf8(envelopeFrom,
+                             recipients,
+                             messageOctets is not null
+                                 ? MessageOctets.ToText(MessageOctets.Header(messageOctets))
+                                 : messageContent) ||
+               HasUtf8InPartHeaders(messageContent, messageOctets);
+
+        private static Boolean HasUtf8InPartHeaders(String messageContent, Byte[]? messageOctets)
+
+            => messageOctets is not null
+                   ? MimeMessage.HasUtf8InPartHeaders(messageOctets)
+                   : messageContent.Any(c => c > '\x7F') && MimeMessage.HasUtf8InPartHeaders(Encoding.UTF8.GetBytes(messageContent));
+
+        /// <summary>
+        /// Whether the envelope or the header section has UTF-8 in it - the header section of an
+        /// internationalized message is UTF-8.
         /// </summary>
         private static Boolean NeedsSmtpUtf8(String envelopeFrom, IEnumerable<String> recipients, String messageContent)
         {

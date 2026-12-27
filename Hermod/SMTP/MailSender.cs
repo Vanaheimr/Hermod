@@ -104,6 +104,7 @@ public sealed class MailSender
         // Serialize the composed message to the RFC 5322 wire format. CRLF is forced here (never
         // Environment.NewLine); dot-stuffing is applied later by the outbound client, not now.
         var messageContent = String.Join("\r\n", EMailEnvelop.Mail.ToText(IncludeBcc: false));
+        var smtpUtf8       = SMTPOutboundClient.NeedsSmtpUtf8(from, [ .. recipients.Select(rcpt => rcpt.Address.ToString()) ], messageContent, null);
 
         var ids = new List<String>();
 
@@ -123,6 +124,7 @@ public sealed class MailSender
                 MessageContent  = messageContent,
                 TargetDomain    = domain,
                 RequireTls      = EMailEnvelop.RequireTls,
+                SmtpUtf8        = smtpUtf8,
                 Notify          = EMailEnvelop.Dsn.Notify ?? DsnNotify.Never,
                 Ret             = EMailEnvelop.Dsn.Ret,
                 EnvId           = EMailEnvelop.Dsn.EnvIdXText,
@@ -200,7 +202,8 @@ public sealed class MailSender
         if (recipients.Any(SmtpPath.HasControlCharacter))
             throw new ArgumentException(ControlCharacterInTheEnvelope, nameof(Recipients));
 
-        var ids = new List<String>();
+        var ids      = new List<String>();
+        var smtpUtf8 = SMTPOutboundClient.NeedsSmtpUtf8(EnvelopeFrom, recipients, Message, Octets);
 
         foreach (var byDomain in recipients.GroupBy(recipient => Idna.Key(recipient[(recipient.LastIndexOf('@') + 1)..])))
         {
@@ -215,6 +218,7 @@ public sealed class MailSender
                 MessageOctets   = Octets,
                 TargetDomain    = byDomain.Key,
                 RequireTls      = RequireTls,
+                SmtpUtf8        = smtpUtf8,
                 Notify          = Dsn?.Notify ?? DsnNotify.Never,
                 Ret             = Dsn?.Ret,
                 EnvId           = Dsn?.EnvIdXText,
@@ -311,7 +315,8 @@ public sealed class MailSender
 
             var result = await directClient.SendAsync(domain, from, to, messageContent,
                                                       EMailEnvelop.RequireTls, EMailEnvelop.Dsn, EMailEnvelop.Priority,
-                                                      CancellationToken)
+                                                      CancellationToken,
+                                                      smtpUtf8: SMTPOutboundClient.NeedsSmtpUtf8(from, to, messageContent, null))
                                            .ConfigureAwait(false);
 
             results.Add(new DirectSendResult(domain, to, result));
