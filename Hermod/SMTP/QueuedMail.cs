@@ -60,6 +60,11 @@ public sealed class QueuedMail
     // MAIL had the parameter, or - for a message of our own (MailSender) - it does need it.
     public Boolean            SmtpUtf8          { get; init; } = false;
 
+    // Whether it is a report of this host on another message (BounceHandler): it goes to a server
+    // that takes less than it needs in another form (DsnTransferEncoding), as no message of anybody
+    // else does.
+    public Boolean            IsReport          { get; init; } = false;
+
     // DSN request (RFC 3461) attached by the sender; carried onto the outbound MAIL FROM / RCPT TO
     // (if the remote advertises DSN) and used to decide whether to emit a success DSN on delivery.
     public DsnNotify          Notify            { get; init; } = DsnNotify.Never;

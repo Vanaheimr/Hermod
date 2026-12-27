@@ -100,7 +100,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                                                   CancellationToken  ct           = default,
                                                   IReadOnlyCollection<RecipientDsn>? recipientDsns = null,
                                                   Byte[]?            messageOctets = null,
-                                                  Boolean            smtpUtf8      = false)
+                                                  Boolean            smtpUtf8      = false,
+                                                  Boolean            isReport      = false)
         {
 
             var startTime = Timestamp.Now;
@@ -133,12 +134,38 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                 var fromDomain = DkimSigning.FromDomain(asText);
                 var signer     = (fromDomain is not null ? _dkimSignerFor?.Invoke(fromDomain) : null) ?? __dkimSigner;
 
-                if (signer is not null && !(fromDomain is not null && DkimSigning.IsSignedBy(asText, fromDomain)))
+                var sign       = signer is not null && !(fromDomain is not null && DkimSigning.IsSignedBy(asText, fromDomain));
+
+                // A report of this host goes to a server that takes less than it needs in a form that
+                // server takes, signed anew; null where it goes as it is.
+                Func<IReadOnlyDictionary<String, String>, Byte[]?>? reportFor = null;
+
+                if (isReport)
+                {
+
+                    var report = messageOctets ?? Encoding.UTF8.GetBytes(messageContent);
+
+                    reportFor = extensions => {
+
+                        var encoded = DsnTransferEncoding.For(report,
+                                                              SmtpUtf8:      extensions.ContainsKey("SMTPUTF8"),
+                                                              EightBitMime:  extensions.ContainsKey("8BITMIME"),
+                                                              BinaryMime:    extensions.ContainsKey("BINARYMIME") && extensions.ContainsKey("CHUNKING"));
+
+                        return ReferenceEquals(encoded, report)
+                                   ? null
+                                   : sign ? signer!.SignOctets(encoded) : encoded;
+
+                    };
+
+                }
+
+                if (sign)
                 {
                     if (messageOctets is not null)
-                        messageOctets  = signer.SignOctets(messageOctets);
+                        messageOctets  = signer!.SignOctets(messageOctets);
                     else
-                        messageContent = signer.SignMessage(messageContent);
+                        messageContent = signer!.SignMessage(messageContent);
                 }
 
                 // The way out: the one of the From: domain; for a message forwarded here - its From:
@@ -390,6 +417,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                                                messageContent,
                                                messageOctets,
                                                smtpUtf8,
+                                               reportFor,
                                                enforceTls,
                                                requireTls,
                                                tlsOptional,
@@ -485,6 +513,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         }
 
         /// <param name="smtpUtf8">Whether the sender said that the message needs SMTPUTF8 (RFC 6531 §3.6).</param>
+        /// <param name="reportFor">For a report of this host: the report as a server with these extensions takes it, or null when it goes as it is.</param>
         /// <param name="nextHopDomain">The recipient domain: with an MX host from a "secure" MX lookup, a reference identifier of DANE (RFC 7672 §3.2.2).</param>
         /// <param name="secureMx">Whether the MX lookup the host came from was "secure", or there was none (RFC 7672 §3.2.2).</param>
         /// <param name="policyDomain">The Policy Domain of MTA-STS (RFC 8461 §3.4) - the smart host's through one - and so
@@ -498,6 +527,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                                                         String              messageContent,
                                                         Byte[]?             messageOctets,
                                                         Boolean             smtpUtf8,
+                                                        Func<IReadOnlyDictionary<String, String>, Byte[]?>? reportFor,
                                                         Boolean             enforceTls,
                                                         Boolean             requireTls,
                                                         Boolean             tlsOptional,
@@ -974,6 +1004,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                     // DSN (RFC 3461) / MT-PRIORITY (RFC 6710): only emit params the remote advertised.
                     var supportsDsn         = extensions.ContainsKey("DSN");
                     var supportsMtPriority  = extensions.ContainsKey(MtPriority.Keyword);
+
+                    // A report of this host is the one message that is converted: refused here, it would
+                    // be lost, and with it the news that a message was not delivered (RFC 5321 §6.1).
+                    messageOctets = reportFor?.Invoke(extensions) ?? messageOctets;
 
                     // What the message needs of the next hop, and whether it offers it. A message it
                     // cannot take is not handed over in a form it did not ask for: no 7-bit conversion,

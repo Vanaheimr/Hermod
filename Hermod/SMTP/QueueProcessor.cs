@@ -327,7 +327,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                     ct,
                     mail.RecipientDsns,
                     mail.MessageOctets,
-                    mail.SmtpUtf8
+                    mail.SmtpUtf8,
+                    mail.IsReport
                 );
 
                 await HandleDeliveryResultAsync(mail, result, ct, DeliveredHere: local is not null);
@@ -568,6 +569,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                    QueuedAt        = mail.QueuedAt,
                    RequireTls      = mail.RequireTls,
                    SmtpUtf8        = mail.SmtpUtf8,
+                   IsReport        = mail.IsReport,
                    Notify          = mail.Notify,
                    Ret             = mail.Ret,
                    EnvId           = mail.EnvId,
