@@ -424,38 +424,58 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
         /// is deliberately *not* charged to the download limiter as well — that would bill the same bytes
         /// twice for a transfer that only ever happens once.
         /// </para>
+        ///
+        /// <para>
+        /// A copy ends where the source ended when it began. Were it to read until it finds no more, a
+        /// file copied behind its own end would grow as fast as it is read, and one request would fill the
+        /// disk. A file copied into itself is refused, as OpenSSH does since 10.4 - but two names of one
+        /// file are not always recognised (hard links), so it is the length that bounds the copy.
+        /// </para>
         /// </summary>
         private static async ValueTask CopyDataAsync(ISftpFileSystem FileSystem, SftpSession Session, SftpRequest Request, CancellationToken CancellationToken)
         {
 
-            // Same handle on both ends: OpenSSH allows it only for non-overlapping ranges, and telling
-            // those apart needs the length, which may be "until EOF" and therefore unknown up front.
-            // Refusing outright is the honest answer; nothing in a file *copy* needs it.
-            if (Request.Handle == Request.TargetHandle)
+            if (!Session.HandlePaths.TryGetValue(Request.Handle,       out var sourcePath) ||
+                !Session.HandlePaths.TryGetValue(Request.TargetHandle, out var targetPath))
+                throw new SftpException(SftpStatusCode.Failure, "Invalid handle.");
+
+            // One file on both ends, through one handle or two: ranges that do not overlap could be copied,
+            // but nothing in a file *copy* needs it, and a refusal is clearer than a best guess.
+            if (Request.Handle == Request.TargetHandle ||
+                sourcePath     == targetPath           ||
+                await FileSystem.IsSameFileAsync(Request.Handle, Request.TargetHandle, CancellationToken).ConfigureAwait(false))
                 throw new SftpException(SftpStatusCode.OpUnsupported,
-                                        "copy-data between the same handle is not supported — open the destination separately.");
+                                        "copy-data within the same file is not supported.");
+
+            var length      = await FileSystem.LengthAsync(Request.Handle, CancellationToken).ConfigureAwait(false)
+                                  ?? (await FileSystem.StatAsync(sourcePath, CancellationToken).ConfigureAwait(false)).Size
+                                  ?? throw new SftpException(SftpStatusCode.OpUnsupported,
+                                                             "copy-data needs the length of the source, which this file system does not tell.");
 
             const Int32 chunk = 32_768;   // our advertised max read/write length
 
-            var remaining   = Request.CopyLength;                 // 0 means "until EOF"
-            var toEndOfFile = Request.CopyLength == 0;
+            // An offset beyond 2^63 arrives negative, and is past the end like any other that large.
+            var available   = Request.Offset >= 0 && Request.Offset < length
+                                  ? (UInt64) (length - Request.Offset)
+                                  : 0;
+
+            var toEndOfFile = Request.CopyLength == 0;            // 0 means "until EOF"
+            var remaining   = toEndOfFile
+                                  ? available
+                                  : Math.Min(Request.CopyLength, available);
+            var copied      = 0UL;
             var readAt      = Request.Offset;
             var writeAt     = Request.TargetOffset;
 
-            while (toEndOfFile || remaining > 0)
+            while (remaining > 0)
             {
 
-                var want = toEndOfFile ? chunk : (Int32) Math.Min((UInt64) chunk, remaining);
+                var want = (Int32) Math.Min((UInt64) chunk, remaining);
                 var data = await FileSystem.ReadAsync(Request.Handle, readAt, want, CancellationToken).ConfigureAwait(false);
 
+                // The source has become shorter since.
                 if (data.Length == 0)
-                {
-                    // A short source is an error only when a definite length was asked for: the caller
-                    // named bytes that do not exist, and silently copying fewer would look like success.
-                    if (!toEndOfFile)
-                        throw new SftpException(SftpStatusCode.Eof, "copy-data reached the end of the source before the requested length.");
                     break;
-                }
 
                 // Metered before the write, exactly as SSH_FXP_WRITE is — an overrun must throw before
                 // anything lands, so the partial-file cleanup upstream has something consistent to undo.
@@ -464,12 +484,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
                 if (Session.Upload is not null)
                     await Session.Upload.ThrottleAsync(data.Length, CancellationToken).ConfigureAwait(false);
 
-                readAt  += data.Length;
-                writeAt += data.Length;
-                if (!toEndOfFile)
-                    remaining -= (UInt64) data.Length;
+                readAt    += data.Length;
+                writeAt   += data.Length;
+                copied    += (UInt64) data.Length;
+                remaining -= (UInt64) data.Length;
 
             }
+
+            // A short source is an error only when a definite length was asked for: the caller named bytes
+            // that do not exist, and silently copying fewer would look like success.
+            if (!toEndOfFile && copied < Request.CopyLength)
+                throw new SftpException(SftpStatusCode.Eof, "copy-data reached the end of the source before the requested length.");
 
         }
 

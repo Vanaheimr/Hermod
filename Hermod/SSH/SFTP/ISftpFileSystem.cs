@@ -235,6 +235,24 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
             => ValueTask.CompletedTask;
 
         /// <summary>
+        /// The length in bytes of the file behind an open handle, or null where the file system cannot
+        /// tell. <c>copy-data</c> asks for it, to copy no more than the source held when it began: the
+        /// destination may be the same file under another name, and grow as fast as it is read. The
+        /// default cannot tell, and the server then asks <see cref="StatAsync"/> for the path that was
+        /// opened.
+        /// </summary>
+        ValueTask<Int64?> LengthAsync(String Handle, CancellationToken CancellationToken = default)
+            => ValueTask.FromResult<Int64?>(null);
+
+        /// <summary>
+        /// Whether two open handles are known to be the same file. <c>copy-data</c> refuses to copy a file
+        /// into itself. The default does not know, and answers false; the server compares the paths that
+        /// were opened besides.
+        /// </summary>
+        ValueTask<Boolean> IsSameFileAsync(String Handle, String OtherHandle, CancellationToken CancellationToken = default)
+            => ValueTask.FromResult(false);
+
+        /// <summary>
         /// Apply the attributes a client asks for with SETSTAT or FSETSTAT — size, ownership, permissions,
         /// access and modification time, whichever are set. Either all of them are applied or none, and
         /// an attribute this file system cannot apply is refused with

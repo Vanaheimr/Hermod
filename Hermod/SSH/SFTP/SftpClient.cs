@@ -676,6 +676,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
                 throw new SftpException(SftpStatusCode.OpUnsupported,
                                         "The server does not offer 'copy-data', so a copy would have to go through this client — do it explicitly if that is what you want.");
 
+            // Opening the destination empties it, and with it the source.
+            if (SourcePath == DestinationPath)
+                throw new ArgumentException("A file cannot be copied onto itself.", nameof(DestinationPath));
+
             var source = await OpenFileAsync(SourcePath, SftpOpenFlags.Read, CancellationToken).ConfigureAwait(false);
 
             try

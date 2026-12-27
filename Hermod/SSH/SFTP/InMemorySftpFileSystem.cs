@@ -102,6 +102,18 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
             }
         }
 
+        public ValueTask<Int64?> LengthAsync(String Handle, CancellationToken CancellationToken = default)
+        {
+            lock (gate)
+                return ValueTask.FromResult<Int64?>(files[File(Handle).Path].Count);
+        }
+
+        public ValueTask<Boolean> IsSameFileAsync(String Handle, String OtherHandle, CancellationToken CancellationToken = default)
+        {
+            lock (gate)
+                return ValueTask.FromResult(File(Handle).Path == File(OtherHandle).Path);
+        }
+
         public ValueTask CloseAsync(String Handle, CancellationToken CancellationToken = default)
         {
             lock (gate) { handles.Remove(Handle); return ValueTask.CompletedTask; }
