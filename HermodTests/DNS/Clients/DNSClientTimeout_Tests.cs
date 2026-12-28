@@ -167,14 +167,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Clients
 
         /// <summary>
         /// Several servers are raced, not asked in turn: three that never
-        /// answer, at 300 ms each, cost 300 ms - not 900, and not the five
-        /// seconds of the client.
+        /// answer, at a second each, cost a second - not three, and not the
+        /// five of the client.
         /// </summary>
+        /// <remarks>
+        /// A whole second each, so that one after the other is well apart from
+        /// all at once on a slow machine too: at 300 ms each, a CI runner that
+        /// took half a second to get going was over the limit.
+        /// </remarks>
         [Test]
         public async Task Query_Asks_All_Servers_At_Once_Each_For_Its_Own_Timeout()
         {
 
-            var own = TimeSpan.FromMilliseconds(300);
+            var own = TimeSpan.FromSeconds(1);
 
             using var first   = CreateSilentUDPServer(out var firstPort);
             using var second  = CreateSilentUDPServer(out var secondPort);
