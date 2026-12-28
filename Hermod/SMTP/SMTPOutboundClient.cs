@@ -118,10 +118,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             // its own - goes to no host. RFC 3463 X.1.7: "The sender's address was syntactically
             // invalid"; X.1.3: "The destination address was syntactically invalid".
             if (SmtpPath.HasControlCharacter(envelopeFrom))
-                return SendResult.PermFail(553, "5.1.7 The reverse-path has a control character in it");
+                return SendResult.OwnPermFail(553, "5.1.7 The reverse-path has a control character in it");
 
             if (recipients.Any(SmtpPath.HasControlCharacter))
-                return SendResult.PermFail(553, "5.1.3 A forward-path has a control character in it");
+                return SendResult.OwnPermFail(553, "5.1.3 A forward-path has a control character in it");
 
             try
             {
@@ -238,7 +238,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                     // however the platform would read it as an address. RFC 3463 X.1.3: "The
                     // destination address was syntactically invalid".
                     if (!AddressLiteral.IsValid(targetDomain))
-                        return SendResult.PermFail(553, $"5.1.3 {targetDomain} is no address literal (RFC 5321 4.1.3)");
+                        return SendResult.OwnPermFail(553, $"5.1.3 {targetDomain} is no address literal (RFC 5321 4.1.3)");
 
                     mxHosts = [new MxRecord(targetDomain, 0)];
 
@@ -253,10 +253,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                     var (lookup, records, response) = await ResolveMxAsync(targetDomain, ct);
 
                     if (lookup == MxLookup.TemporaryError)
-                        return SendResult.TempFail(451, $"4.4.3 The MX lookup of {targetDomain} failed; the message is queued");
+                        return SendResult.OwnTempFail(451, $"4.4.3 The MX lookup of {targetDomain} failed; the message is queued");
 
                     if (lookup == MxLookup.NonExistentDomain)
-                        return SendResult.PermFail(550, $"5.1.2 The domain {targetDomain} does not exist");
+                        return SendResult.OwnPermFail(550, $"5.1.2 The domain {targetDomain} does not exist");
 
                     mxHosts = records;
 
@@ -266,7 +266,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                     if (mxHosts.Count > 0 && mxHosts.All(mx => mx.Host.Length == 0))
                     {
                         _logger.Log(LogLevel.Warning, $"{targetDomain} has a null MX (RFC 7505); not delivering");
-                        return SendResult.PermFail(556, "5.1.10 Recipient address has null MX");
+                        return SendResult.OwnPermFail(556, "5.1.10 Recipient address has null MX");
                     }
 
                     // A null MX next to real ones is malformed (RFC 7505 §3); the real ones are tried.
@@ -298,7 +298,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                         if (mxHosts.Count == 0)
                         {
                             _logger.Log(LogLevel.Warning, $"{_config.LocalHostname} is the best MX host of {targetDomain}; not delivering to itself");
-                            return SendResult.PermFail(550, $"5.4.6 {_config.LocalHostname} is the best MX host of {targetDomain}: a routing loop");
+                            return SendResult.OwnPermFail(550, $"5.4.6 {_config.LocalHostname} is the best MX host of {targetDomain}: a routing loop");
                         }
 
                     }
@@ -316,7 +316,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                     if (allowed.Count == 0)
                     {
                         _logger.Log(LogLevel.Error, $"MTA-STS policy of {policyDomain} allows none of {String.Join(", ", mxHosts.Select(mx => mx.Host))}");
-                        return SendResult.TempFail(451, $"4.7.5 MTA-STS policy of {policyDomain} allows none of its MX hosts");
+                        return SendResult.OwnTempFail(451, $"4.7.5 MTA-STS policy of {policyDomain} allows none of its MX hosts");
                     }
                     mxHosts = allowed;
                 }
@@ -336,7 +336,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                         var named = mxHosts.Where(mx => mtaStsPolicy.MatchesMx(mx.Host)).ToList();
 
                         if (named.Count == 0)
-                            return SendResult.PermFail(550, $"5.7.10 REQUIRETLS: the MTA-STS policy of {policyDomain} names none of the MX hosts of {targetDomain}");
+                            return SendResult.OwnPermFail(550, $"5.7.10 REQUIRETLS: the MTA-STS policy of {policyDomain} names none of the MX hosts of {targetDomain}");
 
                         mxHosts = named;
 
@@ -350,10 +350,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                                          : DNSSECValidationResult.Insecure;
 
                         if (dnssec is DNSSECValidationResult.Bogus or DNSSECValidationResult.Indeterminate)
-                            return SendResult.TempFail(451, $"4.7.5 REQUIRETLS: the MX records of {targetDomain} did not validate ({dnssec}); the message is queued");
+                            return SendResult.OwnTempFail(451, $"4.7.5 REQUIRETLS: the MX records of {targetDomain} did not validate ({dnssec}); the message is queued");
 
                         if (dnssec != DNSSECValidationResult.Secure)
-                            return SendResult.PermFail(550, $"5.7.10 REQUIRETLS: neither DNSSEC nor an MTA-STS policy vouches for the MX hosts of {targetDomain}");
+                            return SendResult.OwnPermFail(550, $"5.7.10 REQUIRETLS: neither DNSSEC nor an MTA-STS policy vouches for the MX hosts of {targetDomain}");
 
                     }
 
@@ -383,7 +383,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                     if (!tlsOptional && mxValidation is DNSSECValidationResult.Bogus or DNSSECValidationResult.Indeterminate)
                     {
                         _logger.Log(LogLevel.Warning, $"DANE: the MX records of {targetDomain} did not validate ({mxValidation}); the message is queued");
-                        return SendResult.TempFail(451, $"4.4.3 The MX records of {targetDomain} did not validate ({mxValidation}); the message is queued");
+                        return SendResult.OwnTempFail(451, $"4.4.3 The MX records of {targetDomain} did not validate ({mxValidation}); the message is queued");
                     }
 
                     secureMx = mxValidation == DNSSECValidationResult.Secure;
@@ -478,28 +478,28 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                 // this domain from here, now or at the next attempt - unless its DNS changes, which
                 // its owner learns sooner from a bounce than after days of retries.
                 if (notPublic.Count == mxHosts.Count)
-                    return SendResult.PermFail(550, $"5.4.4 No MX host of {targetDomain} has a public address: {String.Join("; ", notPublic)}");
+                    return SendResult.OwnPermFail(550, $"5.4.4 No MX host of {targetDomain} has a public address: {String.Join("; ", notPublic)}");
 
                 // A smart host is no MX host of the recipient domain, but this relay's own setting:
                 // one without an address is a name mistyped, or a zone being changed - the domain is
                 // not at fault, and a bounce would go back for every message sent meanwhile. It is
                 // tried again later, and says which host it is (RFC 3463 X.4.4, "unable to route").
                 if (route.Host is not null && noAddress.Count > 0)
-                    return SendResult.TempFail(451, $"4.4.4 The smart host {route.Host} has no address, as its name servers say; " +
-                                                    "the message is tried again later - is the smart host's name right?");
+                    return SendResult.OwnTempFail(451, $"4.4.4 The smart host {route.Host} has no address, as its name servers say; " +
+                                                       "the message is tried again later - is the smart host's name right?");
 
                 // RFC 5321 §5.1: "If MX records are present, but none of them are usable, or the
                 // implicit MX is unusable, this situation MUST be reported as an error" - no MX host
                 // has an address, as its name servers say: not something a later attempt changes.
                 if (noAddress.Count > 0 && noAddress.Count + notPublic.Count == mxHosts.Count)
-                    return SendResult.PermFail(550, $"5.4.4 No MX host of {targetDomain} has an address: {String.Join(", ", noAddress)}");
+                    return SendResult.OwnPermFail(550, $"5.4.4 No MX host of {targetDomain} has an address: {String.Join(", ", noAddress)}");
 
                 // All MX hosts refused the session, or could not take the message the way it has to
                 // go, and one could not be reached at all: that one may take it at the next attempt.
                 if (lastResult is { Status: SendStatus.PermFail } && (lastResult.SessionRefused || lastResult.UnsuitableHost) && lastException is not null)
-                    return SendResult.TempFail(lastResult.ResponseCode is >= 500 and < 600 ? 451 : lastResult.ResponseCode,
-                                               $"{lastResult.ResponseText}; and not reached: {lastException.Message}",
-                                               lastResult.RemoteMx);
+                    return SendResult.OwnTempFail(lastResult.ResponseCode is >= 500 and < 600 ? 451 : lastResult.ResponseCode,
+                                                  $"{OnOneLine(lastResult)}; and not reached: {lastException.Message}",
+                                                  lastResult.RemoteMx);
 
                 // All MX hosts failed: the last answer as it was - with its recipients' answers.
                 return lastResult
@@ -591,7 +591,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                         $"DANE: whether DANE applies to {mxHost} cannot be known ({dane.Detail}); deferring (RFC 7672 §2.1.2)");
                     // TLS-RPT (RFC 8460 §4.3): a bogus DNSSEC result under DANE.
                     _tlsRptRecorder?.Invoke(new TlsRptEvent(policyDomain, TlsRptPolicyType.Tlsa, mxHost, null, null, false, "dnssec-invalid"));
-                    return SendResult.TempFail(450, $"4.7.5 DANE TLSA lookup for {mxHost} failed: {dane.Detail}", mxHost);
+                    return SendResult.OwnTempFail(450, $"4.7.5 DANE TLSA lookup for {mxHost} failed: {dane.Detail}", mxHost);
                 }
 
                 daneActive   = dane.IsUsable;
@@ -683,7 +683,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             // one refused only for now, or one could not be reached, which the next attempt may.
             if (refused is not null)
                 return refused.Status == SendStatus.PermFail && unreachable is not null
-                           ? SendResult.TempFail(451, $"{refused.ResponseText}; and not reached: {unreachable.Message}", mxHost) with { SessionRefused = true }
+                           ? SendResult.OwnTempFail(451, $"{OnOneLine(refused)}; and not reached: {unreachable.Message}", mxHost) with { SessionRefused = true }
                            : refused;
 
             System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(unreachable!);
@@ -776,7 +776,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                     var secured  = false;
                     // RFC 5321 §4.2.1: every reply is read by its first digit.
                     if (!greeting.IsPositiveCompletion)
-                        return ParseResponse(greeting.ToString(), mxHost) with { SessionRefused = true };
+                        return Refused(greeting, mxHost) with { SessionRefused = true };
 
                     // EHLO
                     await connection.WriteLineAsync($"EHLO {EhloName}", ct);
@@ -794,7 +794,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                     }
 
                     if (!ehloResponse.IsPositiveCompletion)
-                        return ParseResponse(ehloResponse.ToString(), mxHost);
+                        return Refused(ehloResponse, mxHost);
 
                     var extensions = Extensions(ehloResponse);
 
@@ -903,9 +903,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                                 // RFC 8689 §4.2.1: "Unable to establish TLS-protected SMTP session: 5.7.10
                                 // Encryption needed" - this host; another MX host may do.
                                 if (tlsRequired)
-                                    return SendResult.PermFail(550, $"5.7.10 REQUIRETLS: TLS {why} for {mxHost}: {cause}", mxHost) with { UnsuitableHost = true };
+                                    return SendResult.OwnPermFail(550, $"5.7.10 REQUIRETLS: TLS {why} for {mxHost}: {cause}", mxHost) with { UnsuitableHost = true };
 
-                                return SendResult.TempFail(454, $"TLS {why} for {mxHost}: {cause}", mxHost);
+                                return SendResult.OwnTempFail(454, $"TLS {why} for {mxHost}: {cause}", mxHost);
                             }
 
                             // Whatever was read in cleartext behind the 220 is discarded (RFC 3207 §4.2).
@@ -937,7 +937,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                             await connection.WriteLineAsync($"EHLO {EhloName}", ct);
                             ehloResponse = await connection.ReadReplyAsync(ct);
                             if (!ehloResponse.IsPositiveCompletion)
-                                return ParseResponse(ehloResponse.ToString(), mxHost);
+                                return Refused(ehloResponse, mxHost);
 
                             // RFC 3207 §4.2: what was offered before TLS counts no more.
                             extensions = Extensions(ehloResponse);
@@ -950,9 +950,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                             // A STARTTLS refused for good is no TLS for a message that requires it (RFC
                             // 8689 §4.2.1); one refused for now may be TLS at the next attempt.
                             if (tlsRequired && starttlsResponse.Code is >= 500 and < 600)
-                                return SendResult.PermFail(550, $"5.7.10 REQUIRETLS: {mxHost} refused STARTTLS: {starttlsResponse}", mxHost) with { UnsuitableHost = true };
+                                return SendResult.OwnPermFail(550, $"5.7.10 REQUIRETLS: {mxHost} refused STARTTLS: {starttlsResponse}", mxHost) with { UnsuitableHost = true };
 
-                            return SendResult.TempFail(454, $"STARTTLS required but failed: {starttlsResponse}", mxHost);
+                            return SendResult.OwnTempFail(454, $"STARTTLS required but failed: {starttlsResponse}", mxHost);
 
                         }
 
@@ -969,9 +969,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                         // RFC 8689 §4.2.1: "Unable to establish TLS-protected SMTP session: 5.7.10
                         // Encryption needed" - at this host; another MX host may offer STARTTLS.
                         if (tlsRequired)
-                            return SendResult.PermFail(550, $"5.7.10 REQUIRETLS: {mxHost} offers no STARTTLS", mxHost) with { UnsuitableHost = true };
+                            return SendResult.OwnPermFail(550, $"5.7.10 REQUIRETLS: {mxHost} offers no STARTTLS", mxHost) with { UnsuitableHost = true };
 
-                        return SendResult.TempFail(454,
+                        return SendResult.OwnTempFail(454,
                             daneActive
                                 ? $"DANE requires STARTTLS but {mxHost} does not offer it"
                                 : "STARTTLS required but not supported",
@@ -990,13 +990,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                     {
 
                         if (!secured && !cleartextAuth)
-                            return SendResult.TempFail(454, $"No TLS with {mxHost}: the credentials for the smart host are not sent in cleartext", mxHost);
+                            return SendResult.OwnTempFail(454, $"No TLS with {mxHost}: the credentials for the smart host are not sent in cleartext", mxHost);
 
-                        var authResult = await AuthenticateAsync(connection, extensions, route, ct);
-                        if (!authResult.StartsWith('2'))
-                        {
-                            return ParseResponse(authResult, mxHost);
-                        }
+                        if (await AuthenticateAsync(connection, extensions, route, mxHost, ct) is { } notSignedIn)
+                            return notSignedIn;
 
                         signedIn = true;
                     }
@@ -1033,23 +1030,23 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                     var isBinary       = messageOctets is not null ? MessageOctets.IsBinary(messageOctets) : MessageOctets.IsBinary(DataLines(messageContent));
 
                     if (isBinary && !(extensions.ContainsKey("BINARYMIME") && extensions.ContainsKey("CHUNKING")))
-                        return SendResult.PermFail(554, $"5.6.3 {mxHost} does not offer BINARYMIME with CHUNKING, and the message has binary content", mxHost);
+                        return SendResult.OwnPermFail(554, $"5.6.3 {mxHost} does not offer BINARYMIME with CHUNKING, and the message has binary content", mxHost);
 
                     // RFC 6531 §3.2: a message that needs SMTPUTF8 goes only to a server that offers it.
                     if (needsSmtpUtf8 && !extensions.ContainsKey("SMTPUTF8"))
-                        return SendResult.PermFail(553, $"5.6.7 {mxHost} does not offer SMTPUTF8, which the message needs", mxHost);
+                        return SendResult.OwnPermFail(553, $"5.6.7 {mxHost} does not offer SMTPUTF8, which the message needs", mxHost);
 
                     // RFC 5321 §2.4, RFC 6152 §3: no 8-bit content to a server without 8BITMIME - binary
                     // data, which goes as BINARYMIME, is 8-bit content as well.
                     if (has8Bit && !isBinary && !extensions.ContainsKey("8BITMIME"))
-                        return SendResult.PermFail(554, $"5.6.3 {mxHost} does not offer 8BITMIME, and the message has 8-bit content", mxHost);
+                        return SendResult.OwnPermFail(554, $"5.6.3 {mxHost} does not offer 8BITMIME, and the message has 8-bit content", mxHost);
 
                     // RFC 8689 §4.2.1: a REQUIRETLS message goes only to a next hop that offers REQUIRETLS
                     // (which it does inside TLS only), and carries the option on. Not this one - "repeat
                     // steps 2-5 with each host on the recipient domain's list of MX hosts". A bounce goes
                     // on all the same (§5).
                     if (tlsRequired && !extensions.ContainsKey("REQUIRETLS"))
-                        return SendResult.PermFail(550, $"5.7.30 REQUIRETLS support required, and {mxHost} does not offer it", mxHost) with { UnsuitableHost = true };
+                        return SendResult.OwnPermFail(550, $"5.7.30 REQUIRETLS support required, and {mxHost} does not offer it", mxHost) with { UnsuitableHost = true };
 
                     // MAIL FROM (with RET/ENVID and MT-PRIORITY when requested and supported). RFC 6710
                     // §4.2: the priority of a relayed message "MUST appear in the MAIL FROM command"
@@ -1153,7 +1150,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                     // The message was taken for the accepted recipients; what became of the others goes
                     // with the result, for the queue to bounce or retry them. The reply as it was, every
                     // line of it, for a report to transcribe (RFC 3461 §9.2).
-                    var delivery = ParseResponse(finalResponse.Transcript, mxHost) with { RemoteSupportsDsn = supportsDsn };
+                    var delivery = finalResponse.IsPositiveCompletion
+                                       ? SendResult.Success(finalResponse.Transcript, mxHost, TimeSpan.Zero) with { RemoteSupportsDsn = supportsDsn }
+                                       : Refused(finalResponse, mxHost)                                      with { RemoteSupportsDsn = supportsDsn };
 
                     return delivery.Status == SendStatus.Success
                                ? delivery with { Recipients = outcomes }
@@ -1200,17 +1199,21 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         internal static Boolean AuthLineFits(String Line)
             => Encoding.UTF8.GetByteCount(Line) + 2 <= 512;
 
-        private async Task<String> AuthenticateAsync(SMTPConnection                       connection,
-                                                     IReadOnlyDictionary<String, String>  extensions,
-                                                     SmartHostRoute                       route,
-                                                     CancellationToken                    ct)
+        /// <summary>
+        /// Sign in to the smart host.
+        /// </summary>
+        /// <returns>Null when it took the credentials; else why not: its reply, or that it offers no
+        /// AUTH mechanism the relay could use - which it did not say, and no report says it did.</returns>
+        private async Task<SendResult?> AuthenticateAsync(SMTPConnection                       connection,
+                                                          IReadOnlyDictionary<String, String>  extensions,
+                                                          SmartHostRoute                       route,
+                                                          String                               mxHost,
+                                                          CancellationToken                    ct)
         {
 
             // Check supported mechanisms
             if (!extensions.TryGetValue("AUTH", out var authParameters))
-            {
-                return "504 AUTH not supported";
-            }
+                return SendResult.OwnPermFail(504, $"{mxHost} does not offer AUTH, and there are credentials to sign in with", mxHost);
 
             var mechanisms = authParameters.Split(' ', StringSplitOptions.RemoveEmptyEntries).
                                             Select(mechanism => mechanism.ToUpperInvariant()).
@@ -1230,16 +1233,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                 if (AuthLineFits($"AUTH PLAIN {authBase64}"))
                 {
                     await connection.WriteLineAsync($"AUTH PLAIN {authBase64}", ct);
-                    return (await connection.ReadReplyAsync(ct)).ToString();
+                    return FailureOf(await connection.ReadReplyAsync(ct));
                 }
 
                 await connection.WriteLineAsync("AUTH PLAIN", ct);
                 var challenge = await connection.ReadReplyAsync(ct);
                 if (!challenge.IsPositiveIntermediate)
-                    return challenge.ToString();
+                    return FailureOf(challenge);
 
                 await connection.WriteLineAsync(authBase64, ct);
-                return (await connection.ReadReplyAsync(ct)).ToString();
+                return FailureOf(await connection.ReadReplyAsync(ct));
 
             }
 
@@ -1249,18 +1252,25 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                 await connection.WriteLineAsync("AUTH LOGIN", ct);
                 var response = await connection.ReadReplyAsync(ct);
                 if (!response.IsPositiveIntermediate)
-                    return response.ToString();
+                    return FailureOf(response);
 
                 await connection.WriteLineAsync(Convert.ToBase64String(Encoding.UTF8.GetBytes(route.Username!)), ct);
                 response = await connection.ReadReplyAsync(ct);
                 if (!response.IsPositiveIntermediate)
-                    return response.ToString();
+                    return FailureOf(response);
 
                 await connection.WriteLineAsync(Convert.ToBase64String(Encoding.UTF8.GetBytes(route.Password!)), ct);
-                return (await connection.ReadReplyAsync(ct)).ToString();
+                return FailureOf(await connection.ReadReplyAsync(ct));
             }
 
-            return "504 No supported AUTH mechanism";
+            return SendResult.OwnPermFail(504, $"{mxHost} offers neither AUTH PLAIN nor AUTH LOGIN, and there are credentials to sign in with", mxHost);
+
+            // None when the smart host took what it answers.
+            SendResult? FailureOf(SMTPReply Reply)
+                => Reply.IsPositiveCompletion
+                       ? null
+                       : Refused(Reply, mxHost);
+
         }
 
         /// <summary>
@@ -1597,32 +1607,24 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                    : Host;
 
         /// <summary>
-        /// The result of a reply that ends the transaction before the end of data: a 4yz or 5yz
-        /// as it says, anything else - a reply of the wrong kind - a failure for now. Never a
-        /// delivery: no message was sent. The reply goes with it as it was, every line of it.
+        /// The result of a reply that ends the session or the transaction - to the connection, a
+        /// command or the message: a 4yz or 5yz as it says, anything else - a reply of the wrong
+        /// kind - a failure for now. Never a delivery. The reply goes with it as it was, every line
+        /// of it, for a report to transcribe (RFC 3461 §9.2).
         /// </summary>
         private static SendResult Refused(SMTPReply Reply, String? mx)
             => Reply.Code is >= 500 and < 600
                    ? SendResult.PermFail(Reply.Code, Reply.Transcript, mx)
                    : SendResult.TempFail(Reply.Code, Reply.Transcript, mx);
 
-        private static SendResult ParseResponse(String response, String? mx)
-        {
-
-            if (String.IsNullOrEmpty(response))
-                return SendResult.TempFail(0, "Empty response", mx);
-
-            if (!int.TryParse(response.AsSpan(0, Math.Min(3, response.Length)), out var code))
-                return SendResult.TempFail(0, response, mx);
-
-            return code switch {
-                >= 200 and < 300 => SendResult.Success (      response, mx ?? "", TimeSpan.Zero),
-                >= 400 and < 500 => SendResult.TempFail(code, response, mx),
-                >= 500           => SendResult.PermFail(code, response, mx),
-                _                => SendResult.TempFail(code, response, mx)
-            };
-
-        }
+        /// <summary>
+        /// What a result says, on one line, to go on in a text of this host's own: a reply of
+        /// several lines as one line would read.
+        /// </summary>
+        private static String OnOneLine(SendResult Result)
+            => Result.OwnFinding
+                   ? Result.ResponseText
+                   : new SMTPReply(Result.ResponseText.Split("\r\n")).ToString();
 
         #endregion
 

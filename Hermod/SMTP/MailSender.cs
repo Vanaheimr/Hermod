@@ -298,7 +298,7 @@ public sealed class MailSender
             foreach (var byDomain in recipients.GroupBy(rcpt => Idna.Key(rcpt.Address.Domain.ToString())))
                 results.Add(new DirectSendResult(byDomain.Key,
                                                  [ .. byDomain.Select(rcpt => rcpt.Address.ToString()) ],
-                                                 SendResult.PermFail(501, "5.5.4 " + envIdError)));
+                                                 SendResult.OwnPermFail(501, "5.5.4 " + envIdError)));
 
             logger.Log(LogLevel.Warning, $"MailSender: not sent - {envIdError}");
             return results;
