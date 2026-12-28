@@ -2442,9 +2442,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
         /// <remarks>
         /// They asked Request.User, which only the pipeline sets. Without it
         /// those of the root group were told 401 as well. ~/createGCDump is only
-        /// asked by those it refuses: it walks the whole heap. And of ~/monitoring
-        /// it is only asked whether it lets somebody in, not whether it can tell
-        /// the free memory: that takes wmic, which newer Windows do not have.
+        /// asked by those it refuses: it walks the whole heap. ~/monitoring said
+        /// 500 to those it let in, on a Windows without wmic.
         /// </remarks>
         [Test]
         public async Task The_Administrative_Routes_Are_For_The_Root_Group()
@@ -2495,9 +2494,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
                                 continue;
 
                             Assert.That((await ruth.Call(method, path, body)).Status,
-                                        path.EndsWith("monitoring")
-                                            ? Is.Not.EqualTo(HttpStatusCode.Unauthorized).And.Not.EqualTo(HttpStatusCode.Forbidden)
-                                            : Is.EqualTo(HttpStatusCode.OK),
+                                        Is.EqualTo(HttpStatusCode.OK),
                                         $"in the root group, {how}: {method} {path} {ruth.LastBody}");
 
                         }
