@@ -127,6 +127,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
         internal Task   OpenAwaitable => openTcs.Task;
 
+        /// <summary>
+        /// Whether the peer closed the channel or the connection failed. True from the moment a send fails
+        /// for it, which is a little before <see cref="Closed"/> completes.
+        /// </summary>
+        internal Boolean IsOver
+        {
+            get
+            {
+                lock (sync)
+                    return faulted is not null;
+            }
+        }
+
         #endregion
 
         #region Constructor(s)

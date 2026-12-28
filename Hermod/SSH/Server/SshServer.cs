@@ -967,7 +967,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Server
 
                     var relayed = Connection.Destinations.TryRemove(channel.OpenData, out var destination)
                                       ? ServeDestinationAsync(channel, Session, destination, token)
-                                      : ServeDirectTcpIpAsync(channel, token);
+                                      : ServeDirectTcpIpAsync(channel, Connection.Audit, token);
 
                     _ = relayed.ContinueWith(_ => Interlocked.Decrement(ref Connection.DirectTcpIp), TaskScheduler.Default);
 
@@ -1051,7 +1051,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Server
             // no-port-forwarding / restrict on the authorizing entry narrows the server's own policy;
             // the stricter of the two always wins.
             if (Info.ChannelType == "direct-tcpip" && !Restrictions.AllowPortForwarding)
+            {
+                await EmitAsync(Connection.Audit, new PolicyDeniedEvent(DateTimeOffset.UtcNow, "direct-tcpip", DirectTcpIpTarget(Info.TypeData), "no port forwarding for this credential")).ConfigureAwait(false);
                 return false;
+            }
 
             if (Info.ChannelType == "direct-tcpip" && options.ForwardingPolicy.DirectTcpIp is not null)
             {
@@ -1078,8 +1081,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Server
                 }
                 catch (Exception e) when (e is SshNameResolutionException or OperationCanceledException)
                 {
+
                     Interlocked.Decrement(ref Connection.DirectTcpIp);
+
+                    // Where the connection has ended, nothing was refused.
+                    if (!Connection.Ending.IsCancellationRequested)
+                        await EmitAsync(Connection.Audit, new PolicyDeniedEvent(DateTimeOffset.UtcNow, "direct-tcpip", $"{host}:{port}", e is SshNameResolutionException ? e.Message : "the name was not resolved in time")).ConfigureAwait(false);
+
                     return false;
+
                 }
 
                 // An early refusal, so a forbidden target is rejected with CHANNEL_OPEN_FAILURE rather than
@@ -1088,6 +1098,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Server
                 if (!options.ForwardingPolicy.DirectTcpIp.AllowsAll(addresses, port, host))
                 {
                     Interlocked.Decrement(ref Connection.DirectTcpIp);
+                    await EmitAsync(Connection.Audit, new PolicyDeniedEvent(DateTimeOffset.UtcNow, "direct-tcpip", $"{host}:{port}", "not allowed by the forwarding policy")).ConfigureAwait(false);
                     return false;
                 }
 
@@ -1184,7 +1195,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Server
                                                    subsystemFor).ConfigureAwait(false);
             }
             catch
-            { }
+            {
+                // Whatever ended the session, nobody serves its channel any more: closed, rather than left
+                // to a client that waits on it - and to a count of sessions that no longer has it.
+                try
+                {
+                    await Channel.CloseAsync(CancellationToken.None).ConfigureAwait(false);
+                }
+                catch
+                { }
+            }
             finally
             {
                 if (answered is not null && Volatile.Read(ref started) == 0)
@@ -1369,9 +1389,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Server
 
         #endregion
 
-        #region (private) ServeDirectTcpIpAsync(Channel, CancellationToken)
+        #region (private) ServeDirectTcpIpAsync(Channel, Audit, CancellationToken)
 
-        private async Task ServeDirectTcpIpAsync(SshMuxChannel Channel, CancellationToken CancellationToken)
+        private async Task ServeDirectTcpIpAsync(SshMuxChannel Channel, SshAuditContext? Audit, CancellationToken CancellationToken)
         {
             try
             {
@@ -1389,6 +1409,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Server
                 if (options.ForwardingPolicy.DirectTcpIp is null ||
                     !options.ForwardingPolicy.DirectTcpIp.AllowsAll(addresses, port, host))
                 {
+                    await EmitAsync(Audit, new PolicyDeniedEvent(DateTimeOffset.UtcNow, "direct-tcpip", $"{host}:{port}", "not allowed by the forwarding policy, as the name resolved when connecting")).ConfigureAwait(false);
                     await Channel.CloseAsync(CancellationToken).ConfigureAwait(false);
                     return;
                 }
@@ -1506,17 +1527,21 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Server
                    ? new SshAuditContext(options.AuditSink, ConnectionId ?? "", Peer?.ToString(), SshRole.Server)
                    : null;
 
-        private static ValueTask EmitAsync(ISshAuditSink? Sink, SshAuditEvent Event)
+        private static async ValueTask EmitAsync(ISshAuditSink? Sink, SshAuditEvent Event)
         {
+
+            if (Sink is null)
+                return;
+
             try
             {
-                return Sink?.WriteAsync(Event) ?? ValueTask.CompletedTask;
+                await Sink.WriteAsync(Event).ConfigureAwait(false);
             }
             catch
             {
-                // A broken sink must not take a connection with it.
-                return ValueTask.CompletedTask;
+                // A broken sink must not take a connection with it - whether it fails at once or later.
             }
+
         }
 
         /// <summary>
@@ -1615,6 +1640,23 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Server
             var host = r.ReadString();
             var port = IPPort.Parse((UInt16) r.ReadUInt32());
             return (host, port);
+        }
+
+        /// <summary>
+        /// Where a tunnel was asked to go, for the audit of one refused before that was read; empty where
+        /// it cannot be read.
+        /// </summary>
+        private static String DirectTcpIpTarget(Byte[] TypeData)
+        {
+            try
+            {
+                var (host, port) = ParseDirectTcpIp(TypeData);
+                return $"{host}:{port}";
+            }
+            catch
+            {
+                return "";
+            }
         }
 
         private async ValueTask<IReadOnlyList<IPAddress>> ResolveAsync(String Host, CancellationToken CancellationToken = default)

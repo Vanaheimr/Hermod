@@ -171,10 +171,27 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
             {
 
                 var type = request.Value.Type;
+                var said = "";
+
+                // What the client asks for, read once for every answer below. A request that does not even
+                // say it is refused as any other: the client waits for a reply, and would for ever.
+                if (type is "exec" or "subsystem")
+                {
+                    try
+                    {
+                        said = ReadString(request.Value.Data);
+                    }
+                    catch (SshWireException)
+                    {
+                        await EmitAsync(AuditSink, new PolicyDeniedEvent(DateTimeOffset.UtcNow, type, "", "the request cannot be read"), CancellationToken).ConfigureAwait(false);
+                        if (request.Value.WantReply) await Channel.ReplyAsync(false, CancellationToken).ConfigureAwait(false);
+                        continue;
+                    }
+                }
 
                 if (type == "subsystem")
                 {
-                    var name    = ReadString(request.Value.Data);
+                    var name    = said;
                     var reason  = "not served";
 
                     // A credential confined to some subsystems gets those, and no other.
@@ -254,7 +271,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
                 // A credential confined to subsystems gets neither a shell nor a command.
                 if (type is "exec" or "shell" && restrictions.PermittedSubsystems is not null)
                 {
-                    await EmitAsync(AuditSink, new PolicyDeniedEvent(DateTimeOffset.UtcNow, type, type == "exec" ? ReadString(request.Value.Data) : "", "the credential is confined to subsystems"), CancellationToken).ConfigureAwait(false);
+                    await EmitAsync(AuditSink, new PolicyDeniedEvent(DateTimeOffset.UtcNow, type, said, "the credential is confined to subsystems"), CancellationToken).ConfigureAwait(false);
                     if (request.Value.WantReply) await Channel.ReplyAsync(false, CancellationToken).ConfigureAwait(false);
                     continue;
                 }
@@ -265,7 +282,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
                 if (type is "exec" or "shell" && restrictions.ForcedCommand is String sftpOnly && IsInternalSftp(sftpOnly))
                 {
 
-                    await EmitAsync(AuditSink, new PolicyDeniedEvent(DateTimeOffset.UtcNow, type, type == "exec" ? ReadString(request.Value.Data) : "", "force-command internal-sftp: only SFTP is served"), CancellationToken).ConfigureAwait(false);
+                    await EmitAsync(AuditSink, new PolicyDeniedEvent(DateTimeOffset.UtcNow, type, said, "force-command internal-sftp: only SFTP is served"), CancellationToken).ConfigureAwait(false);
 
                     if (request.Value.WantReply)
                         await Channel.ReplyAsync(true, CancellationToken).ConfigureAwait(false);
@@ -303,20 +320,18 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
                 if (type is "exec" or "shell" && ExecHandler is not null)
                 {
 
-                    var requested = type == "exec" ? ReadString(request.Value.Data) : "";
-
                     // A force-command certificate confines the session to the CA's command, whatever the
                     // client asked for — including a bare shell request. What it asked for is kept for
                     // the handler's information only (OpenSSH's SSH_ORIGINAL_COMMAND).
                     var forced    = restrictions.ForcedCommand;
 
-                    await RunExecAsync(Channel, Session, ExecHandler, AuditSink, forced ?? requested, forced is null ? null : requested, hasPty, request.Value.WantReply, CancellationToken).ConfigureAwait(false);
+                    await RunExecAsync(Channel, Session, ExecHandler, AuditSink, forced ?? said, forced is null ? null : said, hasPty, request.Value.WantReply, CancellationToken).ConfigureAwait(false);
                     return;
                 }
 
                 if (type is "exec" or "shell")
                 {
-                    await EmitAsync(AuditSink, new PolicyDeniedEvent(DateTimeOffset.UtcNow, type, type == "exec" ? ReadString(request.Value.Data) : "", "not served"), CancellationToken).ConfigureAwait(false);
+                    await EmitAsync(AuditSink, new PolicyDeniedEvent(DateTimeOffset.UtcNow, type, said, "not served"), CancellationToken).ConfigureAwait(false);
                     if (request.Value.WantReply) await Channel.ReplyAsync(false, CancellationToken).ConfigureAwait(false);
                     continue;
                 }
@@ -439,6 +454,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         /// <summary>
         /// Run a command with the exec handler, then tell the client its exit status and close the channel.
         /// </summary>
+        /// <remarks>
+        /// A handler that fails ends its command with exit status 255, as a shell handler that fails ends
+        /// its shell. Why is audited (<see cref="ExecFailedEvent"/>) and not told to the client, which is
+        /// waiting for the end of its command and not for the insides of the server.
+        /// </remarks>
         /// <param name="Command">The command to run: the client's, or the credential's forced one.</param>
         /// <param name="OriginalCommand">What the client asked for, where a forced command replaced it.</param>
         private static async ValueTask RunExecAsync(SshMuxChannel      Channel,
@@ -467,10 +487,37 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
                               originalCommand:  OriginalCommand
                           );
 
-            var exit = await Handler(context, CancellationToken).ConfigureAwait(false);
+            Int32       exit;
+            Exception?  failure = null;
 
-            await Channel.SendRequestAsync("exit-status", false, EncodeUInt32((UInt32) exit), CancellationToken).ConfigureAwait(false);
-            await Channel.CloseAsync(CancellationToken).ConfigureAwait(false);
+            try
+            {
+                exit = await Handler(context, CancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (!CancellationToken.IsCancellationRequested)
+            {
+
+                exit = 255;
+
+                // A client that closed the channel fails the handler's next write: that is the client's
+                // leaving, and no failure of the handler's.
+                if (!Channel.IsOver)
+                    failure = exception;
+
+            }
+
+            try
+            {
+                // Not on a channel the client closed: OpenSSH ends a connection that sends on one.
+                await Channel.SendExitStatusAsync((UInt32) exit, CancellationToken).ConfigureAwait(false);
+                await Channel.CloseAsync(CancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                // After the client was told, so that a slow audit sink does not keep it waiting.
+                if (failure is not null)
+                    await EmitAsync(AuditSink, new ExecFailedEvent(DateTimeOffset.UtcNow, Command, $"{failure.GetType().Name}: {failure.Message}"), CancellationToken).ConfigureAwait(false);
+            }
 
         }
 

@@ -136,6 +136,9 @@ await using var server = new SshServer(new SshServerOptions {
 await server.StartAsync(new IPSocket(IPv4Address.Any, IPPort.Parse("2222")));
 ```
 
+An exec handler that throws ends its command with exit status 255; the client learns no more than
+that, the reason goes to the audit sink.
+
 Every capability is off until it is configured: no `SftpFileSystem` means no SFTP subsystem, and
 `ForwardingPolicy` defaults to `None`. A server that was never told to forward cannot be talked
 into it.
@@ -421,8 +424,11 @@ Three things about them are worth knowing:
 - **A typed audit event stream.** `ISshAuditSink` receives an `SshAuditEvent` per thing that
   happened — `KexCompletedEvent` (with the negotiated algorithms, `PostQuantum` and `StrictKex`),
   `AuthAttemptEvent`, `HostKeyRejectedEvent` with the real reason, `PolicyDeniedEvent` with what
-  was denied and why, `SftpOperationEvent`, `LimitExceededEvent`. One record per event, not a
-  format string — meant for a SIEM rather than a log file.
+  was denied and why - a tunnel to a target the policy forbids as much as a subsystem -,
+  `ExecFailedEvent` where an exec handler failed, `SftpOperationEvent`, `LimitExceededEvent`. One
+  record per event, not a format string — meant for a SIEM rather than a log file. `BoundedAuditSink`
+  keeps a slow SIEM from stalling connections, and counts what it could not deliver: `DroppedCount`
+  for a full queue, `FailedCount` and `LastFailure` for a sink behind it that fails.
 - **A generic `DISCONNECT` on the wire while the detail goes to the audit sink**: an attacker
   learns "protocol error", the operator learns which one.
 - **Limits that are enforced, not only configured.** `SshServerLimits` bounds the attempts per
