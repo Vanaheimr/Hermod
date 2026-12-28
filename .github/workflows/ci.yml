@@ -100,35 +100,35 @@ jobs:
       # through a submodule; here we build against Styx master, so a breaking
       # change there turns this red without anything in Hermod having moved.
       # That is arguably the honest signal, but it is a choice, not an accident.
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           # Empty in a normal run, which means the commit of the run.
           ref: ${{ inputs.macos }}
           path: Hermod
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: Vanaheimr/Styx
           path: Styx
 
       # Styx's own sibling: Styx.csproj references ../../MetrologicalCBOR.NET.
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: Vanaheimr/MetrologicalCBOR.NET
           path: MetrologicalCBOR.NET
 
       # Hermod's sibling: Hermod.csproj references ../../TOTP.NET.
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: Vanaheimr/TOTP.NET
           path: TOTP.NET
 
-      - uses: actions/setup-dotnet@v6
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6
         with:
           dotnet-version: '11.0.x'
 
       - name: Cache NuGet packages
-        uses: actions/cache@v5
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: ${{ github.workspace }}/.nuget/packages
           key: ${{ matrix.leg }}-nuget-${{ hashFiles('Hermod/**/*.csproj', 'Styx/**/*.csproj', 'MetrologicalCBOR.NET/**/*.csproj', 'TOTP.NET/**/*.csproj') }}
@@ -179,7 +179,7 @@ jobs:
       # rather than a second failure — the compile error is the finding there.
       - name: Upload test results
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: test-results-${{ matrix.leg }}
           path: Hermod/artifacts/*.trx
