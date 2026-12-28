@@ -305,6 +305,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         /// names are case-insensitive; values come as tokens or quoted
         /// strings (with quoted-pair unescaping); duplicates fail.
         /// </summary>
+        /// <summary>
+        /// RFC 9110 section 5.6.2 token character (tchar).
+        /// </summary>
+        private static Boolean IsTChar(Char Character)
+            => (Character >= '0' && Character <= '9') ||
+               (Character >= 'A' && Character <= 'Z') ||
+               (Character >= 'a' && Character <= 'z') ||
+               Character is '!' or '#' or '$' or '%' or '&' or '\'' or '*' or '+' or '-' or '.' or '^' or '_' or '`' or '|' or '~';
+
         private static Boolean TryParseAuthParams(String                          Text,
                                                   out Dictionary<String, String>  Parameters)
         {
@@ -313,21 +322,20 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
             var i = 0;
 
-            while (i < Text.Length)
+            while (i < Text.Length && (Text[i] == ' ' || Text[i] == '\t'))
+                i++;
+
+            if (i >= Text.Length)
+                return false;
+
+            while (true)
             {
 
-                while (i < Text.Length && (Text[i] == ' ' || Text[i] == '\t'))
-                    i++;
-
-                if (i >= Text.Length)
-                    break;
-
-                #region Parameter name
+                #region Parameter name (1*tchar)
 
                 var nameStart = i;
 
-                while (i < Text.Length && Text[i] != '=' && Text[i] != ',' &&
-                       Text[i] != ' '  && Text[i] != '\t')
+                while (i < Text.Length && IsTChar(Text[i]))
                     i++;
 
                 var name = Text[nameStart..i];
@@ -348,7 +356,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
                 #endregion
 
-                #region Parameter value (token or quoted-string)
+                #region Parameter value (1*tchar or quoted-string)
 
                 String value;
 
@@ -389,8 +397,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
                     var valueStart = i;
 
-                    while (i < Text.Length && Text[i] != ',' &&
-                           Text[i] != ' '  && Text[i] != '\t')
+                    while (i < Text.Length && IsTChar(Text[i]))
                         i++;
 
                     value = Text[valueStart..i];
@@ -409,15 +416,20 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                 while (i < Text.Length && (Text[i] == ' ' || Text[i] == '\t'))
                     i++;
 
-                if (i < Text.Length)
-                {
+                if (i >= Text.Length)
+                    break;
 
-                    if (Text[i] != ',')
-                        return false;
+                if (Text[i] != ',')
+                    return false;
 
+                i++;
+
+                while (i < Text.Length && (Text[i] == ' ' || Text[i] == '\t'))
                     i++;
 
-                }
+                // No trailing comma: another auth-param must follow.
+                if (i >= Text.Length)
+                    return false;
 
             }
 
@@ -521,7 +533,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
             TOTPAuthentication = null;
 
-            Text = TOTPGenerator.TrimWhitespace(Text);
+            if (Text is null)
+                return false;
+
+            // HTTP OWS (SP / HTAB) only around the field value (RFC 9110 §5.6.3 / spec §5.1).
+            Text = Text.Trim(' ', '\t');
 
             if (Text.IsNullOrEmpty())
                 return false;
