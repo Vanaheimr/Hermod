@@ -128,6 +128,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
             => Assert.That(MessageFields.DomainsOfAddressField(Name, Value), Is.EqualTo(Domains.Split(' ', StringSplitOptions.RemoveEmptyEntries)));
 
 
+        [TestCase("From",      "alice@hermod.test",                                        "alice@hermod.test")]
+        [TestCase("From",      "\"boss@hermod.test\" <alice@hermod.test>",                  "alice@hermod.test",             TestName = "The mailbox, not the address in its display name")]
+        [TestCase("From",      "alice@hermod.test (boss@hermod.test)",                     "alice@hermod.test",             TestName = "The mailbox, not the address in the comment")]
+        [TestCase("From",      "alice (x) . b @ hermod . test",                            "alice.b@hermod.test",           TestName = "The mailbox without the white space in it")]
+        [TestCase("From",      "<@relay.example:alice@hermod.test>",                       "alice@hermod.test",             TestName = "The mailbox without its source route")]
+        [TestCase("From",      "\"a@b\"@hermod.test",                                      "\"a@b\"@hermod.test",           TestName = "A quoted local part stays quoted")]
+        [TestCase("From",      "Team: a@one.example, B <b@two.example>;, c@[192.0.2.1]",   "a@one.example b@two.example c@[192.0.2.1]", TestName = "The mailboxes of a group and beside it")]
+        public void The_mailboxes_of_an_address_field_of_RFC_5322(String Name, String Value, String Mailboxes)
+            => Assert.That(MessageFields.MailboxesOfAddressField(Name, Value), Is.EqualTo(Mailboxes.Split(' ')));
+
+
         [TestCase("To",        "",                                                         TestName = "An empty To")]
         [TestCase("To",        "bob@",                                                     TestName = "An address without a domain")]
         [TestCase("To",        "@remote.example",                                          TestName = "An address without a local part")]

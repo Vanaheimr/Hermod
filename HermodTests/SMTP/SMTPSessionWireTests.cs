@@ -189,6 +189,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
             /// <param name="UserStore">Who signs in; none: the server's file store in its directory.</param>
             /// <param name="Submission">Where a signed-in client's message goes; none: stored or queued by the server.</param>
             /// <param name="WithQueue">A queue for relayed mail - which nothing empties; without one, nothing is relayed.</param>
+            /// <param name="SenderValidator">Decides which addresses a signed-in client may send as; none means any.</param>
             public Server(Boolean                                    RejectBareLineEndings  = true,
                           Int32                                      MaxMessageSize         = 64 * 1024,
                           RateLimitConfig?                           RateLimits             = null,
@@ -197,7 +198,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
                           IRecipientValidator?                       RecipientValidator     = null,
                           IUserStore?                                UserStore              = null,
                           IMailSubmission?                           Submission             = null,
-                          Boolean                                    WithQueue              = false)
+                          Boolean                                    WithQueue              = false,
+                          ISenderValidator?                          SenderValidator        = null)
             {
 
                 directory       = Directory.CreateTempSubdirectory("hermod-smtp-").FullName;
@@ -234,7 +236,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
                                                  rateLimitConfig:     RateLimits ?? new RateLimitConfig { AuthFailDelayMs = 0 },
                                                  mailStorage:         Storage,
                                                  recipientValidator:  RecipientValidator,
-                                                 mailSubmission:      Submission);
+                                                 mailSubmission:      Submission,
+                                                 senderValidator:     SenderValidator);
 
                 // Start() binds every port before it returns, and throws a bind that fails; the
                 // task it returns runs the accept loops for the server's lifetime.

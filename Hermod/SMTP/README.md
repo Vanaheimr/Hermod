@@ -84,7 +84,7 @@ Last verified: **2026-10-15**
 
 | Specification | Hermod support |
 |---|---|
-| [RFC 7208](https://www.rfc-editor.org/rfc/rfc7208.html), SPF | Implemented and cross-validated: `all`/`ip4`/`ip6`/`a`/`mx`/`exists`/`include` + `redirect`; the 10-lookup limit; full macro expansion (§7), validated against the §7.4 vectors. `ptr` parsed/counted but not evaluated (deprecated §5.5); `exp=` not implemented. Hard `-all` rejected at the end of `DATA` / `BDAT` - unless a DKIM signature of the From: domain holds (`DnsVerificationResult.DkimAligned`): forwarded mail fails SPF and passes DMARC on that signature, and is not turned away before DMARC is asked (RFC 7489 §10.1). Switched off by `VerifySpf = false`. `DNSVerifier.CheckSpfAsync` evaluates a domain's record for a given address - the question its owner asks before anybody else does. |
+| [RFC 7208](https://www.rfc-editor.org/rfc/rfc7208.html), SPF | Implemented and cross-validated: `all`/`ip4`/`ip6`/`a`/`mx`/`ptr`/`exists`/`include` + `redirect`; the 10-lookup limit; full macro expansion (§7), validated against the §7.4 vectors. `ptr` is evaluated though deprecated (§5.5: "SHOULD NOT be published"); the explanation of `exp=` is not fetched. Hard `-all` rejected at the end of `DATA` / `BDAT` - unless a DKIM signature of the From: domain holds (`DnsVerificationResult.DkimAligned`): forwarded mail fails SPF and passes DMARC on that signature, and is not turned away before DMARC is asked (RFC 7489 §10.1). Switched off by `VerifySpf = false`. `DNSVerifier.CheckSpfAsync` evaluates a domain's record for a given address - the question its owner asks before anybody else does. |
 | [RFC 6376](https://www.rfc-editor.org/rfc/rfc6376.html), DKIM | Implemented and cross-validated (both directions with `dkimpy`): one shared canonicalizer over raw bytes (`simple`/`relaxed` exact), hashing over the octets of the message - an 8-bit body in ISO-8859-1 as well as UTF-8 (`MessageOctets`, `DkimSigner.SignOctets`) -, bottom-up `h=`, empty-body handling. Signing (`rsa-sha256`) - per From: domain in the outbound client - and verification, also of a message on its own (`DNSVerifier.VerifyDkimAsync(Byte[])`, signed and verified in `SMTPOutboundClientTests.Dkim`); a broken signature is advisory (§6.1), left to DMARC. Signatures never carry the `l=` body-length tag (§8.2). Verification is reported unless `VerifyDkim = false`. |
 | [RFC 7489](https://www.rfc-editor.org/rfc/rfc7489.html), DMARC | Implemented and cross-validated: policy lookup with organizational-domain fallback (embedded Public Suffix List), identifier alignment (relaxed/strict, SPF and DKIM - any DKIM signature that holds, not only the first, §4.2), `pct` sampling, `p`/`sp` enforcement, all switched off by `VerifyDmarc = false`. Aggregate (RUA) + forensic (RUF) report generation is **opt-in**, with external-destination consent (§7.1). Received aggregate reports are read by `DmarcReportReader`: the XML of Appendix C or of DMARCbis, plain, gzipped or zipped, at most 20 MiB unpacked and without a DTD (`DmarcReportReaderTests`). |
 | [RFC 8617](https://www.rfc-editor.org/rfc/rfc8617.html), ARC | Implemented and cross-validated (both directions with `dkimpy`): chain validation (`arc=pass\|fail\|none`) on every inbound message - reported, never a reason to deliver what DMARC rejects, as there is no list of trusted sealers - and sealing (AAR+AMS+AS) provided as a forwarder component. |
@@ -207,6 +207,12 @@ TLS state). See the [core transport](#core-smtp--esmtp-transport) and
   that is full `452 4.2.2` - the sender tries again later.
   `postmaster` is never asked about (RFC 5321 §4.5.1), relayed recipients are the
   relay rules' business. Without a validator every local address is accepted.
+- Which addresses a signed-in account may send as is for an `ISenderValidator` to
+  say (RFC 6409 §6.1): the reverse-path at `MAIL`, every mailbox of `From:` and
+  `Sender:` at the end of data. Another's address is `550 5.7.1`, a validator that
+  throws or cannot say right now `451 4.3.0`. A null reverse-path is not asked
+  about, the `From:` of its message is. Without a validator an account may send as
+  anybody; an `IMailSubmission` decides for itself.
 - Which domains are local is `LocalDomains`, or - for domains that change while
   the server runs - `LocalDomainCheck`, asked at every `RCPT`.
 - A mail store that throws is `451 4.3.0` for the message, and the session goes
@@ -304,7 +310,8 @@ explicit:
   process untrusted input and have not been fuzzed or security-audited.
 - **No mailbox access protocol.** Inbound mail is stored as flat `.eml` files;
   IMAP/POP/Maildir and quota are out of scope.
-- **SPF `exp=` and `ptr` evaluation** are not implemented (`ptr` is deprecated).
+- **SPF `exp=`** is not implemented: a refusal does not carry the explanation
+  the domain publishes.
 - **Operational gaps:** no mail-loop/`Received`-hop-count limit, no
   metrics/alerting; queue entries are written atomically, but queue durability
   is not battle-tested.

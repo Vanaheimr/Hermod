@@ -45,7 +45,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                                     DmarcReportService? dmarcReportService = null,
                                     TlsRptIngestor?     tlsRptIngestor     = null,
                                     IRecipientValidator? recipientValidator = null,
-                                    IMailSubmission?    mailSubmission     = null)
+                                    IMailSubmission?    mailSubmission     = null,
+                                    ISenderValidator?   senderValidator    = null)
     {
 
         private Stream                         _stream         = client.GetStream();
@@ -402,7 +403,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                     break;
 
                 case "MAIL":
-                    await HandleMailFromAsync(args);
+                    await HandleMailFromAsync(args, ct);
                     break;
 
                 case "RCPT":
@@ -817,7 +818,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
 
         }
 
-        private async Task HandleMailFromAsync(String args)
+        private async Task HandleMailFromAsync(String args, CancellationToken ct)
         {
 
             if (_state < SMTPSessionState.Greeted)
@@ -937,6 +938,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                 await mailSubmission.CheckSenderAsync(_authManager.AuthenticatedUser ?? "", reversePath) is { } senderRefused)
             {
                 await SendResponseAsync(senderRefused.Code, senderRefused.Text);
+                return;
+            }
+
+            // The same without an application: RFC 6409 §6.1 has the server "issue an error
+            // response to a MAIL command if the address in MAIL FROM appears to have insufficient
+            // submission rights, or is not authorized with the authentication used", with "Reply
+            // code 550 [...] with an appropriate enhanced status code [...], such as 5.7.1".
+            if (reversePath.Length > 0 && await SenderRefusalAsync([ reversePath ], ct) is { } notTheirs)
+            {
+                await SendResponseAsync(notTheirs.Code, notTheirs.Text);
                 return;
             }
 
@@ -1580,6 +1591,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                 {
                     logger.Log(LogLevel.Warning, $"A message submitted by {_authManager.AuthenticatedUser} has a From: field of more than one mailbox and no Sender: field; rejected");
                     await SendResponseAsync(554, "5.6.0 A From: field of more than one mailbox needs a Sender: field (RFC 5322 3.6.2, RFC 6409 8)");
+                    ResetTransaction();
+                    return;
+                }
+
+                // Whom the message says it is from is what its reader is shown, and what DMARC is
+                // about: the reverse-path checked at MAIL says nothing of it. Every mailbox of the
+                // From, and that of the Sender, is one the account may send as (RFC 6409 §6.1).
+                if (await SenderRefusalAsync([ .. new[] { "From", "Sender" }.
+                                                      SelectMany(name => FieldValues(message, name).
+                                                                             SelectMany(value => MessageFields.MailboxesOfAddressField(name, value) ?? [ value ])) ],
+                                             ct) is { } authorRefused)
+                {
+                    await SendResponseAsync(authorRefused.Code, authorRefused.Text);
                     ResetTransaction();
                     return;
                 }
@@ -2411,6 +2435,60 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
         private static Boolean IsFullyQualified(String Domain)
             => Domain.StartsWith('[') && Domain.EndsWith(']') ||
                Domain.TrimEnd('.').Contains('.') && !Domain.StartsWith('.');
+
+        /// <summary>
+        /// Why the client may not send as these addresses, or null: they are all its account's,
+        /// there is no <see cref="ISenderValidator"/>, or the message is not this server's to take
+        /// as the submission agent.
+        /// </summary>
+        private async Task<SMTPRefusal?> SenderRefusalAsync(IReadOnlyList<String>  Addresses,
+                                                            CancellationToken      CancellationToken)
+        {
+
+            if (senderValidator is null || !ActsAsSubmissionAgent)
+                return null;
+
+            var user = _authManager.AuthenticatedUser ?? "";
+
+            foreach (var address in Addresses)
+            {
+
+                SenderCheck check;
+
+                try
+                {
+                    check = await senderValidator.CheckAsync(user, address, CancellationToken);
+                }
+                catch (OperationCanceledException) when (CancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    logger.Log(LogLevel.Error, $"Sender check for {user} as {address} failed: {ex.Message}");
+                    check = SenderCheck.TryLater;
+                }
+
+                switch (check)
+                {
+
+                    case SenderCheck.Accept:
+                        break;
+
+                    case SenderCheck.TryLater:
+                        return new SMTPRefusal(451, "4.3.0 Sender cannot be checked right now, try again later");
+
+                    default:
+                        logger.Log(LogLevel.Warning, $"{user} may not send as {address} (from {_clientIp}); refused");
+                        return new SMTPRefusal(550, $"5.7.1 <{address}>: Sender address rejected: not one of the account you signed in with");
+
+                }
+
+            }
+
+            return null;
+
+        }
 
         private static String[] FieldValues(EMailMessage Message, String Name)
             => [ .. Message.Headers.Where (header => header.Key.Equals(Name, StringComparison.OrdinalIgnoreCase)).
