@@ -146,6 +146,12 @@ Last verified: **2026-10-15**
   unreadable entry aside into `queue/corrupt` with an error in the log
   (`GetSetAside`), keeps delivered mail without its content for
   `DeliveredRetention` (7 days) and failed mail for `FailedRetention` (30 days).
+- The `QueueProcessor` notes a message as delivered or failed last, once its
+  bounce, its DSN and the retry for the recipients refused for now are in the
+  queue: a crash before that has it tried again (RFC 5321 §6.1). `StopAsync`
+  cuts short the attempts under way - they do not count - and returns when what
+  became of every message is written
+  (`SMTPOutboundClientTests.Interrupted`).
 - All DNS (TXT, MX, A/AAAA, PTR, MTA-STS, TLSA, and DNSSEC RRSIG/DNSKEY/DS) goes
   through the injected Hermod `DNSClient`; there are no `nslookup`/`dig`
   subprocesses or `System.Net.Dns` calls in the active code.
