@@ -116,6 +116,54 @@
       }
     },
     {
+      "id": "sha3-256-defaults",
+      "description": "HMAC-SHA3-256 (32 hash bytes) with default parameters.",
+      "input": {
+        "sharedSecret": "secure!Charging!",
+        "unixTimestampMillis": 1716423785000,
+        "hashAlgorithm": "sha3-256"
+      },
+      "expected": {
+        "previous": "St6c5Qw1pdOz",
+        "current": "IRXIl94JJJdX",
+        "next": "rQ4k6crYiEqm",
+        "remainingTimeSeconds": 25,
+        "endTimeUnixSeconds": 1716423810
+      }
+    },
+    {
+      "id": "sha3-384-defaults",
+      "description": "HMAC-SHA3-384 (48 hash bytes) with default parameters.",
+      "input": {
+        "sharedSecret": "secure!Charging!",
+        "unixTimestampMillis": 1716423785000,
+        "hashAlgorithm": "sha3-384"
+      },
+      "expected": {
+        "previous": "xFpX6cE0RmCg",
+        "current": "92X7o8wFeyBd",
+        "next": "OZzlrn6uHUwO",
+        "remainingTimeSeconds": 25,
+        "endTimeUnixSeconds": 1716423810
+      }
+    },
+    {
+      "id": "sha3-512-defaults",
+      "description": "HMAC-SHA3-512 (64 hash bytes) with default parameters.",
+      "input": {
+        "sharedSecret": "secure!Charging!",
+        "unixTimestampMillis": 1716423785000,
+        "hashAlgorithm": "sha3-512"
+      },
+      "expected": {
+        "previous": "xJvI4FvsI3xc",
+        "current": "aNfXBr2nsikr",
+        "next": "YQvXR0U58c3y",
+        "remainingTimeSeconds": 25,
+        "endTimeUnixSeconds": 1716423810
+      }
+    },
+    {
       "id": "epoch-previous-slot-wraps",
       "description": "Timestamp 0: within the first slot after the Unix epoch the previous slot number wraps to 2^64 - 1 (unchecked 64 bit arithmetic).",
       "input": {
@@ -246,6 +294,57 @@
         "previous": "wjmTW4LVTdwvAoRnsVaQEGQNO6jl04EkDfx8WQ1wEoEEK3h7owa2CGzQ5BT02iaS",
         "current": "yBhTTbXO2ILdhc7l4DAFp1TIdSA9ZR75LDV00jflwqx24rsdf6SqzmNpcic22HsN",
         "next": "MHMqTXE1oVf9AxQ65U1rtJToI4GB2WhDcI65enGY3JM9zcahAZjCWH738spwiNIl",
+        "remainingTimeSeconds": 25,
+        "endTimeUnixSeconds": 1716423810
+      }
+    },
+    {
+      "id": "length-64-sha3-256-ring-buffer",
+      "description": "A 64 character HMAC-SHA3-256 token: the 32 byte hash is read as a ring buffer, so the 32 character token repeats verbatim.",
+      "input": {
+        "sharedSecret": "secure!Charging!",
+        "unixTimestampMillis": 1716423785000,
+        "totpLength": 64,
+        "hashAlgorithm": "sha3-256"
+      },
+      "expected": {
+        "previous": "St6c5Qw1pdOzZopGIh2LlgjE5xLJTOYjSt6c5Qw1pdOzZopGIh2LlgjE5xLJTOYj",
+        "current": "IRXIl94JJJdXsOK8075dqB6EiFrCV3EfIRXIl94JJJdXsOK8075dqB6EiFrCV3Ef",
+        "next": "rQ4k6crYiEqmT9bX7sJmawhJjwR3cntUrQ4k6crYiEqmT9bX7sJmawhJjwR3cntU",
+        "remainingTimeSeconds": 25,
+        "endTimeUnixSeconds": 1716423810
+      }
+    },
+    {
+      "id": "length-48-sha3-384",
+      "description": "Token length equal to the 48 byte SHA3-384 hash length.",
+      "input": {
+        "sharedSecret": "secure!Charging!",
+        "unixTimestampMillis": 1716423785000,
+        "totpLength": 48,
+        "hashAlgorithm": "sha3-384"
+      },
+      "expected": {
+        "previous": "xFpX6cE0RmCgSAqTuRPRv6lG43S1mAWDyks6eWpjZY8EU13V",
+        "current": "92X7o8wFeyBdmRjn07KjgnK0K4Rez5HivHNgxuRsKSz1wyOv",
+        "next": "OZzlrn6uHUwOyJDLw27WAXzUle7yRaKXXyX6OOd7voR1b8Tt",
+        "remainingTimeSeconds": 25,
+        "endTimeUnixSeconds": 1716423810
+      }
+    },
+    {
+      "id": "length-64-sha3-512",
+      "description": "Token length equal to the 64 byte SHA3-512 hash length: no repetition.",
+      "input": {
+        "sharedSecret": "secure!Charging!",
+        "unixTimestampMillis": 1716423785000,
+        "totpLength": 64,
+        "hashAlgorithm": "sha3-512"
+      },
+      "expected": {
+        "previous": "xJvI4FvsI3xcP0AjrfoXQ7WEP7flmF28kgLBDGTNENNNybAlexrYfHdyj36Vom9g",
+        "current": "aNfXBr2nsikrMTlsNHmIJNKo7844ovhKQf3YnJCzR34902Eu6QmFVThoRq84ni3k",
+        "next": "YQvXR0U58c3ynpgkO3AhMpP9O8SUHQXBYz0GlAMjRaD4tZdMiWJPjyinbdX80Z7f",
         "remainingTimeSeconds": 25,
         "endTimeUnixSeconds": 1716423810
       }
@@ -695,6 +794,46 @@
         "previous": "0863qOfjmKw9",
         "current": "0a0M1AiS8UQ9",
         "next": "1kWUIDYa0GyP",
+        "remainingTimeSeconds": 25,
+        "endTimeUnixSeconds": 1716423810
+      },
+      "requires": [
+        "tlsChannelBinding"
+      ]
+    },
+    {
+      "id": "tls-binding-sha3-256",
+      "description": "TLS v1.3 channel binding with HMAC-SHA3-256: both HMACs use the same hash algorithm.",
+      "input": {
+        "sharedSecret": "secure!Charging!",
+        "unixTimestampMillis": 1716423785000,
+        "hashAlgorithm": "sha3-256",
+        "tlsExporterMaterialHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+      },
+      "expected": {
+        "previous": "OA87k3J3ed0u",
+        "current": "kN2A7SsVEhw3",
+        "next": "dLLYv3CmDkpj",
+        "remainingTimeSeconds": 25,
+        "endTimeUnixSeconds": 1716423810
+      },
+      "requires": [
+        "tlsChannelBinding"
+      ]
+    },
+    {
+      "id": "tls-binding-sha3-512",
+      "description": "TLS v1.3 channel binding with HMAC-SHA3-512: both HMACs use the same hash algorithm.",
+      "input": {
+        "sharedSecret": "secure!Charging!",
+        "unixTimestampMillis": 1716423785000,
+        "hashAlgorithm": "sha3-512",
+        "tlsExporterMaterialHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f"
+      },
+      "expected": {
+        "previous": "6bzSaav2GB37",
+        "current": "EvDEYS7XSnh2",
+        "next": "b1mIRH0IX3ht",
         "remainingTimeSeconds": 25,
         "endTimeUnixSeconds": 1716423810
       },

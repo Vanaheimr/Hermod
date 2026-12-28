@@ -86,7 +86,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.TOTP
                                 () => TOTPGenerator.GenerateTOTPs(sharedSecret, null, null, null, timestamp2, null, (TOTPHashAlgorithm) 42)
                             );
 
-            Assert.That(exception?.Message, Does.StartWith("The hash algorithm must be one of: sha256, sha384, sha512!"));
+            Assert.That(exception?.Message, Does.StartWith("The hash algorithm must be one of: sha256, sha384, sha512, sha3-256, sha3-384, sha3-512!"));
 
         }
 
@@ -275,8 +275,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.TOTP
 
                 Assert.That(TOTPHashAlgorithmExtensions.TryParse("sha1",        out _),           Is.False);
 
-                Assert.That(TOTPHashAlgorithm.SHA384.AsText(),                                    Is.EqualTo("sha384"));
-                Assert.That(TOTPHashAlgorithm.SHA512.AsText(),                                    Is.EqualTo("sha512"));
+                Assert.That(TOTPHashAlgorithm.SHA384.  AsText(),                                  Is.EqualTo("sha384"));
+                Assert.That(TOTPHashAlgorithm.SHA512.  AsText(),                                  Is.EqualTo("sha512"));
+                Assert.That(TOTPHashAlgorithmExtensions.TryParse("sha3-256",       out var s3_256), Is.True);
+                Assert.That(s3_256,                                                                 Is.EqualTo(TOTPHashAlgorithm.SHA3_256));
+                Assert.That(TOTPHashAlgorithmExtensions.TryParse("HMAC_SHA3_384",  out var s3_384), Is.True);
+                Assert.That(s3_384,                                                                 Is.EqualTo(TOTPHashAlgorithm.SHA3_384));
+                Assert.That(TOTPHashAlgorithmExtensions.TryParse("SHA3-512",       out var s3_512), Is.True);
+                Assert.That(s3_512,                                                                 Is.EqualTo(TOTPHashAlgorithm.SHA3_512));
+                Assert.That(TOTPHashAlgorithm.SHA3_256.AsText(),                                  Is.EqualTo("sha3-256"));
+                Assert.That(TOTPHashAlgorithm.SHA3_384.AsText(),                                  Is.EqualTo("sha3-384"));
+                Assert.That(TOTPHashAlgorithm.SHA3_512.AsText(),                                  Is.EqualTo("sha3-512"));
 
             });
 

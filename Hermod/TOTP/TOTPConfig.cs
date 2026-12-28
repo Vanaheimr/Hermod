@@ -289,13 +289,25 @@ namespace org.GraphDefined.Vanaheimr.Hermod
 
                 #region Parse HashAlgorithm        [optional]
 
-                if (JSON.ParseOptionalEnum("hashAlgorithm",
-                                           "hash algorithm of the time-based one-time password",
-                                           out TOTPHashAlgorithm? hashAlgorithm,
-                                           out ErrorResponse))
+                TOTPHashAlgorithm? hashAlgorithm = null;
+
+                if (JSON.ParseOptional("hashAlgorithm",
+                                       "hash algorithm of the time-based one-time password",
+                                       out String? hashAlgorithmText,
+                                       out ErrorResponse))
                 {
                     if (ErrorResponse is not null)
                         return false;
+                }
+
+                if (hashAlgorithmText is not null)
+                {
+                    if (!TOTPHashAlgorithmExtensions.TryParse(hashAlgorithmText, out var parsedHashAlgorithm))
+                    {
+                        ErrorResponse = TOTPHashAlgorithmExtensions.UnknownHashAlgorithmErrorMessage;
+                        return false;
+                    }
+                    hashAlgorithm = parsedHashAlgorithm;
                 }
 
                 #endregion

@@ -204,7 +204,7 @@
         "sharedSecret": "secure!Charging!",
         "hashAlgorithm": "sha1"
       },
-      "expectedError": "The hash algorithm must be one of: sha256, sha384, sha512!"
+      "expectedError": "The hash algorithm must be one of: sha256, sha384, sha512, sha3-256, sha3-384, sha3-512!"
     },
     {
       "id": "hash-md5",
@@ -214,7 +214,7 @@
         "sharedSecret": "secure!Charging!",
         "hashAlgorithm": "md5"
       },
-      "expectedError": "The hash algorithm must be one of: sha256, sha384, sha512!"
+      "expectedError": "The hash algorithm must be one of: sha256, sha384, sha512, sha3-256, sha3-384, sha3-512!"
     },
     {
       "id": "alphabet-empty",
