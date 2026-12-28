@@ -121,6 +121,64 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
 
         #endregion
 
+        #region Bounded_AFailingInnerSink_IsCounted
+
+        /// <summary>
+        /// The events an inner sink fails on are lost, so they are counted, apart from those dropped for
+        /// want of room, and the reason is kept. Before, nothing told of them.
+        /// </summary>
+        [Test]
+        [CancelAfter(15000)]
+        public async Task Bounded_AFailingInnerSink_IsCounted(CancellationToken CancellationToken)
+        {
+
+            var taken  = new List<SshAuditEvent>();
+            var sink   = new BoundedAuditSink(new DelegateAuditSink(async (e, ct) => {
+
+                             await Task.Yield();
+
+                             if (e.SequenceNumber is 2 or 3)
+                                 throw new IOException($"no room for {e.SequenceNumber}");
+
+                             taken.Add(e);
+
+                         }));
+
+            for (var i = 0; i < 4; i++)
+                await sink.WriteAsync(new ConnectionOpenedEvent(Now), CancellationToken);
+
+            await sink.DisposeAsync();
+
+            Assert.Multiple(() => {
+                Assert.That(taken.Select(e => e.SequenceNumber),  Is.EqualTo(new Int64[] { 1, 4 }), "the pump goes on after a failure");
+                Assert.That(sink.FailedCount,                     Is.EqualTo(2));
+                Assert.That(sink.LastFailure,                     Is.InstanceOf<IOException>().With.Message.EqualTo("no room for 3"));
+                Assert.That(sink.DroppedCount,                    Is.Zero, "nothing was dropped for want of room");
+            });
+
+        }
+
+        #endregion
+
+        #region Bounded_AnEventAfterDisposal_IsCountedAsDropped
+
+        [TestCase(AuditOverflowPolicy.DropOldest)]
+        [TestCase(AuditOverflowPolicy.DropNewest)]
+        [CancelAfter(15000)]
+        public async Task Bounded_AnEventAfterDisposal_IsCountedAsDropped(AuditOverflowPolicy Policy, CancellationToken CancellationToken)
+        {
+
+            var sink = new BoundedAuditSink(new CollectingAuditSink(), Policy: Policy);
+
+            await sink.DisposeAsync();
+            await sink.WriteAsync(new ConnectionOpenedEvent(Now), CancellationToken);
+
+            Assert.That(sink.DroppedCount, Is.EqualTo(1));
+
+        }
+
+        #endregion
+
     }
 
 }

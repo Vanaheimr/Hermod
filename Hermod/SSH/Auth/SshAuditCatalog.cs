@@ -93,6 +93,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
     public sealed record ExecRequestedEvent(DateTimeOffset Timestamp, String Command) : SshAuditEvent(Timestamp);
 
     /// <summary>
+    /// The exec handler failed on a command - which the client was told as exit status 255 - and why.
+    /// </summary>
+    public sealed record ExecFailedEvent(DateTimeOffset Timestamp, String Command, String Reason) : SshAuditEvent(Timestamp);
+
+    /// <summary>
     /// A subsystem was requested.
     /// </summary>
     public sealed record SubsystemRequestedEvent(DateTimeOffset Timestamp, String Subsystem) : SshAuditEvent(Timestamp);
@@ -182,7 +187,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
     /// A non-blocking audit sink: it stamps a monotonic sequence number, enqueues each event into a bounded
     /// buffer and forwards to an inner sink on a background pump — so a slow SIEM never stalls the connection.
     /// On overflow it applies an <see cref="AuditOverflowPolicy"/> and counts the drops (dropping audit events
-    /// is itself worth surfacing).
+    /// is itself worth surfacing). So is an inner sink that fails: the events it did not take are counted
+    /// apart (<see cref="FailedCount"/>), with the last reason (<see cref="LastFailure"/>).
     /// </summary>
     public sealed class BoundedAuditSink : ISshAuditSink, IAsyncDisposable
     {
@@ -195,15 +201,29 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         private readonly Task                         pump;
         private Int64                                 sequence;
         private Int64                                 dropped;
+        private Int64                                 failed;
+        private Exception?                            lastFailure;
 
         #endregion
 
         #region Properties
 
         /// <summary>
-        /// How many events have been dropped due to overflow.
+        /// How many events never reached the inner sink: dropped due to overflow, or written after this sink
+        /// was disposed. Those the inner sink failed on are counted by <see cref="FailedCount"/>.
         /// </summary>
         public Int64 DroppedCount => Interlocked.Read(ref dropped);
+
+        /// <summary>
+        /// How many events the inner sink failed on - a full disk, a SIEM that is away. They are lost, as
+        /// the dropped ones are: together with <see cref="DroppedCount"/> this is what the log lacks.
+        /// </summary>
+        public Int64 FailedCount => Interlocked.Read(ref failed);
+
+        /// <summary>
+        /// Why the inner sink failed the last time it did; null when it never has.
+        /// </summary>
+        public Exception? LastFailure => Volatile.Read(ref lastFailure);
 
         #endregion
 
@@ -247,10 +267,18 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
                 default:
                     while (!channel.Writer.TryWrite(stamped))
                     {
+
                         if (channel.Reader.TryRead(out _))
                             Interlocked.Increment(ref dropped);
-                        else
+
+                        // Disposed: there will be no room any more. Otherwise the pump has emptied the
+                        // queue in between, and there is room now.
+                        else if (channel.Reader.Completion.IsCompleted)
+                        {
+                            Interlocked.Increment(ref dropped);
                             break;
+                        }
+
                     }
                     break;
 
@@ -266,8 +294,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         {
             await foreach (var e in channel.Reader.ReadAllAsync().ConfigureAwait(false))
             {
-                try   { await inner.WriteAsync(e).ConfigureAwait(false); }
-                catch { /* a broken sink must not kill the pump */ }
+                try
+                {
+                    await inner.WriteAsync(e).ConfigureAwait(false);
+                }
+                catch (Exception exception)
+                {
+                    // A broken sink must not kill the pump - but what it loses is counted.
+                    Volatile.Write(ref lastFailure, exception);
+                    Interlocked.Increment(ref failed);
+                }
             }
         }
 

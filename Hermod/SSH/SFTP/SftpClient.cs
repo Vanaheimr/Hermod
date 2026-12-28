@@ -770,6 +770,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
         /// Open a remote file as a seekable <see cref="SftpFileStream"/> — read and/or write bytes at
         /// arbitrary offsets without loading the whole file into memory.
         /// </summary>
+        /// <remarks>
+        /// Disposing a stream opened for writing throws where the server fails to close the file: some
+        /// say only then that they could not keep what was written.
+        /// </remarks>
         public async ValueTask<SftpFileStream> OpenFileStreamAsync(String             RemotePath,
                                                                    SftpOpenFlags      Flags,
                                                                    CancellationToken  CancellationToken = default)
