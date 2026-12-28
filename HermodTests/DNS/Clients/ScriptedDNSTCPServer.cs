@@ -71,6 +71,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Clients
             catch (OperationCanceledException) { }
             catch (SocketException)            { }
             catch (ObjectDisposedException)    { }
+
+            // Stopped between two accepts: "Not listening".
+            catch (InvalidOperationException) when (stop.IsCancellationRequested) { }
         }
 
         private async Task Serve(TcpClient Client, Int32 Number)

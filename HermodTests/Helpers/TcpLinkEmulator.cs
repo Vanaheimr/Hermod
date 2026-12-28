@@ -322,6 +322,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests
             catch (OperationCanceledException) { }
             catch (SocketException)            { }
             catch (ObjectDisposedException)    { }
+
+            // Stopped between two accepts: "Not listening".
+            catch (InvalidOperationException) when (CancellationToken.IsCancellationRequested) { }
         }
 
         #endregion
