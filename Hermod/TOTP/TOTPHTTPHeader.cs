@@ -20,7 +20,6 @@
 using System.Diagnostics.CodeAnalysis;
 
 using org.GraphDefined.Vanaheimr.Illias;
-using Org.BouncyCastle.Crypto.Engines;
 
 #endregion
 
@@ -47,7 +46,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod
     /// A HTTP header for Time-based One-Time Passwords (TOTPs).
     /// </summary>
     /// 
-    public class TOTPHTTPHeader
+    public class TOTPHTTPHeader : IEquatable<TOTPHTTPHeader>,
+                                  IComparable<TOTPHTTPHeader>,
+                                  IComparable
     {
 
         #region Properties
@@ -129,7 +130,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod
 
                 TOTPHTTPHeader = default;
 
-                Text = Text.Trim();
+                if (Text is null)
+                {
+                    ErrorResponse = "The given Text object must not be null or empty!";
+                    return false;
+                }
+
+                // HTTP OWS (SP / HTAB) only around the field value (RFC 9110 §5.6.3 / spec §6.1).
+                Text = Text.Trim(' ', '\t');
 
                 if (Text.IsNullOrEmpty())
                 {
@@ -145,26 +153,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod
 
                 #region Parse Type        [mandatory]
 
-                if (!Byte.TryParse(Text[0].ToString(), out var typeByte))
+                var type = Text[0] switch {
+                    '0' => TOTPHTTPHeaderType.RAW,
+                    '1' => TOTPHTTPHeaderType.TLSChannelBinding,
+                    _   => (TOTPHTTPHeaderType?) null
+                };
+
+                if (!type.HasValue)
                 {
-                    ErrorResponse = "The given Text representation of a TOTP HTTP header is invalid: The type info is not valid!";
+                    ErrorResponse = $"The given Text representation of a TOTP HTTP header is invalid: The type info '{Text[0]}' is not valid!";
                     return false;
-                }
-
-                var type = TOTPHTTPHeaderType.RAW;
-
-                switch (typeByte)
-                {
-
-                    case 0: type = TOTPHTTPHeaderType.RAW;                 break;
-                    case 1: type = TOTPHTTPHeaderType.TLSChannelBinding;   break;
-
-                    default:
-                    {
-                        ErrorResponse = $"The given Text representation of a TOTP HTTP header is invalid: The type info '{typeByte}' is not valid!";
-                        return false;
-                    }
-
                 }
 
                 #endregion
@@ -181,7 +179,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod
 
                 #region Parse Value       [mandatory]
 
-                var value = Text[2..].Trim();
+                // totp-value = 1*VCHAR (0x21..0x7E) — no leading, trailing, or internal whitespace.
+                var value = Text[2..];
 
                 if (value.IsNullOrEmpty())
                 {
@@ -189,12 +188,21 @@ namespace org.GraphDefined.Vanaheimr.Hermod
                     return false;
                 }
 
+                foreach (var c in value)
+                {
+                    if (c < 0x21 || c > 0x7E)
+                    {
+                        ErrorResponse = "The given Text representation of a TOTP HTTP header is invalid: The TOTP value must contain visible ASCII characters only!";
+                        return false;
+                    }
+                }
+
                 #endregion
 
 
                 ErrorResponse   = null;
                 TOTPHTTPHeader  = new TOTPHTTPHeader(
-                                      type,
+                                      type.Value,
                                       value
                                   );
 

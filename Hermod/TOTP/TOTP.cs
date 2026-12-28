@@ -231,6 +231,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod
 
             #region Initial Checks
 
+            if (SharedSecret is null)
+                throw new ArgumentNullException(nameof(SharedSecret),
+                                                "The given shared secret must not be null or empty!");
+
             SharedSecret    = TrimWhitespace(SharedSecret);
             ValidityTime  ??= TimeSpan.FromSeconds(30);
             TOTPLength    ??= 12;
@@ -359,6 +363,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod
         {
 
             #region Initial Checks
+
+            if (SharedSecret is null)
+                throw new ArgumentNullException(nameof(SharedSecret),
+                                                "The given shared secret must not be null or empty!");
 
             SharedSecret    = TrimWhitespace(SharedSecret);
             ValidityTime  ??= TimeSpan.FromSeconds(30);
@@ -546,39 +554,43 @@ namespace org.GraphDefined.Vanaheimr.Hermod
         /// <param name="Signature">The digital signature for the URL.</param>
         private static String ProcessURLTemplate(URL          URLTemplate,
                                                  String       TOTP,
-                                                 String?      Version           = null,
-                                                 String?      EVSEId            = null,
-                                                 String?      ConnectorId       = null,
-                                                 String?      EVRoamingEVSEId   = null,
-                                                 Watt?        MaxPower          = null,
-                                                 WattHour?    MaxEnergy         = null,
-                                                 TimeSpan?    MaxTime           = null,
-                                                 Percentage?  MaxSoC            = null,
-                                                 String?      MaxCost           = null,
-                                                 String?      TariffId          = null,
-                                                 String?      ChargingProfile   = null,
-                                                 String?      EndTime           = null,
-                                                 String?      UILanguage        = null,
-                                                 String?      Currency          = null,
-                                                 String?      Signature         = null)
+                                                 String?      Version             = null,
+                                                 String?      ChargingStationId   = null,
+                                                 String?      EVSEId              = null,
+                                                 String?      ConnectorId         = null,
+                                                 String?      EVRoamingEVSEId     = null,
+                                                 Watt?        MaxPower            = null,
+                                                 WattHour?    MaxEnergy           = null,
+                                                 TimeSpan?    MaxTime             = null,
+                                                 Percentage?  MaxSoC              = null,
+                                                 String?      MaxCost             = null,
+                                                 String?      TariffId            = null,
+                                                 String?      ChargingProfile     = null,
+                                                 String?      EndTime             = null,
+                                                 String?      UILanguage          = null,
+                                                 String?      Currency            = null,
+                                                 String?      Signature           = null)
 
             => URLTemplate.ToString().
-                           Replace("{TOTP}",             TOTP).
-                           Replace("{version}",          Version                            ?? "", StringComparison.OrdinalIgnoreCase).
-                           Replace("{evseId}",           EVSEId                             ?? "", StringComparison.OrdinalIgnoreCase).
-                           Replace("{connectorId}",      ConnectorId                        ?? "", StringComparison.OrdinalIgnoreCase).
-                           Replace("{evRoamingEVSEId}",  EVRoamingEVSEId                    ?? "", StringComparison.OrdinalIgnoreCase).
-                           Replace("{maxPower}",         MaxPower?. kW.          ToString() ?? "", StringComparison.OrdinalIgnoreCase).
-                           Replace("{maxEnergy}",        MaxEnergy?.kWh.         ToString() ?? "", StringComparison.OrdinalIgnoreCase).
-                           Replace("{maxTime}",          MaxTime?.  TotalMinutes.ToString() ?? "", StringComparison.OrdinalIgnoreCase).
-                           Replace("{maxSoC}",           MaxSoC?.   Value.       ToString() ?? "", StringComparison.OrdinalIgnoreCase).
-                           Replace("{maxCost}",          MaxCost                            ?? "", StringComparison.OrdinalIgnoreCase).
-                           Replace("{tariffId}",         TariffId                           ?? "", StringComparison.OrdinalIgnoreCase).
-                           Replace("{chargingProfile}",  ChargingProfile                    ?? "", StringComparison.OrdinalIgnoreCase).
-                           Replace("{endTime}",          EndTime                            ?? "", StringComparison.OrdinalIgnoreCase).
-                           Replace("{uiLanguage}",       UILanguage                         ?? "", StringComparison.OrdinalIgnoreCase).
-                           Replace("{currency}",         Currency                           ?? "", StringComparison.OrdinalIgnoreCase).
-                           Replace("{signature}",        Signature                          ?? "", StringComparison.OrdinalIgnoreCase);
+                           Replace("{TOTP}",               TOTP,                                  StringComparison.OrdinalIgnoreCase).
+                           Replace("{version}",            Version                            ?? "", StringComparison.OrdinalIgnoreCase).
+                           Replace("{chargingstationid}",  ChargingStationId                  ?? "", StringComparison.OrdinalIgnoreCase).
+                           Replace("{evseId}",             EVSEId                             ?? "", StringComparison.OrdinalIgnoreCase).
+                           Replace("{evse}",               EVSEId                             ?? "", StringComparison.OrdinalIgnoreCase).
+                           Replace("{connectorId}",        ConnectorId                        ?? "", StringComparison.OrdinalIgnoreCase).
+                           Replace("{evRoamingEVSEId}",    EVRoamingEVSEId                    ?? "", StringComparison.OrdinalIgnoreCase).
+                           Replace("{roamingevseid}",      EVRoamingEVSEId                    ?? "", StringComparison.OrdinalIgnoreCase).
+                           Replace("{maxPower}",           MaxPower?. kW.          ToString() ?? "", StringComparison.OrdinalIgnoreCase).
+                           Replace("{maxEnergy}",          MaxEnergy?.kWh.         ToString() ?? "", StringComparison.OrdinalIgnoreCase).
+                           Replace("{maxTime}",            MaxTime?.  TotalMinutes.ToString() ?? "", StringComparison.OrdinalIgnoreCase).
+                           Replace("{maxSoC}",             MaxSoC?.   Value.       ToString() ?? "", StringComparison.OrdinalIgnoreCase).
+                           Replace("{maxCost}",            MaxCost                            ?? "", StringComparison.OrdinalIgnoreCase).
+                           Replace("{tariffId}",           TariffId                           ?? "", StringComparison.OrdinalIgnoreCase).
+                           Replace("{chargingProfile}",    ChargingProfile                    ?? "", StringComparison.OrdinalIgnoreCase).
+                           Replace("{endTime}",            EndTime                            ?? "", StringComparison.OrdinalIgnoreCase).
+                           Replace("{uiLanguage}",         UILanguage                         ?? "", StringComparison.OrdinalIgnoreCase).
+                           Replace("{currency}",           Currency                           ?? "", StringComparison.OrdinalIgnoreCase).
+                           Replace("{signature}",          Signature                          ?? "", StringComparison.OrdinalIgnoreCase);
 
         #endregion
 

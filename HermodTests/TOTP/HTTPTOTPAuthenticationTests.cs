@@ -165,6 +165,136 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.TOTP
 
         #endregion
 
+        #region EmptyTOTP_IsRejected
+
+        [Test]
+        public void EmptyTOTP_IsRejected()
+        {
+
+            Assert.Multiple(() => {
+
+                Assert.That(HTTPTOTPAuthentication.TryCreate("chargingstation-0001", "",                 out _), Is.False);
+                Assert.That(HTTPTOTPAuthentication.TryCreate("chargingstation-0001", (String)     null!, out _), Is.False);
+                Assert.That(HTTPTOTPAuthentication.TryCreate("chargingstation-0001", (TOTPConfig) null!, out _), Is.False);
+
+                Assert.Throws<ArgumentException>(
+                    () => HTTPTOTPAuthentication.Create("chargingstation-0001", "")
+                );
+
+            });
+
+        }
+
+        #endregion
+
+        #region ToStringAndExceptions_DoNotLeakSecretsOrTokens
+
+        [Test]
+        public void ToStringAndExceptions_DoNotLeakSecretsOrTokens()
+        {
+
+            const String secret = "super!Secret!Key!1234";
+            const String token  = "CN63y502maVh";
+
+            var config = new TOTPConfig(secret);
+            var auth   = HTTPTOTPAuthentication.Create("chargingstation-0001", token);
+
+            var configException = Assert.Throws<ArgumentException>(
+                () => HTTPTOTPAuthentication.Create("", config)
+            );
+            var tokenException = Assert.Throws<ArgumentException>(
+                () => HTTPTOTPAuthentication.Create("", token)
+            );
+
+            Assert.Multiple(() => {
+
+                Assert.That(config.ToString(),         Does.Not.Contain(secret));
+                Assert.That(auth.  ToString(),         Does.Not.Contain(token));
+                Assert.That(configException!.Message,  Does.Not.Contain(secret));
+                Assert.That(tokenException!. Message,  Does.Not.Contain(token));
+
+            });
+
+        }
+
+        #endregion
+
+        #region TOTPHTTPHeader_EnforcesSpecSyntax
+
+        [Test]
+        public void TOTPHTTPHeader_EnforcesSpecSyntax()
+        {
+
+            Assert.Multiple(() => {
+
+                Assert.That(TOTPHTTPHeader.TryParse("0 CN63y502maVh",        out var raw,   out _), Is.True);
+                Assert.That(raw!.Type,  Is.EqualTo(TOTPHTTPHeaderType.RAW));
+                Assert.That(raw.Value,  Is.EqualTo("CN63y502maVh"));
+
+                Assert.That(TOTPHTTPHeader.TryParse(" \t1 gAzxPfYtmRgd\t ",  out var bound, out _), Is.True);
+                Assert.That(bound!.Type, Is.EqualTo(TOTPHTTPHeaderType.TLSChannelBinding));
+                Assert.That(bound.Value, Is.EqualTo("gAzxPfYtmRgd"));
+
+                foreach (var bad in new[] {
+                    "",
+                    "   ",
+                    "2 CN63y502maVh",
+                    "0  CN63y502maVh",
+                    "0 CN63 y502maVh",
+                    "0\tCN63y502maVh",
+                    "\u00850 CN63y502maVh",
+                    "0 CN63y502maVh\uFEFF",
+                    "0 CN63y502maV\u007F",
+                    "0 CN63y502ä"
+                })
+                {
+                    Assert.That(TOTPHTTPHeader.TryParse(bad, out _, out _),
+                                Is.False,
+                                $"Should reject malformed TOTP header: {bad}");
+                }
+
+            });
+
+        }
+
+        #endregion
+
+        #region GenerateTOTP_NullSharedSecret_ThrowsArgumentNullException
+
+        [Test]
+        public void GenerateTOTP_NullSharedSecret_ThrowsArgumentNullException()
+        {
+
+            Assert.Multiple(() => {
+
+                Assert.Throws<ArgumentNullException>(() => TOTPGenerator.GenerateTOTP (null!));
+                Assert.Throws<ArgumentNullException>(() => TOTPGenerator.GenerateTOTPs(null!));
+
+            });
+
+        }
+
+        #endregion
+
+        #region GenerateURL_ReplacesLowercaseOCPPPlaceholder
+
+        [Test]
+        public void GenerateURL_ReplacesLowercaseOCPPPlaceholder()
+        {
+
+            var timestamp = DateTimeOffset.FromUnixTimeMilliseconds(1716423785000);
+            var (url, _, _) = TOTPGenerator.GenerateURL(
+                                  timestamp,
+                                  URL.Parse("https://qr.example.com/{totp}/v1"),
+                                  "secure!Charging!"
+                              );
+
+            Assert.That(url, Is.EqualTo("https://qr.example.com/CN63y502maVh/v1"));
+
+        }
+
+        #endregion
+
     }
 
 }

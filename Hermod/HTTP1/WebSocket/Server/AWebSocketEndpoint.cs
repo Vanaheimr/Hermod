@@ -974,8 +974,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
             // A one-time password in the "TOTP" request header names no login:
             // it is the one of whoever the connection is known as already.
             // Never beside an Authorization, which says who is asking and was
-            // refused above.
-            if (Request.Authorization is null &&
+            // refused above (check the raw header field too, since malformed or
+            // unknown Authorization schemes parse as Request.Authorization == null).
+            if (Request.GetHeaderField("Authorization") is null &&
                 Request.TOTP is TOTPHTTPHeader totpHeader &&
                 TOTPLoginOfAConnection?.Invoke(Connection, Request) is String knownAs &&
                 ClientTOTPConfig.TryGetValue(knownAs, out var itsConfig) &&

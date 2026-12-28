@@ -148,7 +148,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                 return httpTOTPAuthentication;
             }
 
-            throw new ArgumentException($"The given login '{Login}' or time-based one-time password '{TOTP}' is invalid!");
+            throw new ArgumentException($"The given login '{Login}' or time-based one-time password is invalid!");
 
         }
 
@@ -196,6 +196,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
             if (WhyNotALogin(Login) is not null)
                 return false;
 
+            if (TOTP.IsNullOrEmpty())
+                return false;
+
             Login = TOTPGenerator.TrimWhitespace(Login);
 
             TOTPAuthentication = new HTTPTOTPAuthentication(
@@ -229,7 +232,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                 return httpTOTPAuthentication;
             }
 
-            throw new ArgumentException($"The given login '{Login}' or time-based one-time password configuration '{TOTPConfig}' is invalid!");
+            throw new ArgumentException($"The given login '{Login}' or time-based one-time password configuration is invalid!");
 
         }
 
@@ -275,6 +278,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
             TOTPAuthentication = null;
 
             if (WhyNotALogin(Login) is not null)
+                return false;
+
+            if (TOTPConfig is null)
                 return false;
 
             Login = TOTPGenerator.TrimWhitespace(Login);
@@ -835,8 +841,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         public override String ToString()
 
             => TOTPConfig?.TLSChannelBinding == true
-                   ? $"TOTP '{Login}':'{TOTP}' (TLS channel binding)"
-                   : $"TOTP '{Login}':'{TOTP}'";
+                   ? $"TOTP '{Login}' (TLS channel binding)"
+                   : $"TOTP '{Login}'";
 
         #endregion
 

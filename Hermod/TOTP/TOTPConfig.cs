@@ -32,7 +32,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod
     /// A configuration for Time-based One-Time Passwords (TOTPs).
     /// </summary>
     /// 
-    public class TOTPConfig
+    public class TOTPConfig : IEquatable<TOTPConfig>,
+                              IComparable<TOTPConfig>,
+                              IComparable
     {
 
         #region Data
@@ -530,22 +532,22 @@ namespace org.GraphDefined.Vanaheimr.Hermod
             if (TOTPConfig is null)
                 throw new ArgumentNullException(nameof(TOTPConfig), "The given TOTP config must not be null!");
 
-            var c = SharedSecret.                CompareTo(TOTPConfig.SharedSecret);
+            var c = SharedSecret.CompareTo(TOTPConfig.SharedSecret);
 
-            if (c == 0 && ValidityTime.HasValue && TOTPConfig.ValidityTime.HasValue)
-                c = ValidityTime.          Value.CompareTo(TOTPConfig.ValidityTime.          Value);
+            if (c == 0)
+                c = Nullable.Compare(ValidityTime, TOTPConfig.ValidityTime);
 
-            if (c == 0 && Length.      HasValue && TOTPConfig.Length.      HasValue)
-                c = Length.                Value.CompareTo(TOTPConfig.Length.                Value);
+            if (c == 0)
+                c = Nullable.Compare(Length, TOTPConfig.Length);
 
-            if (c == 0 && Alphabet is not null && TOTPConfig.Alphabet is not null)
-                c = Alphabet.                    CompareTo(TOTPConfig.Alphabet);
+            if (c == 0)
+                c = String.Compare(Alphabet, TOTPConfig.Alphabet, StringComparison.Ordinal);
 
-            if (c == 0 && TLSChannelBinding.HasValue && TOTPConfig.TLSChannelBinding.HasValue)
-                c = TLSChannelBinding.Value.CompareTo(TOTPConfig.TLSChannelBinding.Value);
+            if (c == 0)
+                c = Nullable.Compare(TLSChannelBinding, TOTPConfig.TLSChannelBinding);
 
-            if (c == 0 && HashAlgorithm.HasValue && TOTPConfig.HashAlgorithm.HasValue)
-                c = HashAlgorithm.         Value.CompareTo(TOTPConfig.HashAlgorithm.         Value);
+            if (c == 0)
+                c = Nullable.Compare(HashAlgorithm, TOTPConfig.HashAlgorithm);
 
             return c;
 
@@ -620,7 +622,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod
         /// </summary>
         public override String ToString()
 
-            => $"{SharedSecret}{(ValidityTime.HasValue ? $"{ValidityTime.Value.TotalSeconds} sec." : "")} {(Length.HasValue ? $"{Length.Value} characters" : "")} ({(Alphabet is not null ? Alphabet : "-")}){(TLSChannelBinding == true ? " uses TLS Exporter Material" : "")}{(HashAlgorithm.HasValue ? $" {HashAlgorithm.Value.AsText()}" : "")}";
+            => $"<redacted>{(ValidityTime.HasValue ? $" {ValidityTime.Value.TotalSeconds} sec." : "")}{(Length.HasValue ? $" {Length.Value} characters" : "")} ({(Alphabet is not null ? Alphabet : "-")}){(TLSChannelBinding == true ? " uses TLS Exporter Material" : "")}{(HashAlgorithm.HasValue ? $" {HashAlgorithm.Value.AsText()}" : "")}";
 
         #endregion
 

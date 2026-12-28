@@ -19,6 +19,8 @@
 
 using System;
 using System.Collections.Generic;
+using System.Security.Cryptography;
+using System.Text;
 
 using Newtonsoft.Json.Linq;
 
@@ -113,7 +115,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
             var (totp, _, _)  = TOTPGenerator.GenerateTOTP(
                                     ExpiryDate,
                                     FilePath + SharedSecret,
-                                    null,
+                                    ValidityTime,
                                     TOTPLength,
                                     Alphabet
                                 );
@@ -166,12 +168,23 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                      end) = TOTPGenerator.GenerateTOTPs(
                                 expiryDate.Value,
                                 filePath + SharedSecret,
-                                null,
+                                ValidityTime,
                                 TOTPLength,
                                 Alphabet
                             );
 
-                if (curr != token && prev != token && next != token)
+                static Boolean MatchesToken(String Supplied, String Expected)
+                    => Supplied.Length == Expected.Length &&
+                       CryptographicOperations.FixedTimeEquals(
+                           Encoding.UTF8.GetBytes(Supplied),
+                           Encoding.UTF8.GetBytes(Expected)
+                       );
+
+                var valid = MatchesToken(token, prev) |
+                            MatchesToken(token, curr) |
+                            MatchesToken(token, next);
+
+                if (!valid)
                     return new HTTPResponse.Builder(Request) {
                                HTTPStatusCode  = HTTPStatusCode.Unauthorized,
                                Server          = API.HTTPServer.HTTPServerName,
