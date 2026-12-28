@@ -1988,7 +1988,6 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
 
                 Assert.That((await SignUp(laptop, "hank")).Status,  Is.EqualTo(HttpStatusCode.Created));
 
-                // The management routes are for organization members: give the account one it may write to.
                 Assert.That(api.TryGetUser(User_Id.Parse("hank"), out var hank),  Is.True);
 
                 var acme = new Organization(Organization_Id.Parse("acme"), I18NString.Create("ACME"));
@@ -2421,6 +2420,152 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
                 Assert.That(refused.StatusCode,                               Is.EqualTo(HttpStatusCode.Forbidden));
                 Assert.That(refused.Headers.Location,                         Is.Null);
                 Assert.That(refused.Headers.Contains("X-LocationAfterAuth"),  Is.False);
+
+            }
+            finally
+            {
+                await StopAsync(server, client, directory);
+            }
+
+        }
+
+        #endregion
+
+        #region What_Is_The_Users_Own_Needs_No_Organization()
+
+        /// <summary>
+        /// Somebody without an organization reaches their own account, API keys,
+        /// SSH keys and notifications, and changes their own password, and so
+        /// does a guest. They reach nobody else's, and are not told whether there
+        /// is such an account.
+        /// </summary>
+        /// <remarks>
+        /// Everything below ~/users/{UserId} asked for an organization first, and
+        /// only then whose account it was. Two routes still do, on purpose: the one
+        /// that takes the whole account, and the one that takes addresses this API
+        /// would write to.
+        /// </remarks>
+        [Test]
+        public async Task What_Is_The_Users_Own_Needs_No_Organization()
+        {
+
+            var (server, api, client, directory) = await StartAsync(WithTemplates: true);
+
+            try
+            {
+
+                var nobody   = new Browser(client);
+                var norbert  = new Browser(client);
+                var gustav   = new Browser(client);
+                var victor   = new Browser(client);
+
+                Assert.That((await SignUp(norbert, "norbert")).Status,  Is.EqualTo(HttpStatusCode.Created));
+                Assert.That((await SignUp(gustav,  "gustav")). Status,  Is.EqualTo(HttpStatusCode.Created));
+                Assert.That((await SignUp(victor,  "victor")). Status,  Is.EqualTo(HttpStatusCode.Created));
+
+                var acme     = new Organization(Organization_Id.Parse("acme"), I18NString.Create("ACME"));
+
+                Assert.That((await api.AddOrganization(acme)).Result,  Is.EqualTo(CommandResult.Success));
+                Assert.That((await api.AddUserToOrganization(UserOf(api, User_Id.Parse("gustav")), User2OrganizationEdgeLabel.IsGuest,  acme)).IsSuccess,  Is.True);
+                Assert.That((await api.AddUserToOrganization(UserOf(api, User_Id.Parse("victor")), User2OrganizationEdgeLabel.IsMember, acme)).IsSuccess,  Is.True);
+
+                var get      = HttpMethod.Get;
+                var delete   = HttpMethod.Delete;
+                var set      = new HttpMethod("SET");
+                var add      = new HttpMethod("ADD");
+
+                async Task Expect(Browser Browser, HttpMethod Method, String Path, Object? Body, HttpStatusCode Status, String Who)
+
+                    => Assert.That((await Browser.Call(Method, $"accounts/users/{Path}", Body)).Status,
+                                   Is.EqualTo(Status),
+                                   $"{Who}: {Method} {Path} {Browser.LastBody}");
+
+                using (Assert.EnterMultipleScope())
+                {
+
+                    foreach (var (browser, name, who) in new[] {
+                                                             (norbert,  "norbert",  "somebody without an organization"),
+                                                             (gustav,   "gustav",   "a guest")
+                                                         })
+                    {
+
+                        #region Their own
+
+                        await Expect(browser, get,     name,                                  null,  HttpStatusCode.OK,  who);
+                        Assert.That(browser.LastBody,  Does.Contain($"{name}@example.test"),  who);
+                        Assert.That(browser.LastBody,  Does.Not.Contain("youCanEdit"),        $"{who}: SET would not let them");
+
+                        await Expect(browser, get,     $"{name}/organizations",               null,  HttpStatusCode.OK,  who);
+                        if (name == "norbert")
+                            Assert.That(browser.LastBody.Trim(),  Is.EqualTo("[]"),           $"{who} is not told of any");
+
+                        await Expect(browser, get,     $"{name}/notifications",               null,  HttpStatusCode.OK,  who);
+                        await Expect(browser, delete,  $"{name}/notifications",  Array.Empty<Object>(),  HttpStatusCode.OK,  who);
+
+                        var key    = $"{name}s-own-key-0123456789abcdefghijk";
+                        var keyId  = APIKey_Id.Of(APIKey_Id.Parse(key));
+
+                        await Expect(browser, add,     $"{name}/APIKeys",
+                                     JObject.Parse(new APIKey(APIKey_Id.Parse(key), User_Id.Parse(name)).ToJSON().ToString()),
+                                     HttpStatusCode.OK,  who);
+                        await Expect(browser, get,     $"{name}/APIKeys",                     null,  HttpStatusCode.OK,  who);
+                        Assert.That(browser.LastBody,  Does.Contain(keyId.ToString()),        who);
+                        await Expect(browser, set,     $"{name}/APIKeys/{keyId}",  new { isDisabled = true },  HttpStatusCode.OK,  who);
+                        await Expect(browser, delete,  $"{name}/APIKeys/{keyId}",             null,  HttpStatusCode.OK,  who);
+                        Assert.That(api.TryGetAPIKey(keyId, out _),  Is.False,                who);
+
+                        await Expect(browser, get,     $"{name}/SSHKeys",                     null,  HttpStatusCode.OK,  who);
+
+                        await Expect(browser, set,     $"{name}/password",
+                                     new { currentPassword = "Wrong-Horse-1",    newPassword = "Correct-Horse-2" },  HttpStatusCode.Forbidden,  who);
+                        await Expect(browser, set,     $"{name}/password",
+                                     new { currentPassword = "Correct-Horse-1",  newPassword = "Correct-Horse-2" },  HttpStatusCode.OK,         who);
+                        Assert.That((await new Browser(client).Call(HttpMethod.Post, "accounts/auth/login", new { login = name, password = "Correct-Horse-2" })).Status,
+                                    Is.EqualTo(HttpStatusCode.OK),  who);
+
+                        #endregion
+
+                        #region Somebody else's
+
+                        foreach (var (method, path, body) in new (HttpMethod, String, Object?)[] {
+                                                                 (get,     "",               null),
+                                                                 (get,     "/APIKeys",       null),
+                                                                 (get,     "/SSHKeys",       null),
+                                                                 (delete,  "/notifications", Array.Empty<Object>()),
+                                                                 (set,     "/password",      new { currentPassword = "Correct-Horse-1", newPassword = "Correct-Horse-3" })
+                                                             })
+                        {
+                            await Expect(browser, method, "victor" + path, body, HttpStatusCode.Forbidden,     who);
+                            await Expect(nobody,  method, name     + path, body, HttpStatusCode.Unauthorized,  "nobody signed in");
+                        }
+
+                        #endregion
+
+                        // Whoever is let into the route is still told 403 for what is not theirs to say.
+                        await Expect(browser, add,     $"{name}/APIKeys",
+                                     JObject.Parse(new APIKey(APIKey_Id.Parse("victors-key-0123456789abcdefghijkl"), User_Id.Parse("victor")).ToJSON().ToString()),
+                                     HttpStatusCode.Forbidden,  who);
+
+                        // The whole account is not theirs to set.
+                        await Expect(browser, set,     name,  new { },  HttpStatusCode.Forbidden,  who);
+
+                    }
+
+                    // Without an organization there is no telling who else is here.
+                    foreach (var path in new[] { "", "/APIKeys", "/SSHKeys", "/organizations", "/notifications" })
+                    {
+                        await Expect(norbert,  get,  "victor"  + path,  null,  HttpStatusCode.Forbidden,  "an account there is");
+                        await Expect(norbert,  get,  "nowhere" + path,  null,  HttpStatusCode.Forbidden,  "an account there is not");
+                    }
+
+                    // Nor has this API to write to any address somebody without one names.
+                    await Expect(norbert,  set,  "norbert/notifications",  Array.Empty<Object>(),  HttpStatusCode.Forbidden,  "somebody without an organization");
+
+                    // A member may set their account, and is told so.
+                    await Expect(victor,   get,  "victor",  null,  HttpStatusCode.OK,  "a member");
+                    Assert.That(victor.LastBody,  Does.Contain("youCanEdit"));
+
+                }
 
             }
             finally

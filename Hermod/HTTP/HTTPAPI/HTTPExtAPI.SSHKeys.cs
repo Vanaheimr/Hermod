@@ -685,11 +685,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
             HTTPUser  = null!;
 
             // HTTP 401 Unauthorized, where nobody is signed in.
-            if (!TryGetHTTPUser(Request,
-                                out var httpUser,
-                                out _,
-                                out Refusal,
-                                Recursive: true))
+            if (!TryGetHTTPUserOrOwner(Request,
+                                       out var httpUser,
+                                       out Refusal))
             {
                 return false;
             }

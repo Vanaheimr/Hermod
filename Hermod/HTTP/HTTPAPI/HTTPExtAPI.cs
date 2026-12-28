@@ -4151,6 +4151,56 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
         #endregion
 
+        #region (private) TryGetHTTPUserOrOwner(Request, User, ErrorResponseBuilder, AccessLevel = ReadOnly)
+
+        /// <summary>
+        /// Like TryGetHTTPUser(...), for the routes below ~/users/{UserId} of what is the user's
+        /// own: whoever asks about their own account needs no organization for it.
+        /// </summary>
+        /// <remarks>
+        /// Somebody without an organization was told 403 about their own API keys, SSH keys and
+        /// notifications, and a guest could not change their own password.
+        ///
+        /// Only the account of the URL is let through, and not everybody signed in: the routes
+        /// answer 404 for an account there is not, which would tell anybody who had signed
+        /// themselves up who else is here.
+        ///
+        /// Not for SET ~/users/{UserId} and SET ~/users/{UserId}/notifications, on purpose. The
+        /// first takes the whole account, "isAuthenticated" included, and the second any e-mail
+        /// address for this API to write to.
+        /// </remarks>
+        /// <param name="Request">An HTTP request.</param>
+        /// <param name="User">The user behind the request.</param>
+        /// <param name="ErrorResponseBuilder">The answer that says why not.</param>
+        /// <param name="AccessLevel">What it takes in an organization to ask about somebody else.</param>
+        private Boolean TryGetHTTPUserOrOwner(HTTPRequest                                     Request,
+                                              [NotNullWhen(true)]  out IUser?                 User,
+                                              [NotNullWhen(false)] out HTTPResponse.Builder?  ErrorResponseBuilder,
+                                              Access_Levels                                   AccessLevel  = Access_Levels.ReadOnly)
+        {
+
+            if (TryGetHTTPUser(Request, out User) &&
+                User is not null                  &&
+               !User.Equals(Anonymous)            &&
+                Request.TryGetURLParameter(HTTPExtAPIExtensions.UserIdParameter, out var userIdText) &&
+                User_Id.TryParse(userIdText, out var userId) &&
+                User.Id == userId)
+            {
+                ErrorResponseBuilder = null;
+                return true;
+            }
+
+            return TryGetHTTPUser(Request,
+                                  out User,
+                                  out _,
+                                  out ErrorResponseBuilder,
+                                  AccessLevel,
+                                  Recursive: true);
+
+        }
+
+        #endregion
+
         #region (private) MayAdministrate(User, Organization)
 
         /// <summary>
@@ -7239,12 +7289,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                                   #region Get HTTP user and its organizations
 
                                   // Will return HTTP 401 Unauthorized, when the HTTP user is unknown!
-                                  if (!TryGetHTTPUser(Request,
-                                                      out var httpUser,
-                                                      out var httpOrganizations,
-                                                      out var httpResponseBuilder,
-                                                      Access_Levels.ReadOnly,
-                                                      Recursive: true))
+                                  if (!TryGetHTTPUserOrOwner(Request,
+                                                             out var httpUser,
+                                                             out var httpResponseBuilder))
                                   {
                                       return Task.FromResult(httpResponseBuilder!.AsImmutable);
                                   }
@@ -7284,8 +7331,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
                                   var userJSON = user.ToJSON(false);
 
-                                  // You request your own profile or you are a valid *admin*
-                                  if (httpUser == user || CanImpersonate(httpUser, user, Access_Levels.ReadWrite))
+                                  // You request your own profile or you are a valid *admin* - and SET of it
+                                  // would let you: it takes an organization you are more than a guest of.
+                                  if (httpUser == user
+                                          ? httpUser.Organizations(Access_Levels.ReadWrite, Recursive: true).Any()
+                                          : CanImpersonate(httpUser, user, Access_Levels.ReadWrite))
                                       userJSON.Add(new JProperty("youCanEdit", true));
 
 
@@ -7898,12 +7948,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                                   #region Get HTTP user and its organizations
 
                                   // Will return HTTP 401 Unauthorized, when the HTTP user is unknown!
-                                  if (!TryGetHTTPUser(Request,
-                                                      out var httpUser,
-                                                      out var httpOrganizations,
-                                                      out var httpResponseBuilder,
-                                                      Access_Levels.ReadWrite,
-                                                      Recursive: true))
+                                  if (!TryGetHTTPUserOrOwner(Request,
+                                                             out var httpUser,
+                                                             out var httpResponseBuilder,
+                                                             Access_Levels.ReadWrite))
                                   {
                                       return httpResponseBuilder;
                                   }
@@ -8092,11 +8140,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                                   #region Get HTTP user and its organizations
 
                                   // Will return HTTP 401 Unauthorized, when the HTTP user is unknown!
-                                  if (!TryGetHTTPUser(Request,
-                                                      out var httpUser,
-                                                      out var httpOrganizations,
-                                                      out var httpResponseBuilder,
-                                                      Recursive: true))
+                                  if (!TryGetHTTPUserOrOwner(Request,
+                                                             out var httpUser,
+                                                             out var httpResponseBuilder))
                                   {
                                       return Task.FromResult(httpResponseBuilder!.AsImmutable);
                                   }
@@ -8164,11 +8210,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                                   #region Get HTTP user and its organizations
 
                                   // Will return HTTP 401 Unauthorized, when the HTTP user is unknown!
-                                  if (!TryGetHTTPUser(Request,
-                                                      out var httpUser,
-                                                      out var httpOrganizations,
-                                                      out var httpResponseBuilder,
-                                                      Recursive: true))
+                                  if (!TryGetHTTPUserOrOwner(Request,
+                                                             out var httpUser,
+                                                             out var httpResponseBuilder))
                                   {
                                       return Task.FromResult(httpResponseBuilder!.AsImmutable);
                                   }
@@ -8405,12 +8449,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                                   #region Get HTTP user and its organizations
 
                                   // Will return HTTP 401 Unauthorized, when the HTTP user is unknown!
-                                  if (!TryGetHTTPUser(Request,
-                                                      out var httpUser,
-                                                      out var httpOrganizations,
-                                                      out var httpResponseBuilder,
-                                                      Access_Levels.ReadOnly,
-                                                      Recursive: true))
+                                  if (!TryGetHTTPUserOrOwner(Request,
+                                                             out var httpUser,
+                                                             out var httpResponseBuilder))
                                   {
                                       return httpResponseBuilder;
                                   }
@@ -8589,11 +8630,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                                   #region Get HTTP user and its organizations
 
                                   // Will return HTTP 401 Unauthorized, when the HTTP user is unknown!
-                                  if (!TryGetHTTPUser(Request,
-                                                      out var httpUser,
-                                                      out var httpOrganizations,
-                                                      out var httpResponseBuilder,
-                                                      Recursive: true))
+                                  if (!TryGetHTTPUserOrOwner(Request,
+                                                             out var httpUser,
+                                                             out var httpResponseBuilder))
                                   {
                                       return Task.FromResult(httpResponseBuilder!.AsImmutable);
                                   }
@@ -8664,11 +8703,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                                   #region Get HTTP user and its organizations
 
                                   // Will return HTTP 401 Unauthorized, when the HTTP user is unknown!
-                                  if (!TryGetHTTPUser(Request,
-                                                      out var httpUser,
-                                                      out var httpOrganizations,
-                                                      out var httpResponseBuilder,
-                                                      Recursive: true))
+                                  if (!TryGetHTTPUserOrOwner(Request,
+                                                             out var httpUser,
+                                                             out var httpResponseBuilder))
                                   {
                                       return Task.FromResult(httpResponseBuilder!.AsImmutable);
                                   }
@@ -8747,11 +8784,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                                   #region Get HTTP user and its organizations
 
                                   // Will return HTTP 401 Unauthorized, when the HTTP user is unknown!
-                                  if (!TryGetHTTPUser(Request,
-                                                      out var httpUser,
-                                                      out var httpOrganizations,
-                                                      out var httpResponseBuilder,
-                                                      Recursive: true))
+                                  if (!TryGetHTTPUserOrOwner(Request,
+                                                             out var httpUser,
+                                                             out var httpResponseBuilder))
                                   {
                                       return httpResponseBuilder;
                                   }
@@ -8936,11 +8971,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                                   #region Get HTTP user and its organizations
 
                                   // Will return HTTP 401 Unauthorized, when the HTTP user is unknown!
-                                  if (!TryGetHTTPUser(Request,
-                                                      out var httpUser,
-                                                      out var httpOrganizations,
-                                                      out var httpResponseBuilder,
-                                                      Recursive: true))
+                                  if (!TryGetHTTPUserOrOwner(Request,
+                                                             out var httpUser,
+                                                             out var httpResponseBuilder))
                                   {
                                       return httpResponseBuilder;
                                   }
@@ -9122,11 +9155,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                                          };
 
                                   // Will return HTTP 401 Unauthorized, when the HTTP user is unknown!
-                                  if (!TryGetHTTPUser(Request,
-                                                      out var httpUser,
-                                                      out _,
-                                                      out var httpResponseBuilder,
-                                                      Recursive: true))
+                                  if (!TryGetHTTPUserOrOwner(Request,
+                                                             out var httpUser,
+                                                             out var httpResponseBuilder))
                                   {
                                       return httpResponseBuilder;
                                   }
