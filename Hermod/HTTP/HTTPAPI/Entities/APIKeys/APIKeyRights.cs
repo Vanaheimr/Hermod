@@ -50,6 +50,30 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                 _                         => "readOnly",
             };
 
+
+        /// <summary>
+        /// Whether an API key with the given access rights signs a request with the given
+        /// HTTP method in: one for reading only for the safe methods, which change nothing
+        /// on the server (HTTPMethod.IsSafe), and the others for every method.
+        /// </summary>
+        /// <param name="APIKeyRight">The access rights of an API key.</param>
+        /// <param name="HTTPMethod">The HTTP method of a request.</param>
+        public static Boolean Allows(this APIKeyRights  APIKeyRight,
+                                     HTTPMethod         HTTPMethod)
+
+            => HTTPMethod.IsSafe ||
+               APIKeyRight is APIKeyRights.ReadWrite or APIKeyRights.ReadWriteNew;
+
+
+        /// <summary>
+        /// Whether a request signed in by an API key with the given access rights may add
+        /// new API keys.
+        /// </summary>
+        /// <param name="APIKeyRight">The access rights of an API key.</param>
+        public static Boolean AllowsNewAPIKeys(this APIKeyRights APIKeyRight)
+
+            => APIKeyRight == APIKeyRights.ReadWriteNew;
+
     }
 
     /// <summary>
@@ -59,17 +83,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
     {
 
         /// <summary>
-        /// Read-only access.
+        /// Read-only access: requests with a safe HTTP method, e.g. GET.
         /// </summary>
         ReadOnly,
 
         /// <summary>
-        /// Read & write access.
+        /// Read &amp; write access, but not for creating new API keys.
         /// </summary>
         ReadWrite,
 
         /// <summary>
-        /// Read & write access and can create new API keys.
+        /// Read &amp; write access and can create new API keys.
         /// </summary>
         ReadWriteNew
 

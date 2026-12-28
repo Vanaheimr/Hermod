@@ -608,7 +608,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         /// <summary>
         /// The account behind the request (session cookie, HTTP Basic Auth or
         /// API key) and, when the request carries a session cookie, its session.
-        /// Otherwise the 401 response, which also expires a stale session cookie.
+        /// Otherwise the 401 response, which also expires a stale session cookie -
+        /// or a 403 for an API key whose access rights are not for this request.
         /// </summary>
         public Boolean TryGetSignedInUser(HTTPRequest                             Request,
                                           [NotNullWhen(true)]  out IUser?         User,
@@ -629,10 +630,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
             User = null;
 
+            var refusedForItsKey = IsRefusedForItsAPIKey(Request);
+
             var builder = new HTTPResponse.Builder(Request) {
-                              HTTPStatusCode  = HTTPStatusCode.Unauthorized,
+                              HTTPStatusCode  = refusedForItsKey
+                                                    ? HTTPStatusCode.Forbidden
+                                                    : HTTPStatusCode.Unauthorized,
                               ContentType     = HTTPContentType.Application.JSON_UTF8,
-                              Content         = new JObject(new JProperty("description", "Sign in required.")).ToString(Formatting.None).ToUTF8Bytes(),
+                              Content         = refusedForItsKey
+                                                    ? APIKeyRightsRefusal
+                                                    : new JObject(new JProperty("description", "Sign in required.")).ToString(Formatting.None).ToUTF8Bytes(),
                               CacheControl    = "no-store"
                           };
 

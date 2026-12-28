@@ -3987,13 +3987,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
             #region Get user from API Key...
 
-            if (TryGetValidAPIKey(Request.API_Key, out var apiKey) &&
-                apiKey is not null &&
-                _APIKeyIsValidFrom(apiKey, Request) &&
-                TryGetUser(apiKey.UserId, out User))
-            {
+            if (TryGetAPIKeyUser(Request, out User))
                 return true;
-            }
 
             #endregion
 
@@ -4013,6 +4008,88 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
             return false;
 
         }
+
+        #endregion
+
+        #region (private) TryGetAPIKeyOf   (Request, out APIKey, out User)
+
+        /// <summary>
+        /// The valid API key a request presents, and its user, whatever its access rights.
+        /// </summary>
+        private Boolean TryGetAPIKeyOf(HTTPRequest                       Request,
+                                       [NotNullWhen(true)] out APIKey?  APIKey,
+                                       [NotNullWhen(true)] out IUser?   User)
+        {
+
+            if (TryGetValidAPIKey(Request.API_Key, out APIKey) &&
+                APIKey is not null &&
+                _APIKeyIsValidFrom(APIKey, Request) &&
+                TryGetUser(APIKey.UserId, out User) &&
+                User is not null)
+            {
+                return true;
+            }
+
+            APIKey  = null;
+            User    = null;
+            return false;
+
+        }
+
+        #endregion
+
+        #region (private) TryGetAPIKeyUser (Request, out User)
+
+        /// <summary>
+        /// The user whose API key a request presents, when the access rights of the key are
+        /// for its HTTP method. The one way in for an API key: TryGetHTTPUser and the
+        /// HTTPAuthPipeline (CheckHTTPAPIKey) both take it.
+        /// </summary>
+        /// <remarks>
+        /// The access rights were kept and shown, but nobody asked them: a key for reading
+        /// only wrote, added keys, and deleted the account it was made for.
+        ///
+        /// A key without the right signs nobody in, so a route that only asks who is there
+        /// is closed to it as well. The answer is a 403 where IsRefusedForItsAPIKey is asked.
+        /// </remarks>
+        private Boolean TryGetAPIKeyUser(HTTPRequest                      Request,
+                                         [NotNullWhen(true)] out IUser?  User)
+        {
+
+            if (TryGetAPIKeyOf(Request, out var apiKey, out User) &&
+                apiKey.AccessRights.Allows(Request.HTTPMethod))
+            {
+                Request.AuthenticatedByAPIKey = apiKey;
+                return true;
+            }
+
+            User = null;
+            return false;
+
+        }
+
+        #endregion
+
+        #region (private) IsRefusedForItsAPIKey(Request)
+
+        /// <summary>
+        /// Whether a request nobody is signed in for presents an API key that would have
+        /// signed its user in, if its access rights were for this HTTP method: known, but
+        /// not allowed, and so HTTP 403 Forbidden and not 401 Unauthorized.
+        /// </summary>
+        private Boolean IsRefusedForItsAPIKey(HTTPRequest Request)
+
+            => TryGetAPIKeyOf(Request, out var apiKey, out _) &&
+              !apiKey.AccessRights.Allows(Request.HTTPMethod);
+
+        /// <summary>
+        /// What a request is told that is refused for the access rights of its API key.
+        /// </summary>
+        private static Byte[] APIKeyRightsRefusal
+
+            => JSONObject.Create(
+                   new JProperty("description", "The access rights of this API key do not allow this operation!")
+               ).ToUTF8Bytes();
 
         #endregion
 
@@ -4048,7 +4125,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         /// The user behind the request and its organizations having the given access level,
         /// or the answer that says why not: HTTP 401 Unauthorized, and the way to the login,
         /// for nobody signed in - and HTTP 403 Forbidden for somebody who is, but has no such
-        /// organization.
+        /// organization, or whose API key is not for this HTTP method.
         /// </summary>
         /// <remarks>
         /// It was 401 for both. That tells a page that its session is gone, and sends somebody
@@ -4093,6 +4170,18 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                                               Connection          = ConnectionType.KeepAlive
                                           }
 
+                                        : IsRefusedForItsAPIKey(Request)
+
+                                        ? new HTTPResponse.Builder(Request) {
+                                              HTTPStatusCode      = HTTPStatusCode.Forbidden,
+                                              Date                = Timestamp.Now,
+                                              Server              = HTTPServer?.HTTPServerName,
+                                              CacheControl        = "private, max-age=0, no-cache",
+                                              ContentType         = HTTPContentType.Application.JSON_UTF8,
+                                              Content             = APIKeyRightsRefusal,
+                                              Connection          = ConnectionType.KeepAlive
+                                          }
+
                                         : new HTTPResponse.Builder(Request) {
                                               HTTPStatusCode      = HTTPStatusCode.Unauthorized,
                                               Location            = Location.From(RootPath + "login?redirect=" + Request.Path.ToString()),
@@ -4133,6 +4222,20 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                     ResponseBuilder.HTTPStatusCode  = HTTPStatusCode.Forbidden;
                     ResponseBuilder.Date            = Timestamp.Now;
                     ResponseBuilder.CacheControl    = "private, max-age=0, no-cache";
+                    ResponseBuilder.Connection      = ConnectionType.KeepAlive;
+
+                    return false;
+
+                }
+
+                if (IsRefusedForItsAPIKey(Request))
+                {
+
+                    ResponseBuilder.HTTPStatusCode  = HTTPStatusCode.Forbidden;
+                    ResponseBuilder.Date            = Timestamp.Now;
+                    ResponseBuilder.CacheControl    = "private, max-age=0, no-cache";
+                    ResponseBuilder.ContentType     = HTTPContentType.Application.JSON_UTF8;
+                    ResponseBuilder.Content         = APIKeyRightsRefusal;
                     ResponseBuilder.Connection      = ConnectionType.KeepAlive;
 
                     return false;
@@ -4364,7 +4467,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         /// <summary>
         /// Whether the user behind the request is in the root group, for the administrative
         /// routes, or the answer that says why not: HTTP 401 Unauthorized for nobody signed in,
-        /// and HTTP 403 Forbidden for somebody who is, but not in that group.
+        /// and HTTP 403 Forbidden for somebody who is, but not in that group, or whose API key
+        /// is not for this HTTP method.
         /// </summary>
         /// <remarks>
         /// It asked Request.User, which only a HTTPAuthPipeline sets: without one everybody was
@@ -4385,7 +4489,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
             }
 
             Refusal = new HTTPResponse.Builder(Request) {
-                          HTTPStatusCode             = user is null || user.Equals(Anonymous)
+                          HTTPStatusCode             = (user is null || user.Equals(Anonymous)) && !IsRefusedForItsAPIKey(Request)
                                                            ? HTTPStatusCode.Unauthorized
                                                            : HTTPStatusCode.Forbidden,
                           Server                     = HTTPServer?.HTTPServerName,
@@ -8839,6 +8943,28 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                                                              out var httpResponseBuilder))
                                   {
                                       return httpResponseBuilder;
+                                  }
+
+                                  #endregion
+
+                                  #region Is an API key allowed to add another one?
+
+                                  if (Request.AuthenticatedByAPIKey?.AccessRights.AllowsNewAPIKeys() == false)
+                                  {
+
+                                      return new HTTPResponse.Builder(Request) {
+                                                 HTTPStatusCode             = HTTPStatusCode.Forbidden,
+                                                 Server                     = HTTPServer?.HTTPServerName,
+                                                 Date                       = Timestamp.Now,
+                                                 AccessControlAllowOrigin   = "*",
+                                                 AccessControlAllowMethods  = [ HTTPMethod.ADD, HTTPMethod.GET ],
+                                                 AccessControlAllowHeaders  = [ "Content-Type", "Accept", "Authorization" ],
+                                                 ContentType                = HTTPContentType.Application.JSON_UTF8,
+                                                 Content                    = APIKeyRightsRefusal,
+                                                 Connection                 = ConnectionType.KeepAlive,
+                                                 Vary                       = "Accept"
+                                             }.AsImmutable;
+
                                   }
 
                                   #endregion
@@ -14919,21 +15045,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
         #region CheckHTTPAPIKey(Request)
 
+        /// <summary>
+        /// The user whose API key the request presents, when the key is valid and its access
+        /// rights are for the HTTP method of the request.
+        /// </summary>
         public IUser? CheckHTTPAPIKey(HTTPRequest Request)
-        {
 
-            if (Request.API_Key.HasValue &&
-                TryGetAPIKey(APIKey_Id.Of(Request.API_Key.Value), out var apiKey) &&
-                APIKeyIsValid(apiKey!) &&
-                _APIKeyIsValidFrom(apiKey!, Request) &&
-                TryGetUser(apiKey!.UserId, out var user))
-            {
-                return user;
-            }
-
-            return null;
-
-        }
+            => TryGetAPIKeyUser(Request, out var user)
+                   ? user
+                   : null;
 
         #endregion
 

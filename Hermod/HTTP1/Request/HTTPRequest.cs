@@ -1424,6 +1424,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         public IUser? User { get; set; }
 
         /// <summary>
+        /// The API key the user of this request was signed in by, if it was one: what the
+        /// request may do is then for the access rights of the key to say as well.
+        /// </summary>
+        public APIKey? AuthenticatedByAPIKey { get; set; }
+
+        /// <summary>
         /// Whether this request was authenticated via the standalone <c>TOTP</c>
         /// request header (Section 6 of the TOTP HTTP Authentication specification).
         /// When true, <see cref="HTTPServer"/> ensures the response carries
@@ -1724,6 +1730,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
             ChunkWorker             = Request.ChunkWorker;
             UseChunkWorker          = Request.UseChunkWorker;
             User                    = Request.User;
+            AuthenticatedByAPIKey   = Request.AuthenticatedByAPIKey;
 
             this.Cookies = GetHeaderField(HTTPRequestHeaderField.Cookie) ?? new HTTPCookies();
 
