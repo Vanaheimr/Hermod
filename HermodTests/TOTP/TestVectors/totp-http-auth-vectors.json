@@ -268,6 +268,26 @@
       "header": "TOTP login=\"Y2hhcmdpbmdzdGF0aW9uLTAwMA=\", totp=\"Q042M3k1MDJtYVZo\""
     },
     {
+      "id": "login-base64-unused-bits-one-padding-character",
+      "description": "The last character before one padding character has two bits that encode nothing: set, they are rejected, not ignored.",
+      "header": "TOTP login=\"Y2hhcmdpbmdzdGF0aW9uLTAwMDF=\", totp=\"Q042M3k1MDJtYVZo\""
+    },
+    {
+      "id": "login-base64-unused-bits-two-padding-characters",
+      "description": "Before two padding characters there are four, here with the highest set.",
+      "header": "TOTP login=\"Y2hhcmdpbmdzdGF0aW9uLTAwMI==\", totp=\"Q042M3k1MDJtYVZo\""
+    },
+    {
+      "id": "login-base64-unused-bits-unpadded",
+      "description": "The same bits without the padding, in the token form.",
+      "header": "TOTP login=Y2hhcmdpbmdzdGF0aW9uLTAwMDG, totp=\"Q042M3k1MDJtYVZo\""
+    },
+    {
+      "id": "totp-base64-unused-bits",
+      "description": "The same in the token, here one of 11 characters.",
+      "header": "TOTP login=\"Y2hhcmdpbmdzdGF0aW9uLTAwMDE=\", totp=\"Q042M3k1MDJtYVZ=\""
+    },
+    {
       "id": "login-base64-leading-whitespace",
       "description": "Whitespace inside the quotes is no Base64, and not removed.",
       "header": "TOTP login=\" Y2hhcmdpbmdzdGF0aW9uLTAwMDE=\", totp=\"Q042M3k1MDJtYVZo\""
