@@ -2432,6 +2432,90 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
 
         #endregion
 
+        #region The_Administrative_Routes_Are_For_The_Root_Group()
+
+        /// <summary>
+        /// The administrative routes tell nobody signed in 401, somebody signed
+        /// in who is not in the root group 403, and let those of the root group
+        /// in - with the authentication pipeline and without it.
+        /// </summary>
+        /// <remarks>
+        /// They asked Request.User, which only the pipeline sets. Without it
+        /// those of the root group were told 401 as well. ~/createGCDump is only
+        /// asked by those it refuses: it walks the whole heap. And of ~/monitoring
+        /// it is only asked whether it lets somebody in, not whether it can tell
+        /// the free memory: that takes wmic, which newer Windows do not have.
+        /// </remarks>
+        [Test]
+        public async Task The_Administrative_Routes_Are_For_The_Root_Group()
+        {
+
+            var (server, api, client, directory) = await StartAsync(WithTemplates: true);
+
+            try
+            {
+
+                var nobody   = new Browser(client);
+                var norbert  = new Browser(client);
+                var ruth     = new Browser(client);
+
+                Assert.That((await SignUp(norbert, "norbert")).Status,  Is.EqualTo(HttpStatusCode.Created));
+                Assert.That((await SignUp(ruth,    "ruth")).   Status,  Is.EqualTo(HttpStatusCode.Created));
+
+                Assert.That((await api.AddUserGroup(new UserGroup(HTTPExtAPI.rootGroupId, I18NString.Create("Root")))).Result,  Is.EqualTo(CommandResult.Success));
+                Assert.That(api.TryGetUserGroup(HTTPExtAPI.rootGroupId, out var root),  Is.True);
+                Assert.That((await api.AddUserToUserGroup((User) UserOf(api, User_Id.Parse("ruth")), User2UserGroupEdgeLabel.IsMember, (UserGroup) root!)).IsSuccess,  Is.True);
+
+                foreach (var withPipeline in new[] { false, true })
+                {
+
+                    if (withPipeline)
+                        api.AddHTTPAuthPipeline();
+
+                    var how = withPipeline ? "with the pipeline" : "without the pipeline";
+
+                    using (Assert.EnterMultipleScope())
+                    {
+
+                        foreach (var (method, path) in new[] {
+                                                           (HttpMethod.Get,   "accounts/monitoring"),
+                                                           (HttpMethod.Post,  "accounts/monitoring"),
+                                                           (HttpMethod.Post,  "accounts/createGCDump"),
+                                                           (HttpMethod.Post,  "accounts/restart"),
+                                                           (HttpMethod.Post,  "accounts/stop")
+                                                       })
+                        {
+
+                            var body = method == HttpMethod.Post ? new { content = "123" } : null;
+
+                            Assert.That((await nobody. Call(method, path, body)).Status,  Is.EqualTo(HttpStatusCode.Unauthorized),  $"nobody signed in, {how}: {method} {path}");
+                            Assert.That((await norbert.Call(method, path, body)).Status,  Is.EqualTo(HttpStatusCode.Forbidden),     $"not in the root group, {how}: {method} {path}");
+
+                            if (path.EndsWith("createGCDump"))
+                                continue;
+
+                            Assert.That((await ruth.Call(method, path, body)).Status,
+                                        path.EndsWith("monitoring")
+                                            ? Is.Not.EqualTo(HttpStatusCode.Unauthorized).And.Not.EqualTo(HttpStatusCode.Forbidden)
+                                            : Is.EqualTo(HttpStatusCode.OK),
+                                        $"in the root group, {how}: {method} {path} {ruth.LastBody}");
+
+                        }
+
+                    }
+
+                }
+
+            }
+            finally
+            {
+                await StopAsync(server, client, directory);
+            }
+
+        }
+
+        #endregion
+
         #region Disabling_An_Account_Closes_Every_Door()
 
         /// <summary>

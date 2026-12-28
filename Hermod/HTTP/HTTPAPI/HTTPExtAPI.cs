@@ -4257,6 +4257,50 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
         }
 
+        #region (private) IsInRootGroup(Request, out Refusal)
+
+        /// <summary>
+        /// Whether the user behind the request is in the root group, for the administrative
+        /// routes, or the answer that says why not: HTTP 401 Unauthorized for nobody signed in,
+        /// and HTTP 403 Forbidden for somebody who is, but not in that group.
+        /// </summary>
+        /// <remarks>
+        /// It asked Request.User, which only a HTTPAuthPipeline sets: without one everybody was
+        /// nobody, those of the root group included. TryGetHTTPUser knows the pipeline as well as
+        /// the session, HTTP Basic Auth and the API keys, and turns disabled accounts away.
+        /// </remarks>
+        /// <param name="Request">An HTTP request.</param>
+        /// <param name="Refusal">The answer, when the user is not in the root group.</param>
+        private Boolean IsInRootGroup(HTTPRequest                             Request,
+                                      [NotNullWhen(false)] out HTTPResponse?  Refusal)
+        {
+
+            if (TryGetHTTPUser(Request, out var user) &&
+                IsMember(user, rootGroupId))
+            {
+                Refusal = null;
+                return true;
+            }
+
+            Refusal = new HTTPResponse.Builder(Request) {
+                          HTTPStatusCode             = user is null || user.Equals(Anonymous)
+                                                           ? HTTPStatusCode.Unauthorized
+                                                           : HTTPStatusCode.Forbidden,
+                          Server                     = HTTPServer?.HTTPServerName,
+                          Date                       = Timestamp.Now,
+                          AccessControlAllowOrigin   = "*",
+                          AccessControlAllowMethods  = [ HTTPMethod.OPTIONS, HTTPMethod.HEAD, HTTPMethod.GET, HTTPMethod.COUNT ],
+                          AccessControlAllowHeaders  = [ "Content-Type", "Accept", "Authorization" ],
+                          //WWWAuthenticate            = WWWAuthenticateDefaults,
+                          Connection                 = ConnectionType.KeepAlive
+                      }.AsImmutable;
+
+            return false;
+
+        }
+
+        #endregion
+
         #endregion
 
 
@@ -11909,19 +11953,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
                     #region Check Check Access Rights
 
-                    if (!IsMember(request.User, rootGroupId))
-                        return Task.FromResult(
-                                   new HTTPResponse.Builder(request) {
-                                       HTTPStatusCode             = HTTPStatusCode.Unauthorized,
-                                       Server                     = HTTPServer.HTTPServerName,
-                                       Date                       = Timestamp.Now,
-                                       AccessControlAllowOrigin   = "*",
-                                       AccessControlAllowMethods  = [ HTTPMethod.OPTIONS, HTTPMethod.HEAD, HTTPMethod.GET, HTTPMethod.COUNT ],
-                                       AccessControlAllowHeaders  = [ "Content-Type", "Accept", "Authorization" ],
-                                       //WWWAuthenticate            = WWWAuthenticateDefaults,
-                                       Connection                 = ConnectionType.KeepAlive
-                                   }.AsImmutable
-                               );
+                    if (!IsInRootGroup(request, out var refusal))
+                        return Task.FromResult(refusal);
 
                     #endregion
 
@@ -11960,19 +11993,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
                     #region Check Check Access Rights
 
-                    if (!IsMember(request.User, rootGroupId))
-                        return Task.FromResult(
-                                   new HTTPResponse.Builder(request) {
-                                       HTTPStatusCode             = HTTPStatusCode.Unauthorized,
-                                       Server                     = HTTPServer.HTTPServerName,
-                                       Date                       = Timestamp.Now,
-                                       AccessControlAllowOrigin   = "*",
-                                       AccessControlAllowMethods  = [ HTTPMethod.OPTIONS, HTTPMethod.HEAD, HTTPMethod.GET, HTTPMethod.COUNT ],
-                                       AccessControlAllowHeaders  = [ "Content-Type", "Accept", "Authorization" ],
-                                       //WWWAuthenticate            = WWWAuthenticateDefaults,
-                                       Connection                 = ConnectionType.KeepAlive
-                                   }.AsImmutable
-                               );
+                    if (!IsInRootGroup(request, out var refusal))
+                        return Task.FromResult(refusal);
 
                     #endregion
 
@@ -12040,17 +12062,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
                     #region Check Check Access Rights
 
-                    if (!IsMember(request.User, rootGroupId))
-                        return new HTTPResponse.Builder(request) {
-                                   HTTPStatusCode             = HTTPStatusCode.Unauthorized,
-                                   Server                     = HTTPServer.HTTPServerName,
-                                   Date                       = Timestamp.Now,
-                                   AccessControlAllowOrigin   = "*",
-                                   AccessControlAllowMethods  = [ HTTPMethod.OPTIONS, HTTPMethod.HEAD, HTTPMethod.GET, HTTPMethod.COUNT ],
-                                   AccessControlAllowHeaders  = [ "Content-Type", "Accept", "Authorization" ],
-                                   //WWWAuthenticate            = WWWAuthenticateDefaults,
-                                   Connection                 = ConnectionType.KeepAlive
-                               }.AsImmutable;
+                    if (!IsInRootGroup(request, out var refusal))
+                        return refusal;
 
                     #endregion
 
@@ -12177,17 +12190,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
                     #region Check Check Access Rights
 
-                    if (!IsMember(request.User, rootGroupId))
-                        return new HTTPResponse.Builder(request) {
-                                   HTTPStatusCode             = HTTPStatusCode.Unauthorized,
-                                   Server                     = HTTPServer.HTTPServerName,
-                                   Date                       = Timestamp.Now,
-                                   AccessControlAllowOrigin   = "*",
-                                   AccessControlAllowMethods  = [ HTTPMethod.OPTIONS, HTTPMethod.HEAD, HTTPMethod.GET, HTTPMethod.COUNT ],
-                                   AccessControlAllowHeaders  = [ "Content-Type", "Accept", "Authorization" ],
-                                   //WWWAuthenticate            = WWWAuthenticateDefaults,
-                                   Connection                 = ConnectionType.KeepAlive
-                               }.AsImmutable;
+                    if (!IsInRootGroup(request, out var refusal))
+                        return refusal;
 
                     #endregion
 
@@ -12222,17 +12226,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
                     #region Check Check Access Rights
 
-                    if (!IsMember(request.User, rootGroupId))
-                        return new HTTPResponse.Builder(request) {
-                                   HTTPStatusCode             = HTTPStatusCode.Unauthorized,
-                                   Server                     = HTTPServer.HTTPServerName,
-                                   Date                       = Timestamp.Now,
-                                   AccessControlAllowOrigin   = "*",
-                                   AccessControlAllowMethods  = [ HTTPMethod.OPTIONS, HTTPMethod.HEAD, HTTPMethod.GET, HTTPMethod.COUNT ],
-                                   AccessControlAllowHeaders  = [ "Content-Type", "Accept", "Authorization" ],
-                                   //WWWAuthenticate            = WWWAuthenticateDefaults,
-                                   Connection                 = ConnectionType.KeepAlive
-                               }.AsImmutable;
+                    if (!IsInRootGroup(request, out var refusal))
+                        return refusal;
 
                     #endregion
 
