@@ -4210,6 +4210,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         /// <remarks>
         /// Somebody without an organization was told 403 about their own API keys, SSH keys and
         /// notifications, and a guest could not change their own password.
+        /// Nor could anybody delete their own account: without an organization they were told 403,
+        /// and with one canDeleteUser(...) refuses.
         ///
         /// Only the account of the URL is let through, and not everybody signed in: the routes
         /// answer 404 for an account there is not, which would tell anybody who had signed
@@ -7221,11 +7223,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                     #region Get HTTP user and its organizations
 
                     // Will return HTTP 401 Unauthorized, when the HTTP user is unknown!
-                    if (!TryGetHTTPUser(request,
-                                        out var httpUser,
-                                        out var httpOrganizations,
-                                        out var httpResponseBuilder,
-                                        Recursive: true))
+                    if (!TryGetHTTPUserOrOwner(request,
+                                               out var httpUser,
+                                               out var httpResponseBuilder))
                     {
                         return httpResponseBuilder;
                     }

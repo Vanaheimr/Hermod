@@ -2577,6 +2577,83 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
 
         #endregion
 
+        #region Whoever_Is_In_No_Organization_May_Delete_Their_Own_Account()
+
+        /// <summary>
+        /// Somebody without an organization deletes their own account, and nobody
+        /// else's. Whoever is in an organization has to leave it first.
+        /// </summary>
+        [Test]
+        public async Task Whoever_Is_In_No_Organization_May_Delete_Their_Own_Account()
+        {
+
+            var (server, api, client, directory) = await StartAsync(WithTemplates: true);
+
+            try
+            {
+
+                var nobody   = new Browser(client);
+                var norbert  = new Browser(client);
+                var olga     = new Browser(client);
+                var gustav   = new Browser(client);
+                var victor   = new Browser(client);
+
+                Assert.That((await SignUp(norbert, "norbert")).Status,  Is.EqualTo(HttpStatusCode.Created));
+                Assert.That((await SignUp(olga,    "olga")).   Status,  Is.EqualTo(HttpStatusCode.Created));
+                Assert.That((await SignUp(gustav,  "gustav")). Status,  Is.EqualTo(HttpStatusCode.Created));
+                Assert.That((await SignUp(victor,  "victor")). Status,  Is.EqualTo(HttpStatusCode.Created));
+
+                var acme     = new Organization(Organization_Id.Parse("acme"), I18NString.Create("ACME"));
+
+                Assert.That((await api.AddOrganization(acme)).Result,  Is.EqualTo(CommandResult.Success));
+                Assert.That((await api.AddUserToOrganization(UserOf(api, User_Id.Parse("gustav")), User2OrganizationEdgeLabel.IsGuest,  acme)).IsSuccess,  Is.True);
+                Assert.That((await api.AddUserToOrganization(UserOf(api, User_Id.Parse("victor")), User2OrganizationEdgeLabel.IsMember, acme)).IsSuccess,  Is.True);
+
+                async Task Expect(Browser Browser, String Name, HttpStatusCode Status, String Who)
+
+                    => Assert.That((await Browser.Call(HttpMethod.Delete, $"accounts/users/{Name}")).Status,
+                                   Is.EqualTo(Status),
+                                   $"{Who}: DELETE {Name} {Browser.LastBody}");
+
+                using (Assert.EnterMultipleScope())
+                {
+
+                    // Nobody else's, whether there is such an account or not.
+                    await Expect(nobody,   "norbert",  HttpStatusCode.Unauthorized,      "nobody signed in");
+                    await Expect(norbert,  "olga",     HttpStatusCode.Forbidden,         "somebody without an organization");
+                    await Expect(norbert,  "victor",   HttpStatusCode.Forbidden,         "somebody without an organization");
+                    await Expect(norbert,  "nowhere",  HttpStatusCode.Forbidden,         "somebody without an organization");
+                    await Expect(victor,   "gustav",   HttpStatusCode.Forbidden,         "a member");
+
+                    // Not while they are in an organization.
+                    await Expect(gustav,   "gustav",   HttpStatusCode.FailedDependency,  "a guest");
+                    await Expect(victor,   "victor",   HttpStatusCode.FailedDependency,  "a member");
+
+                    foreach (var name in new[] { "norbert", "olga", "gustav", "victor" })
+                        Assert.That(api.TryGetUser(User_Id.Parse(name), out _),  Is.True,  $"{name} is still there");
+
+                    // Their own.
+                    await Expect(norbert,  "norbert",  HttpStatusCode.OK,                "somebody without an organization");
+                    Assert.That(api.TryGetUser(User_Id.Parse("norbert"), out _),  Is.False,  "norbert is gone");
+                    Assert.That(api.TryGetUser(User_Id.Parse("olga"),    out _),  Is.True,   "olga is not");
+
+                    // The session went with the account, and the password too.
+                    await Expect(norbert,  "norbert",  HttpStatusCode.Unauthorized,      "the session of the deleted account");
+                    Assert.That((await new Browser(client).Call(HttpMethod.Post, "accounts/auth/login", new { login = "norbert", password = "Correct-Horse-1" })).Status,
+                                Is.Not.EqualTo(HttpStatusCode.OK).And.Not.EqualTo(HttpStatusCode.Created),  "the password of the deleted account");
+
+                }
+
+            }
+            finally
+            {
+                await StopAsync(server, client, directory);
+            }
+
+        }
+
+        #endregion
+
         #region The_Administrative_Routes_Are_For_The_Root_Group()
 
         /// <summary>
