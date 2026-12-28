@@ -421,6 +421,51 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
         #endregion
 
+        #region (private static) TryDecodeBase64UTF8(Base64, out Text)
+
+        /// <summary>
+        /// UTF-8 that throws on what is none, instead of putting U+FFFD in its place.
+        /// </summary>
+        private static readonly UTF8Encoding strictUTF8 = new (encoderShouldEmitUTF8Identifier:  false,
+                                                               throwOnInvalidBytes:              true);
+
+        /// <summary>
+        /// Decode the Base64 of a non-empty UTF-8 text, with complete padding or
+        /// none, and repair nothing (section 5.1 of the TOTP HTTP authentication
+        /// specification).
+        /// </summary>
+        /// <remarks>
+        /// Not TryParseBASE64_UTF8(): that trims, completes the padding, replaces
+        /// invalid bytes and drops an incomplete character at the end - and so
+        /// took a one-time password with a byte behind it for the password.
+        /// </remarks>
+        private static Boolean TryDecodeBase64UTF8(String                           Base64,
+                                                   [NotNullWhen(true)] out String?  Text)
+        {
+
+            Text = null;
+
+            // Convert.FromBase64String() skips whitespace.
+            if (Base64.Length == 0 || Base64.Any(Char.IsWhiteSpace))
+                return false;
+
+            if (!Base64.EndsWith('='))
+                Base64 = Base64.PadRight((Base64.Length + 3) / 4 * 4, '=');
+
+            try
+            {
+                Text = strictUTF8.GetString(Convert.FromBase64String(Base64));
+                return Text.Length > 0;
+            }
+            catch (Exception e) when (e is FormatException or DecoderFallbackException)
+            {
+                return false;
+            }
+
+        }
+
+        #endregion
+
         #region (static) ParseHTTPHeader    (Text)
 
         /// <summary>
@@ -493,7 +538,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
             #region login       [mandatory]
 
             if (!parameters.TryGetValue("login", out var loginBase64) ||
-                !loginBase64.TryParseBASE64_UTF8(out var login, out _))
+                !TryDecodeBase64UTF8(loginBase64, out var login))
             {
                 return false;
             }
@@ -503,7 +548,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
             #region totp        [mandatory]
 
             if (!parameters.TryGetValue("totp", out var totpBase64) ||
-                !totpBase64.TryParseBASE64_UTF8(out var totp, out _))
+                !TryDecodeBase64UTF8(totpBase64, out var totp))
             {
                 return false;
             }

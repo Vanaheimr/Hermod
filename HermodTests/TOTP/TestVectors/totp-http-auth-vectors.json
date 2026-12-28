@@ -145,6 +145,24 @@
       }
     },
     {
+      "id": "token-form-value-one-padding-character-absent",
+      "description": "The same for a value that would end in one padding character.",
+      "header": "TOTP login=Y2hhcmdpbmdzdGF0aW9uLTAwMDE, totp=\"Q042M3k1MDJtYVZo\"",
+      "expected": {
+        "login": "chargingstation-0001",
+        "totp": "CN63y502maVh"
+      }
+    },
+    {
+      "id": "token-form-value-two-padding-characters-absent",
+      "description": "The same for a value that would end in two.",
+      "header": "TOTP login=Y2hhcmdpbmdzdGF0aW9uLTAwMA, totp=\"Q042M3k1MDJtYVZo\"",
+      "expected": {
+        "login": "chargingstation-000",
+        "totp": "CN63y502maVh"
+      }
+    },
+    {
       "id": "whitespace-around-separators",
       "description": "Optional whitespace around \"=\" and \",\" is accepted.",
       "header": "TOTP login = \"Y2hhcmdpbmdzdGF0aW9uLTAwMDE=\" ,totp= \"Q042M3k1MDJtYVZo\"",
@@ -243,6 +261,46 @@
       "id": "totp-not-base64",
       "description": "The totp value must be valid Base64.",
       "header": "TOTP login=\"Y2hhcmdpbmdzdGF0aW9uLTAwMDE=\", totp=\"not-base64!\""
+    },
+    {
+      "id": "login-base64-padding-incomplete",
+      "description": "Base64 padding is complete or absent: one of two padding characters is neither.",
+      "header": "TOTP login=\"Y2hhcmdpbmdzdGF0aW9uLTAwMA=\", totp=\"Q042M3k1MDJtYVZo\""
+    },
+    {
+      "id": "login-base64-leading-whitespace",
+      "description": "Whitespace inside the quotes is no Base64, and not removed.",
+      "header": "TOTP login=\" Y2hhcmdpbmdzdGF0aW9uLTAwMDE=\", totp=\"Q042M3k1MDJtYVZo\""
+    },
+    {
+      "id": "totp-base64-trailing-whitespace",
+      "description": "The same behind the token.",
+      "header": "TOTP login=\"Y2hhcmdpbmdzdGF0aW9uLTAwMDE=\", totp=\"Q042M3k1MDJtYVZo \""
+    },
+    {
+      "id": "login-invalid-utf8",
+      "description": "A byte that never occurs in UTF-8 (0xFF): rejected, not replaced by U+FFFD.",
+      "header": "TOTP login=\"Y2hhcmdpbmdzdGF0aW9uLTAwMDH/\", totp=\"Q042M3k1MDJtYVZo\""
+    },
+    {
+      "id": "login-truncated-utf8",
+      "description": "The first byte of a two-byte character at the end (0xC3): rejected, not dropped.",
+      "header": "TOTP login=\"Y2hhcmdpbmdzdGF0aW9uLTAwMDHD\", totp=\"Q042M3k1MDJtYVZo\""
+    },
+    {
+      "id": "login-surrogate-utf8",
+      "description": "A surrogate code point encoded in three bytes (0xED 0xA0 0x80) is not UTF-8.",
+      "header": "TOTP login=\"Y2hhcmdpbmdzdGF0aW9uLTAwMDHtoIA=\", totp=\"Q042M3k1MDJtYVZo\""
+    },
+    {
+      "id": "totp-invalid-utf8",
+      "description": "The token must be UTF-8 as well.",
+      "header": "TOTP login=\"Y2hhcmdpbmdzdGF0aW9uLTAwMDE=\", totp=\"Q042M3k1MDJtYVZo/w==\""
+    },
+    {
+      "id": "totp-truncated-utf8",
+      "description": "A token with half a character behind it is not that token.",
+      "header": "TOTP login=\"Y2hhcmdpbmdzdGF0aW9uLTAwMDE=\", totp=\"Q042M3k1MDJtYVZoww==\""
     },
     {
       "id": "unterminated-quote",
