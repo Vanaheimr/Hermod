@@ -186,14 +186,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Rendezvous
             if (acceptTask is null)
                 return;
 
-            listener?.Stop();
-
+            // Cancelled first: an accept loop that sees its listener stopped then
+            // knows that this was intended, and does not log it as an error.
             try
             {
                 await stopSource.CancelAsync().ConfigureAwait(false);
             }
             catch (ObjectDisposedException)
             { }
+
+            listener?.Stop();
 
             try
             {
@@ -245,8 +247,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Rendezvous
                 {
                     break;
                 }
-                catch (ObjectDisposedException)
+                catch (InvalidOperationException)
                 {
+                    // The listener was stopped, or disposed, between two accepts.
                     break;
                 }
                 catch (SocketException e)
