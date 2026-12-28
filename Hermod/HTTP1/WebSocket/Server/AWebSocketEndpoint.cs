@@ -34,10 +34,13 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Newtonsoft.Json.Linq;
 
 using org.GraphDefined.Vanaheimr.Illias;
+using org.GraphDefined.Vanaheimr.TOTP;
 using org.GraphDefined.Vanaheimr.Hermod;
 using org.GraphDefined.Vanaheimr.Hermod.DNS;
 using org.GraphDefined.Vanaheimr.Hermod.HTTP;
 using org.GraphDefined.Vanaheimr.Hermod.TCP;
+
+using TOTPGenerator = org.GraphDefined.Vanaheimr.Hermod.TOTPGenerator;
 using org.GraphDefined.Vanaheimr.Hermod.Sockets;
 
 #endregion

@@ -8,7 +8,18 @@ a longer default length (12 characters, up to 255), a Unicode shared secret inst
 Base32-encoded binary key, and a previous/current/next token triple for a ±1-slot
 acceptance window. HMAC-SHA256 by default; SHA-384 and SHA-512 on request.
 
+> **The standalone .NET core library lives in [Vanaheimr/TOTP.NET](https://github.com/Vanaheimr/TOTP.NET).**
+> `org.GraphDefined.Vanaheimr.TOTP` implements token derivation, verification,
+> `TOTPHashAlgorithm`, `TOTPAuthorization` (`Authorization: TOTP`) and
+> `TOTPHTTPHeader` (`TOTP` request header) with zero runtime dependencies.
+> Hermod references `TOTP.NET` and keeps the Hermod/Styx-specific integration
+> here: `Timestamp.Now` clock integration, `TOTPConfig` JSON serialization,
+> URL template expansion (`GenerateURL`/`ProcessURLTemplate`),
+> `HTTPTOTPAuthentication` (`IHTTPAuthentication`), HTTP/WebSocket/HTTP3
+> middleware and SSH keyboard-interactive/session-bound authentication.
+>
 > **The token format is frozen and independently specified.**
+> [TOTP.NET](https://github.com/Vanaheimr/TOTP.NET) (C#/.NET),
 > [TOTP.ts](https://github.com/Vanaheimr/TOTP.TS) (TypeScript),
 > [TOTP.rs](https://github.com/Vanaheimr/TOTP.RS) (Rust) and
 > [TOTP.py](https://github.com/Vanaheimr/TOTP.PY) (Python) derive
@@ -30,12 +41,11 @@ HMAC-SHA256/Base62 profile of what this folder implements.
 
 ## Layout
 
-| File | Contents |
+| File / Package | Contents |
 |---|---|
-| `TOTP.cs` | `TOTPGenerator`: token derivation, previous/current/next triples, URL templates, TLS v1.3 channel binding |
+| [`Vanaheimr/TOTP.NET`](https://github.com/Vanaheimr/TOTP.NET) | Standalone core (`org.GraphDefined.Vanaheimr.TOTP`): `TOTPGenerator`, `TOTPHashAlgorithm`, `TOTPAuthorization`, `TOTPHTTPHeader` |
+| `TOTP.cs` | Hermod `TOTPGenerator` adapter: delegates token derivation to `TOTP.NET` with Styx `Timestamp.Now` time-travel default, and adds URL templates (`GenerateURL`, `ProcessURLTemplate`) |
 | `TOTPConfig.cs` | A TOTP configuration as an immutable object with a JSON round-trip (`sharedSecret`, `validityTime`, `length`, `alphabet`, `tlsChannelBinding`, `hashAlgorithm`) |
-| `TOTPHashAlgorithm.cs` | `sha256` / `sha384` / `sha512`, lenient parsing (`"SHA-256"`, `"HMAC_SHA512"`, …), canonical spellings |
-| `TOTPHTTPHeader.cs` | The HTTP header carrier: a raw TOTP, or one bound to the TLS session |
 
 ## Using it
 

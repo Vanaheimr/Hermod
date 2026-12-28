@@ -17,10 +17,11 @@
 
 #region Usings
 
-using System.Text;
 using System.Diagnostics.CodeAnalysis;
 
 using org.GraphDefined.Vanaheimr.Illias;
+using org.GraphDefined.Vanaheimr.TOTP;
+using TOTPGenerator = org.GraphDefined.Vanaheimr.Hermod.TOTPGenerator;
 
 #endregion
 
@@ -75,7 +76,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         /// </summary>
         public String       HTTPText
 
-            => $"TOTP login=\"{Login.ToBase64()}\", totp=\"{TOTP.ToBase64()}\"";
+            => TOTPAuthorization.Format(Login, TOTP);
 
         #endregion
 
@@ -115,17 +116,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         /// </remarks>
         /// <param name="Login">A login, whitespace around it included.</param>
         internal static String? WhyNotALogin(String Login)
-        {
-
-            if (TOTPGenerator.TrimWhitespace(Login).Length == 0)
-                return "it is empty";
-
-            if (TOTPGenerator.ContainsAmbiguousWhitespace(Login))
-                return "it contains a next line character (U+0085) or a byte order mark (U+FEFF)";
-
-            return null;
-
-        }
+            => TOTPAuthorization.WhyNotALogin(Login);
 
         #endregion
 
@@ -298,192 +289,6 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         #endregion
 
 
-        #region (private static) TryParseAuthParams(Text, out Parameters)
-
-        /// <summary>
-        /// Parse a comma-separated list of RFC 9110 auth-params. Parameter
-        /// names are case-insensitive; values come as tokens or quoted
-        /// strings (with quoted-pair unescaping); duplicates fail.
-        /// </summary>
-        /// <summary>
-        /// RFC 9110 section 5.6.2 token character (tchar).
-        /// </summary>
-        private static Boolean IsTChar(Char Character)
-            => (Character >= '0' && Character <= '9') ||
-               (Character >= 'A' && Character <= 'Z') ||
-               (Character >= 'a' && Character <= 'z') ||
-               Character is '!' or '#' or '$' or '%' or '&' or '\'' or '*' or '+' or '-' or '.' or '^' or '_' or '`' or '|' or '~';
-
-        private static Boolean TryParseAuthParams(String                          Text,
-                                                  out Dictionary<String, String>  Parameters)
-        {
-
-            Parameters = new Dictionary<String, String>(StringComparer.OrdinalIgnoreCase);
-
-            var i = 0;
-
-            while (i < Text.Length && (Text[i] == ' ' || Text[i] == '\t'))
-                i++;
-
-            if (i >= Text.Length)
-                return false;
-
-            while (true)
-            {
-
-                #region Parameter name (1*tchar)
-
-                var nameStart = i;
-
-                while (i < Text.Length && IsTChar(Text[i]))
-                    i++;
-
-                var name = Text[nameStart..i];
-
-                if (name.Length == 0)
-                    return false;
-
-                while (i < Text.Length && (Text[i] == ' ' || Text[i] == '\t'))
-                    i++;
-
-                if (i >= Text.Length || Text[i] != '=')
-                    return false;
-
-                i++;
-
-                while (i < Text.Length && (Text[i] == ' ' || Text[i] == '\t'))
-                    i++;
-
-                #endregion
-
-                #region Parameter value (1*tchar or quoted-string)
-
-                String value;
-
-                if (i < Text.Length && Text[i] == '"')
-                {
-
-                    i++;
-                    var stringBuilder = new StringBuilder();
-                    var closed        = false;
-
-                    while (i < Text.Length)
-                    {
-
-                        var character = Text[i++];
-
-                        if (character == '\\' && i < Text.Length)
-                            stringBuilder.Append(Text[i++]);
-
-                        else if (character == '"')
-                        {
-                            closed = true;
-                            break;
-                        }
-
-                        else
-                            stringBuilder.Append(character);
-
-                    }
-
-                    if (!closed)
-                        return false;
-
-                    value = stringBuilder.ToString();
-
-                }
-                else
-                {
-
-                    var valueStart = i;
-
-                    while (i < Text.Length && IsTChar(Text[i]))
-                        i++;
-
-                    value = Text[valueStart..i];
-
-                    if (value.Length == 0)
-                        return false;
-
-                }
-
-                #endregion
-
-                // Duplicate parameters are ambiguous - fail closed.
-                if (!Parameters.TryAdd(name, value))
-                    return false;
-
-                while (i < Text.Length && (Text[i] == ' ' || Text[i] == '\t'))
-                    i++;
-
-                if (i >= Text.Length)
-                    break;
-
-                if (Text[i] != ',')
-                    return false;
-
-                i++;
-
-                while (i < Text.Length && (Text[i] == ' ' || Text[i] == '\t'))
-                    i++;
-
-                // No trailing comma: another auth-param must follow.
-                if (i >= Text.Length)
-                    return false;
-
-            }
-
-            return true;
-
-        }
-
-        #endregion
-
-        #region (private static) TryDecodeBase64UTF8(Base64, out Text)
-
-        /// <summary>
-        /// UTF-8 that throws on what is none, instead of putting U+FFFD in its place.
-        /// </summary>
-        private static readonly UTF8Encoding strictUTF8 = new (encoderShouldEmitUTF8Identifier:  false,
-                                                               throwOnInvalidBytes:              true);
-
-        /// <summary>
-        /// Decode the Base64 of a non-empty UTF-8 text, with complete padding or
-        /// none, and repair nothing (section 5.1 of the TOTP HTTP authentication
-        /// specification).
-        /// </summary>
-        /// <remarks>
-        /// Not TryParseBASE64_UTF8(): that trims, completes the padding, replaces
-        /// invalid bytes and drops an incomplete character at the end - and so
-        /// took a one-time password with a byte behind it for the password.
-        /// </remarks>
-        private static Boolean TryDecodeBase64UTF8(String                           Base64,
-                                                   [NotNullWhen(true)] out String?  Text)
-        {
-
-            Text = null;
-
-            // Convert.FromBase64String() skips whitespace.
-            if (Base64.Length == 0 || Base64.Any(Char.IsWhiteSpace))
-                return false;
-
-            if (!Base64.EndsWith('='))
-                Base64 = Base64.PadRight((Base64.Length + 3) / 4 * 4, '=');
-
-            try
-            {
-                Text = strictUTF8.GetString(Convert.FromBase64String(Base64));
-                return Text.Length > 0;
-            }
-            catch (Exception e) when (e is FormatException or DecoderFallbackException)
-            {
-                return false;
-            }
-
-        }
-
-        #endregion
-
         #region (static) ParseHTTPHeader    (Text)
 
         /// <summary>
@@ -533,57 +338,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
             TOTPAuthentication = null;
 
-            if (Text is null)
+            if (!TOTPAuthorization.TryParse(Text, out var credentials))
                 return false;
-
-            // HTTP OWS (SP / HTAB) only around the field value (RFC 9110 §5.6.3 / spec §5.1).
-            Text = Text.Trim(' ', '\t');
-
-            if (Text.IsNullOrEmpty())
-                return false;
-
-            #region Scheme name
-
-            var schemeEnd = Text.IndexOfAny([ ' ', '\t' ]);
-
-            if (schemeEnd < 0)
-                return false;
-
-            if (!String.Equals(Text[..schemeEnd], "TOTP", StringComparison.OrdinalIgnoreCase))
-                return false;
-
-            #endregion
-
-            if (!TryParseAuthParams(Text[schemeEnd..], out var parameters))
-                return false;
-
-            #region login       [mandatory]
-
-            if (!parameters.TryGetValue("login", out var loginBase64) ||
-                !TryDecodeBase64UTF8(loginBase64, out var login))
-            {
-                return false;
-            }
-
-            #endregion
-
-            #region totp        [mandatory]
-
-            if (!parameters.TryGetValue("totp", out var totpBase64) ||
-                !TryDecodeBase64UTF8(totpBase64, out var totp))
-            {
-                return false;
-            }
-
-            #endregion
-
-            // Unknown parameters are ignored by design - "tlscb" of earlier
-            // drafts among them, whatever its value:
-            // the standard auth-param extension point.
 
             return TryCreate(
-                       login,
-                       totp,
+                       credentials.Login,
+                       credentials.TOTP,
                        out TOTPAuthentication
                    );
 

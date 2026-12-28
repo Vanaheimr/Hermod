@@ -20,7 +20,10 @@
 using NUnit.Framework;
 
 using org.GraphDefined.Vanaheimr.Illias;
+using org.GraphDefined.Vanaheimr.TOTP;
 using org.GraphDefined.Vanaheimr.Hermod.SSH;
+
+using TOTPGenerator = org.GraphDefined.Vanaheimr.Hermod.TOTPGenerator;
 
 #endregion
 

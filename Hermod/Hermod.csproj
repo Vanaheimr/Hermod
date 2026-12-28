@@ -50,6 +50,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\Styx\Styx\Styx.csproj" />
+    <ProjectReference Include="..\..\TOTP.NET\TOTP\TOTP.csproj" />
   </ItemGroup>
 
 </Project>

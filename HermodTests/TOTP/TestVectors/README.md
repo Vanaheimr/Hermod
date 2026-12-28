@@ -14,6 +14,7 @@ whose generator invocation mirrors the annex into this folder —
 
 ```
 python libs/specification/TimeBasedOneTimePasswords/tools/generate-test-vectors.py \
+    --mirror libs/TOTP.NET/TOTPTests/TestVectors \
     --mirror libs/Hermod/HermodTests/TOTP/TestVectors \
     --mirror libs/TOTP.TS/test/vectors \
     --mirror libs/TOTP.RS/tests/vectors \

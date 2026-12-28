@@ -117,6 +117,12 @@ jobs:
           repository: Vanaheimr/MetrologicalCBOR.NET
           path: MetrologicalCBOR.NET
 
+      # Hermod's sibling: Hermod.csproj references ../../TOTP.NET.
+      - uses: actions/checkout@v7
+        with:
+          repository: Vanaheimr/TOTP.NET
+          path: TOTP.NET
+
       - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '11.0.x'
@@ -125,7 +131,7 @@ jobs:
         uses: actions/cache@v5
         with:
           path: ${{ github.workspace }}/.nuget/packages
-          key: ${{ matrix.leg }}-nuget-${{ hashFiles('Hermod/**/*.csproj', 'Styx/**/*.csproj', 'MetrologicalCBOR.NET/**/*.csproj') }}
+          key: ${{ matrix.leg }}-nuget-${{ hashFiles('Hermod/**/*.csproj', 'Styx/**/*.csproj', 'MetrologicalCBOR.NET/**/*.csproj', 'TOTP.NET/**/*.csproj') }}
           restore-keys: |
             ${{ matrix.leg }}-nuget-
 

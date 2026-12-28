@@ -21,7 +21,10 @@ using NUnit.Framework;
 
 using Newtonsoft.Json;
 
+using org.GraphDefined.Vanaheimr.TOTP;
 using org.GraphDefined.Vanaheimr.Hermod.HTTP;
+
+using TOTPGenerator = org.GraphDefined.Vanaheimr.Hermod.TOTPGenerator;
 
 #endregion
 
