@@ -47,6 +47,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
         private readonly SMTPServerCertificates?     _certificates;
         private readonly ServerCertificateChain?     _ownCertificate;   // read from CertificatePath: this server's to dispose
         private readonly DmarcReportService?         _dmarcReportService;
+        private          Task                        _dmarcReporting = Task.CompletedTask;   // its loop, once started
         private readonly TlsRptIngestor?             _tlsRptIngestor;
         private readonly ILogger                     _logger;
         private readonly ConcurrentBag<TcpListener>  _listeners    = [];
@@ -319,7 +320,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
 
             // DMARC aggregate-report generation loop (RFC 7489 §7.2).
             if (_dmarcReportService is not null)
-                _ = _dmarcReportService.RunAsync(_cts.Token);
+                _dmarcReporting = _dmarcReportService.RunAsync(_cts.Token);
 
             _logger.Log(LogLevel.Info, $"Listening on {String.Join(", ", MtaEndPoints.Concat(SubmissionEndPoints).Concat(ImplicitTlsEndPoints))}");
             _logger.Log(LogLevel.Info, "Server started. Waiting for connections...");
@@ -562,6 +563,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
 
         #endregion
 
+        /// <summary>
+        /// Stop listening, and wait for the sessions to end and for what they were counted as in
+        /// the DMARC aggregate reports to be kept on disk.
+        /// </summary>
         public async Task Stop()
         {
 
@@ -576,6 +581,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
             }
 
             await Task.WhenAll(_sessionTasks.ToArray());
+
+            // The loop keeps what was counted when it is told to end, which may be before the last
+            // sessions are through: what these were evaluated to is kept here. Once Stop returns
+            // nothing is written any more, and the process may end without losing a count.
+            await _dmarcReporting;
+            _dmarcReportService?.Flush();
+
             _connectionTracker.Dispose();
             _logger.Log(LogLevel.Info, "Server stopped");
 
