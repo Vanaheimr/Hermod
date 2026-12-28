@@ -30,6 +30,7 @@ using org.GraphDefined.Vanaheimr.Illias;
 using org.GraphDefined.Vanaheimr.Hermod;
 using org.GraphDefined.Vanaheimr.Hermod.HTTP;
 using org.GraphDefined.Vanaheimr.Hermod.Mail;
+using org.GraphDefined.Vanaheimr.Hermod.HTTP.Notifications;
 using org.GraphDefined.Vanaheimr.Hermod.Passkeys;
 using org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.Passkeys;
 
@@ -2230,6 +2231,66 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
                 Assert.That((await api.AddUserToOrganization(UserOf(api, User_Id.Parse("root1")), User2OrganizationEdgeLabel.IsAdmin, admins)).IsSuccess,  Is.True);
 
                 Assert.That((await root.Call(new HttpMethod("ADD"), "accounts/organizations/acme/admins/paula")).Status,  Is.EqualTo(HttpStatusCode.OK),  root.LastBody);
+
+            }
+            finally
+            {
+                await StopAsync(server, client, directory);
+            }
+
+        }
+
+        #endregion
+
+        #region The_Notifications_Of_An_Organization_Are_For_Those_In_It()
+
+        /// <summary>
+        /// Whom an organization notifies, and where, is for those in it or in
+        /// one above it to read, and not for everybody who is in some other one.
+        /// </summary>
+        [Test]
+        public async Task The_Notifications_Of_An_Organization_Are_For_Those_In_It()
+        {
+
+            var (server, api, client, directory) = await StartAsync(WithTemplates: true);
+
+            try
+            {
+
+                var mallory  = new Browser(client);
+                var hank     = new Browser(client);
+                var gustav   = new Browser(client);
+
+                Assert.That((await SignUp(mallory, "mallory")).Status,  Is.EqualTo(HttpStatusCode.Created));
+                Assert.That((await SignUp(hank,    "hank")).   Status,  Is.EqualTo(HttpStatusCode.Created));
+                Assert.That((await SignUp(gustav,  "gustav")). Status,  Is.EqualTo(HttpStatusCode.Created));
+
+                var acme     = new Organization(Organization_Id.Parse("acme"),     I18NString.Create("ACME"));
+                var lab      = new Organization(Organization_Id.Parse("acme-lab"), I18NString.Create("ACME Lab"));
+                var other    = new Organization(Organization_Id.Parse("other"),    I18NString.Create("Other"));
+
+                Assert.That((await api.AddOrganization(acme)).Result,       Is.EqualTo(CommandResult.Success));
+                Assert.That((await api.AddOrganization(lab, acme)).Result,  Is.EqualTo(CommandResult.Success));
+                Assert.That((await api.AddOrganization(other)).Result,      Is.EqualTo(CommandResult.Success));
+                Assert.That((await api.AddUserToOrganization(UserOf(api, User_Id.Parse("mallory")), User2OrganizationEdgeLabel.IsAdmin,  other)).IsSuccess,  Is.True);
+                Assert.That((await api.AddUserToOrganization(UserOf(api, User_Id.Parse("hank")),    User2OrganizationEdgeLabel.IsMember, acme)). IsSuccess,  Is.True);
+                Assert.That((await api.AddUserToOrganization(UserOf(api, User_Id.Parse("gustav")),  User2OrganizationEdgeLabel.IsGuest,  lab)).  IsSuccess,  Is.True);
+
+                await api.AddNotification(lab, new EMailNotification(
+                                                   new EMailAddress(SimpleEMailAddress.Parse("night-shift@acme.test")),
+                                                   [ NotificationMessageType.Parse("alarm") ]
+                                               ));
+
+                const String path = "accounts/organizations/acme-lab/notifications";
+
+                Assert.That((await mallory.Call(HttpMethod.Get, path)).Status,  Is.EqualTo(HttpStatusCode.Forbidden),  mallory.LastBody);
+                Assert.That(mallory.LastBody,                                   Does.Not.Contain("night-shift@acme.test"));
+
+                Assert.That((await hank.   Call(HttpMethod.Get, path)).Status,  Is.EqualTo(HttpStatusCode.OK),         hank.LastBody);
+                Assert.That(hank.LastBody,                                      Does.Contain("night-shift@acme.test"),  "a member of the organization above");
+
+                Assert.That((await gustav. Call(HttpMethod.Get, path)).Status,  Is.EqualTo(HttpStatusCode.OK),         gustav.LastBody);
+                Assert.That(gustav.LastBody,                                    Does.Contain("night-shift@acme.test"),  "a guest of the organization");
 
             }
             finally

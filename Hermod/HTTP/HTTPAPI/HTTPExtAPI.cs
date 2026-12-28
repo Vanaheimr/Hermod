@@ -11034,6 +11034,23 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
                                   #endregion
 
+                                  #region Check access rights
+
+                                  // So far it is somebody in some organization, not yet in this one.
+                                  if (!httpOrganizations.Contains(organization))
+                                      return Task.FromResult(
+                                                 new HTTPResponse.Builder(Request) {
+                                                     HTTPStatusCode              = HTTPStatusCode.Forbidden,
+                                                     Server                      = HTTPServer?.HTTPServerName,
+                                                     Date                        = Timestamp.Now,
+                                                     AccessControlAllowOrigin    = "*",
+                                                     AccessControlAllowMethods   = [ HTTPMethod.GET, HTTPMethod.SET ],
+                                                     AccessControlAllowHeaders   = [ "Content-Type", "Accept", "Authorization" ],
+                                                     Connection                  = ConnectionType.KeepAlive
+                                                 }.AsImmutable);
+
+                                  #endregion
+
 
                                   return Task.FromResult(new HTTPResponse.Builder(Request) {
                                              HTTPStatusCode             = HTTPStatusCode.OK,
