@@ -159,6 +159,17 @@ internal static class MessageFields
     /// Null when the value is of no such syntax.
     /// </summary>
     public static IReadOnlyList<String>? DomainsOfAddressField(String Name, String Value)
+        => ParseAddressField(Name, Value)?.Domains;
+
+    /// <summary>
+    /// The mailboxes in the value of an address field - local-part "@" domain each, without
+    /// display names, comments and source routes, those of a group among them - or null when the
+    /// value is of no such syntax, as in <see cref="DomainsOfAddressField"/>.
+    /// </summary>
+    public static IReadOnlyList<String>? MailboxesOfAddressField(String Name, String Value)
+        => ParseAddressField(Name, Value)?.Mailboxes;
+
+    private static (IReadOnlyList<String> Domains, IReadOnlyList<String> Mailboxes)? ParseAddressField(String Name, String Value)
     {
 
         var tokens = Tokenize(Value);
@@ -196,7 +207,7 @@ internal static class MessageFields
 
         return count == 0 && !empty || count > 1 && one
                    ? null
-                   : domains;
+                   : (domains, parser.Mailboxes);
 
     }
 
@@ -296,6 +307,11 @@ internal static class MessageFields
 
         private Int32 position;
 
+        /// <summary>
+        /// The mailboxes read so far.
+        /// </summary>
+        public List<String> Mailboxes { get; } = [];
+
         public Boolean AtEnd
             => position >= Tokens.Count;
 
@@ -334,7 +350,7 @@ internal static class MessageFields
                 return false;
 
             if (Is('@'))
-                return IsLocalPart(start, position) && AtDomain(Domains);
+                return AddrSpec(start, Domains);
 
             if (!IsPhrase(start, position))
                 return false;
@@ -399,10 +415,27 @@ internal static class MessageFields
             while (IsWord || Is('.'))
                 Next();
 
-            if (!IsLocalPart(start, position) || !Is('@') || !AtDomain(Domains) || !Is('>'))
+            if (!Is('@') || !AddrSpec(start, Domains) || !Is('>'))
                 return false;
 
             Next();
+            return true;
+
+        }
+
+        /// <summary>
+        /// addr-spec = local-part "@" domain, from the "@" on: the local-part began at the given
+        /// token.
+        /// </summary>
+        private Boolean AddrSpec(Int32 Start, List<String> Domains)
+        {
+
+            var end = position;
+
+            if (!IsLocalPart(Start, end) || !AtDomain(Domains))
+                return false;
+
+            Mailboxes.Add($"{String.Concat(Tokens[Start..end].Select(token => token.Text))}@{Domains[^1]}");
             return true;
 
         }

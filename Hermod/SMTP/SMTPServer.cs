@@ -38,6 +38,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
         private readonly IMailStorage                _storage;
         private readonly IRecipientValidator?        _recipientValidator;
         private readonly IMailSubmission?            _mailSubmission;
+        private readonly ISenderValidator?           _senderValidator;
         private readonly IDNSClient                   dnsClient;
         private readonly DNSVerifier                 _dnsVerifier;
         private readonly IUserStore                  _userStore;
@@ -83,6 +84,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
         /// <param name="recipientValidator">Decides at RCPT whether a recipient on a local domain
         /// exists; without one every such address is accepted (catch-all). See
         /// <see cref="IRecipientValidator"/>.</param>
+        /// <param name="senderValidator">Decides which addresses a signed-in client may send as;
+        /// without one, any. See <see cref="ISenderValidator"/>.</param>
         public SMTPServer(SMTPServerConfig      ServerConfig,
                           IDNSClient            DNSClient,
                           ILogger?              logger               = null,
@@ -91,13 +94,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                           RateLimitConfig?      rateLimitConfig      = null,
                           IMailStorage?         mailStorage          = null,
                           IRecipientValidator?  recipientValidator   = null,
-                          IMailSubmission?      mailSubmission       = null)
+                          IMailSubmission?      mailSubmission       = null,
+                          ISenderValidator?     senderValidator      = null)
 
         {
 
             this.serverConfig        = ServerConfig;
             this._recipientValidator = recipientValidator;
             this._mailSubmission     = mailSubmission;
+            this._senderValidator    = senderValidator;
             this._rateLimitConfig    = rateLimitConfig ?? new RateLimitConfig();
             this._logger             = logger          ?? new ConsoleLogger();
             this.dnsClient           = DNSClient;
@@ -447,7 +452,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                                         _dmarcReportService,
                                         _tlsRptIngestor,
                                         _recipientValidator,
-                                        _mailSubmission
+                                        _mailSubmission,
+                                        _senderValidator
                                     );
 
                     var task      = session.HandleAsync(ct);
