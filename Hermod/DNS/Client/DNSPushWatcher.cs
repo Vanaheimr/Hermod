@@ -1383,7 +1383,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         {
 
             IDNSResourceRecord[] records;
-            DNSServerConfig      origin;
+            DNSServerConfig?     origin = null;
 
             lock (Watch.Sync)
             {
@@ -1397,17 +1397,29 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
                 // The subscription is gone by now: where the records were pushed from
                 // was kept with them.
-                if (Watch.pushedFrom is not DNSServerConfig from ||
-                    records.Length == 0 ||
-                    records.Any(record => record.Type == DNSResourceRecordTypes.CNAME))
+                if (records.Length > 0)
                 {
-                    return;
+
+                    if (Watch.pushedFrom is not DNSServerConfig from ||
+                        records.Any(record => record.Type == DNSResourceRecordTypes.CNAME))
+                    {
+                        return;
+                    }
+
+                    origin = from;
+
+                    Watch.agingFrom = origin;
+
                 }
 
-                origin = from;
+            }
 
-                Watch.agingFrom = origin;
-
+            // Every record was taken back while the name was watched: an answer from
+            // before the subscription is not served stale after it (RFC 8767 §4).
+            if (origin is null)
+            {
+                resolver.ForgetStale(Watch.Name, Watch.Type);
+                return;
             }
 
             resolver.KeepPushedForStale(Watch.Name,

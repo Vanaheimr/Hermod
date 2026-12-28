@@ -32,10 +32,11 @@ are padded to 128 octets. The server side is `DNSBatchResponder` (below).
 `DNSClient.ServeStale` (RFC 8767, off by default) keeps the last good answer
 for a name and a type that long beyond its time to live, and hands it out -
 with a time to live of 30 seconds and `DNSInfo.IsStale` set - when no name
-server answers. `SetDNSServers` drops the stale answers of a server that is
-gone. `ForwardingDNSRequestHandler` passes a stale answer on with the extended
-error Stale Answer (3), and a failure as SERVFAIL with No Reachable Authority
-(22) or Network Error (23).
+server answers. An NXDOMAIN or a NODATA takes it back, and a truncated answer or
+one with a time to live of zero is not kept. `SetDNSServers` drops the stale
+answers of a server that is gone. `ForwardingDNSRequestHandler` passes a stale
+answer on with the extended error Stale Answer (3), and a failure as SERVFAIL
+with No Reachable Authority (22) or Network Error (23).
 
 ### DNSHTTPSClient — Modes
 

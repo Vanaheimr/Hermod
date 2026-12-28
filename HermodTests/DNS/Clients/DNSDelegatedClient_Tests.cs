@@ -664,6 +664,119 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Clients
 
         }
 
+        /// <summary>
+        /// RFC 8767 §4: a NoError and an NXDomain both "MUST be considered to have refreshed
+        /// the data at the resolver". The first is for the type asked for, the second for the
+        /// name - for this one, and for none that only begins or ends like it.
+        /// </summary>
+        [TestCase(false)]
+        [TestCase(true)]
+        public async Task Forgets_The_Stale_Answers_Its_Name_Server_Took_Back(Boolean TheWholeName)
+        {
+
+            var zone   = Zone();
+            var farEnd = new FarEnd(new AuthoritativeDNSRequestHandler(zone));
+            using var client = ClientOf(farEnd);
+            client.ServeStale = TimeSpan.FromHours(1);
+
+            async Task<String> Asked(String Name, DNSResourceRecordTypes Type)
+            {
+                var answer = await client.Query(DomainName.Parse(Name), [ Type ]);
+                return answer.Answers.Any() ? answer.IsStale ? "stale" : "fresh" : "none";
+            }
+
+            var host   = "host.example.test";
+            zone.Add(AnA("a.host.example.test.", "192.0.2.3"));
+
+            await Asked(host,                  DNSResourceRecordTypes.A);
+            await Asked(host,                  DNSResourceRecordTypes.AAAA);
+            await Asked("host0.example.test",  DNSResourceRecordTypes.A);
+            await Asked("a.host.example.test", DNSResourceRecordTypes.A);
+
+            Assert.That(client.StaleAnswers, Is.EqualTo(4));
+
+            // Below an existing name there would be no NXDOMAIN for the name itself.
+            if (TheWholeName)
+                zone.Remove(DNSServiceName.Parse("a.host.example.test."));
+
+            zone.Remove(DNSServiceName.Parse("host.example.test."),
+                        TheWholeName ? null : DNSResourceRecordTypes.A);
+
+            client.DNSCache.RemoveAll();
+            var taken  = await client.Query(DomainName.Parse("HOST.example.test"), [ DNSResourceRecordTypes.A ]);
+
+            Assert.That(taken.ResponseCode, Is.EqualTo(TheWholeName ? DNSResponseCodes.NameError : DNSResponseCodes.NoError));
+            Assert.That(taken.Answers,      Is.Empty);
+
+            client.DNSCache.RemoveAll();
+            farEnd.Failure = new InvalidOperationException("not connected");
+
+            Assert.That(await Asked(host,                  DNSResourceRecordTypes.A),     Is.EqualTo("none"));
+            Assert.That(await Asked(host,                  DNSResourceRecordTypes.AAAA),  Is.EqualTo(TheWholeName ? "none" : "stale"));
+            Assert.That(await Asked("host0.example.test",  DNSResourceRecordTypes.A),     Is.EqualTo("stale"));
+            Assert.That(await Asked("a.host.example.test", DNSResourceRecordTypes.A),     Is.EqualTo("stale"), "nobody asked for it since");
+
+        }
+
+        /// <summary>
+        /// What may not be cached is not kept for later either: a part of a set (RFC 1035 §7.4)
+        /// and a record with a TTL of zero (RFC 8767 §4). The first says nothing of what was
+        /// kept before it, the second takes its place.
+        /// </summary>
+        [TestCase(true)]
+        [TestCase(false)]
+        public async Task Keeps_No_Stale_Answer_That_May_Not_Be_Cached(Boolean Truncated)
+        {
+
+            var zone   = Zone();
+            var part   = false;
+
+            using var client = new DNSClient(
+                                   [ DNSServerConfig.Delegated(
+                                         "lc1",
+                                         async (queries, timeout, context, cancellationToken) => {
+
+                                             var answers = await new DNSBatchResponder(new AuthoritativeDNSRequestHandler(zone)).
+                                                                     AnswerAsync(queries, timeout, CancellationToken: cancellationToken);
+
+                                             // TC, in the third octet of the header.
+                                             if (part)
+                                                 answers[0][2] |= 0x02;
+
+                                             return answers;
+
+                                         },
+                                         TimeSpan.FromSeconds(5)
+                                     ) ],
+                                   QueryTimeout: TimeSpan.FromSeconds(5)
+                               ) {
+                                   MaxRetries = 0,
+                                   ServeStale = TimeSpan.FromHours(1)
+                               };
+
+            await client.Query(DomainName.Parse("host0.example.test"), [ DNSResourceRecordTypes.A ]);
+
+            Assert.That(client.StaleAnswers, Is.EqualTo(1));
+
+            part = Truncated;
+
+            if (!Truncated)
+            {
+                zone.Set(AnA("host0.example.test.", "192.0.2.10", TTLSeconds: 0));
+                zone.Set(AnA("host1.example.test.", "192.0.2.11", TTLSeconds: 0));
+            }
+
+            client.DNSCache.RemoveAll();
+
+            var again  = await client.Query(DomainName.Parse("host0.example.test"), [ DNSResourceRecordTypes.A ]);
+            var other  = await client.Query(DomainName.Parse("host1.example.test"), [ DNSResourceRecordTypes.A ]);
+
+            Assert.That(again.Answers.Count(),  Is.EqualTo(1));
+            Assert.That(other.Answers.Count(),  Is.EqualTo(1));
+            Assert.That(client.StaleAnswers,    Is.EqualTo(Truncated ? 1 : 0));
+
+        }
+
         [Test]
         public async Task Drops_The_Stale_Answers_When_Its_Name_Servers_Are_Given_Anew()
         {

@@ -1562,6 +1562,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 KeepForStale(DNSServiceName, resourceRecordTypes[0], firstResponse);
             }
 
+            // RFC 8767 §4: a NoError and an NXDomain both "MUST be considered to have
+            // refreshed the data", and what they took back is not served again. An
+            // NXDomain is for the name, whatever type was asked for (RFC 2308 §5).
+            else if (firstResponse is { IsValid: true, IsTimeout: false, ResponseCode: DNSResponseCodes.NameError })
+                ForgetStale(DNSServiceName);
+
+            // A NODATA, told from a referral by its AA bit or its SOA (RFC 2308 §2.2).
+            else if (firstResponse is { IsValid: true, IsTimeout: false, IsTruncated: false, ResponseCode: DNSResponseCodes.NoError } &&
+                     (firstResponse.AuthoritativeAnswer || firstResponse.Authorities.OfType<SOA>().Any()))
+            {
+                ForgetStale(DNSServiceName, resourceRecordTypes[0]);
+            }
+
             else if (NoServerAnswered(firstResponse) &&
                      TryStale(DNSServiceName, resourceRecordTypes[0], stopWatch.Elapsed, out var stale))
             {
@@ -1624,7 +1637,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
 
 
-        #region (private) KeepForStale(DNSServiceName, Type, Response) / TryStale(...) / NoServerAnswered(Response)
+        #region (private) KeepForStale(DNSServiceName, Type, Response) / ForgetStale(...) / TryStale(...) / NoServerAnswered(Response)
 
         private static String StaleKeyOf(DNSServiceName          DNSServiceName,
                                          DNSResourceRecordTypes  Type)
@@ -1644,6 +1657,22 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             if (ServeStale <= TimeSpan.Zero || !UseCache)
                 return;
 
+            // A part of a set is not cached (RFC 1035 §7.4), and so not kept either.
+            // It takes nothing back: what was kept before it stays.
+            if (Response.IsTruncated)
+                return;
+
+            var timeToLive = Response.Answers.Min(record => record.TimeToLive);
+
+            // "Zero values are interpreted to mean that the RR can only be used for the
+            // transaction in progress, and should not be cached" (RFC 8767 §4). It is
+            // an answer all the same, and what it replaced is not served again.
+            if (timeToLive <= TimeSpan.Zero)
+            {
+                ForgetStale(DNSServiceName, Type);
+                return;
+            }
+
             var now = Timestamp.Now;
 
             if (staleAnswers.Count >= MaxStaleAnswers)
@@ -1658,7 +1687,32 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             }
 
             staleAnswers[StaleKeyOf(DNSServiceName, Type)] = (Response,
-                                                              now + Response.Answers.Min(record => record.TimeToLive));
+                                                              now + timeToLive);
+
+        }
+
+        /// <summary>
+        /// Forget the answer kept for the given name and type, or those for every type of the
+        /// name: a name server said that there is none any more.
+        /// </summary>
+        internal void ForgetStale(DNSServiceName           DNSServiceName,
+                                  DNSResourceRecordTypes?  Type   = null)
+        {
+
+            if (Type.HasValue)
+            {
+                staleAnswers.TryRemove(StaleKeyOf(DNSServiceName, Type.Value), out _);
+                return;
+            }
+
+            if (staleAnswers.IsEmpty)
+                return;
+
+            var everyType = $"{DNSServiceName}|";
+
+            foreach (var kept in staleAnswers)
+                if (kept.Key.StartsWith(everyType, StringComparison.OrdinalIgnoreCase))
+                    staleAnswers.TryRemove(kept.Key, out _);
 
         }
 

@@ -908,6 +908,72 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
         }
 
         [Test]
+        public async Task WhatThePushTookBack_IsNotServedStale_AfterALostSession()
+        {
+
+            // The name server's answer from before the subscription is kept for serving
+            // stale. A push takes the record back, and no query ever says so: RFC 8767 §4
+            // has what was refreshed not served from before.
+            var certificate = CertificateFor("push.example.test");
+            var nameZone    = new FailingZone(NewZone());
+            var pushZone    = NewZone();
+            var names       = await NameServer(nameZone);
+            var push        = await PushServer(pushZone, certificate);
+
+            nameZone.Zone.Add(AnA("push.example.test.", "127.0.0.1"));
+            nameZone.Zone.Add(AnSRV(DNSPushServices.TLS, 0, TLSPort(push), "push.example.test."));
+            nameZone.Zone.Set(AnA(Api, "127.0.0.42", TTLSeconds: 1));
+
+            pushZone.Set(AnA(Api, "127.0.0.42", TTLSeconds: 1));
+
+            await using var resolver = Resolver(names);
+            resolver.ServeStale      = TimeSpan.FromMinutes(1);
+
+            var before = await resolver.Query(Api, [ DNSResourceRecordTypes.A ]);
+            Assert.That(Addresses(before.Answers), Is.EqualTo(new[] { "127.0.0.42" }));
+
+            await using var watcher  = new DNSPushWatcher(resolver) {
+                                           CertificateValidator  = NameOnly,
+                                           RetryDelay            = TimeSpan.FromMilliseconds(300)
+                                       };
+
+            try
+            {
+
+                var told     = new Told();
+                var watch    = await watcher.WatchAsync(Api, DNSResourceRecordTypes.A, OnChanges: told.Handler);
+                var patience = TimeSpan.FromSeconds(30);
+
+                Assert.That((await told.Next(patience)).Added,    Is.EqualTo(new[] { "127.0.0.42" }));
+
+                pushZone.Remove(Api);
+
+                Assert.That((await told.Next(patience)).Removed,  Is.EqualTo(new[] { "127.0.0.42" }));
+                Assert.That(watch.Mode,                           Is.EqualTo(DNSPushWatchModes.Pushed), "taken back by a push");
+
+                nameZone.Failing = true;
+                await push.Stop();
+
+                var until = DateTime.UtcNow + patience;
+                while (watch.Mode == DNSPushWatchModes.Pushed && DateTime.UtcNow < until)
+                    await Task.Delay(25);
+
+                Assert.That(watch.Mode, Is.EqualTo(DNSPushWatchModes.Polling), "the watch noticed the session's end");
+
+                var after = await resolver.Query(Api, [ DNSResourceRecordTypes.A ]);
+
+                Assert.That(Addresses(after.Answers), Is.Empty);
+
+            }
+            finally
+            {
+                await names.Stop();
+                certificate.Dispose();
+            }
+
+        }
+
+        [Test]
         public async Task AServerThatTurnsTheSubscriptionDown_AfterALostSession_IsLeft()
         {
 
