@@ -2320,6 +2320,118 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
 
         #endregion
 
+        #region Who_Is_Signed_In_And_May_Not_Is_Forbidden_Not_Unauthorized()
+
+        /// <summary>
+        /// 401 is for nobody signed in, and shows the way to the login. Somebody
+        /// signed in who has no organization, or not the role it takes in any,
+        /// is told 403: the login would not change that, and a page told 401
+        /// takes its session for gone.
+        /// </summary>
+        /// <remarks>
+        /// One route for each of the three ways the API asks who it is, and the
+        /// two that ask for the organization themselves.
+        /// </remarks>
+        [Test]
+        public async Task Who_Is_Signed_In_And_May_Not_Is_Forbidden_Not_Unauthorized()
+        {
+
+            var (server, api, client, directory) = await StartAsync(WithTemplates: true);
+
+            try
+            {
+
+                var nobody   = new Browser(client);
+                var norbert  = new Browser(client);
+                var gustav   = new Browser(client);
+                var mallory  = new Browser(client);
+
+                Assert.That((await SignUp(norbert, "norbert")).Status,  Is.EqualTo(HttpStatusCode.Created));
+                Assert.That((await SignUp(gustav,  "gustav")). Status,  Is.EqualTo(HttpStatusCode.Created));
+                Assert.That((await SignUp(mallory, "mallory")).Status,  Is.EqualTo(HttpStatusCode.Created));
+
+                var acme     = new Organization(Organization_Id.Parse("acme"),   I18NString.Create("ACME"));
+                var other    = new Organization(Organization_Id.Parse("other"),  I18NString.Create("Other"));
+
+                Assert.That((await api.AddOrganization(acme)). Result,  Is.EqualTo(CommandResult.Success));
+                Assert.That((await api.AddOrganization(other)).Result,  Is.EqualTo(CommandResult.Success));
+                Assert.That((await api.AddUserToOrganization(UserOf(api, User_Id.Parse("gustav")),  User2OrganizationEdgeLabel.IsGuest,  acme)). IsSuccess,  Is.True);
+                Assert.That((await api.AddUserToOrganization(UserOf(api, User_Id.Parse("mallory")), User2OrganizationEdgeLabel.IsAdmin,  other)).IsSuccess,  Is.True);
+
+                var get      = HttpMethod.Get;
+                var set      = new HttpMethod("SET");
+                var add      = new HttpMethod("ADD");
+
+                const String organizations  = "accounts/organizations";
+                const String users          = "accounts/users";
+                const String anOrganization = "accounts/organizations/acme";
+                const String notifications  = "accounts/organizations/acme/notifications";
+                const String anAdmin        = "accounts/organizations/acme/admins/gustav";
+
+                async Task Expect(Browser Browser, HttpMethod Method, String Path, HttpStatusCode Status, String Who)
+
+                    => Assert.That((await Browser.Call(Method, Path, Method == get || Method == HttpMethod.Delete ? null : new { })).Status,
+                                   Is.EqualTo(Status),
+                                   $"{Who}: {Method} {Path} {Browser.LastBody}");
+
+                using (Assert.EnterMultipleScope())
+                {
+
+                    foreach (var (method, path) in new[] {
+                                                       (get,                organizations),
+                                                       (get,                users),
+                                                       (get,                anOrganization),
+                                                       (HttpMethod.Delete,  anOrganization),
+                                                       (get,                notifications),
+                                                       (set,                notifications),
+                                                       (add,                anAdmin)
+                                                   })
+                    {
+                        await Expect(nobody,   method, path, HttpStatusCode.Unauthorized,  "nobody signed in");
+                        await Expect(norbert,  method, path, HttpStatusCode.Forbidden,     "somebody without an organization");
+                    }
+
+                    // A guest may look, and nothing else.
+                    await Expect(gustav,   get,                organizations,   HttpStatusCode.OK,         "a guest");
+                    await Expect(gustav,   get,                users,           HttpStatusCode.OK,         "a guest");
+                    await Expect(gustav,   get,                anOrganization,  HttpStatusCode.OK,         "a guest");
+                    await Expect(gustav,   HttpMethod.Delete,  anOrganization,  HttpStatusCode.Forbidden,  "a guest");
+                    await Expect(gustav,   get,                notifications,   HttpStatusCode.Forbidden,  "a guest");
+                    await Expect(gustav,   set,                notifications,   HttpStatusCode.Forbidden,  "a guest");
+                    await Expect(gustav,   add,                anAdmin,         HttpStatusCode.Forbidden,  "a guest");
+
+                    // The admin of another organization is nobody special in this one.
+                    await Expect(mallory,  get,                anOrganization,  HttpStatusCode.Forbidden,  "the admin of another organization");
+                    await Expect(mallory,  HttpMethod.Delete,  anOrganization,  HttpStatusCode.Forbidden,  "the admin of another organization");
+
+                    // And nobody of them has lost the session over it.
+                    await Expect(norbert,  get,  "accounts/auth/me",  HttpStatusCode.OK,  "somebody without an organization");
+                    await Expect(gustav,   get,  "accounts/auth/me",  HttpStatusCode.OK,  "a guest");
+
+                }
+
+                // The way to the login is shown to who is not signed in, and to nobody else.
+                var toLogin  = await client.GetAsync(organizations);
+                Assert.That(toLogin.Headers.Contains("X-LocationAfterAuth"),  Is.True);
+
+                var signedIn = new HttpRequestMessage(get, organizations);
+                signedIn.Headers.Add("Cookie", String.Join("; ", norbert.Cookies.Select(cookie => $"{cookie.Key}={cookie.Value}")));
+
+                var refused  = await client.SendAsync(signedIn);
+                Assert.That(refused.StatusCode,                               Is.EqualTo(HttpStatusCode.Forbidden));
+                Assert.That(refused.Headers.Location,                         Is.Null);
+                Assert.That(refused.Headers.Contains("X-LocationAfterAuth"),  Is.False);
+
+            }
+            finally
+            {
+                await StopAsync(server, client, directory);
+            }
+
+        }
+
+        #endregion
+
         #region Disabling_An_Account_Closes_Every_Door()
 
         /// <summary>

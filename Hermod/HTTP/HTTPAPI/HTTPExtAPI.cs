@@ -3994,6 +3994,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
         #region TryGetHTTPUser (Request, User, Organizations, ErrorResponseBuilder, AccessLevel = ReadOnly, Recursive = false)
 
+        /// <summary>
+        /// The user behind the request and its organizations having the given access level,
+        /// or the answer that says why not: HTTP 401 Unauthorized, and the way to the login,
+        /// for nobody signed in - and HTTP 403 Forbidden for somebody who is, but has no such
+        /// organization.
+        /// </summary>
+        /// <remarks>
+        /// It was 401 for both. That tells a page that its session is gone, and sends somebody
+        /// to the login who is signed in already, and would come back no wiser.
+        /// </remarks>
         public Boolean TryGetHTTPUser(HTTPRequest                                     Request,
                                       [NotNullWhen(true)]  out IUser?                 User,
                                       out HashSet<IOrganization>                      Organizations,
@@ -4017,8 +4027,22 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
             }
 
-            ErrorResponseBuilder  = Organizations.Count != 0
-                                        ? null
+            if (User is not null && Organizations.Count != 0)
+            {
+                ErrorResponseBuilder  = null;
+                return true;
+            }
+
+            ErrorResponseBuilder  = User is not null
+
+                                        ? new HTTPResponse.Builder(Request) {
+                                              HTTPStatusCode      = HTTPStatusCode.Forbidden,
+                                              Date                = Timestamp.Now,
+                                              Server              = HTTPServer?.HTTPServerName,
+                                              CacheControl        = "private, max-age=0, no-cache",
+                                              Connection          = ConnectionType.KeepAlive
+                                          }
+
                                         : new HTTPResponse.Builder(Request) {
                                               HTTPStatusCode      = HTTPStatusCode.Unauthorized,
                                               Location            = Location.From(RootPath + "login?redirect=" + Request.Path.ToString()),
@@ -4029,11 +4053,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                                               Connection          = ConnectionType.KeepAlive
                                           };
 
-            return Organizations.Count != 0;
+            return false;
 
         }
 
 
+        /// <summary>
+        /// Like TryGetHTTPUser(...), but writes the answer into the given response builder.
+        /// </summary>
         protected Boolean TryGetHTTPUser2(HTTPRequest                 Request,
                                           out IUser?                  User,
                                           out HashSet<IOrganization>  Organizations,
@@ -4048,6 +4075,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
             if (Organizations.Count == 0)
             {
+
+                // Signed in, but without such an organization: not for the login to solve.
+                if (User is not null && !User.Equals(Anonymous))
+                {
+
+                    ResponseBuilder.HTTPStatusCode  = HTTPStatusCode.Forbidden;
+                    ResponseBuilder.Date            = Timestamp.Now;
+                    ResponseBuilder.CacheControl    = "private, max-age=0, no-cache";
+                    ResponseBuilder.Connection      = ConnectionType.KeepAlive;
+
+                    return false;
+
+                }
 
                 ResponseBuilder.HTTPStatusCode      = HTTPStatusCode.Unauthorized;
                 ResponseBuilder.Location            = Location.From(RootPath + "login?redirect=" + Request.Path.ToString());
@@ -4070,8 +4110,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
         /// <summary>
         /// Like TryGetHTTPUser(...), but will also fail with a HTTP 403 Forbidden response,
-        /// when the HTTP user (e.g. the anonymous user) is not a member of any organization
-        /// having the given access level.
+        /// when it is the anonymous user, who has no organizations.
         /// </summary>
         public Boolean TryGetHTTPUserWithOrganizations(HTTPRequest                                     Request,
                                                        [NotNullWhen(true)]  out IUser?                 User,
@@ -9645,7 +9684,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                                               !httpOrganizations.Contains(organization))
 
                                                  ? new HTTPResponse.Builder(Request) {
-                                                       HTTPStatusCode             = HTTPStatusCode.Unauthorized,
+                                                       HTTPStatusCode             = HTTPStatusCode.Forbidden,
                                                        Server                     = HTTPServer?.HTTPServerName,
                                                        Date                       = Timestamp.Now,
                                                        AccessControlAllowOrigin   = "*",
@@ -10177,7 +10216,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
                                   if (!httpOrganizations.Contains(organization))
                                       return new HTTPResponse.Builder(Request) {
-                                                     HTTPStatusCode             = HTTPStatusCode.Unauthorized,
+                                                     HTTPStatusCode             = HTTPStatusCode.Forbidden,
                                                      Server                     = HTTPServer?.HTTPServerName,
                                                      Date                       = Timestamp.Now,
                                                      AccessControlAllowOrigin   = "*",
