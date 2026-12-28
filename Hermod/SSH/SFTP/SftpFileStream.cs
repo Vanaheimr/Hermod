@@ -40,6 +40,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
         private Int64                length;
         private Boolean              closed;
 
+        // The last change to the file failed, and the caller knows.
+        private Boolean              failed;
+
         #endregion
 
         #region Constructor(s)
@@ -108,6 +111,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
             if (!writable)
                 throw new NotSupportedException("The stream is not writable.");
 
+            failed = true;
+
             var offset = 0;
             while (offset < Buffer.Length)
             {
@@ -118,6 +123,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
                 if (position > length)
                     length = position;
             }
+
+            failed = false;
 
         }
 
@@ -194,8 +201,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
             if (!writable)
                 throw new NotSupportedException("The stream is not writable.");
 
+            failed = true;
+
             await client.SetHandleAttributesAsync(handle, new SftpFileAttributes { Size = Length }, CancellationToken).ConfigureAwait(false);
 
+            failed = false;
             length = Length;
 
         }
@@ -208,23 +218,60 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
 
         #region Dispose
 
+        // Whether a close that fails is the caller's to hear of. A server may say only at the close that it
+        // could not keep what was written - a full disk, a quota - so on a file opened for writing the
+        // close is the answer. Not so where the last change failed already: that is what the caller is
+        // being told, and an exception out of a dispose would take its place. And a file only read from
+        // loses nothing by a close that fails.
+        private Boolean CloseIsTheAnswer => writable && !failed;
+
+        /// <summary>
+        /// Close the remote file.
+        /// </summary>
+        /// <exception cref="SftpException">The file was opened for writing, and the server failed to close
+        /// it: what was written may not be there.</exception>
         public override async ValueTask DisposeAsync()
         {
+
             if (closed)
                 return;
+
             closed = true;
-            try { await client.CloseAsync(handle, CancellationToken.None).ConfigureAwait(false); } catch { }
-            await base.DisposeAsync().ConfigureAwait(false);
+
+            try
+            {
+                await client.CloseAsync(handle, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch when (!CloseIsTheAnswer)
+            { }
+            finally
+            {
+                await base.DisposeAsync().ConfigureAwait(false);
+            }
+
         }
 
+        /// <inheritdoc cref="DisposeAsync"/>
         protected override void Dispose(Boolean disposing)
         {
+
             if (closed)
                 return;
+
             closed = true;
-            if (disposing)
-                try { client.CloseAsync(handle, CancellationToken.None).AsTask().GetAwaiter().GetResult(); } catch { }
-            base.Dispose(disposing);
+
+            try
+            {
+                if (disposing)
+                    client.CloseAsync(handle, CancellationToken.None).AsTask().GetAwaiter().GetResult();
+            }
+            catch when (!CloseIsTheAnswer)
+            { }
+            finally
+            {
+                base.Dispose(disposing);
+            }
+
         }
 
         #endregion

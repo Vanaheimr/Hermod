@@ -157,6 +157,157 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
 
         #endregion
 
+        #region FileStream_ACloseThatFails_IsReported_AfterWriting
+
+        /// <summary>
+        /// A server may find only at the close that it cannot keep what was written. A stream that says
+        /// nothing of it leaves its caller believing the file is there.
+        /// </summary>
+        [TestCase(true)]
+        [TestCase(false)]
+        [CancelAfter(20000)]
+        public async Task FileStream_ACloseThatFails_IsReported_AfterWriting(Boolean Async, CancellationToken CancellationToken)
+        {
+
+            var (sftp, client, server) = await ConnectAsync(new FailingFileSystem(), CancellationToken);
+
+            var stream = await sftp.OpenFileStreamAsync("/data.bin", SftpOpenFlags.Create | SftpOpenFlags.Write, CancellationToken);
+            await stream.WriteAsync(new Byte[1000], CancellationToken);
+
+            await Assert.ThatAsync(async () => {
+                                       if (Async)
+                                           await stream.DisposeAsync();
+                                       else
+                                           stream.Dispose();
+                                   },
+                                   Throws.InstanceOf<SftpException>().With.Message.Contains("No space left"));
+
+            await Assert.ThatAsync(async () => await stream.DisposeAsync(), Throws.Nothing, "it was closed, and said so once");
+
+            await sftp.DisposeAsync();
+            using (client) { }
+            await server;
+
+        }
+
+        #endregion
+
+        #region FileStream_ACloseThatFails_IsNotReported_AfterReading
+
+        [TestCase(true)]
+        [TestCase(false)]
+        [CancelAfter(20000)]
+        public async Task FileStream_ACloseThatFails_IsNotReported_AfterReading(Boolean Async, CancellationToken CancellationToken)
+        {
+
+            var fileSystem = new FailingFileSystem();
+            fileSystem.Files.AddFile("/data.bin", new Byte[10]);
+
+            var (sftp, client, server) = await ConnectAsync(fileSystem, CancellationToken);
+
+            var stream = await sftp.OpenFileStreamAsync("/data.bin", SftpOpenFlags.Read, CancellationToken);
+
+            if (Async)
+                await stream.DisposeAsync();
+            else
+                stream.Dispose();
+
+            Assert.That(fileSystem.Closes, Is.EqualTo(1), "the server was asked to close, and failed");
+
+            await sftp.DisposeAsync();
+            using (client) { }
+            await server;
+
+        }
+
+        #endregion
+
+        #region FileStream_ACloseThatFails_DoesNotReplaceTheFailedWrite
+
+        /// <summary>
+        /// Where a write failed, its reason is what comes out of an <c>await using</c>, and not that the
+        /// close failed after it - unless a later write went through: then the close is the answer again.
+        /// </summary>
+        [Test]
+        [CancelAfter(20000)]
+        public async Task FileStream_ACloseThatFails_DoesNotReplaceTheFailedWrite(CancellationToken CancellationToken)
+        {
+
+            var fileSystem = new FailingFileSystem();
+            var (sftp, client, server) = await ConnectAsync(fileSystem, CancellationToken);
+
+            fileSystem.WriteFails = true;
+
+            await Assert.ThatAsync(async () => {
+                                       await using var stream = await sftp.OpenFileStreamAsync("/a.bin", SftpOpenFlags.Create | SftpOpenFlags.Write, CancellationToken);
+                                       await stream.WriteAsync(new Byte[10], CancellationToken);
+                                   },
+                                   Throws.InstanceOf<SftpException>().With.Message.Contains("The write failed"));
+
+            await Assert.ThatAsync(async () => {
+
+                                       await using var stream = await sftp.OpenFileStreamAsync("/b.bin", SftpOpenFlags.Create | SftpOpenFlags.Write, CancellationToken);
+
+                                       try
+                                       {
+                                           await stream.WriteAsync(new Byte[10], CancellationToken);
+                                       }
+                                       catch (SftpException)
+                                       {
+                                           fileSystem.WriteFails = false;
+                                           await stream.WriteAsync(new Byte[10], CancellationToken);
+                                       }
+
+                                   },
+                                   Throws.InstanceOf<SftpException>().With.Message.Contains("No space left"));
+
+            await sftp.DisposeAsync();
+            using (client) { }
+            await server;
+
+        }
+
+        #endregion
+
+
+        #region (private) FailingFileSystem
+
+        /// <summary>
+        /// An in-memory file system that closes no file without a failure, and fails to write on demand.
+        /// </summary>
+        private sealed class FailingFileSystem : ISftpFileSystem
+        {
+
+            public InMemorySftpFileSystem  Files       { get; } = new ();
+            public Boolean                 WriteFails  { get; set; }
+            public Int32                   Closes      { get; private set; }
+
+            public ValueTask CloseAsync(String Handle, CancellationToken CancellationToken = default)
+            {
+                Closes++;
+                throw new SftpException(SftpStatusCode.Failure, "No space left on device");
+            }
+
+            public ValueTask WriteAsync(String Handle, Int64 Offset, ReadOnlyMemory<Byte> Data, CancellationToken CancellationToken = default)
+                => WriteFails
+                       ? throw new SftpException(SftpStatusCode.Failure, "The write failed")
+                       : Files.WriteAsync(Handle, Offset, Data, CancellationToken);
+
+            public ValueTask<String>                             OpenAsync           (String Path, SftpOpenFlags Flags, CancellationToken CancellationToken = default)           => Files.OpenAsync           (Path, Flags, CancellationToken);
+            public ValueTask<Byte[]>                             ReadAsync           (String Handle, Int64 Offset, Int32 Length, CancellationToken CancellationToken = default)  => Files.ReadAsync           (Handle, Offset, Length, CancellationToken);
+            public ValueTask<String>                             OpenDirectoryAsync  (String Path, CancellationToken CancellationToken = default)                                => Files.OpenDirectoryAsync  (Path, CancellationToken);
+            public ValueTask<IReadOnlyList<SftpDirectoryEntry>>  ReadDirectoryAsync  (String Handle, CancellationToken CancellationToken = default)                              => Files.ReadDirectoryAsync  (Handle, CancellationToken);
+            public ValueTask<SftpFileAttributes>                 StatAsync           (String Path, CancellationToken CancellationToken = default)                                => Files.StatAsync           (Path, CancellationToken);
+            public ValueTask                                     MakeDirectoryAsync  (String Path, CancellationToken CancellationToken = default)                                => Files.MakeDirectoryAsync  (Path, CancellationToken);
+            public ValueTask                                     RemoveAsync         (String Path, CancellationToken CancellationToken = default)                                => Files.RemoveAsync         (Path, CancellationToken);
+            public ValueTask                                     RemoveDirectoryAsync(String Path, CancellationToken CancellationToken = default)                                => Files.RemoveDirectoryAsync(Path, CancellationToken);
+            public ValueTask                                     RenameAsync         (String OldPath, String NewPath, CancellationToken CancellationToken = default)             => Files.RenameAsync         (OldPath, NewPath, CancellationToken);
+            public ValueTask<String>                             RealPathAsync       (String Path, CancellationToken CancellationToken = default)                                => Files.RealPathAsync       (Path, CancellationToken);
+
+        }
+
+        #endregion
+
     }
 
 }
