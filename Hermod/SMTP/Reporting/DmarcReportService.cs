@@ -58,6 +58,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
         #endregion
 
+        #region Flush()
+
+        /// <summary>
+        /// Keep on disk what was recorded since the last time.
+        /// </summary>
+        internal void Flush()
+            => aggregator.Flush();
+
+        #endregion
+
         #region RunAsync — periodic aggregate generation
 
         public async Task RunAsync(CancellationToken ct)

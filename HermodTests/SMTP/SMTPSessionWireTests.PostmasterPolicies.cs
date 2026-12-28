@@ -181,12 +181,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
             Assert.That(postmaster.Code, Is.EqualTo(250), postmaster.Text);
             Assert.That(alice.Code,      Is.EqualTo(550));
 
-            // What the reports are made of is written as the server stops.
+            // What the reports are made of is written once the server has stopped.
             await server.StopAsync();
 
             var state = Path.Combine(directory, "dmarc-reports", "aggregate-state.json");
-            for (var attempt = 0; attempt < 250 && !File.Exists(state); attempt++)
-                await Task.Delay(20);
 
             using var windows  = JsonDocument.Parse(await File.ReadAllTextAsync(state));
             var rows           = windows.RootElement.EnumerateObject().Single().Value.GetProperty("Rows").EnumerateObject().
