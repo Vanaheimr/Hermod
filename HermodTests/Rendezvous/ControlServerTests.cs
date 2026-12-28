@@ -23,6 +23,7 @@ using System.Net.Sockets;
 using Microsoft.Extensions.Logging.Abstractions;
 
 using org.GraphDefined.Vanaheimr.Hermod.Rendezvous;
+using org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Clients;
 
 #endregion
 
@@ -353,6 +354,59 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.Rendezvous
             var received = await second.GetStream().ReadAsync(buffer.AsMemory()).AsTask().WaitAsync(TestNet.Timeout);
 
             Assert.That(received, Is.Zero, "The second control connection must be rejected!");
+
+        }
+
+        #endregion
+
+        #region StoppingTheControlEndpoint_IsNoError()
+
+        /// <summary>
+        /// Stopped while its accept loop waits, or is on its way to do so, the
+        /// control endpoint ends quietly: StopAsync() throws nothing, and nothing
+        /// is logged as if accepting had failed.
+        /// </summary>
+        [Test]
+        public async Task StoppingTheControlEndpoint_IsNoError()
+        {
+
+            using var log = new DNSTestLoggerFactory();
+
+            var configuration = new RendezvousOptions {
+                                    ControlAddress   = "127.0.0.1",
+                                    ControlPort      = IPPort.Parse(0),
+                                    DataAddress      = "127.0.0.1",
+                                    AutoMaintenance  = false
+                                };
+
+            await using var manager = new RendezvousManager(configuration);
+
+            // Where the loop is when it is stopped is a matter of microseconds,
+            // therefore this is done many times.
+            for (var i = 0; i < 60; i++)
+            {
+
+                await using var server = new ControlServer(manager, configuration, log);
+
+                server.Start();
+
+                using var client = new TcpClient();
+
+                // Stopped at once, while it waits, or just after it accepted a connection.
+                if (i % 3 == 1)
+                    await Task.Delay(10);
+
+                if (i % 3 == 2)
+                    await client.ConnectAsync("127.0.0.1", server.LocalSocket!.Value.Port.ToUInt16()).
+                                 WaitAsync(TestNet.Timeout);
+
+                await server.StopAsync().WaitAsync(TestNet.Timeout);
+
+                Assert.That(server.OpenConnections, Is.Zero);
+
+            }
+
+            Assert.That(log.Entries, Is.Empty);
 
         }
 
