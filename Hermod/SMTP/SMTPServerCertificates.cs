@@ -96,11 +96,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
 
                            Logger?.Log(LogLevel.Info, $"TLS certificate: {chain}, valid until {chain.Certificate.NotAfter.ToUniversalTime():u}");
 
-                           return SslStreamCertificateContext.Create(
-                                      target:                  chain.Certificate,
-                                      additionalCertificates:  chain.HasIntermediates ? chain.Intermediates : null,
-                                      offline:                 true
-                                  );
+                           return chain.CreateContext();
 
                        }
                    );

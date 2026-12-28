@@ -357,12 +357,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod
             try
             {
 
-                Context = SslStreamCertificateContext.Create(
-                              target:                   Certificate,
-                              additionalCertificates:   HasIntermediates ? Intermediates : null,
-                              trust:                    null,
-                              offline:                  true
-                          );
+                Context = CreateContext();
 
                 return true;
 
@@ -381,6 +376,49 @@ namespace org.GraphDefined.Vanaheimr.Hermod
 
                 return false;
 
+            }
+
+        }
+
+        #endregion
+
+        #region (internal) CreateContext()
+
+        /// <summary>
+        /// Build the TLS context a server needs in order to present this chain.
+        /// </summary>
+        /// <remarks>
+        /// <b>The context has a certificate of its own.</b> .NET keeps the very
+        /// instance it is given, and contexts are cached by thumbprint, for
+        /// longer than any one server runs. The certificate belongs to the
+        /// caller, who may dispose it - when its server stops, or once it was
+        /// loaded anew from the same file - and every later server with the same
+        /// certificate would then be handed a context without a private key.
+        ///
+        /// The copy is another reference to the same handle rather than an
+        /// export and an import, so it costs nothing and works for a private key
+        /// that cannot be exported.
+        /// </remarks>
+        internal SslStreamCertificateContext CreateContext()
+        {
+
+            var certificate = new X509Certificate2(Certificate);
+
+            try
+            {
+
+                return SslStreamCertificateContext.Create(
+                           target:                   certificate,
+                           additionalCertificates:   HasIntermediates ? Intermediates : null,
+                           trust:                    null,
+                           offline:                  true
+                       );
+
+            }
+            catch
+            {
+                certificate.Dispose();
+                throw;
             }
 
         }

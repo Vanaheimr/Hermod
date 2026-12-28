@@ -598,7 +598,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.TCP
         #region GetOrCreateCertificateContext(Certificate)
 
         /// <summary>
-        /// Statischer Cache für SslStreamCertificateContext (Thumbprint als Key → keine starke Referenz auf Cert)
+        /// The TLS contexts of this process, by the thumbprints of the chain. Each holds a certificate
+        /// of its own, see <see cref="ServerCertificateChain.CreateContext"/>: that of whoever
+        /// asked first may be disposed while others go on using the context.
         /// </summary>
         private static readonly ConcurrentDictionary<String, SslStreamCertificateContext> certificateContextCache = new();
 
