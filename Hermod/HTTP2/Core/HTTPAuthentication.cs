@@ -53,9 +53,56 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP2
                     return (headers, body);
                 }
 
-                return await Inner(identity, streamId, requestHeaders, requestBody, cancellationToken);
+                var (responseHeaders, responseBody) = await Inner(identity, streamId, requestHeaders, requestBody, cancellationToken);
+
+                if (identity.AuthenticatedViaTOTPHeader)
+                    EnforcePrivateCacheControl(responseHeaders);
+
+                return (responseHeaders, responseBody);
 
             };
+
+        private static void EnforcePrivateCacheControl(List<(string Name, string Value)> ResponseHeaders)
+        {
+
+            // WebSocket 101 Switching Protocols is non-cacheable (Section 6.4).
+            if (ResponseHeaders.Any(h => h.Name == ":status" && h.Value == "101"))
+                return;
+
+            var existingValues = new List<string>();
+            var firstIndex     = -1;
+
+            for (var i = 0; i < ResponseHeaders.Count; i++)
+            {
+                if (string.Equals(ResponseHeaders[i].Name, "cache-control", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (firstIndex < 0)
+                        firstIndex = i;
+                    existingValues.Add(ResponseHeaders[i].Value);
+                }
+            }
+
+            var combined = existingValues.Count > 0
+                               ? string.Join(", ", existingValues)
+                               : null;
+
+            var enforced = HTTPAuthenticator.EnsurePrivateCacheControl(combined);
+
+            if (firstIndex >= 0)
+            {
+                for (var i = ResponseHeaders.Count - 1; i >= 0; i--)
+                {
+                    if (string.Equals(ResponseHeaders[i].Name, "cache-control", StringComparison.OrdinalIgnoreCase))
+                        ResponseHeaders.RemoveAt(i);
+                }
+                ResponseHeaders.Insert(firstIndex, ("cache-control", enforced));
+            }
+            else
+            {
+                ResponseHeaders.Add(("cache-control", enforced));
+            }
+
+        }
 
     }
 

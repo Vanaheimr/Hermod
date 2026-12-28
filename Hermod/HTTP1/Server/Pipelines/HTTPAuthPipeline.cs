@@ -80,8 +80,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                                  RemoteAuthServersMaxHopCount
                              );
 
-            user ??= HTTPAPI.CheckHTTPAPIKey   (Request) ??
-                     HTTPAPI.CheckHTTPBasicAuth(Request);
+            user ??= HTTPAPI.CheckHTTPAPIKey    (Request) ??
+                     HTTPAPI.CheckHTTPBasicAuth (Request) ??
+                     HTTPAPI.CheckHTTPTOTPAuth  (Request) ??
+                     HTTPAPI.CheckHTTPTOTPHeader(Request);
 
             Request.User = user ?? DefaultUser;
 

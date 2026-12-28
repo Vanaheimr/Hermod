@@ -1423,6 +1423,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         /// </summary>
         public IUser? User { get; set; }
 
+        /// <summary>
+        /// Whether this request was authenticated via the standalone <c>TOTP</c>
+        /// request header (Section 6 of the TOTP HTTP Authentication specification).
+        /// When true, <see cref="HTTPServer"/> ensures the response carries
+        /// <c>Cache-Control: private</c> or <c>Cache-Control: no-store</c> (§6.4).
+        /// </summary>
+        public Boolean AuthenticatedViaTOTPHeader { get; set; }
+
         #endregion
 
         #region Constructor(s)

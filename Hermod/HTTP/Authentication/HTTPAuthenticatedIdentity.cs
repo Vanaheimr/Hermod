@@ -43,8 +43,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
     /// </summary>
     public sealed class HTTPAuthenticatedIdentity
     {
-        public required string                      Name   { get; init; }
-        public          IReadOnlyDictionary<string, string> Claims { get; init; } = new Dictionary<string, string>();
+        public required string                              Name                       { get; init; }
+        public          IReadOnlyDictionary<string, string> Claims                     { get; init; } = new Dictionary<string, string>();
+
+        /// <summary>
+        /// Whether this request was authenticated via the standalone <c>TOTP</c>
+        /// request header (Section 6 of the TOTP HTTP Authentication specification),
+        /// rather than via <c>Authorization</c>. Responses to such requests MUST
+        /// carry <c>Cache-Control: private</c> or <c>Cache-Control: no-store</c>
+        /// (Section 6.4).
+        /// </summary>
+        public          bool                                AuthenticatedViaTOTPHeader { get; init; }
     }
 
 }

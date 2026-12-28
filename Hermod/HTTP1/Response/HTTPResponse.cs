@@ -1850,6 +1850,64 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         }
 
 
+        #region (internal) EnsurePrivateCacheControl()
+
+        /// <summary>
+        /// Enforce Section 6.4 of the TOTP HTTP Authentication specification on this
+        /// response: ensures <c>Cache-Control</c> contains unqualified <c>private</c>
+        /// or <c>no-store</c>, strips any <c>public</c> directive, and updates both
+        /// the parsed header fields and <see cref="AHTTPPDU.RawHTTPHeader"/>.
+        /// </summary>
+        internal void EnsurePrivateCacheControl()
+        {
+
+            var current  = CacheControl;
+            var ensured  = HTTPAuthenticator.EnsurePrivateCacheControl(current);
+
+            var lines    = RawHTTPHeader.TrimEnd('\r', '\n').Split(["\r\n", "\n"], StringSplitOptions.None);
+            var ccCount  = 0;
+
+            for (var i = 1; i < lines.Length; i++)
+            {
+                if (lines[i].StartsWith("Cache-Control:", StringComparison.OrdinalIgnoreCase))
+                    ccCount++;
+            }
+
+            if (ccCount == 1 && String.Equals(current, ensured, StringComparison.Ordinal))
+                return;
+
+            SetHeaderField(HTTPHeaderField.CacheControl, ensured);
+
+            var updatedLines = new List<String>(lines.Length + 1);
+            var replaced     = false;
+
+            for (var i = 0; i < lines.Length; i++)
+            {
+
+                if (i > 0 && lines[i].StartsWith("Cache-Control:", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!replaced)
+                    {
+                        updatedLines.Add($"Cache-Control: {ensured}");
+                        replaced = true;
+                    }
+                    continue;
+                }
+
+                updatedLines.Add(lines[i]);
+
+            }
+
+            if (!replaced)
+                updatedLines.Add($"Cache-Control: {ensured}");
+
+            RawHTTPHeader = String.Join("\r\n", updatedLines);
+
+        }
+
+        #endregion
+
+
         #region (override) ToString()
 
         /// <summary>

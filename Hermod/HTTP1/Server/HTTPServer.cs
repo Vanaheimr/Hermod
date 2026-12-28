@@ -1573,6 +1573,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
                         #endregion
 
+                        #region Enforce Cache-Control: private / no-store for Section 6 TOTP header responses
+
+                        if (Request.AuthenticatedViaTOTPHeader &&
+                            httpResponse.HTTPStatusCode != HTTPStatusCode.SwitchingProtocols)
+                        {
+                            httpResponse.EnsurePrivateCacheControl();
+                        }
+
+                        #endregion
+
                         #region Call HTTP response logger
 
                         await LogEvent(
@@ -1687,6 +1697,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
                 }
 
+
+                #region Enforce Cache-Control: private / no-store for Section 6 TOTP header responses
+
+                if (Request.AuthenticatedViaTOTPHeader &&
+                    httpResponse.HTTPStatusCode != HTTPStatusCode.SwitchingProtocols)
+                {
+                    httpResponse.EnsurePrivateCacheControl();
+                }
+
+                #endregion
 
                 #region Log HTTP Response
 

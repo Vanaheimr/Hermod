@@ -34,6 +34,7 @@ using Newtonsoft.Json.Linq;
 using Org.BouncyCastle.Bcpg.OpenPgp;
 
 using org.GraphDefined.Vanaheimr.Illias;
+using org.GraphDefined.Vanaheimr.TOTP;
 using org.GraphDefined.Vanaheimr.Hermod.Passkeys;
 using org.GraphDefined.Vanaheimr.Aegir;
 using org.GraphDefined.Vanaheimr.Styx.Arrows;
@@ -3879,9 +3880,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
                 #region Find username or e-mail addresses...
 
-                var possibleUsers = new HashSet<IUser>();
-                var validUsers    = new HashSet<IUser>();
-                var verifiedWith  = new Dictionary<User_Id, SecurePassword>();
+                var possibleUsers    = new HashSet<IUser>();
+                var validUsers       = new HashSet<IUser>();
+                var verifiedWith     = new Dictionary<User_Id, SecurePassword>();
+                var verifiedWithTOTP = new HashSet<User_Id>();
 
                 if (User_Id.TryParse   (basicAuth.Username, out var userId) &&
                     users.  TryGetValue(userId,             out var user))
@@ -3912,6 +3914,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                             validUsers.Add(possibleUser);
                             verifiedWith[possibleUser.Id] = loginPassword.Password;
                         }
+                        else if (UserTOTPConfigs.TryGetValue(possibleUser.Id, out var totpConfig) &&
+                                 TOTPAuthenticationScheme.VerifyTOTP(
+                                     totpConfig,
+                                     basicAuth.Password,
+                                     TOTPHTTPHeaderType.RAW
+                                 ))
+                        {
+                            validUsers.Add(possibleUser);
+                            verifiedWithTOTP.Add(possibleUser.Id);
+                        }
                     }
                 }
 
@@ -3934,7 +3946,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                     // Against the password it was verified against, not the
                     // account's password read again now: a change in between
                     // would otherwise make the old one good for a while.
-                    RememberBasicAuth(rememberedAs, validUser, verifiedWith[validUser.Id]);
+                    //
+                    // Never remember a TOTP-verified Basic Auth login: a TOTP
+                    // expires after its validity window, and caching it would
+                    // let an expired one-time password keep authenticating past
+                    // its slot (TOTP HTTP Authentication Section 4).
+                    if (!verifiedWithTOTP.Contains(validUser.Id) &&
+                        verifiedWith.TryGetValue(validUser.Id, out var verifiedPassword))
+                    {
+                        RememberBasicAuth(rememberedAs, validUser, verifiedPassword);
+                    }
 
                     User = validUser;
                     return true;
@@ -3947,6 +3968,23 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
             #endregion
 
+            #region Get user from TOTP-Auth...
+
+            if (Request.Authorization is HTTPTOTPAuthentication)
+            {
+
+                var totpUser = CheckHTTPTOTPAuth(Request);
+
+                if (totpUser is not null)
+                {
+                    User = totpUser;
+                    return true;
+                }
+
+            }
+
+            #endregion
+
             #region Get user from API Key...
 
             if (TryGetValidAPIKey(Request.API_Key, out var apiKey) &&
@@ -3954,6 +3992,18 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                 _APIKeyIsValidFrom(apiKey, Request) &&
                 TryGetUser(apiKey.UserId, out User))
             {
+                return true;
+            }
+
+            #endregion
+
+            #region Get user from TOTP request header...
+
+            var totpHeaderUser = CheckHTTPTOTPHeader(Request);
+
+            if (totpHeaderUser is not null)
+            {
+                User = totpHeaderUser;
                 return true;
             }
 
@@ -14707,28 +14757,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
             if (Request.Authorization is HTTPBasicAuthentication basicAuthentication)
             {
 
-                // Find username or e-mail addresses...
-                var possibleUsers = new HashSet<IUser>();
+                var possibleUsers = FindUsersByLogin(basicAuthentication.Username);
                 var validUsers    = new HashSet<IUser>();
-
-                if (User_Id.TryParse   (basicAuthentication.Username, out var _UserId) &&
-                    users. TryGetValue(_UserId,                       out var _User))
-                {
-                    possibleUsers.Add(_User);
-                }
-
-                if (possibleUsers.Count == 0)
-                {
-                    foreach (var user in users.Values)
-                    {
-                        if (String.Equals(basicAuthentication.Username,
-                                          user.EMail.Address.ToString(),
-                                          StringComparison.OrdinalIgnoreCase))
-                        {
-                            possibleUsers.Add(user);
-                        }
-                    }
-                }
 
                 if (possibleUsers.Count > 0)
                 {
@@ -14736,6 +14766,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                     {
                         if (loginPasswords.TryGetValue(possibleUser.Id, out var loginPassword) &&
                             loginPassword.VerifyPassword(basicAuthentication.Password))
+                        {
+                            validUsers.Add(possibleUser);
+                        }
+                        else if (UserTOTPConfigs.TryGetValue(possibleUser.Id, out var totpConfig) &&
+                                 TOTPAuthenticationScheme.VerifyTOTP(
+                                     totpConfig,
+                                     basicAuthentication.Password,
+                                     TOTPHTTPHeaderType.RAW
+                                 ))
                         {
                             validUsers.Add(possibleUser);
                         }
@@ -14748,6 +14787,130 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
             }
 
             return null;
+
+        }
+
+        #endregion
+
+        #region CheckHTTPTOTPAuth(Request)
+
+        /// <summary>
+        /// Authenticate an HTTP request using <c>Authorization: TOTP login="&lt;b64&gt;", totp="&lt;b64&gt;"</c>
+        /// (Section 5 of the TOTP HTTP Authentication specification).
+        /// </summary>
+        public IUser? CheckHTTPTOTPAuth(HTTPRequest Request)
+        {
+
+            if (Request.Authorization is HTTPTOTPAuthentication totpAuthentication)
+            {
+
+                var possibleUsers = FindUsersByLogin(totpAuthentication.Login);
+
+                if (possibleUsers.Count > 0)
+                {
+
+                    var validUsers = new HashSet<IUser>();
+
+                    foreach (var possibleUser in possibleUsers)
+                    {
+                        if (UserTOTPConfigs.TryGetValue(possibleUser.Id, out var totpConfig) &&
+                            TOTPAuthenticationScheme.VerifyTOTP(
+                                totpConfig,
+                                totpAuthentication.TOTP,
+                                TLSExporterMaterial: null
+                            ))
+                        {
+                            validUsers.Add(possibleUser);
+                        }
+                    }
+
+                    if (validUsers.Count == 1)
+                        return validUsers.First();
+
+                }
+                else if (!UserTOTPConfigs.IsEmpty)
+                {
+                    // Mitigate timing-based login enumeration by performing the same HMAC
+                    // work for unknown logins as for a known login with default parameters.
+                    TOTPAuthenticationScheme.PerformDummyVerification(totpAuthentication.TOTP);
+                }
+
+            }
+
+            return null;
+
+        }
+
+        #endregion
+
+        #region CheckHTTPTOTPHeader(Request)
+
+        /// <summary>
+        /// Authenticate an HTTP request using the standalone <c>TOTP</c> request header
+        /// (Section 6 of the TOTP HTTP Authentication specification).
+        /// </summary>
+        /// <remarks>
+        /// Enforces Section 6.3 precedence: when ANY <c>Authorization</c> header field is
+        /// present on the request (even malformed or using another scheme), this method
+        /// returns null without consulting the <c>TOTP</c> header. When authentication
+        /// succeeds, sets <see cref="HTTPRequest.AuthenticatedViaTOTPHeader"/> so
+        /// <see cref="HTTPServer"/> enforces <c>Cache-Control: private</c> / <c>no-store</c>
+        /// on the response (§6.4).
+        /// </remarks>
+        public IUser? CheckHTTPTOTPHeader(HTTPRequest Request)
+        {
+
+            if (Request.GetHeaderField("Authorization") is not null)
+                return null;
+
+            if (Request.TOTP is TOTPHTTPHeader totpHeader &&
+                TOTPUserOfARequest?.Invoke(Request) is User_Id userId &&
+                users.TryGetValue(userId, out var user) &&
+                UserTOTPConfigs.TryGetValue(userId, out var totpConfig) &&
+                TOTPAuthenticationScheme.VerifyTOTP(
+                    totpConfig,
+                    totpHeader.Value,
+                    totpHeader.Type,
+                    TLSExporterMaterial: null
+                ))
+            {
+                Request.AuthenticatedViaTOTPHeader = true;
+                return user;
+            }
+
+            return null;
+
+        }
+
+        #endregion
+
+        #region (private) FindUsersByLogin(Login)
+
+        private HashSet<IUser> FindUsersByLogin(String Login)
+        {
+
+            var possibleUsers = new HashSet<IUser>();
+
+            if (User_Id.TryParse(Login, out var userId) &&
+                users.TryGetValue(userId, out var user))
+            {
+                possibleUsers.Add(user);
+            }
+
+            if (possibleUsers.Count == 0)
+            {
+                foreach (var candidate in users.Values)
+                {
+                    if (String.Equals(Login,
+                                      candidate.EMail.Address.ToString(),
+                                      StringComparison.OrdinalIgnoreCase))
+                    {
+                        possibleUsers.Add(candidate);
+                    }
+                }
+            }
+
+            return possibleUsers;
 
         }
 
@@ -14790,6 +14953,20 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         /// All logins and passwords.
         /// </summary>
         protected          readonly  ConcurrentDictionary<User_Id, LoginPassword>            loginPasswords       = [];
+
+        /// <summary>
+        /// Optional TOTP configurations per user, used for HTTP Basic Auth TOTP migration (§4),
+        /// <c>Authorization: TOTP</c> (§5), and the standalone <c>TOTP</c> request header (§6).
+        /// </summary>
+        public                       ConcurrentDictionary<User_Id, TOTPConfig>               UserTOTPConfigs      { get; } = [];
+
+        /// <summary>
+        /// Optional resolver mapping an incoming HTTP request to the user whose TOTP
+        /// configuration should verify a standalone <c>TOTP</c> request header (§6).
+        /// Unset by default (fail-closed: the <c>TOTP</c> header authenticates nobody
+        /// until explicitly configured).
+        /// </summary>
+        public                       Func<HTTPRequest, User_Id?>?                            TOTPUserOfARequest   { get; set; }
 
         /// <summary>
         /// All verification tokens.
