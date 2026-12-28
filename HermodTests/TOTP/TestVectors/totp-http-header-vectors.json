@@ -147,9 +147,54 @@
       "header": "\n0 CN63y502maVh"
     },
     {
+      "id": "trailing-lf",
+      "description": "Trailing LF is not HTTP OWS.",
+      "header": "0 CN63y502maVh\n"
+    },
+    {
       "id": "leading-unicode-space",
       "description": "Unicode ideographic space is not HTTP OWS.",
       "header": "\u30000 CN63y502maVh"
+    },
+    {
+      "id": "leading-bom",
+      "description": "U+FEFF (byte order mark) is not HTTP OWS.",
+      "header": "\ufeff0 CN63y502maVh"
+    },
+    {
+      "id": "leading-next-line",
+      "description": "U+0085 (next line) is not HTTP OWS.",
+      "header": "\u00850 CN63y502maVh"
+    },
+    {
+      "id": "trailing-nbsp",
+      "description": "Trailing no-break space (U+00A0) is not HTTP OWS.",
+      "header": "0 CN63y502maVh\u00a0"
+    },
+    {
+      "id": "inner-tab",
+      "description": "Internal HTAB inside token is outside VCHAR.",
+      "header": "0 CN63\t502"
+    },
+    {
+      "id": "nul-in-value",
+      "description": "NUL (0x00) inside token is outside VCHAR.",
+      "header": "0 CN63\u0000502"
+    },
+    {
+      "id": "multi-digit-type",
+      "description": "Two-digit type '00' is not a valid totp-type.",
+      "header": "00 CN63y502maVh"
+    },
+    {
+      "id": "negative-type",
+      "description": "Negative type is not a valid totp-type.",
+      "header": "-1 CN63y502maVh"
+    },
+    {
+      "id": "duplicate-comma-joined",
+      "description": "RFC 9110 comma-joined duplicate TOTP headers contain SP and MUST be rejected.",
+      "header": "0 CN63y502maVh, 0 CN63y502maVh"
     }
   ],
   "invalidInputs": [
@@ -183,6 +228,38 @@
       "input": {
         "type": 0,
         "value": "CN63\u0000"
+      }
+    },
+    {
+      "id": "del-char-value",
+      "description": "DEL (0x7F) is outside VCHAR and MUST be refused by senders.",
+      "input": {
+        "type": 0,
+        "value": "CN63\u007f502"
+      }
+    },
+    {
+      "id": "tab-in-value",
+      "description": "HTAB inside token is outside VCHAR and MUST be refused by senders.",
+      "input": {
+        "type": 0,
+        "value": "CN63\t502"
+      }
+    },
+    {
+      "id": "leading-space-value",
+      "description": "A token with leading SP MUST be refused by senders, never trimmed.",
+      "input": {
+        "type": 0,
+        "value": " CN63y502maVh"
+      }
+    },
+    {
+      "id": "trailing-space-value",
+      "description": "A token with trailing SP MUST be refused by senders, never trimmed.",
+      "input": {
+        "type": 0,
+        "value": "CN63y502maVh "
       }
     }
   ]
