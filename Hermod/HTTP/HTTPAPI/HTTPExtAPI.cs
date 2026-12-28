@@ -11036,8 +11036,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
                                   #region Check access rights
 
-                                  // So far it is somebody in some organization, not yet in this one.
-                                  if (!httpOrganizations.Contains(organization))
+                                  // So far it is somebody in some organization, not yet a member of this one or of
+                                  // one above it. A guest is not enough: the URL of a webhook and the shared secret
+                                  // of a Telegram chat are all it takes to write there, so they are for those who
+                                  // may change them.
+                                  if (!httpUser.HasAccessToOrganization(Access_Levels.ReadWrite, organization, Recursive: true))
                                       return Task.FromResult(
                                                  new HTTPResponse.Builder(Request) {
                                                      HTTPStatusCode              = HTTPStatusCode.Forbidden,
