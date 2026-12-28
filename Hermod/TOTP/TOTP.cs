@@ -45,7 +45,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod
     /// without harming usability.
     /// 
     /// The token format is shared with the TypeScript implementation TOTP.ts
-    /// (https://github.com/OpenChargingCloud/TOTP.TS), which derives its tokens with the
+    /// (https://github.com/Vanaheimr/TOTP.TS), which derives its tokens with the
     /// very same formula and therefore produces byte-identical tokens for the same shared
     /// secret, time slot, token length and alphabet. Both implementations default to
     /// HMAC-SHA256 and both also accept HMAC-SHA384 and HMAC-SHA512. The format is thus

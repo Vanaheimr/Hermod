@@ -15,7 +15,7 @@
   </ItemGroup>
 
   <!-- The canonical TOTP conformance vectors, vendored from
-       OpenChargingCloud/TOTPConformanceTests - regenerate them there. -->
+       Vanaheimr/TOTPConformanceTests - regenerate them there. -->
   <ItemGroup>
     <None Include="TOTP\TestVectors\*.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
