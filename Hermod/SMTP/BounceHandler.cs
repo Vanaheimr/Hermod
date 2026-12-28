@@ -327,13 +327,22 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         /// to its RCPT when there was one, else the answer to the attempt - its status code
         /// (RFC 3461 §6.3 (g)), and the reply as it was (§6.3 (i)).
         /// </summary>
+        /// <remarks>
+        /// What this host found out itself is no reply: the "smtp" diagnostic-type "is to be used
+        /// when reporting SMTP reply-codes" (RFC 3461 §9.2), and "the presence of a Remote-MTA field
+        /// indicates that the Diagnostic Code was issued by the Remote MTA. The absence of a
+        /// Remote-MTA indicates that the Diagnostic Code was issued by the Reporting MTA" (RFC 3464
+        /// §2.3.6). It is reported with a type of this host's own, and without a Remote-MTA.
+        /// </remarks>
         private static DsnRecipient Outcome(RecipientDsn recipient, SendResult result, DsnAction action)
         {
 
             var outcome = result.Recipients.FirstOrDefault(outcome => outcome.Recipient == recipient.Recipient);
             var code    = outcome?.Code ?? result.ResponseCode;
             var text    = outcome is not null ? outcome.Reply ?? outcome.Text : result.ResponseText;
-            var reply   = DsnGenerator.Reply(code, text);
+            var reply   = outcome is null && result.OwnFinding
+                              ? null
+                              : DsnGenerator.Reply(code, text);
 
             return new DsnRecipient(recipient.Recipient,
                                     action,

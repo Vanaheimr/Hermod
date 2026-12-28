@@ -115,6 +115,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         /// </summary>
         public Boolean UnsuitableHost { get; init; }
 
+        /// <summary>
+        /// Whether the code and the text are this host's own: it asked nobody, or found that the
+        /// next hop does not offer what the message needs, or did not trust its certificate. No SMTP
+        /// reply of the next hop - and so none in a report: RFC 3464 §2.3.6, "the presence of a
+        /// Remote-MTA field indicates that the Diagnostic Code was issued by the Remote MTA".
+        /// </summary>
+        public Boolean OwnFinding { get; init; }
+
         public static SendResult Success(String response, String mx, TimeSpan duration) =>
             new (SendStatus.Success, 250, response, mx, duration);
 
@@ -125,10 +133,28 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             new (SendStatus.PermFail, code, response, mx);
 
         public static SendResult TempFail(String error) =>
-            new (SendStatus.TempFail, 0, error);
+            new (SendStatus.TempFail, 0, error) { OwnFinding = true };
 
         public static SendResult PermFail(String error) =>
-            new (SendStatus.PermFail, 0, error);
+            new (SendStatus.PermFail, 0, error) { OwnFinding = true };
+
+        /// <summary>
+        /// A failure for now that this host found out itself (OwnFinding).
+        /// </summary>
+        /// <param name="code">The reply code that says it best - no next hop sent it.</param>
+        /// <param name="finding">What was found out.</param>
+        /// <param name="mx">The host it was found out about.</param>
+        public static SendResult OwnTempFail(Int32 code, String finding, String? mx = null) =>
+            new (SendStatus.TempFail, code, finding, mx) { OwnFinding = true };
+
+        /// <summary>
+        /// A permanent failure that this host found out itself (OwnFinding).
+        /// </summary>
+        /// <param name="code">The reply code that says it best - no next hop sent it.</param>
+        /// <param name="finding">What was found out.</param>
+        /// <param name="mx">The host it was found out about.</param>
+        public static SendResult OwnPermFail(Int32 code, String finding, String? mx = null) =>
+            new (SendStatus.PermFail, code, finding, mx) { OwnFinding = true };
 
     }
 
