@@ -338,6 +338,83 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Clients
         }
 
         /// <summary>
+        /// A query without a time limit waits for its answer, alone and beside one that has a limit.
+        /// </summary>
+        [TestCase(false)]
+        [TestCase(true)]
+        public async Task A_Query_Without_A_Time_Limit_Waits_For_Its_Answer(Boolean BesideAHastyOne)
+        {
+
+            var given = new List<TimeSpan>();
+
+            await using var client = new DNSDelegatedClient(
+                                         "lc1",
+                                         async (queries, timeout, context, cancellationToken) => {
+                                             given.Add(timeout);
+                                             await Task.Delay(TimeSpan.FromSeconds(1.5), cancellationToken);
+                                             return await new DNSBatchResponder(new AuthoritativeDNSRequestHandler(Zone())).
+                                                              AnswerAsync(queries, timeout, CancellationToken: cancellationToken);
+                                         },
+                                         BatchDelay: TimeSpan.FromMilliseconds(150)
+                                     );
+
+            var hasty   = BesideAHastyOne
+                              ? client.Query(DomainName.Parse("host1.example.test"), [ DNSResourceRecordTypes.A ], TimeSpan.FromSeconds(1))
+                              : null;
+
+            var answer  = await client.Query(DomainName.Parse("host0.example.test"), [ DNSResourceRecordTypes.A ], Timeout.InfiniteTimeSpan);
+
+            Assert.That(answer.IsTimeout,        Is.False);
+            Assert.That(answer.Answers.Count(),  Is.EqualTo(1));
+            Assert.That(given,                   Is.EqualTo(new[] { Timeout.InfiniteTimeSpan }));
+
+            if (hasty is not null)
+                Assert.That((await hasty).IsTimeout, Is.True, "its second was over");
+
+        }
+
+        /// <summary>
+        /// Nothing but its caller ends the wait of such a query, and then it holds up no other.
+        /// </summary>
+        [Test]
+        public async Task A_Cancelled_Query_Without_A_Time_Limit_Holds_Up_No_Other()
+        {
+
+            var asked = 0;
+            var there = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            await using var client = new DNSDelegatedClient(
+                                         "lc1",
+                                         async (queries, timeout, context, cancellationToken) => {
+
+                                             // The first batch is never answered, and its token not heeded.
+                                             if (Interlocked.Increment(ref asked) == 1)
+                                             {
+                                                 there.SetResult();
+                                                 await Task.Delay(Timeout.Infinite, CancellationToken.None);
+                                             }
+
+                                             return await new DNSBatchResponder(new AuthoritativeDNSRequestHandler(Zone())).
+                                                              AnswerAsync(queries, timeout, CancellationToken: cancellationToken);
+
+                                         }
+                                     );
+
+            using var gone  = new CancellationTokenSource();
+
+            var first       = client.Query(DomainName.Parse("host0.example.test"), [ DNSResourceRecordTypes.A ], Timeout.InfiniteTimeSpan, CancellationToken: gone.Token);
+            await there.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            gone.Cancel();
+
+            Assert.That((await first).IsValid, Is.False);
+
+            var second      = await client.Query(DomainName.Parse("host1.example.test"), [ DNSResourceRecordTypes.A ], TimeSpan.FromSeconds(10));
+
+            Assert.That(second.Answers.Count(), Is.EqualTo(1));
+
+        }
+
+        /// <summary>
         /// Nor is a truncated response without an answer a NODATA to be remembered.
         /// </summary>
         [TestCase(true)]

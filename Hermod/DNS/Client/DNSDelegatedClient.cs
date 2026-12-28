@@ -68,7 +68,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             public TaskCompletionSource<DNSInfo>     Done      { get; } = new (TaskCreationOptions.RunContinuationsAsynchronously);
 
             /// <summary>
-            /// How long this query may still wait.
+            /// Whether this query waits for its answer however long it takes.
+            /// </summary>
+            public Boolean IsUnlimited
+                => Timeout == System.Threading.Timeout.InfiniteTimeSpan;
+
+            /// <summary>
+            /// How long this query may still wait, where it is not unlimited.
             /// </summary>
             public TimeSpan Left
                 => Timeout - Stopwatch.GetElapsedTime(Asked);
@@ -456,16 +462,38 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         {
 
             // As long as the query that may wait the longest: the others have their
-            // own deadlines, and are told "timed out" by them.
-            var timeout  = Batch.Max(pending => pending.Left);
+            // own deadlines, and are told "timed out" by them. An infinite timeout is
+            // minus one millisecond, and no maximum would ever choose it.
+            var unlimited  = Batch.Any(pending => pending.IsUnlimited);
+            var timeout    = unlimited
+                                 ? Timeout.InfiniteTimeSpan
+                                 : Batch.Max(pending => pending.Left);
 
-            if (timeout < TimeSpan.FromSeconds(1))
+            if (!unlimited && timeout < TimeSpan.FromSeconds(1))
                 timeout = TimeSpan.FromSeconds(1);
 
             var sent     = Stopwatch.GetTimestamp();
 
             using var waiting = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
             waiting.CancelAfter(timeout);
+
+            // No time ends the wait of an unlimited batch, so it ends when nobody waits
+            // any more: a query that was cancelled would hold up all that follow it.
+            if (unlimited)
+                _ = Task.WhenAll(Batch.Select(pending => pending.Done.Task)).
+                         ContinueWith(
+                             _ => {
+                                 try
+                                 {
+                                     waiting.Cancel();
+                                 }
+                                 catch (ObjectDisposedException)
+                                 {
+                                     // The batch was answered, and its wait is over.
+                                 }
+                             },
+                             TaskScheduler.Default
+                         );
 
             IReadOnlyList<Byte[]> answers;
 
@@ -487,12 +515,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             catch (OperationCanceledException) when (!lifetime.IsCancellationRequested)
             {
 
-                logger.LogWarning(
-                    "A batch of {Count} DNS queries to {DNSServer} timed out after {Timeout}s",
-                    Batch.Count,
-                    origin,
-                    timeout.TotalSeconds
-                );
+                if (!unlimited)
+                    logger.LogWarning(
+                        "A batch of {Count} DNS queries to {DNSServer} timed out after {Timeout}s",
+                        Batch.Count,
+                        origin,
+                        timeout.TotalSeconds
+                    );
 
                 foreach (var pending in Batch)
                     pending.Done.TrySetResult(DNSInfo.TimedOut(origin, pending.Query.TransactionId, pending.Timeout));

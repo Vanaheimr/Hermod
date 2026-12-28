@@ -544,7 +544,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
     /// What fails one query is said in its answer, in DNS: an RCODE, an extended error.
     /// </remarks>
     /// <param name="Queries">The queries: complete DNS messages in wire format, without the two-octet length of DNS over TCP.</param>
-    /// <param name="Timeout">How long the sender waits for the answers.</param>
+    /// <param name="Timeout">How long the sender waits for the answers; <see cref="System.Threading.Timeout.InfiniteTimeSpan"/> where one of the queries has no time limit.</param>
     /// <param name="Context">What <see cref="DNSDelegatedClient.BatchContext"/> was where the queries were asked - the same for every query of the batch -, or null.</param>
     /// <param name="CancellationToken">Cancelled when the sender stops waiting.</param>
     public delegate Task<IReadOnlyList<Byte[]>> DNSBatchSender(IReadOnlyList<Byte[]>  Queries,
