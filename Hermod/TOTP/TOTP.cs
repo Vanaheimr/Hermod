@@ -17,6 +17,8 @@
 
 #region Usings
 
+using System.Globalization;
+
 using org.GraphDefined.Vanaheimr.Illias;
 using org.GraphDefined.Vanaheimr.MetrologicalCBOR;
 using org.GraphDefined.Vanaheimr.Hermod.HTTP;
@@ -179,51 +181,54 @@ namespace org.GraphDefined.Vanaheimr.Hermod
         #endregion
 
 
-        #region (private) ProcessURLTemplate (URLTemplate, TOTP, Version = null, ChargingStationId = null, EVSEId = null, ...)
+        #region ProcessURLTemplate (URLTemplate, TOTP, Version = null, ChargingStationId = null, EVSEId = null, ...)
 
-        private static String ProcessURLTemplate(URL          URLTemplate,
-                                                 String       TOTP,
-                                                 String?      Version             = null,
-                                                 String?      ChargingStationId   = null,
-                                                 String?      EVSEId              = null,
-                                                 String?      ConnectorId         = null,
-                                                 String?      EVRoamingEVSEId     = null,
-                                                 Watt?        MaxPower            = null,
-                                                 WattHour?    MaxEnergy           = null,
-                                                 TimeSpan?    MaxTime             = null,
-                                                 Percentage?  MaxSoC              = null,
-                                                 String?      MaxCost             = null,
-                                                 String?      TariffId            = null,
-                                                 String?      ChargingProfile     = null,
-                                                 String?      EndTime             = null,
-                                                 String?      UILanguage          = null,
-                                                 String?      Currency            = null,
-                                                 String?      Signature           = null)
+        /// <summary>
+        /// Expand OCPP / Hermod URL template placeholders case-insensitively.
+        /// </summary>
+        public static String ProcessURLTemplate(URL          URLTemplate,
+                                                String       TOTP,
+                                                String?      Version             = null,
+                                                String?      ChargingStationId   = null,
+                                                String?      EVSEId              = null,
+                                                String?      ConnectorId         = null,
+                                                String?      EVRoamingEVSEId     = null,
+                                                Watt?        MaxPower            = null,
+                                                WattHour?    MaxEnergy           = null,
+                                                TimeSpan?    MaxTime             = null,
+                                                Percentage?  MaxSoC              = null,
+                                                String?      MaxCost             = null,
+                                                String?      TariffId            = null,
+                                                String?      ChargingProfile     = null,
+                                                String?      EndTime             = null,
+                                                String?      UILanguage          = null,
+                                                String?      Currency            = null,
+                                                String?      Signature           = null)
 
-            => URLTemplate.ToString().
-                           Replace("{TOTP}",               TOTP,                                  StringComparison.OrdinalIgnoreCase).
-                           Replace("{version}",            Version                            ?? "", StringComparison.OrdinalIgnoreCase).
-                           Replace("{chargingstationid}",  ChargingStationId                  ?? "", StringComparison.OrdinalIgnoreCase).
-                           Replace("{evseId}",             EVSEId                             ?? "", StringComparison.OrdinalIgnoreCase).
-                           Replace("{evse}",               EVSEId                             ?? "", StringComparison.OrdinalIgnoreCase).
-                           Replace("{connectorId}",        ConnectorId                        ?? "", StringComparison.OrdinalIgnoreCase).
-                           Replace("{evRoamingEVSEId}",    EVRoamingEVSEId                    ?? "", StringComparison.OrdinalIgnoreCase).
-                           Replace("{roamingevseid}",      EVRoamingEVSEId                    ?? "", StringComparison.OrdinalIgnoreCase).
-                           Replace("{maxPower}",           MaxPower?. kW.          ToString() ?? "", StringComparison.OrdinalIgnoreCase).
-                           Replace("{maxEnergy}",          MaxEnergy?.kWh.         ToString() ?? "", StringComparison.OrdinalIgnoreCase).
-                           Replace("{maxTime}",            MaxTime?.  TotalMinutes.ToString() ?? "", StringComparison.OrdinalIgnoreCase).
-                           Replace("{maxSoC}",             MaxSoC?.   Value.       ToString() ?? "", StringComparison.OrdinalIgnoreCase).
-                           Replace("{maxCost}",            MaxCost                            ?? "", StringComparison.OrdinalIgnoreCase).
-                           Replace("{tariffId}",           TariffId                           ?? "", StringComparison.OrdinalIgnoreCase).
-                           Replace("{chargingProfile}",    ChargingProfile                    ?? "", StringComparison.OrdinalIgnoreCase).
-                           Replace("{endTime}",            EndTime                            ?? "", StringComparison.OrdinalIgnoreCase).
-                           Replace("{uiLanguage}",         UILanguage                         ?? "", StringComparison.OrdinalIgnoreCase).
-                           Replace("{currency}",           Currency                           ?? "", StringComparison.OrdinalIgnoreCase).
-                           Replace("{signature}",          Signature                          ?? "", StringComparison.OrdinalIgnoreCase);
+            => CoreTOTPGenerator.ProcessURLTemplate(
+                   URLTemplate.ToString(),
+                   TOTP,
+                   Version,
+                   ChargingStationId,
+                   EVSEId,
+                   ConnectorId,
+                   EVRoamingEVSEId,
+                   MaxPower?. kW.          ToString(CultureInfo.InvariantCulture),
+                   MaxEnergy?.kWh.         ToString(CultureInfo.InvariantCulture),
+                   MaxTime?.  TotalMinutes.ToString(CultureInfo.InvariantCulture),
+                   MaxSoC?.   Value.       ToString(CultureInfo.InvariantCulture),
+                   MaxCost,
+                   TariffId,
+                   ChargingProfile,
+                   EndTime,
+                   UILanguage,
+                   Currency,
+                   Signature
+               );
 
         #endregion
 
-        #region GenerateURL  (           URLTemplate, SharedSecret, ValidityTime = null, TOTPLength = 12, Alphabet = null, Timestamp = null, TLSExporterMaterial = null, HashAlgorithm = null)
+        #region GenerateURL  (           URLTemplate, SharedSecret, ValidityTime = null, TOTPLength = 12, Alphabet = null, Timestamp = null, TLSExporterMaterial = null, HashAlgorithm = null, ...)
 
         /// <summary>
         /// Calculate the current TOTP URL and the remaining time until the URL will change.
@@ -239,7 +244,23 @@ namespace org.GraphDefined.Vanaheimr.Hermod
                         String?             Alphabet              = null,
                         DateTimeOffset?     Timestamp             = null,
                         Byte[]?             TLSExporterMaterial   = null,
-                        TOTPHashAlgorithm?  HashAlgorithm         = null)
+                        TOTPHashAlgorithm?  HashAlgorithm         = null,
+                        String?             Version               = null,
+                        String?             ChargingStationId     = null,
+                        String?             EVSEId                = null,
+                        String?             ConnectorId           = null,
+                        String?             EVRoamingEVSEId       = null,
+                        Watt?               MaxPower              = null,
+                        WattHour?           MaxEnergy             = null,
+                        TimeSpan?           MaxTime               = null,
+                        Percentage?         MaxSoC                = null,
+                        String?             MaxCost               = null,
+                        String?             TariffId              = null,
+                        String?             ChargingProfile       = null,
+                        String?             EndTime               = null,
+                        String?             UILanguage            = null,
+                        String?             Currency              = null,
+                        String?             Signature             = null)
         {
 
             var (currentTOTP, remainingTime, endTime) = GenerateTOTP(
@@ -253,7 +274,26 @@ namespace org.GraphDefined.Vanaheimr.Hermod
                                                         );
 
             return (
-                ProcessURLTemplate(URLTemplate, currentTOTP),
+                ProcessURLTemplate(
+                    URLTemplate,
+                    currentTOTP,
+                    Version,
+                    ChargingStationId,
+                    EVSEId,
+                    ConnectorId,
+                    EVRoamingEVSEId,
+                    MaxPower,
+                    MaxEnergy,
+                    MaxTime,
+                    MaxSoC,
+                    MaxCost,
+                    TariffId,
+                    ChargingProfile,
+                    EndTime,
+                    UILanguage,
+                    Currency,
+                    Signature
+                ),
                 remainingTime,
                 endTime
             );
@@ -262,7 +302,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod
 
         #endregion
 
-        #region GenerateURLs (           URLTemplate, SharedSecret, ValidityTime = null, TOTPLength = 12, Alphabet = null, Timestamp = null, TLSExporterMaterial = null, HashAlgorithm = null)
+        #region GenerateURLs (           URLTemplate, SharedSecret, ValidityTime = null, TOTPLength = 12, Alphabet = null, Timestamp = null, TLSExporterMaterial = null, HashAlgorithm = null, ...)
 
         /// <summary>
         /// Calculate the TOTP URLs and the remaining time until the URLs will change.
@@ -280,7 +320,23 @@ namespace org.GraphDefined.Vanaheimr.Hermod
                          String?             Alphabet              = null,
                          DateTimeOffset?     Timestamp             = null,
                          Byte[]?             TLSExporterMaterial   = null,
-                         TOTPHashAlgorithm?  HashAlgorithm         = null)
+                         TOTPHashAlgorithm?  HashAlgorithm         = null,
+                         String?             Version               = null,
+                         String?             ChargingStationId     = null,
+                         String?             EVSEId                = null,
+                         String?             ConnectorId           = null,
+                         String?             EVRoamingEVSEId       = null,
+                         Watt?               MaxPower              = null,
+                         WattHour?           MaxEnergy             = null,
+                         TimeSpan?           MaxTime               = null,
+                         Percentage?         MaxSoC                = null,
+                         String?             MaxCost               = null,
+                         String?             TariffId              = null,
+                         String?             ChargingProfile       = null,
+                         String?             EndTime               = null,
+                         String?             UILanguage            = null,
+                         String?             Currency              = null,
+                         String?             Signature             = null)
         {
 
             var (previousTOTP, currentTOTP, nextTOTP, remainingTime, endTime) = GenerateTOTPs(
@@ -294,9 +350,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod
                                                                                 );
 
             return (
-                ProcessURLTemplate(URLTemplate, previousTOTP),
-                ProcessURLTemplate(URLTemplate, currentTOTP),
-                ProcessURLTemplate(URLTemplate, nextTOTP),
+                ProcessURLTemplate(URLTemplate, previousTOTP, Version, ChargingStationId, EVSEId, ConnectorId, EVRoamingEVSEId, MaxPower, MaxEnergy, MaxTime, MaxSoC, MaxCost, TariffId, ChargingProfile, EndTime, UILanguage, Currency, Signature),
+                ProcessURLTemplate(URLTemplate, currentTOTP,  Version, ChargingStationId, EVSEId, ConnectorId, EVRoamingEVSEId, MaxPower, MaxEnergy, MaxTime, MaxSoC, MaxCost, TariffId, ChargingProfile, EndTime, UILanguage, Currency, Signature),
+                ProcessURLTemplate(URLTemplate, nextTOTP,     Version, ChargingStationId, EVSEId, ConnectorId, EVRoamingEVSEId, MaxPower, MaxEnergy, MaxTime, MaxSoC, MaxCost, TariffId, ChargingProfile, EndTime, UILanguage, Currency, Signature),
                 remainingTime,
                 endTime
             );
@@ -305,7 +361,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod
 
         #endregion
 
-        #region GenerateURL  (Timestamp, URLTemplate, SharedSecret, ValidityTime = null, TOTPLength = 12, Alphabet = null,                   TLSExporterMaterial = null, HashAlgorithm = null)
+        #region GenerateURL  (Timestamp, URLTemplate, SharedSecret, ValidityTime = null, TOTPLength = 12, Alphabet = null,                   TLSExporterMaterial = null, HashAlgorithm = null, ...)
 
         /// <summary>
         /// Calculate the current TOTP URL and the remaining time until the URL will change.
@@ -321,7 +377,23 @@ namespace org.GraphDefined.Vanaheimr.Hermod
                         UInt32?             TOTPLength            = 12,
                         String?             Alphabet              = null,
                         Byte[]?             TLSExporterMaterial   = null,
-                        TOTPHashAlgorithm?  HashAlgorithm         = null)
+                        TOTPHashAlgorithm?  HashAlgorithm         = null,
+                        String?             Version               = null,
+                        String?             ChargingStationId     = null,
+                        String?             EVSEId                = null,
+                        String?             ConnectorId           = null,
+                        String?             EVRoamingEVSEId       = null,
+                        Watt?               MaxPower              = null,
+                        WattHour?           MaxEnergy             = null,
+                        TimeSpan?           MaxTime               = null,
+                        Percentage?         MaxSoC                = null,
+                        String?             MaxCost               = null,
+                        String?             TariffId              = null,
+                        String?             ChargingProfile       = null,
+                        String?             EndTime               = null,
+                        String?             UILanguage            = null,
+                        String?             Currency              = null,
+                        String?             Signature             = null)
 
                 => GenerateURL(
                        URLTemplate,
@@ -331,12 +403,28 @@ namespace org.GraphDefined.Vanaheimr.Hermod
                        Alphabet,
                        Timestamp,
                        TLSExporterMaterial,
-                       HashAlgorithm
+                       HashAlgorithm,
+                       Version,
+                       ChargingStationId,
+                       EVSEId,
+                       ConnectorId,
+                       EVRoamingEVSEId,
+                       MaxPower,
+                       MaxEnergy,
+                       MaxTime,
+                       MaxSoC,
+                       MaxCost,
+                       TariffId,
+                       ChargingProfile,
+                       EndTime,
+                       UILanguage,
+                       Currency,
+                       Signature
                    );
 
         #endregion
 
-        #region GenerateURLs (Timestamp, URLTemplate, SharedSecret, ValidityTime = null, TOTPLength = 12, Alphabet = null,                   TLSExporterMaterial = null, HashAlgorithm = null)
+        #region GenerateURLs (Timestamp, URLTemplate, SharedSecret, ValidityTime = null, TOTPLength = 12, Alphabet = null,                   TLSExporterMaterial = null, HashAlgorithm = null, ...)
 
         /// <summary>
         /// Calculate the TOTP URLs and the remaining time until the URLs will change.
@@ -354,7 +442,23 @@ namespace org.GraphDefined.Vanaheimr.Hermod
                          UInt32?             TOTPLength            = 12,
                          String?             Alphabet              = null,
                          Byte[]?             TLSExporterMaterial   = null,
-                         TOTPHashAlgorithm?  HashAlgorithm         = null)
+                         TOTPHashAlgorithm?  HashAlgorithm         = null,
+                         String?             Version               = null,
+                         String?             ChargingStationId     = null,
+                         String?             EVSEId                = null,
+                         String?             ConnectorId           = null,
+                         String?             EVRoamingEVSEId       = null,
+                         Watt?               MaxPower              = null,
+                         WattHour?           MaxEnergy             = null,
+                         TimeSpan?           MaxTime               = null,
+                         Percentage?         MaxSoC                = null,
+                         String?             MaxCost               = null,
+                         String?             TariffId              = null,
+                         String?             ChargingProfile       = null,
+                         String?             EndTime               = null,
+                         String?             UILanguage            = null,
+                         String?             Currency              = null,
+                         String?             Signature             = null)
 
                 => GenerateURLs(
                        URLTemplate,
@@ -364,7 +468,23 @@ namespace org.GraphDefined.Vanaheimr.Hermod
                        Alphabet,
                        Timestamp,
                        TLSExporterMaterial,
-                       HashAlgorithm
+                       HashAlgorithm,
+                       Version,
+                       ChargingStationId,
+                       EVSEId,
+                       ConnectorId,
+                       EVRoamingEVSEId,
+                       MaxPower,
+                       MaxEnergy,
+                       MaxTime,
+                       MaxSoC,
+                       MaxCost,
+                       TariffId,
+                       ChargingProfile,
+                       EndTime,
+                       UILanguage,
+                       Currency,
+                       Signature
                    );
 
         #endregion

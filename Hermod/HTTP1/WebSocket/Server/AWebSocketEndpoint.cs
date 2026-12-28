@@ -967,11 +967,25 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
                 return Task.FromResult<String?>(basicAuthentication.Username);
             }
 
-            if (Request.Authorization is HTTPTOTPAuthentication totpAuthentication &&
-                ClientTOTPConfig.TryGetValue(totpAuthentication.Login, out var config) &&
-                TOTPIsTheOneOf(config, totpAuthentication.TOTP, Connection.TOTPTLSExporterMaterial))
+            if (Request.Authorization is HTTPTOTPAuthentication totpAuthentication)
             {
-                return Task.FromResult<String?>(totpAuthentication.Login);
+                if (ClientTOTPConfig.TryGetValue(totpAuthentication.Login, out var config))
+                {
+                    if (TOTPIsTheOneOf(config, totpAuthentication.TOTP, Connection.TOTPTLSExporterMaterial))
+                        return Task.FromResult<String?>(totpAuthentication.Login);
+                }
+                else if (!ClientTOTPConfig.IsEmpty)
+                {
+                    // Mitigate timing-based login enumeration by performing the same HMAC
+                    // work for unknown logins as for a known login with default parameters.
+                    var (dummyPrev, dummyCurr, dummyNext, _, _) = TOTPGenerator.GenerateTOTPs(
+                                                                      "unknown-login-timing-pad",
+                                                                      TOTPTimestamp: Timestamp.Now
+                                                                  );
+                    _ = MatchesToken(totpAuthentication.TOTP, dummyPrev) |
+                        MatchesToken(totpAuthentication.TOTP, dummyCurr) |
+                        MatchesToken(totpAuthentication.TOTP, dummyNext);
+                }
             }
 
             // A one-time password in the "TOTP" request header names no login:

@@ -27,6 +27,8 @@ using Newtonsoft.Json.Linq;
 using org.GraphDefined.Vanaheimr.Illias;
 using org.GraphDefined.Vanaheimr.Hermod;
 
+using CoreTOTPGenerator = org.GraphDefined.Vanaheimr.TOTP.TOTPGenerator;
+
 #endregion
 
 namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
@@ -102,6 +104,26 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         #endregion
 
 
+        /// <summary>
+        /// Derive a whitespace-free per-file secret via HMAC-SHA256 so file paths
+        /// containing spaces or ambiguous Unicode characters never fail secret validation.
+        /// </summary>
+        private String DeriveFileSecret(String FilePath)
+        {
+            var keyBytes  = Encoding.UTF8.GetBytes(SharedSecret);
+            var pathBytes = Encoding.UTF8.GetBytes(FilePath);
+            var hash      = HMACSHA256.HashData(keyBytes, pathBytes);
+            try
+            {
+                return Convert.ToHexString(hash);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(keyBytes);
+                CryptographicOperations.ZeroMemory(hash);
+            }
+        }
+
         public  (String  Current,
                  Int64   EndTime)
 
@@ -114,7 +136,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
             var (totp, _, _)  = TOTPGenerator.GenerateTOTP(
                                     ExpiryDate,
-                                    FilePath + SharedSecret,
+                                    DeriveFileSecret(FilePath),
                                     ValidityTime,
                                     TOTPLength,
                                     Alphabet
@@ -141,9 +163,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
                 // https://example.com/photos/photo.jpg?expiry=1717614500&token=abcdef
                 var expiry      = Request.QueryString.GetInt64("expiry");
-                var expiryDate  = expiry.HasValue
-                                      ? DateTimeOffset.FromUnixTimeSeconds(expiry.Value)
-                                      : new DateTimeOffset?();
+                DateTimeOffset? expiryDate = null;
+                if (expiry.HasValue &&
+                    expiry.Value >= 0 &&
+                    expiry.Value <= DateTimeOffset.MaxValue.ToUnixTimeSeconds())
+                {
+                    expiryDate = DateTimeOffset.FromUnixTimeSeconds(expiry.Value);
+                }
                 var token       = Request.QueryString.GetString("token")?.URLDecode();
 
 
@@ -153,11 +179,6 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                                Server          = API.HTTPServer.HTTPServerName,
                                Date            = Timestamp.Now,
                                CacheControl    = "public, max-age=300",
-                               //Expires         = "Mon, 25 Jun 2015 21:31:12 GMT",
-                               //KeepAlive       = new KeepAliveType(
-                               //                      TimeSpan.FromMinutes(15),
-                               //                      500
-                               //                  ),
                                Connection      = ConnectionType.KeepAlive,
                            }.AsImmutable;
 
@@ -167,22 +188,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                      rem,
                      end) = TOTPGenerator.GenerateTOTPs(
                                 expiryDate.Value,
-                                filePath + SharedSecret,
+                                DeriveFileSecret(filePath),
                                 ValidityTime,
                                 TOTPLength,
                                 Alphabet
                             );
 
-                static Boolean MatchesToken(String Supplied, String Expected)
-                    => Supplied.Length == Expected.Length &&
-                       CryptographicOperations.FixedTimeEquals(
-                           Encoding.UTF8.GetBytes(Supplied),
-                           Encoding.UTF8.GetBytes(Expected)
-                       );
-
-                var valid = MatchesToken(token, prev) |
-                            MatchesToken(token, curr) |
-                            MatchesToken(token, next);
+                var valid = CoreTOTPGenerator.MatchesToken(token, prev) |
+                            CoreTOTPGenerator.MatchesToken(token, curr) |
+                            CoreTOTPGenerator.MatchesToken(token, next);
 
                 if (!valid)
                     return new HTTPResponse.Builder(Request) {
@@ -240,7 +254,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
             #region Handle exceptions
 
-            catch (Exception e)
+            catch (Exception)
             {
 
                 return new HTTPResponse.Builder(Request) {
@@ -249,7 +263,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                             Date            = Timestamp.Now,
                             ContentType     = HTTPContentType.Application.JSON_UTF8,
                             Content         = JSONObject.Create(
-                                                new JProperty("message", e.Message)
+                                                new JProperty("message", "An internal server error occurred.")
                                             ).ToUTF8Bytes(),
                             CacheControl    = "no-cache",
                             Connection      = ConnectionType.Close,

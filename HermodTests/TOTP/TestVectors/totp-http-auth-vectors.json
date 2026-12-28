@@ -424,5 +424,47 @@
       "description": "Control characters such as LF are not HTTP OWS and must not be trimmed from the header value.",
       "header": "\nTOTP login=\"Y2hhcmdpbmdzdGF0aW9uLTAwMDE=\", totp=\"Q042M3k1MDJtYVZo\""
     }
+  ],
+  "invalidInputs": [
+    {
+      "id": "empty-login",
+      "description": "An empty login MUST be refused by senders.",
+      "input": {
+        "login": "",
+        "totp": "CN63y502maVh"
+      }
+    },
+    {
+      "id": "whitespace-only-login",
+      "description": "A whitespace-only login trims to empty and MUST be refused by senders.",
+      "input": {
+        "login": "   \t  ",
+        "totp": "CN63y502maVh"
+      }
+    },
+    {
+      "id": "login-leading-byte-order-mark",
+      "description": "A login containing U+FEFF MUST be refused by senders.",
+      "input": {
+        "login": "\ufeffchargingstation-0001",
+        "totp": "CN63y502maVh"
+      }
+    },
+    {
+      "id": "login-inner-next-line",
+      "description": "A login containing U+0085 MUST be refused by senders.",
+      "input": {
+        "login": "station\u008501",
+        "totp": "CN63y502maVh"
+      }
+    },
+    {
+      "id": "empty-totp",
+      "description": "An empty token MUST be refused by senders (section 5.1).",
+      "input": {
+        "login": "chargingstation-0001",
+        "totp": ""
+      }
+    }
   ]
 }

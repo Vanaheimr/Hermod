@@ -121,6 +121,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod
                           Boolean?            TLSChannelBinding   = null)
         {
 
+            ArgumentNullException.ThrowIfNull(SharedSecret);
+
             this.SharedSecret       = SharedSecret;
             this.ValidityTime       = ValidityTime;
             this.Length             = Length;
