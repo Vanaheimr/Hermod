@@ -222,12 +222,12 @@ which drives this code over real sockets.
 
 ## Test
 
-529 tests live under [`HermodTests/HTTP3`](../../HermodTests/HTTP3), grouped the way
+550 tests live under [`HermodTests/HTTP3`](../../HermodTests/HTTP3), grouped the way
 this folder is:
 
 | Folder | Covers |
 |---|---|
-| `Api/` | The async facades over real loopback sockets, async handlers, streaming request bodies, several clients against one server |
+| `Api/` | The async facades over real loopback sockets, async handlers, streaming request bodies, several clients against one server, resumption and early requests |
 | `Connection/` | End-to-end client↔server, GOAWAY, request cancellation, SETTINGS timing, injected clocks |
 | `Messages/` | Frames, the frame/stream state machine, malformed detection, trailers and 1xx, field-section size, priorities |
 | `QPack/` | RFC 9204 vectors, dynamic table, encoder↔decoder round trips over the full stack |
@@ -255,6 +255,20 @@ A client that resumes with a ticket sends its first requests along with the Clie
 §7.4.1) and its SETTINGS (RFC 9114 §7.2.4.2). `Http3ClientConnection.NewSessionTickets` has
 both in each ticket once the SETTINGS are in, so take the ticket after that. Requests with an
 unsafe method, and CONNECT, wait for the handshake (RFC 8470 §4).
+
+With `Http3Client` it takes a call of its own, as such a request can be replayed:
+
+```csharp
+ResumptionTicket? ticket = await first.TakeResumptionTicketAsync();   // each ticket once
+...
+await using var client = new Http3Client("example.org", resumptionTicket: ticket);
+Http3Response response = await client.ConnectAndSendAsync(Http3Request.Get("example.org", "/"));
+```
+
+`ConnectAndSendAsync` works without a ticket, too: the request then goes out right after the
+handshake. A 425 (Too Early) is retried once (RFC 8470 §5.2). `ConnectAsync` with a ticket
+resumes, and sends nothing early. A ticket that has expired or was issued for another server
+name is not offered (RFC 8446 §4.6.1).
 
 A server allows it with `maxEarlyDataSize: 0xffffffff` and a `resumptionCache`. It accepts it
 only while no limit and no setting has been lowered since the ticket. A recorded 0-RTT packet can

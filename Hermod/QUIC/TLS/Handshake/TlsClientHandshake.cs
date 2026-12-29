@@ -269,6 +269,14 @@ public sealed class TlsClientHandshake : ITlsHandshake
                                 ? null
                                 : resumptionTicket;
 
+        // RFC 8446 §4.6.1: a ticket is good for its lifetime, and for the name whose certificate was
+        // checked when it was issued - a resumption shows none. Until 2026-12-29 every ticket given
+        // was offered.
+        if (_resumptionTicket is { } given &&
+            (given.IsExpired(_timeProvider.GetUtcNow()) ||
+             !string.Equals(given.ServerName, serverName, StringComparison.OrdinalIgnoreCase)))
+            _resumptionTicket = null;
+
         // server_certificate_type: raw public keys are taken from a key-pinned server alone.
         _offeredServerCertificateTypes = OfferedTypes(_validation.KeyPins?.RawPublicKeys);
 

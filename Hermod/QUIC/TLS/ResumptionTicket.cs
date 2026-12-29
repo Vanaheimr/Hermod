@@ -81,6 +81,18 @@ public sealed class ResumptionTicket
     public bool AllowsEarlyData => MaxEarlyDataSize > 0;
 
     /// <summary>
+    /// The longest a ticket may be kept, whatever lifetime the server gave it (RFC 8446 §4.6.1): 7 days.
+    /// </summary>
+    private const uint MaxLifetimeSeconds = 604800;
+
+    /// <summary>
+    /// Whether the ticket may still be used: its lifetime counts from when it was issued, and is
+    /// 7 days at most (RFC 8446 §4.6.1).
+    /// </summary>
+    public bool IsExpired(DateTimeOffset now)
+        => now - ReceivedAt >= TimeSpan.FromSeconds(Math.Min(LifetimeSeconds, MaxLifetimeSeconds));
+
+    /// <summary>
     /// The obfuscated ticket age (RFC 8446 §4.2.11.1): <c>(elapsed ms + age_add) mod 2^32</c>.
     /// The server subtracts the <see cref="AgeAdd"/> again and checks the age against the lifetime.
     /// </summary>

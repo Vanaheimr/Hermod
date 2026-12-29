@@ -66,12 +66,20 @@ public sealed class Http3Client : IAsyncDisposable
     private readonly SemaphoreSlim _mutex = new(1, 1);
     private CancellationTokenSource _cts = new(); // the pump's, one for each connection attempt
     private readonly Dictionary<ulong, TaskCompletionSource<Http3Response>> _pending = [];
+    private readonly HashSet<ResumptionTicket> _ticketsTaken = [];
     private readonly UdpBatchSender _sender = new();
 
     private UdpClient? _udp;
     private Task? _pumpTask;
     private bool _disposed;
 
+    /// <param name="resumptionTicket">
+    /// A ticket of an earlier connection to this server, from <see cref="TakeResumptionTicketAsync"/>:
+    /// the handshake goes without a certificate then (RFC 8446 §2.2). One that has expired, or was
+    /// issued for another <paramref name="serverName"/>, is left out, and one the server does not
+    /// take costs nothing: both make a full handshake. No request goes out early by this alone, see
+    /// <see cref="ConnectAndSendAsync"/>.
+    /// </param>
     public Http3Client(string host,
                        IPPort? port = null,
                        CertificateValidationOptions? certificateValidation = null,
@@ -83,7 +91,8 @@ public sealed class Http3Client : IAsyncDisposable
                        IDNSClient? dnsClient = null,
                        string? serverName = null,
                        IReadOnlyList<EchConfig>? echConfigs = null,
-                       bool greaseEch = true)
+                       bool greaseEch = true,
+                       ResumptionTicket? resumptionTicket = null)
     {
         _host = host;
         _port = port ?? IPPort.HTTPS;
@@ -100,6 +109,7 @@ public sealed class Http3Client : IAsyncDisposable
             enableDatagrams: enableDatagrams,
             webTransportMaxSessions: webTransportMaxSessions,
             timeProvider: _timeProvider,
+            resumptionTicket: resumptionTicket, // the attempt of an ECH retry, too: a rejected one did not use it up
             keyLog: keyLog,
             clientCertificate: clientCertificate,
             echConfigs: configs,
@@ -157,7 +167,51 @@ public sealed class Http3Client : IAsyncDisposable
     /// itself is not retried again: that fails, as a handshake that fails otherwise does.
     /// </para>
     /// </summary>
-    public async Task ConnectAsync(TimeSpan? timeout = null, CancellationToken cancellationToken = default)
+    public Task ConnectAsync(TimeSpan? timeout = null, CancellationToken cancellationToken = default)
+        => ConnectAsync(null, timeout, cancellationToken);
+
+    /// <summary>
+    /// <see cref="ConnectAsync(TimeSpan?, CancellationToken)"/> and <see cref="SendAsync"/> in one: the
+    /// request goes out as soon as it can, and the response is returned as soon as it is there.
+    /// <para>
+    /// With a ticket that allows it that is along with the ClientHello, in 0-RTT packets, and the
+    /// response takes one round trip. <b>Anyone who records such a request can send it again</b>
+    /// (RFC 8470 §3), which is why it takes this call: use it for requests that do no harm when they
+    /// are repeated. One with an unsafe method never goes early, but right after the handshake
+    /// (§4). So does every request where there is no such ticket, or the server does not accept
+    /// early data.
+    /// </para>
+    /// <para>
+    /// A server that answers 425 (Too Early) gets the request once more, not as early data (§5.2).
+    /// <paramref name="timeout"/> is for the handshake, as with <c>ConnectAsync</c>, not for the response.
+    /// </para>
+    /// </summary>
+    public async Task<Http3Response> ConnectAndSendAsync(Http3Request request, TimeSpan? timeout = null,
+                                                         CancellationToken cancellationToken = default)
+    {
+        var first = new FirstRequest(request);
+        await ConnectAsync(first, timeout, cancellationToken).ConfigureAwait(false);
+        Http3Response response = await ResponseAsync(first.StreamId, first.Response, cancellationToken).ConfigureAwait(false);
+
+        // With the response the 1-RTT keys are in place, so this one cannot go early any more. A 425
+        // to a request that did not go early is an answer like any other.
+        if (response.Status == 425 && request.Method.IsSafe &&
+            await QueryAsync(c => c.EarlyDataAccepted, cancellationToken).ConfigureAwait(false))
+            return await SendAsync(request, cancellationToken).ConfigureAwait(false);
+        return response;
+    }
+
+    /// <summary>
+    /// The request of <see cref="ConnectAndSendAsync"/>, on the connection attempt under way.
+    /// </summary>
+    private sealed class FirstRequest(Http3Request request)
+    {
+        public Http3Request Request { get; } = request;
+        public ulong StreamId { get; set; }
+        public TaskCompletionSource<Http3Response> Response { get; set; } = null!;
+    }
+
+    private async Task ConnectAsync(FirstRequest? first, TimeSpan? timeout, CancellationToken cancellationToken)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (_pumpTask is not null)
@@ -182,7 +236,7 @@ public sealed class Http3Client : IAsyncDisposable
         while (true)
         {
             ConnectionAttempts++;
-            string? failure = await HandshakeAsync(address, timeout ?? TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
+            string? failure = await HandshakeAsync(address, first, timeout ?? TimeSpan.FromSeconds(10), cancellationToken).ConfigureAwait(false);
             if (failure is null)
                 break;
 
@@ -210,14 +264,18 @@ public sealed class Http3Client : IAsyncDisposable
             await StopAttemptAsync().ConfigureAwait(false);
             _connection = _newConnection(next);
         }
-        await PerformAsync(c => c.InitializeHttp3(), cancellationToken).ConfigureAwait(false);
+        if (first is null)
+            await PerformAsync(c => c.InitializeHttp3(), cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
     /// One handshake of <see cref="ConnectAsync"/>: a socket to the address, the pump, and the
-    /// wait. <c>null</c> once it is confirmed; why not, where the connection was closed.
+    /// wait. <c>null</c> once it is confirmed; why not, where the connection was closed. A first
+    /// request goes along, and its response ends the wait, too: it says that the handshake is
+    /// complete, and is there a round trip before the confirmation.
     /// </summary>
-    private async Task<string?> HandshakeAsync(System.Net.IPAddress address, TimeSpan timeout, CancellationToken cancellationToken)
+    private async Task<string?> HandshakeAsync(System.Net.IPAddress address, FirstRequest? first, TimeSpan timeout,
+                                               CancellationToken cancellationToken)
     {
         _udp = new UdpClient(address.AddressFamily);
         DisableIcmpUnreachableException(_udp);
@@ -227,6 +285,17 @@ public sealed class Http3Client : IAsyncDisposable
         try
         {
             _connection.Start();
+            if (first is not null)
+            {
+                _connection.InitializeHttp3();
+                first.Response = new TaskCompletionSource<Http3Response>(TaskCreationOptions.RunContinuationsAsynchronously);
+                // Nobody awaits the one of an attempt that is given up.
+                _ = first.Response.Task.ContinueWith(static task => _ = task.Exception, CancellationToken.None,
+                                                     TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                                                     TaskScheduler.Default);
+                first.StreamId = _connection.SendRequest(first.Request);
+                _pending[first.StreamId] = first.Response;
+            }
             FlushLocked();
         }
         finally { _mutex.Release(); }
@@ -234,9 +303,23 @@ public sealed class Http3Client : IAsyncDisposable
         _pumpTask = Task.Run(PumpLoopAsync, CancellationToken.None);
 
         // A handshake that fails closes the connection: that is not waited out, and it says why.
-        if (!await WaitUntilAsync(c => c.HandshakeConfirmed || c.IsClosing || c.IsDraining || c.IsClosed,
-                                  timeout, cancellationToken).ConfigureAwait(false))
-            throw new TimeoutException($"QUIC/TLS handshake with {_host}:{_port} not completed.");
+        using (var wait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+        {
+            Task<bool> settled = WaitUntilAsync(c => c.HandshakeConfirmed || c.IsClosing || c.IsDraining || c.IsClosed,
+                                                timeout, wait.Token);
+            if (first is not null)
+            {
+                await Task.WhenAny(settled, first.Response.Task).ConfigureAwait(false);
+                if (first.Response.Task.IsCompletedSuccessfully)
+                {
+                    wait.Cancel();
+                    await ((Task) settled).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                    return null;
+                }
+            }
+            if (!await settled.ConfigureAwait(false))
+                throw new TimeoutException($"QUIC/TLS handshake with {_host}:{_port} not completed.");
+        }
 
         if (await QueryAsync(c => c.HandshakeConfirmed, cancellationToken).ConfigureAwait(false))
             return null;
@@ -258,6 +341,7 @@ public sealed class Http3Client : IAsyncDisposable
         if (_pumpTask is { } pump)
             try { await pump.ConfigureAwait(false); } catch { /* pump shutdown */ }
         _pumpTask = null;
+        _pending.Clear(); // a first request goes out anew with the next attempt
         _cts.Dispose();
         _cts = new CancellationTokenSource();
         _udp?.Dispose();
@@ -353,9 +437,39 @@ public sealed class Http3Client : IAsyncDisposable
         }
         finally { _mutex.Release(); }
 
+        return await ResponseAsync(streamId, tcs, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Waits for the response; on cancellation the request is annulled.
+    /// </summary>
+    private async Task<Http3Response> ResponseAsync(ulong streamId, TaskCompletionSource<Http3Response> tcs,
+                                                    CancellationToken cancellationToken)
+    {
         var registration = cancellationToken.Register(() => _ = CancelRequestAsync(streamId, tcs));
         await using (registration.ConfigureAwait(false))
             return await tcs.Task.ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// A ticket for the next connection to this server, for the constructor of its client; <c>null</c>
+    /// where none is there within <paramref name="timeout"/> (default 1 s): a server sends them after
+    /// the handshake, if at all. It comes with the server's SETTINGS, which 0-RTT needs (RFC 9114
+    /// §7.2.4.2). Each ticket is handed out once, as a client SHOULD NOT use one for several
+    /// connections: it would make them linkable (RFC 8446 §C.4), and our own server takes it once.
+    /// </summary>
+    public async Task<ResumptionTicket?> TakeResumptionTicketAsync(TimeSpan? timeout = null, CancellationToken cancellationToken = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        ResumptionTicket? taken = null;
+        bool Take(Http3ClientConnection connection)
+        {
+            taken = connection.NewSessionTickets.LastOrDefault(ticket => ticket.ApplicationState is not null && !_ticketsTaken.Contains(ticket));
+            return taken is not null && _ticketsTaken.Add(taken);
+        }
+        if (!await QueryAsync(Take, cancellationToken).ConfigureAwait(false))
+            await WaitUntilAsync(Take, timeout ?? TimeSpan.FromSeconds(1), cancellationToken).ConfigureAwait(false);
+        return taken;
     }
 
     /// <summary>
