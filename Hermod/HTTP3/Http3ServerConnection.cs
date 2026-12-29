@@ -91,12 +91,13 @@ public sealed class Http3ServerConnection : IDisposable, IWebTransportHost
         QlogWriter? qlog = null,
         Quic.Connection.QuicServerConnection.ValidatedRetry? validatedRetry = null,
         Quic.Tls.Handshake.ClientCertificateOptions? clientCertificate = null,
-        Quic.Tls.Ech.EchServerOptions? ech = null)
+        Quic.Tls.Ech.EchServerOptions? ech = null,
+        Func<Http3Request, bool>? acceptEarlyData = null)
         : this(certificate, _ => new Http3Response { Status = 500 }, transportParameters, requireRetry,
                qpackMaxTableCapacity, preferredGroups, resumptionCache, maxEarlyDataSize, statelessResetTokens,
                maxFieldSectionSize, maxRequestBodySize, connectHandler, enableDatagrams, webTransportMaxSessions,
                webTransportHandler, webTransportProtocolSelector, timeProvider, keyLog, qlog, validatedRetry,
-               clientCertificate, ech)
+               clientCertificate, ech, acceptEarlyData)
     {
         _streamingHandler = handler;
     }
@@ -132,6 +133,13 @@ public sealed class Http3ServerConnection : IDisposable, IWebTransportHost
     /// first) and picks ONE of them (the 2xx response carries it as <c>WT-Protocol</c>) or <c>null</c>
     /// (no header). A choice outside the offered list is discarded (draft MUST).
     /// </param>
+    /// <param name="acceptEarlyData">
+    /// Whether a request may be processed before the handshake is complete, that is out of 0-RTT data
+    /// (RFC 8470 §3). Someone who recorded it could have sent it again, so the others wait until the
+    /// handshake is complete, which that of a replay never is. Default: all of them wait, as only the
+    /// origin knows which of its resources a repeated request does no harm to. A safe method is a good
+    /// hint, but no more: <c>request => request.Method.IsSafe</c>.
+    /// </param>
     public Http3ServerConnection(
         ServerCertificate certificate,
         Func<Http3Request, CancellationToken, Task<Http3Response>> handler,
@@ -154,12 +162,13 @@ public sealed class Http3ServerConnection : IDisposable, IWebTransportHost
         QlogWriter? qlog = null,
         Quic.Connection.QuicServerConnection.ValidatedRetry? validatedRetry = null,
         Quic.Tls.Handshake.ClientCertificateOptions? clientCertificate = null,
-        Quic.Tls.Ech.EchServerOptions? ech = null)
+        Quic.Tls.Ech.EchServerOptions? ech = null,
+        Func<Http3Request, bool>? acceptEarlyData = null)
         : this(certificate, _ => new Http3Response { Status = 500 }, transportParameters, requireRetry,
                qpackMaxTableCapacity, preferredGroups, resumptionCache, maxEarlyDataSize, statelessResetTokens,
                maxFieldSectionSize, maxRequestBodySize, connectHandler, enableDatagrams, webTransportMaxSessions,
                webTransportHandler, webTransportProtocolSelector, timeProvider, keyLog, qlog, validatedRetry,
-               clientCertificate, ech)
+               clientCertificate, ech, acceptEarlyData)
     {
         _handler = handler;
     }
@@ -192,7 +201,8 @@ public sealed class Http3ServerConnection : IDisposable, IWebTransportHost
         QlogWriter? qlog = null,
         Quic.Connection.QuicServerConnection.ValidatedRetry? validatedRetry = null,
         Quic.Tls.Handshake.ClientCertificateOptions? clientCertificate = null,
-        Quic.Tls.Ech.EchServerOptions? ech = null)
+        Quic.Tls.Ech.EchServerOptions? ech = null,
+        Func<Http3Request, bool>? acceptEarlyData = null)
     {
         _connectHandler = connectHandler;
         _webTransport = new WebTransportManager(this);
@@ -208,7 +218,9 @@ public sealed class Http3ServerConnection : IDisposable, IWebTransportHost
             transportParameters ??= new TransportParameters();
             transportParameters.MaxDatagramFrameSizeValue = 65535; // RFC 9221 §3 RECOMMENDED
         }
-        _quic = new QuicServerConnection(certificate, transportParameters, requireRetry: requireRetry, preferredGroups: preferredGroups, resumptionCache: resumptionCache, maxEarlyDataSize: maxEarlyDataSize, statelessResetTokens: statelessResetTokens, timeProvider: timeProvider, keyLog: keyLog, qlog: qlog, validatedRetry: validatedRetry, clientCertificate: clientCertificate, ech: ech);
+        _quic = new QuicServerConnection(certificate, transportParameters, requireRetry: requireRetry, preferredGroups: preferredGroups, resumptionCache: resumptionCache, maxEarlyDataSize: maxEarlyDataSize, statelessResetTokens: statelessResetTokens, timeProvider: timeProvider, keyLog: keyLog, qlog: qlog, validatedRetry: validatedRetry, clientCertificate: clientCertificate, ech: ech,
+                                         earlyDataApplication: new EarlyDataApplication(BuildSettings, AcceptsEarlyDataWith));
+        _acceptEarlyData = acceptEarlyData;
         _maxRunningHandlers = 2 * Math.Max(1, transportParameters?.InitialMaxStreamsBidiValue
                                                   ?? new TransportParameters().InitialMaxStreamsBidiValue);
         _handler = (request, _) => Task.FromResult(handler(request));
@@ -223,6 +235,17 @@ public sealed class Http3ServerConnection : IDisposable, IWebTransportHost
         _localMaxFieldSectionSize = maxFieldSectionSize;
         _maxRequestBodySize = maxRequestBodySize;
     }
+
+    private readonly Func<Http3Request, bool>? _acceptEarlyData;
+
+    /// <summary>
+    /// Whether 0-RTT can be accepted from a client that remembers these SETTINGS of ours: only where
+    /// the ones of today keep what they promised (RFC 9114 §7.2.4.2).
+    /// </summary>
+    private bool AcceptsEarlyDataWith(byte[] settings)
+        => Http3RememberedSettings.Parse(settings) is { } remembered &&
+           Http3RememberedSettings.Parse(BuildSettings()) is { } current &&
+           remembered.BrokenBy(current) is null;
 
     /// <summary>
     /// Upper bound on buffered PRIORITY_UPDATEs for streams not yet opened (RFC 9218 §7:
@@ -757,6 +780,19 @@ public sealed class Http3ServerConnection : IDisposable, IWebTransportHost
             if (state.ConnectTask is not null)
                 continue;
 
+            // A request out of 0-RTT data that must not be processed before the handshake is
+            // complete, likewise. The window of its stream bounds what we hold for it.
+            if (state.AwaitsHandshake)
+            {
+                if (!_quic.HandshakeComplete)
+                    continue;
+                state.AwaitsHandshake = false;
+                if (!BeginRequest(state))
+                    return; // connection error reported
+                if (state.Responded)
+                    continue;
+            }
+
             // A WebTransport request waiting for the client's SETTINGS, likewise.
             if (state.AwaitsSettings)
             {
@@ -821,7 +857,7 @@ public sealed class Http3ServerConnection : IDisposable, IWebTransportHost
             // Frame state machine of the request stream (RFC 9114 §4.1, §7.2): HEADERS, then content
             // as a series of DATA frames, optionally a trailer section; a blocked QPACK section
             // stalls the sequence (waiting for the encoder stream).
-            while (state.Pending.Count > 0 && !state.Responded && state.ConnectTask is null && !state.AwaitsSettings)
+            while (state.Pending.Count > 0 && !state.Responded && state.ConnectTask is null && !state.AwaitsSettings && !state.AwaitsHandshake)
             {
                 Http3Frame frame = state.Pending.Peek();
                 // Streaming body: while the handler has not consumed what it already has, the DATA
@@ -838,7 +874,7 @@ public sealed class Http3ServerConnection : IDisposable, IWebTransportHost
             }
 
             // A CONNECT waiting for its answer is neither a tunnel yet nor a request to dispatch.
-            if (state.ConnectTask is not null || state.AwaitsSettings)
+            if (state.ConnectTask is not null || state.AwaitsSettings || state.AwaitsHandshake)
                 continue;
 
             // Tunnel streams (Extended CONNECT): a FIN from the client is the orderly tunnel end
@@ -1182,14 +1218,13 @@ public sealed class Http3ServerConnection : IDisposable, IWebTransportHost
                         state.Stream.SendIncremental = parsed.Incremental;
                     }
 
-                    // CONNECT is handled IMMEDIATELY (§4.4/RFC 8441): the stream stays open —
-                    // waiting for a FIN would be pointless for a tunnel.
-                    if (state.Request.Method == HTTPMethod.CONNECT)
-                        return HandleConnect(state);
-
-                    // Streaming handler: start right here, with the body still arriving.
-                    if (_streamingHandler is not null)
-                        StartStreamingHandler(state);
+                    // RFC 8470 §3: before the handshake is complete a request may be a replay.
+                    if (!_quic.HandshakeComplete && _acceptEarlyData?.Invoke(state.Request) != true)
+                    {
+                        state.AwaitsHandshake = true;
+                        return true;
+                    }
+                    return BeginRequest(state);
                 }
                 else
                 {
@@ -1261,6 +1296,22 @@ public sealed class Http3ServerConnection : IDisposable, IWebTransportHost
                 }
                 return true; // ignore unknown types (incl. grease) (§9)
         }
+    }
+
+    /// <summary>
+    /// Begins with a request whose HEADERS are in. Returns <c>false</c> when a connection error was reported.
+    /// </summary>
+    private bool BeginRequest(RequestState state)
+    {
+        // CONNECT is handled IMMEDIATELY (§4.4/RFC 8441): the stream stays open —
+        // waiting for a FIN would be pointless for a tunnel.
+        if (state.Request!.Method == HTTPMethod.CONNECT)
+            return HandleConnect(state);
+
+        // Streaming handler: start right here, with the body still arriving.
+        if (_streamingHandler is not null)
+            StartStreamingHandler(state);
+        return true;
     }
 
     /// <summary>
@@ -1839,6 +1890,7 @@ public sealed class Http3ServerConnection : IDisposable, IWebTransportHost
         public bool HeadersReceived;
         public bool IsRequest { get; set; }        // begins like a request, not like a WebTransport stream
         public bool AwaitsSettings { get; set; }   // WebTransport CONNECT put off until the client's SETTINGS
+        public bool AwaitsHandshake { get; set; }  // 0-RTT request put off until the handshake is complete (RFC 8470 §3)
         public bool TrailersSeen { get; set; }     // trailer section seen ⇒ frames after it are illegal (§4.1)
         public bool PriorityUpdated { get; set; }  // PRIORITY_UPDATE received ⇒ trumps the header (RFC 9218 §7)
         public Http3Tunnel? Tunnel { get; set; }   // Extended-CONNECT tunnel (RFC 8441/9220), otherwise null

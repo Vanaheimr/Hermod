@@ -147,6 +147,7 @@ public class ZeroRttTests
 
         // First send burst: 0-RTT goes out, the 0-RTT keys must now be installed (1-RTT not yet).
         byte[][] firstFlight = client2.GetDatagramsToSend().ToArray();
+        Assert.That(firstFlight.Any(dg => (dg[0] & 0xf0) == 0xd0), Is.True, "The request leaves in a 0-RTT packet.");
         Assert.That(client2.Quic.HasZeroRttKeysForTest, Is.True, "Before the 1-RTT install the 0-RTT keys must be installed.");
         foreach (byte[] dg in firstFlight) server2.ProcessDatagram(dg);
 
@@ -332,9 +333,8 @@ public class ZeroRttTests
     /// Counter-check to the early discard: if the server is missing a packet number in the application
     /// space (here the first 1-RTT packet is "dropped" so a permanent gap remains below later packets),
     /// it can NOT be sure it received all 0-RTT packets — it keeps the 0-RTT read keys until the short
-    /// deadline (RECOMMENDED 3×PTO) expires and then discards them timer-driven. (0-RTT packets themselves
-    /// are coalesced with the Initial here and thus not droppable individually; for the gap logic any
-    /// missing PN counts the same.)
+    /// deadline (RECOMMENDED 3×PTO) expires and then discards them timer-driven. (For the gap logic any
+    /// missing PN counts the same, whether of a 0-RTT or a 1-RTT packet.)
     /// </summary>
     [Test]
     public void Server_RetainsZeroRttKeys_UntilTimeout_WhenPacketNumberGapPersists()

@@ -390,11 +390,13 @@ public sealed class LossRecovery
     }
 
     /// <summary>
-    /// Called when 0-RTT is rejected (RFC 9001 §4.6.2): removes all packets sent as 0-RTT (never
+    /// Called when 0-RTT is rejected (RFC 9001 §4.6.2), or passed over by a Retry (RFC 9000 §17.2.3):
+    /// removes all packets sent as 0-RTT (never
     /// acknowledged) – identifiable via <paramref name="maxZeroRttPacketNumber"/>, since 0-RTT packet
-    /// numbers precede 1-RTT ones – from loss tracking and returns their frames for immediate
-    /// retransmission over 1-RTT. This removes the wait for time threshold/PTO, and because the
-    /// packets vanish from the sent list, they are not additionally double-sent as "lost".
+    /// numbers precede 1-RTT ones – from loss tracking and returns their frames to be sent again.
+    /// This removes the wait for time threshold/PTO, and because the packets vanish from the sent
+    /// list, they are not additionally double-sent as "lost". Their bytes are in flight no longer,
+    /// and nothing about them speaks of congestion.
     /// </summary>
     public List<Frame> OnZeroRttRejected(int space, ulong maxZeroRttPacketNumber)
     {
@@ -402,7 +404,11 @@ public sealed class LossRecovery
         var frames = new List<Frame>();
         foreach (ulong pn in st.Sent.Keys.Where(pn => pn <= maxZeroRttPacketNumber).ToList())
             if (st.Sent.Remove(pn, out SentPacket? sp))
+            {
                 frames.AddRange(sp.RetransmittableFrames);
+                if (sp.AckEliciting)
+                    Congestion.OnPacketDiscarded(sp.Size);
+            }
         UpdateInFlightMarker();
         return frames;
     }

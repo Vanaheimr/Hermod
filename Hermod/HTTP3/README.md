@@ -194,6 +194,7 @@ you have called `ForgetRequest` for it, as it does with a request.
 | **9297 / 9221** | HTTP Datagrams / QUIC DATAGRAM frames | ✅ `SETTINGS_H3_DATAGRAM`, quarter-stream-ID mapping, unreliable delivery to a tunnel |
 | **draft-ietf-webtrans-http3-17** | WebTransport over HTTP/3 | ✅ Complete: sessions, uni/bidi streams, datagrams, capsules, flow control, draining, protocol negotiation (§3.3), keying-material exporter (§4.8); drafts 15, 13 and 07 for peers that speak those (§7.1) |
 | **9849 / 9460** | Encrypted Client Hello / HTTPS records | ✅ In the TLS engine of [QUIC](../QUIC/README.md); `Http3Client` finds the configurations in DNS, retries once with `retry_configs`, and sends GREASE where there are none |
+| **8470** | Using Early Data in HTTP | ✅ No unsafe method in early data; the server defers what it was not told to handle at once. It does not answer 425, as deferring needs no second request |
 | **9110 / 9111** | HTTP Semantics / Caching | ◑ Only what §4 of RFC 9114 requires of a mapping — this is not a full HTTP semantics layer |
 | **9114 §4.6** | Server push | ⬜ Deliberately not implemented — see below |
 
@@ -221,7 +222,7 @@ which drives this code over real sockets.
 
 ## Test
 
-496 tests live under [`HermodTests/HTTP3`](../../HermodTests/HTTP3), grouped the way
+529 tests live under [`HermodTests/HTTP3`](../../HermodTests/HTTP3), grouped the way
 this folder is:
 
 | Folder | Covers |
@@ -246,6 +247,25 @@ client would commit can be asserted to produce the right connection error.
 `GC.GetAllocatedBytesForCurrentThread` — exact, because the pump is single-threaded —
 with bounds set at least a factor of two above the real numbers, so they guard
 against regressions without becoming flaky.
+
+## 0-RTT
+
+A client that resumes with a ticket sends its first requests along with the ClientHello, in
+0-RTT packets. It goes by what it remembers with the ticket: the server's limits (RFC 9000
+§7.4.1) and its SETTINGS (RFC 9114 §7.2.4.2). `Http3ClientConnection.NewSessionTickets` has
+both in each ticket once the SETTINGS are in, so take the ticket after that. Requests with an
+unsafe method, and CONNECT, wait for the handshake (RFC 8470 §4).
+
+A server allows it with `maxEarlyDataSize: 0xffffffff` and a `resumptionCache`. It accepts it
+only while no limit and no setting has been lowered since the ticket. A recorded 0-RTT packet can
+be sent again by anyone, so by default the server reads such a request but handles it only once
+the handshake is complete (RFC 8470 §3). Where a repeated request does no harm, let it go ahead:
+
+```csharp
+new Http3ServerConnection(certificate, handler,
+                          resumptionCache: cache, maxEarlyDataSize: 0xffffffff,
+                          acceptEarlyData: request => request.Method.IsSafe);
+```
 
 ## Not here yet
 

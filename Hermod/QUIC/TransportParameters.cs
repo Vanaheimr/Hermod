@@ -162,6 +162,24 @@ public sealed class TransportParameters
     public PreferredAddress? PreferredAddressValue { get; set; }
 
     /// <summary>
+    /// The first parameter by which these, received from a server, fall short of the
+    /// <paramref name="remembered"/> ones a client may already have made use of in 0-RTT packets, or
+    /// <c>null</c> where none does. A server that accepts 0-RTT must not lower them (RFC 9000
+    /// §7.4.1, RFC 9221 §3, draft-ietf-quic-reliable-stream-reset §3).
+    /// </summary>
+    internal string? ShortOf(TransportParameters remembered)
+        => ActiveConnectionIdLimitValue        < remembered.ActiveConnectionIdLimitValue        ? "active_connection_id_limit"
+         : InitialMaxDataValue                 < remembered.InitialMaxDataValue                 ? "initial_max_data"
+         : InitialMaxStreamDataBidiLocalValue  < remembered.InitialMaxStreamDataBidiLocalValue  ? "initial_max_stream_data_bidi_local"
+         : InitialMaxStreamDataBidiRemoteValue < remembered.InitialMaxStreamDataBidiRemoteValue ? "initial_max_stream_data_bidi_remote"
+         : InitialMaxStreamDataUniValue        < remembered.InitialMaxStreamDataUniValue        ? "initial_max_stream_data_uni"
+         : InitialMaxStreamsBidiValue          < remembered.InitialMaxStreamsBidiValue          ? "initial_max_streams_bidi"
+         : InitialMaxStreamsUniValue           < remembered.InitialMaxStreamsUniValue           ? "initial_max_streams_uni"
+         : MaxDatagramFrameSizeValue           < remembered.MaxDatagramFrameSizeValue           ? "max_datagram_frame_size"
+         : remembered.PeerSupportsResetStreamAt && !PeerSupportsResetStreamAt                   ? "reset_stream_at"
+         : null;
+
+    /// <summary>
     /// Serialises the parameters to the opaque extension bytes.
     /// </summary>
     public byte[] Encode()
@@ -216,8 +234,16 @@ public sealed class TransportParameters
         parameters = null;
         var result = new TransportParameters
         {
-            // Defaults that are only set when the peer sends them; preset neutrally here.
+            // What a peer that leaves a parameter out has said (§18.2). Our own defaults are no
+            // answer for it: until 2026-12-29 the limits kept them, and a peer that granted nothing
+            // was taken to have granted 1 MiB and 100 streams.
             MaxIdleTimeoutMs = 0,
+            InitialMaxDataValue = 0,
+            InitialMaxStreamDataBidiLocalValue = 0,
+            InitialMaxStreamDataBidiRemoteValue = 0,
+            InitialMaxStreamDataUniValue = 0,
+            InitialMaxStreamsBidiValue = 0,
+            InitialMaxStreamsUniValue = 0,
         };
         var reader = new BufferReader(data);
         var seen = new HashSet<ulong>();

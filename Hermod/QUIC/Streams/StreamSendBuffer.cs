@@ -183,6 +183,30 @@ public sealed class StreamSendBuffer(ulong streamId)
     }
 
     /// <summary>
+    /// Takes back everything sent so far, as if none of it had been: <paramref name="sent"/> are the
+    /// STREAM frames it went out in. For early data the server did not take (RFC 9001 §4.6.2), or
+    /// that a Retry passed over (RFC 9000 §17.2.3). It is cut into frames anew, by the limits then
+    /// in force. A reset stream keeps to what its reset still promises to deliver.
+    /// </summary>
+    internal void TakeBack(IEnumerable<StreamFrame> sent)
+    {
+        byte[] all = new byte[_sentOffset + (ulong)_pending.Count];
+        foreach (StreamFrame frame in sent)
+            frame.Data.Span.CopyTo(all.AsSpan((int)frame.Offset));
+        _pending.Span.CopyTo(all.AsSpan((int)_sentOffset));
+
+        if (IsReset)
+        {
+            ResetFinalSize = IsResetAt ? ReliableSize : 0;
+            all = all[..(int)ResetFinalSize];
+        }
+        _pending.Release();
+        _pending.Append(all);
+        _sentOffset = 0;
+        _finSent = false;
+    }
+
+    /// <summary>
     /// Fetches the RESET_STREAM or RESET_STREAM_AT frame to send (once; loss repetition is handled by
     /// loss recovery). A RESET_STREAM_AT is only produced when the peer announced the extension
     /// (<paramref name="peerSupportsResetAt"/>) — otherwise the abort degrades to an ordinary

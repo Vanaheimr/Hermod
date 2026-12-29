@@ -82,7 +82,10 @@ public abstract class QuicEndpoint : IDisposable
     private bool _zeroRttInstalled;
     private bool _zeroRttDataSent;         // client: 0-RTT packets were sent
     private ulong _zeroRttMaxPacketNumber; // highest PN sent as 0-RTT (boundary to 1-RTT)
-    private bool _zeroRttRejectionHandled;
+
+    // Client: what the server granted when it issued the ticket. In force for 0-RTT packets, until
+    // the parameters of this handshake are in (RFC 9000 §7.4.1).
+    private TransportParameters? _rememberedParams;
     // Server: deadline (ticks) at which the 0-RTT read keys are discarded after the first 1-RTT packet
     // (RFC 9001 §4.9.3, RECOMMENDED 3×PTO). −1 = not yet armed.
     private long _serverZeroRttDiscardDeadlineTicks = -1;
@@ -790,11 +793,9 @@ public abstract class QuicEndpoint : IDisposable
     /// past its grant with STREAM_LIMIT_ERROR, so the alternative to refusing here is losing the
     /// whole connection a round trip later, for every stream that follows.
     ///
-    /// Before the peer's transport parameters are decoded its limits are unknown, and this refuses
-    /// nothing. Strictly §4.6 permits opening that early only against limits remembered from a
-    /// resumed session, but refusing instead would stall the handshake itself, which is a worse
-    /// failure than the one being prevented — and in practice nothing opens a stream before the
-    /// parameters arrive: the HTTP/3 layer waits for a confirmed handshake first.
+    /// Before the peer's transport parameters are decoded, the limits remembered with the ticket of a
+    /// resumed session hold (§7.4.1). Without a ticket the limits are unknown, and this refuses
+    /// nothing: a stream opened that early waits, and goes out once the peer's limits allow it.
     /// </remarks>
     protected QuicStream? TryOpenLocalStream(bool bidirectional)
     {
@@ -805,7 +806,7 @@ public abstract class QuicEndpoint : IDisposable
 
         // The limit counts streams, and the index is zero-based: a grant of N permits indices
         // 0..N-1, so the Nth stream is the first one too many.
-        if (PeerParams is not null && nextIndex >= limit)
+        if ((PeerParams ?? _rememberedParams) is not null && nextIndex >= limit)
         {
             ReportStreamsBlocked(bidirectional, limit);
             return null;
@@ -998,14 +999,22 @@ public abstract class QuicEndpoint : IDisposable
 
     private ulong PeerSendLimitFor(StreamId id)
     {
-        if (PeerParams is null)
+        if ((PeerParams ?? _rememberedParams) is not { } granted)
             return 0;
         return id.IsUnidirectional
-            ? PeerParams.InitialMaxStreamDataUniValue
+            ? granted.InitialMaxStreamDataUniValue
             : LocallyInitiated(id)
-                ? PeerParams.InitialMaxStreamDataBidiRemoteValue
-                : PeerParams.InitialMaxStreamDataBidiLocalValue;
+                ? granted.InitialMaxStreamDataBidiRemoteValue
+                : granted.InitialMaxStreamDataBidiLocalValue;
     }
+
+    /// <summary>
+    /// Whether the peer lets us use this stream yet. One of ours may have been opened before its
+    /// limit was known, or under a remembered one that no longer holds; nothing of it leaves until
+    /// the limit covers it (RFC 9000 §4.6).
+    /// </summary>
+    private bool WithinStreamLimit(StreamId id)
+        => !LocallyInitiated(id) || id.Index < (id.IsBidirectional ? _peerMaxStreamsBidi : _peerMaxStreamsUni);
 
     // ---- Sending ---------------------------------------------------------------------------
 
@@ -1070,7 +1079,6 @@ public abstract class QuicEndpoint : IDisposable
         long amplificationBudget = _addressValidated ? long.MaxValue : Math.Max(0, 3 * _amplificationReceived - _amplificationSent);
 
         MaybeInstallZeroRttKeys();      // client: the early secret is ready right after Start
-        MaybeHandleZeroRttRejection();  // catch up rejected 0-RTT immediately over 1-RTT
 
         AppendLevelPackets(EncryptionLevel.Initial, datagrams, ref amplificationBudget);
         AppendLevelPackets(EncryptionLevel.Handshake, datagrams, ref amplificationBudget);
@@ -1539,14 +1547,15 @@ public abstract class QuicEndpoint : IDisposable
     /// Bytes still free in the current packet after the control frames — the chunk must fit in
     /// there too, not just under <see cref="MaxStreamDataPerPacket"/>.
     /// </param>
-    private void AppendOneStreamChunk(List<Frame> frames, ref long sendBudget, int payloadLeft)
+    /// <param name="earlyData">For a 0-RTT packet: streams that must not be repeated are left out.</param>
+    private void AppendOneStreamChunk(List<Frame> frames, ref long sendBudget, int payloadLeft, bool earlyData = false)
     {
         // Choose the prioritised candidate — possibly retry when a stream, despite HasPending,
         // currently yields no frame (e.g. stream flow control exhausted).
         var skip = new HashSet<ulong>();
         while (true)
         {
-            QuicStream? stream = PickSendStream(skip);
+            QuicStream? stream = PickSendStream(skip, earlyData);
             if (stream is null)
                 return;
             ulong connWindow = _connSendLimit > _connSendUsed ? _connSendLimit - _connSendUsed : 0;
@@ -1576,12 +1585,15 @@ public abstract class QuicEndpoint : IDisposable
     /// <see cref="AppendOneStreamChunk"/>). <paramref name="skip"/> contains streams already tried
     /// unsuccessfully in this call.
     /// </summary>
-    private QuicStream? PickSendStream(HashSet<ulong> skip)
+    private QuicStream? PickSendStream(HashSet<ulong> skip, bool earlyData)
     {
+        bool MayServe(QuicStream s)
+            => s.Send.HasPending && !skip.Contains(s.Id.Value) && WithinStreamLimit(s.Id) && !(earlyData && s.NotAsEarlyData);
+
         // 1) Determine the highest pending urgency (smallest urgency value).
         int bestUrgency = int.MaxValue;
         foreach (QuicStream s in StreamMap.Values)
-            if (s.Send.HasPending && !skip.Contains(s.Id.Value) && s.SendUrgency < bestUrgency)
+            if (MayServe(s) && s.SendUrgency < bestUrgency)
                 bestUrgency = s.SendUrgency;
         if (bestUrgency == int.MaxValue)
             return null;
@@ -1589,7 +1601,7 @@ public abstract class QuicEndpoint : IDisposable
         // 2) Non-incremental first: serve the smallest stream ID exclusively (request order, §10).
         QuicStream? nonIncremental = null;
         foreach (QuicStream s in StreamMap.Values)
-            if (s.Send.HasPending && !skip.Contains(s.Id.Value) && s.SendUrgency == bestUrgency &&
+            if (MayServe(s) && s.SendUrgency == bestUrgency &&
                 !s.SendIncremental && (nonIncremental is null || s.Id.Value < nonIncremental.Id.Value))
                 nonIncremental = s;
         if (nonIncremental is not null)
@@ -1599,7 +1611,7 @@ public abstract class QuicEndpoint : IDisposable
         QuicStream? next = null, first = null;
         foreach (QuicStream s in StreamMap.Values)
         {
-            if (!s.Send.HasPending || skip.Contains(s.Id.Value) || s.SendUrgency != bestUrgency)
+            if (!MayServe(s) || s.SendUrgency != bestUrgency)
                 continue;
             if (first is null || s.Id.Value < first.Id.Value)
                 first = s;
@@ -1615,31 +1627,25 @@ public abstract class QuicEndpoint : IDisposable
     /// stream frames in the application packet-number space and are protected with the 0-RTT keys
     /// (long header 0x01). After the handshake the rest runs over 1-RTT (shared stream/PN state).
     /// </summary>
+    /// <remarks>
+    /// All of it stays within the limits remembered with the ticket. Those of this handshake apply to
+    /// 1-RTT packets alone (RFC 9000 §7.4.1), so once they are in, the rest waits for the 1-RTT keys.
+    /// Until 2026-12-29 nothing remembered the limits: the window was 0, and no 0-RTT packet ever left.
+    /// </remarks>
     private void BuildZeroRttPackets(List<byte[]> datagrams)
     {
-        if (IsServer || _appKeysInstalled || _zeroRttKeys is not { } keys)
+        if (_rememberedParams is null || PeerParams is not null || _appKeysInstalled ||
+            !MaySendEarlyData || _zeroRttKeys is not { } keys)
             return;
         int i = (int)EncryptionLevel.Application;
 
-        // Rough cap at the conservative initial congestion window; a small GET fits in easily.
-        for (int packetCount = 0; packetCount < 10; packetCount++)
+        // The initial congestion window, over all calls: nothing is acknowledged before the handshake
+        // is complete (§17.2.3). A small GET fits in easily.
+        long sendBudget = _recovery.Congestion.Available;
+        while (true)
         {
             var frames = new List<Frame>();
-            foreach (QuicStream stream in StreamMap.Values)
-            {
-                if (!stream.Send.HasPending)
-                    continue;
-                ulong connWindow = _connSendLimit > _connSendUsed ? _connSendLimit - _connSendUsed : 0;
-                if (connWindow == 0)
-                    break;
-                int chunk = (int)Math.Min((ulong)MaxStreamDataPerPacket, connWindow);
-                StreamFrame? sf = stream.Send.NextFrame(chunk);
-                if (sf is null)
-                    continue;
-                frames.Add(sf);
-                _connSendUsed += (ulong)sf.Data.Length;
-                break; // one stream chunk per packet
-            }
+            AppendOneStreamChunk(frames, ref sendBudget, MaxStreamDataPerPacket, earlyData: true);
             if (frames.Count == 0)
                 return;
 
@@ -1655,20 +1661,46 @@ public abstract class QuicEndpoint : IDisposable
     }
 
     /// <summary>
-    /// Handles a 0-RTT rejection (RFC 9001 §4.6.2): when the client sent early data but the server did
-    /// not accept it (no early_data in EncryptedExtensions), the frames sent as 0-RTT are repeated
-    /// immediately over 1-RTT – without waiting for time threshold/PTO.
+    /// Client: whether the ClientHello sent last still offers early data. After a HelloRetryRequest it
+    /// does not, as the server has rejected it with that (RFC 9001 §4.6.2).
     /// </summary>
-    private void MaybeHandleZeroRttRejection()
-    {
-        if (_zeroRttRejectionHandled || IsServer || !_zeroRttDataSent || !_appKeysInstalled)
-            return;
-        _zeroRttRejectionHandled = true;
-        if (TlsHandshake?.EarlyDataAccepted == true)
-            return; // accepted – the data continues normally
+    protected virtual bool MaySendEarlyData => false;
 
-        int i = (int)EncryptionLevel.Application;
-        _retransmitQueue[i].AddRange(_recovery.OnZeroRttRejected(i, _zeroRttMaxPacketNumber));
+    /// <summary>
+    /// Client: applies the transport parameters remembered with the ticket (RFC 9000 §7.4.1), for the
+    /// 0-RTT packets. Only the limits are used of them; the parameters that must not be remembered -
+    /// the connection IDs, the ACK timing, the reset token, the preferred address - are not looked at.
+    /// </summary>
+    protected void RememberPeerParameters(TransportParameters remembered)
+    {
+        _rememberedParams = remembered;
+        _connSendLimit = remembered.InitialMaxDataValue;
+        _peerMaxStreamsBidi = remembered.InitialMaxStreamsBidiValue;
+        _peerMaxStreamsUni  = remembered.InitialMaxStreamsUniValue;
+        foreach (QuicStream s in StreamMap.Values)
+            s.Send.MaxData = PeerSendLimitFor(s.Id);
+    }
+
+    /// <summary>
+    /// Client: takes back all that went out in 0-RTT packets, to be sent anew by the limits then in
+    /// force. After a rejection (RFC 9001 §4.6.2) over 1-RTT: the server has read none of it, and what
+    /// the client assumed about its limits is void. After a Retry (RFC 9000 §17.2.3) in new 0-RTT
+    /// packets, with new packet numbers.
+    /// </summary>
+    protected void TakeBackEarlyData()
+    {
+        if (!_zeroRttDataSent)
+            return;
+        _zeroRttDataSent = false;
+
+        // Nothing but STREAM frames goes into a 0-RTT packet, and no 1-RTT packet has left yet.
+        ILookup<ulong, StreamFrame> sent = _recovery.OnZeroRttRejected((int)EncryptionLevel.Application, _zeroRttMaxPacketNumber)
+                                                    .OfType<StreamFrame>()
+                                                    .ToLookup(frame => frame.StreamId);
+        foreach (IGrouping<ulong, StreamFrame> frames in sent)
+            if (StreamMap.TryGetValue(frames.Key, out QuicStream? stream))
+                stream.Send.TakeBack(frames);
+        _connSendUsed = 0;
     }
 
     /// <summary>
@@ -1681,6 +1713,8 @@ public abstract class QuicEndpoint : IDisposable
         bool peerResetAt = PeerParams?.PeerSupportsResetStreamAt ?? false;
         foreach ((ulong id, QuicStream stream) in StreamMap)
         {
+            if (!WithinStreamLimit(stream.Id))
+                continue; // the peer does not know it, and must not hear of it yet
             if (stream.Send.TakeResetFrame(peerResetAt) is { } reset)
                 frames.Add(reset);
             if (stream.Receive.TakeStopSendingErrorCode() is { } errorCode)
@@ -2264,17 +2298,27 @@ public abstract class QuicEndpoint : IDisposable
         // only AFTER the first 1-RTT packet and closes the last PN gap, all 0-RTT packets are present ⇒ keys gone (§4.9.3).
         if (level == EncryptionLevel.Application)
             MaybeDiscardServerZeroRttKeysIfComplete();
-        DeliverFrames(level, plaintext.AsSpan(0, len), pn);
+        // A long header at the application level is a 0-RTT packet.
+        DeliverFrames(level, plaintext.AsSpan(0, len), pn, earlyData: level == EncryptionLevel.Application);
     }
 
     /// <summary>
     /// Parses a packet's frames; an encoding/unknown error is FRAME_ENCODING_ERROR (RFC 9000 §12.4).
     /// </summary>
-    private void DeliverFrames(EncryptionLevel level, ReadOnlySpan<byte> plaintext, ulong packetNumber = 0)
+    /// <param name="earlyData">The packet was a 0-RTT one.</param>
+    private void DeliverFrames(EncryptionLevel level, ReadOnlySpan<byte> plaintext, ulong packetNumber = 0, bool earlyData = false)
     {
         if (FrameParser.TryParseAll(plaintext, out List<Frame> frames) != FrameParseResult.Ok)
         {
             CloseWithTransportError(TransportError.FrameEncodingError, "malformed or unknown frame");
+            return;
+        }
+        // RFC 9000 §12.5: these answer something, or need the handshake, and so cannot be in a 0-RTT
+        // packet. An ACK in one would come from whoever recorded it, not from the client.
+        if (earlyData && frames.Find(f => f is AckFrame or CryptoFrame or HandshakeDoneFrame or NewTokenFrame
+                                            or PathResponseFrame or RetireConnectionIdFrame) is { } forbidden)
+        {
+            CloseWithTransportError(TransportError.ProtocolViolation, $"{forbidden.GetType().Name} in a 0-RTT packet");
             return;
         }
         HandleFrames(level, frames, packetNumber);
@@ -2916,6 +2960,18 @@ public abstract class QuicEndpoint : IDisposable
     internal bool HasZeroRttKeysForTest => _zeroRttKeys is not null;
 
     /// <summary>
+    /// Test helper: a client's 0-RTT packet with a frame it would never put into one (RFC 9000 §12.5).
+    /// </summary>
+    internal byte[] BuildZeroRttPacketForTest(Frame frame)
+        => LongHeader.Build(_zeroRttKeys!, LongPacketType.ZeroRtt, Version, Dcid, Scid, default,
+                            Spaces[(int)EncryptionLevel.Application].NextPacketNumber(), 1, FrameParser.Serialize([frame]));
+
+    /// <summary>
+    /// Test helper: the largest packet number received at the application level, -1 before the first.
+    /// </summary>
+    internal long LargestReceivedForTest => Spaces[(int)EncryptionLevel.Application].LargestReceived;
+
+    /// <summary>
     /// Test helper: overrides the server's 0-RTT discard deadline (instead of 3×PTO) to check it deterministically.
     /// </summary>
     internal TimeSpan? ServerZeroRttDiscardDelayForTest { get; set; }
@@ -3147,6 +3203,27 @@ public abstract class QuicEndpoint : IDisposable
             return;
         }
 
+        if (_rememberedParams is { } remembered)
+        {
+            if (TlsHandshake.EarlyDataAccepted)
+            {
+                // RFC 9000 §7.4.1: a server that accepts 0-RTT must not lower what the 0-RTT data
+                // may have made use of.
+                if (p.ShortOf(remembered) is { } lowered)
+                {
+                    CloseWithTransportError(TransportError.ProtocolViolation, $"0-RTT accepted, but {lowered} lowered");
+                    return;
+                }
+            }
+            else
+            {
+                TakeBackEarlyData();
+                _peerMaxStreamsBidi = _peerMaxStreamsUni = 0;
+                foreach (QuicStream s in StreamMap.Values)
+                    s.Send.MaxData = 0;
+            }
+        }
+
         PeerParams = p;
         _connSendLimit = p.InitialMaxDataValue;
         // The peer's opening stream grant (§4.6). Max, not assignment: a MAX_STREAMS can legitimately
@@ -3169,8 +3246,7 @@ public abstract class QuicEndpoint : IDisposable
                                     out _, out _);
 
         foreach (QuicStream s in StreamMap.Values)
-            if (s.Send.MaxData == 0)
-                s.Send.MaxData = PeerSendLimitFor(s.Id);
+            s.Send.MaxData = Math.Max(s.Send.MaxData, PeerSendLimitFor(s.Id));
     }
 
     /// <summary>

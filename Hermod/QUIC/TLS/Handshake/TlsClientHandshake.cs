@@ -721,7 +721,7 @@ public sealed class TlsClientHandshake : ITlsHandshake
             PskIdentity = pskIdentity,
             PskBinderLength = binderLength,
             ComputeBinder = computeBinder,
-            OfferEarlyData = OffersEarlyDataNow,
+            OfferEarlyData = OffersEarlyData,
             ServerCertificateTypes = _offeredServerCertificateTypes,
             ClientCertificateTypes = _offeredClientCertificateTypes,
             EncryptedClientHello = encryptedClientHello,
@@ -744,9 +744,10 @@ public sealed class TlsClientHandshake : ITlsHandshake
 
     /// <summary>
     /// Early data is offered in the first ClientHello alone: after a HelloRetryRequest it is not
-    /// permitted, and the extension has to go (RFC 8446 §4.1.2, §4.2.10).
+    /// permitted, and the extension has to go (RFC 8446 §4.1.2, §4.2.10). <c>false</c> before
+    /// <see cref="Start"/>.
     /// </summary>
-    private bool OffersEarlyDataNow => _earlyDataOffered && !_hrrHandled;
+    public bool OffersEarlyData => _earlyDataOffered && !_hrrHandled;
 
     /// <summary>
     /// A GREASE encrypted_client_hello (§6.2.1): a random config_id, a cipher suite of those in
@@ -807,7 +808,7 @@ public sealed class TlsClientHandshake : ITlsHandshake
             PskIdentity = innerBinderLength > 0 ? _greasePskIdentity : null,
             PskBinderLength = innerBinderLength,
             ComputeBinder = _ => RandomNumberGenerator.GetBytes(innerBinderLength),
-            OfferEarlyData = OffersEarlyDataNow,
+            OfferEarlyData = OffersEarlyData,
             EncryptedClientHello = EchClientHelloExtension.Outer(_echCipherSuite, config.ConfigId, enc, new byte[payloadLength]),
         });
 
@@ -932,7 +933,7 @@ public sealed class TlsClientHandshake : ITlsHandshake
     /// </summary>
     private void AcceptEarlyData()
     {
-        if (!OffersEarlyDataNow)
+        if (!OffersEarlyData)
             throw new TlsHandshakeException(TlsAlert.UnsupportedExtension,
                                             "The server sent early_data, which was not offered.");
         if (!_pskAccepted || NegotiatedCipherSuite != _resumptionTicket!.CipherSuite)

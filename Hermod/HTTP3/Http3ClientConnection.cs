@@ -97,6 +97,10 @@ public sealed class Http3ClientConnection : IDisposable, IWebTransportHost
                 : (stream, sessionId, headerLength, leftover) =>
                     _webTransport.ClaimStream(stream, sessionId, headerLength, leftover, bidirectional: false),
             OnStreamDone = streamId => _quic.ReleaseStream(streamId),
+            RememberedSettings = resumptionTicket is { AllowsEarlyData: true, ApplicationState: { } settings }
+                                     ? Http3RememberedSettings.Parse(settings)
+                                     : null,
+            EarlyDataAccepted = () => _quic.EarlyDataAccepted,
         };
         _localMaxFieldSectionSize = maxFieldSectionSize;
     }
@@ -187,9 +191,18 @@ public sealed class Http3ClientConnection : IDisposable, IWebTransportHost
     private void FatalConnectionError(ulong errorCode, string reason) => _quic.CloseApplication(errorCode, reason);
 
     /// <summary>
-    /// The session tickets issued by the server (RFC 8446 §4.6.1) for later resumption.
+    /// The session tickets issued by the server (RFC 8446 §4.6.1) for later resumption. Each carries
+    /// the server's SETTINGS, as far as they are in, for 0-RTT with it (RFC 9114 §7.2.4.2).
     /// </summary>
-    public IReadOnlyList<Quic.Tls.ResumptionTicket> NewSessionTickets => _quic.NewSessionTickets;
+    public IReadOnlyList<Quic.Tls.ResumptionTicket> NewSessionTickets
+    {
+        get
+        {
+            foreach (Quic.Tls.ResumptionTicket ticket in _quic.NewSessionTickets)
+                ticket.ApplicationState ??= _qpack.PeerSettings;
+            return _quic.NewSessionTickets;
+        }
+    }
 
     /// <summary>
     /// <c>true</c> when this connection was established via session resumption (PSK).
@@ -452,6 +465,7 @@ public sealed class Http3ClientConnection : IDisposable, IWebTransportHost
             throw new ArgumentException($"Malformed Extended CONNECT (RFC 8441 §4): {malformed}");
 
         QuicStream stream = _quic.OpenBidirectionalStream();
+        stream.NotAsEarlyData = true; // CONNECT is not safe (RFC 8470 §4)
         stream.Write(Http3Frames.Build(Http3FrameType.Headers, _qpack.EncodeHeaders(stream.Id.Value, fields)));
         // NO Finish: the stream subsequently carries the tunnel bytes (RFC 9114 §4.4).
 
@@ -634,6 +648,9 @@ public sealed class Http3ClientConnection : IDisposable, IWebTransportHost
         }
 
         QuicStream stream = _quic.OpenBidirectionalStream();
+        // RFC 8470 §4: "MUST NOT send unsafe methods (or methods whose safety is not known) in early
+        // data" - anyone who recorded it can send it again. Such a request waits for the handshake.
+        stream.NotAsEarlyData = !request.Method.IsSafe;
         if (request.Priority is { } priority) // RFC 9218 §9: also use locally for sending the request
         {
             stream.SendUrgency = priority.Urgency;

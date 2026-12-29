@@ -37,6 +37,12 @@ public sealed class ResumptionTicket
     public byte[] PeerTransportParameters { get; }
 
     /// <summary>
+    /// What the application protocol has to remember for 0-RTT with this ticket, as HTTP/3 the
+    /// server's SETTINGS (RFC 9114 §7.2.4.2); <c>null</c> where it noted nothing down.
+    /// </summary>
+    public byte[]? ApplicationState { get; set; }
+
+    /// <summary>
     /// The key pin of the key the server showed in the handshake this ticket comes from - or, for
     /// a ticket of a resumed handshake, the pin of the ticket before it. A key-pinned endpoint
     /// offers a ticket only while this pin is among its pins: a resumption shows no key, and

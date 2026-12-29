@@ -107,6 +107,12 @@ public sealed class QuicStream
     public ulong? PeerStopSendingErrorCode { get; internal set; }
 
     /// <summary>
+    /// Nothing of this stream goes out in a 0-RTT packet: it waits for the handshake. For what must
+    /// not be repeated, as anyone who recorded a 0-RTT packet can send it again (RFC 9001 §9.2).
+    /// </summary>
+    public bool NotAsEarlyData { get; set; }
+
+    /// <summary>
     /// Send urgency per RFC 9218 §4.1: 0 (highest) … 7 (background), default 3.
     /// The send scheduler serves streams in ascending urgency; the application layer (HTTP/3)
     /// sets the value from the `priority` header or PRIORITY_UPDATE frames.

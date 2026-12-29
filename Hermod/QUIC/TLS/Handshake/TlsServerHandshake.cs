@@ -171,6 +171,11 @@ public sealed class TlsServerHandshake : ITlsHandshake
             _keyLog.Write(KeyLog.ExporterSecret, ClientRandom, exporter);
     }
 
+    // RFC 9001 §4.6.3: QUIC and the application protocol have a say in 0-RTT, too - whether what a
+    // client remembers with its ticket still fits this server - and note down what they need for it.
+    private readonly Func<ResumptionLookup, bool>? _acceptEarlyData;
+    private readonly Func<byte[]>? _applicationState;
+
     public TlsServerHandshake(
         ServerCertificate certificate,
         byte[] quicTransportParameters,
@@ -181,8 +186,12 @@ public sealed class TlsServerHandshake : ITlsHandshake
         uint maxEarlyDataSize = 0,
         KeyLog? keyLog = null,
         ClientCertificateOptions? clientCertificate = null,
-        EchServerOptions? ech = null)
+        EchServerOptions? ech = null,
+        Func<ResumptionLookup, bool>? acceptEarlyData = null,
+        Func<byte[]>? applicationState = null)
     {
+        _acceptEarlyData = acceptEarlyData;
+        _applicationState = applicationState;
         _keyLog = keyLog;
         _ech = ech is { Keys.Count: > 0 } ? ech : null;
         _certificate = certificate;
@@ -424,7 +433,8 @@ public sealed class TlsServerHandshake : ITlsHandshake
         // a resumption shows no key, and is taken while that key's pin is still among the pins.
         byte[] identity = _resumptionCache.Issue(psk, _cipherSuite, _maxEarlyDataSize, _quicTransportParameters,
                                                  ageAdd, _ticketLifetimeSeconds,
-                                                 clientKey: _clientCertificate?.Validation.KeyPins is not null ? ClientKey : null);
+                                                 clientKey: _clientCertificate?.Validation.KeyPins is not null ? ClientKey : null,
+                                                 applicationState: _applicationState?.Invoke());
 
         byte[] ticket = Messages.NewSessionTicket.Build(
             _ticketLifetimeSeconds, ageAdd, nonce, identity, _maxEarlyDataSize);
@@ -790,10 +800,10 @@ public sealed class TlsServerHandshake : ITlsHandshake
         // Accept 0-RTT when the client offers early_data, we permit it (max_early_data_size > 0) AND
         // the ticket age claimed by the client is plausible (freshness check, RFC 8446 §8.3), and
         // the cipher suite is the ticket's, whose keys protect it (§4.2.10). After a
-        // HelloRetryRequest there is none.
+        // HelloRetryRequest there is none. QUIC and the application have the last word.
         // The QUIC layer derives the early secret (client_early_traffic_secret) to READ the 0-RTT packets.
         if (!isSecond && ch.OffersEarlyData && _maxEarlyDataSize > 0 && found.EarlyDataFresh &&
-            found.CipherSuite == _cipherSuite)
+            found.CipherSuite == _cipherSuite && _acceptEarlyData?.Invoke(found) != false)
         {
             EarlyDataAccepted = true;
             _earlyTrafficSecret = _ks.ClientEarlyTrafficSecret(psk, _ks.TranscriptHash(_clientHello1));
