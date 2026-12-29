@@ -63,7 +63,6 @@ public abstract class QuicEndpoint : IDisposable
     protected TransportParameters? PeerParams;
 
     private readonly CryptoStreamAssembler[] _recvCrypto = [new(), new(), new()];
-    private readonly long[] _deliveredCrypto = new long[LevelCount];
     private readonly ulong[] _sendCryptoOffset = new ulong[LevelCount];
     private readonly List<byte>[] _outgoingCrypto = [[], [], []]; // CRYPTO still to send per level (stays buffered until sent)
     private bool _handshakeKeysInstalled;
@@ -2219,7 +2218,12 @@ public abstract class QuicEndpoint : IDisposable
             switch (frame)
             {
                 case CryptoFrame crypto:
-                    _recvCrypto[(int)level].Add(crypto.Offset, crypto.Data.Span);
+                    if (!_recvCrypto[(int)level].Add(crypto.Offset, crypto.Data.Span))
+                    {
+                        // RFC 9000 §7.5: more than we hold on to, and nothing else limits it.
+                        CloseWithTransportError(TransportError.CryptoBufferExceeded, "too much CRYPTO data out of order");
+                        return;
+                    }
                     DeliverCryptoToTls(level);
                     break;
                 case AckFrame ack:
@@ -2659,14 +2663,13 @@ public abstract class QuicEndpoint : IDisposable
     {
         if (TlsHandshake is null)
             return;
-        int i = (int)level;
-        byte[] contiguous = _recvCrypto[i].Contiguous();
-        if (contiguous.Length <= _deliveredCrypto[i])
+        byte[] available = _recvCrypto[(int)level].ReadAvailable();
+        if (available.Length == 0)
             return;
 
         try
         {
-            TlsHandshake.ProvideCrypto(level, contiguous.AsSpan((int)_deliveredCrypto[i]));
+            TlsHandshake.ProvideCrypto(level, available);
         }
         catch (PostHandshakeAuthenticationException e)
         {
@@ -2689,7 +2692,6 @@ public abstract class QuicEndpoint : IDisposable
             CloseWithCryptoError(alert, e.Message);
             return;
         }
-        _deliveredCrypto[i] = contiguous.Length;
 
         MaybeInstallHandshakeKeys();
         MaybeInstallApplicationKeys();
