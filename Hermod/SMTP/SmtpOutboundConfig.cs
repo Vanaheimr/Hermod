@@ -37,7 +37,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         public          UInt32   ConnectTimeoutMs     { get; init; } = 30_000;
         /// <summary>
         /// How long the next hop may take to answer, to the end of its reply, in however many
-        /// pieces it comes: the greeting, EHLO, MAIL, RCPT, DATA. RFC 5321
+        /// pieces it comes: the greeting, EHLO, MAIL, RCPT, DATA, and the TLS handshake after the
+        /// 220 to STARTTLS. RFC 5321
         /// §4.5.3.2: "the minimum per-command timeout values SHOULD be as follows" - 5 minutes for
         /// the initial 220 message (§4.5.3.2.1: "Many SMTP servers accept a TCP connection but
         /// delay delivery of the 220 message until their system load permits"), MAIL and RCPT.
@@ -59,11 +60,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         /// </summary>
         public          UInt32   DataTerminationTimeoutMs  { get; init; } = 600_000;
         public          Boolean  RequireStartTls      { get; init; } = false;
+
+        /// <summary>
+        /// Use STARTTLS where the next hop offers it. Where nothing requires TLS - no MTA-STS policy
+        /// in enforce mode, no DANE, no REQUIRETLS, no credentials for a smart host, no
+        /// RequireStartTls -, a next hop that does not offer it, refuses it, or fails the handshake
+        /// gets the message in cleartext (RFC 7435 §4).
+        /// </summary>
         public          Boolean  PreferStartTls       { get; init; } = true;
 
         /// <summary>
         /// Require a valid server certificate for EVERY TLS delivery (not just enforced ones).
         /// Default false = opportunistic TLS (RFC 7435): encrypt even with a bad certificate.
+        /// A certificate that is not valid keeps the message back then: it does not go in cleartext.
         /// Certificates are always validated strictly when TLS is enforced (MTA-STS enforce,
         /// REQUIRETLS, or RequireStartTls), regardless of this flag.
         /// </summary>

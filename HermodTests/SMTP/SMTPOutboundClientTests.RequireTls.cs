@@ -346,7 +346,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
             await nextHop.WaitAsync(TimeSpan.FromSeconds(10));
 
             Assert.That(result.Status,       Is.EqualTo(SendStatus.PermFail));
-            Assert.That(result.ResponseText, Does.StartWith("5.7.10 REQUIRETLS: TLS certificate validation failed for mail.next.example: "));
+            Assert.That(result.ResponseText, Does.StartWith("5.7.10 REQUIRETLS: TLS handshake failed for mail.next.example: "), "no certificate was seen");
             Assert.That(result.ResponseText, Does.Match(@" \(.+\)$"), "what the inner exception says");
 
         }

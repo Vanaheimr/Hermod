@@ -745,7 +745,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
         /// <summary>
         /// Perform the server-side TLS handshake on the current stream and switch the reader/
         /// writer over to the encrypted stream. Shared by STARTTLS (RFC 3207) and implicit TLS
-        /// (RFC 8314); the caller is responsible for any protocol handshake around it.
+        /// (RFC 8314); the caller is responsible for any protocol handshake around it. The client
+        /// has the session timeout for all of it (RFC 5321 §4.5.3.2.7), as for a command: without
+        /// one, a client that asks for TLS and falls silent keeps its session for as long as it likes.
         /// </summary>
         private async Task EstablishTlsAsync(CancellationToken ct)
         {
@@ -756,29 +758,41 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
             // asked for anew at every handshake - see SMTPServerConfig.ServerCertificateSelector.
             // It comes with its intermediates, which an MTA does not go and fetch the way a
             // browser does.
-            await sslStream.AuthenticateAsServerAsync(
-                (stream, clientHello, state, token) => {
+            using var handshakeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            handshakeCts.CancelAfter(config.SessionTimeout);
 
-                    var context = certificates?.ContextFor(clientHello.ServerName)
-                                      ?? throw new System.Security.Authentication.AuthenticationException(
-                                             $"No server certificate for '{clientHello.ServerName}'.");
+            try
+            {
+                await sslStream.AuthenticateAsServerAsync(
+                    (stream, clientHello, state, token) => {
 
-                    return ValueTask.FromResult(new SslServerAuthenticationOptions {
-                               ServerCertificateContext   = context,
-                               // A client sends a certificate only when asked for one - a
-                               // CertificateRequest (RFC 8446 §4.3.2, §4.4.2; RFC 5246 §7.4.4) - and
-                               // SslStream sends that only with this set. The certificate is what
-                               // EXTERNAL authenticates by (RFC 4422 Appendix A); a client without
-                               // one goes on without, as ValidateClientCertificate accepts that.
-                               ClientCertificateRequired  = true,
-                               EnabledSslProtocols        = System.Security.Authentication.SslProtocols.Tls12 |
-                                                            System.Security.Authentication.SslProtocols.Tls13
-                           });
+                        var context = certificates?.ContextFor(clientHello.ServerName)
+                                          ?? throw new System.Security.Authentication.AuthenticationException(
+                                                 $"No server certificate for '{clientHello.ServerName}'.");
 
-                },
-                null,
-                ct
-            );
+                        return ValueTask.FromResult(new SslServerAuthenticationOptions {
+                                   ServerCertificateContext   = context,
+                                   // A client sends a certificate only when asked for one - a
+                                   // CertificateRequest (RFC 8446 §4.3.2, §4.4.2; RFC 5246 §7.4.4) - and
+                                   // SslStream sends that only with this set. The certificate is what
+                                   // EXTERNAL authenticates by (RFC 4422 Appendix A); a client without
+                                   // one goes on without, as ValidateClientCertificate accepts that.
+                                   ClientCertificateRequired  = true,
+                                   EnabledSslProtocols        = System.Security.Authentication.SslProtocols.Tls12 |
+                                                                System.Security.Authentication.SslProtocols.Tls13
+                               });
+
+                    },
+                    null,
+                    handshakeCts.Token
+                );
+            }
+            // No 421: in the middle of a handshake a line of text is no reply, but broken TLS.
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                _timedOut = true;
+                throw new TimeoutException($"The client did not complete it within {config.SessionTimeout.TotalSeconds:0.###} s.");
+            }
 
             // Replace the reader/writer with fresh ones on the encrypted stream. This also
             // DISCARDS any bytes the old plaintext reader may have buffered past the STARTTLS
