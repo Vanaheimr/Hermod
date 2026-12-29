@@ -26,7 +26,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
 {
 
     /// <summary>
-    /// What a small HTTP message costs in memory.
+    /// What an HTTP message costs in memory.
     ///
     /// A message holds several ConcurrentDictionaries, and one made without a
     /// concurrency level has a lock for every processor of the machine: about
@@ -118,6 +118,84 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
                         "bytes per header field");
 
         }
+
+        #endregion
+
+        #region (private) ReadBody(Announced, Body)
+
+        /// <summary>
+        /// Read a request's body into memory, as HTTPBody does, and say how many
+        /// bytes that allocated.
+        /// </summary>
+        private static Int64 ReadBody(Int32 Announced, Byte[] Body, out Byte[]? Read)
+        {
+
+            var socket = IPSocket.LocalhostV4(IPPort.Parse(80));
+
+            Assert.That(HTTPRequest.TryParse(
+                            DateTimeOffset.UtcNow,
+                            new HTTPSource(socket),
+                            socket,
+                            socket,
+                            $"POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: {Announced}",
+                            out var request,
+                            out _,
+                            HTTPBodyStream: new MemoryStream(Body)
+                        ),
+                        Is.True);
+
+            var before = GC.GetAllocatedBytesForCurrentThread();
+
+            Read = request!.HTTPBody;
+
+            return GC.GetAllocatedBytesForCurrentThread() - before;
+
+        }
+
+        #endregion
+
+        #region ABodyHeldInMemoryIsAllocatedOnce()
+
+        /// <summary>
+        /// The octets were collected in a MemoryStream, which made arrays for
+        /// three times the body. The best of ten, because the pool the segments
+        /// are borrowed from may be empty, and is by the first of them.
+        /// </summary>
+        [Test]
+        public void ABodyHeldInMemoryIsAllocatedOnce()
+        {
+
+            var body  = new Byte[1024 * 1024 + 5];
+            new Random(1).NextBytes(body);
+
+            var best  = Int64.MaxValue;
+
+            for (var i = 0; i < 10; i++)
+            {
+                best = Math.Min(best, ReadBody(body.Length, body, out var read));
+                Assert.That(read.AsSpan().SequenceEqual(body), Is.True, "the body read is the body sent");
+            }
+
+            Assert.That(best,
+                        Is.LessThan(body.Length * 3L / 2),
+                        $"bytes for a body of {body.Length}");
+
+        }
+
+        #endregion
+
+        #region AnAnnouncedLengthAllocatesNothing()
+
+        /// <summary>
+        /// Content-Length is what the peer says, and costs it a few digits. Eight
+        /// megabytes announced and five octets sent are five octets, and one
+        /// segment of 16 KB to read them into.
+        /// </summary>
+        [Test]
+        public void AnAnnouncedLengthAllocatesNothing()
+
+            => Assert.That(ReadBody(8 * 1024 * 1024, "Hello".ToUTF8Bytes(), out _),
+                           Is.LessThan(64 * 1024));
 
         #endregion
 
