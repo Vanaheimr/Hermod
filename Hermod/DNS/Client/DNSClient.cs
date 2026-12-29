@@ -94,16 +94,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         private readonly        Lock                                            transportClientsLock = new();
 
         /// <summary>
-        /// The last good answer for a name and a type, and when its time to live ran out: kept for
-        /// <see cref="ServeStale"/> beyond that, for when no name server answers (RFC 8767). Keyed
-        /// by "name|type".
+        /// What the name servers last said of every name, kept for <see cref="ServeStale"/> beyond
+        /// its time to live, for when none of them answers (RFC 8767).
         /// </summary>
-        private readonly        ConcurrentDictionary<String, (DNSInfo Response, DateTimeOffset Expired)>  staleAnswers = new(StringComparer.OrdinalIgnoreCase);
-
-        /// <summary>
-        /// The most answers kept for serving stale.
-        /// </summary>
-        private const           Int32                                           MaxStaleAnswers = 10000;
+        private readonly        DNSStaleRRsets                                  staleRRsets = new();
 
         /// <summary>
         /// The <see cref="DNSPushWatcher"/> on this client, which answers the names it has
@@ -174,10 +168,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         public static readonly TimeSpan       StaleTimeToLive     = TimeSpan.FromSeconds(30);
 
         /// <summary>
-        /// How many answers are kept for serving stale.
+        /// How many RRsets are kept for serving stale: an answer through an alias is two.
         /// </summary>
         public Int32                          StaleAnswers
-            => staleAnswers.Count;
+            => staleRRsets.Count;
 
         /// <summary>
         /// The DNS cache used by this DNS client.
@@ -560,7 +554,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             // server does not answer, not for when it is no longer asked, nor for
             // when it is asked under other terms - a server held to another
             // certificate from now on must not go on answering from before.
-            staleAnswers.Clear();
+            staleRRsets.Clear();
 
             DNSCache.RemoveAll();
 
@@ -1383,6 +1377,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
             }
 
+            #region Refresh what is kept for serving stale (RFC 8767)
+
+            // What a server answered, and not what is made of it below: the names an alias
+            // leads to are asked for in queries of their own, which come through here as well.
+            if (firstResponse is { IsValid: true, IsTimeout: false })
+                staleRRsets.Refresh(DNSServiceName, resourceRecordTypes[0], firstResponse, StaleTime);
+
+            #endregion
+
             #region Follow CNAME / DNAME chains
 
             // Many authoritative DNS servers return only a CNAME record when
@@ -1419,6 +1422,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                         var allAnswers        = new List<IDNSResourceRecord>(firstResponse.Answers);
                         var currentResponse   = firstResponse;
                         var currentName       = DNSServiceName.ToString();
+                        var isStale           = false;
 
                         // The chain's, not this call's. Anything made here is made again
                         // at every hop, and a chain is what has to be remembered.
@@ -1501,6 +1505,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                                                              CancellationToken
                                                          ).ConfigureAwait(false);
 
+                            // One stale link makes the whole answer a stale one.
+                            isStale |= followUpResponse.IsStale;
+
                             if (followUpResponse.ResponseCode != DNSResponseCodes.NoError ||
                                 !followUpResponse.Answers.Any())
                             {
@@ -1537,13 +1544,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
                                             Runtime:                stopWatch.Elapsed
 
-                                        );
+                                        ) {
 
-                        // Cache the merged response under the original name
-                        AddToCache(
-                            DNSServiceName,
-                            firstResponse
-                        );
+                                            IsStale = isStale
+
+                                        };
+
+                        // Cache the merged response under the original name - but not a stale
+                        // one, which is asked for again at the next query.
+                        if (!isStale)
+                            AddToCache(
+                                DNSServiceName,
+                                firstResponse
+                            );
 
                     }
 
@@ -1556,27 +1569,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
             #region Serve stale (RFC 8767)
 
-            if (firstResponse is { IsValid: true, IsTimeout: false, IsStale: false, ResponseCode: DNSResponseCodes.NoError } &&
-                firstResponse.Answers.Any())
-            {
-                KeepForStale(DNSServiceName, resourceRecordTypes[0], firstResponse);
-            }
-
-            // RFC 8767 §4: a NoError and an NXDomain both "MUST be considered to have
-            // refreshed the data", and what they took back is not served again. An
-            // NXDomain is for the name, whatever type was asked for (RFC 2308 §5).
-            else if (firstResponse is { IsValid: true, IsTimeout: false, ResponseCode: DNSResponseCodes.NameError })
-                ForgetStale(DNSServiceName);
-
-            // A NODATA, told from a referral by its AA bit or its SOA (RFC 2308 §2.2).
-            else if (firstResponse is { IsValid: true, IsTimeout: false, IsTruncated: false, ResponseCode: DNSResponseCodes.NoError } &&
-                     (firstResponse.AuthoritativeAnswer || firstResponse.Authorities.OfType<SOA>().Any()))
-            {
-                ForgetStale(DNSServiceName, resourceRecordTypes[0]);
-            }
-
-            else if (NoServerAnswered(firstResponse) &&
-                     TryStale(DNSServiceName, resourceRecordTypes[0], stopWatch.Elapsed, out var stale))
+            if (NoServerAnswered(firstResponse) &&
+                TryStale(DNSServiceName, resourceRecordTypes[0], stopWatch.Elapsed, out var stale))
             {
 
                 logger.LogDebug(
@@ -1637,84 +1631,25 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
 
 
-        #region (private) KeepForStale(DNSServiceName, Type, Response) / ForgetStale(...) / TryStale(...) / NoServerAnswered(Response)
-
-        private static String StaleKeyOf(DNSServiceName          DNSServiceName,
-                                         DNSResourceRecordTypes  Type)
-
-            => $"{DNSServiceName}|{(UInt16) Type}";
+        #region (internal) KeepPushedForStale(...) / ForgetStale(...) / (private) TryStale(...) / NoServerAnswered(Response)
 
         /// <summary>
-        /// Keep a good answer for serving stale, where this client serves stale at all - and
-        /// caches at all: serving stale is a cache's (RFC 8767), and a client told to use no
-        /// cache keeps nothing for later, not even for when no name server answers.
+        /// How long this client serves stale, where it does so at all - and caches at all: serving
+        /// stale is a cache's (RFC 8767), and a client told to use no cache keeps nothing for
+        /// later, not even for when no name server answers.
         /// </summary>
-        private void KeepForStale(DNSServiceName          DNSServiceName,
-                                  DNSResourceRecordTypes  Type,
-                                  DNSInfo                 Response)
-        {
-
-            if (ServeStale <= TimeSpan.Zero || !UseCache)
-                return;
-
-            // A part of a set is not cached (RFC 1035 §7.4), and so not kept either.
-            // It takes nothing back: what was kept before it stays.
-            if (Response.IsTruncated)
-                return;
-
-            var timeToLive = Response.Answers.Min(record => record.TimeToLive);
-
-            // "Zero values are interpreted to mean that the RR can only be used for the
-            // transaction in progress, and should not be cached" (RFC 8767 §4). It is
-            // an answer all the same, and what it replaced is not served again.
-            if (timeToLive <= TimeSpan.Zero)
-            {
-                ForgetStale(DNSServiceName, Type);
-                return;
-            }
-
-            var now = Timestamp.Now;
-
-            if (staleAnswers.Count >= MaxStaleAnswers)
-            {
-
-                foreach (var old in staleAnswers.Where(stale => stale.Value.Expired + ServeStale < now).ToArray())
-                    staleAnswers.TryRemove(old.Key, out _);
-
-                if (staleAnswers.Count >= MaxStaleAnswers)
-                    return;
-
-            }
-
-            staleAnswers[StaleKeyOf(DNSServiceName, Type)] = (Response,
-                                                              now + timeToLive);
-
-        }
+        private TimeSpan StaleTime
+            => UseCache
+                   ? ServeStale
+                   : TimeSpan.Zero;
 
         /// <summary>
-        /// Forget the answer kept for the given name and type, or those for every type of the
-        /// name: a name server said that there is none any more.
+        /// Forget what is kept of the given name and type: its records were taken back.
         /// </summary>
-        internal void ForgetStale(DNSServiceName           DNSServiceName,
-                                  DNSResourceRecordTypes?  Type   = null)
-        {
+        internal void ForgetStale(DNSServiceName          DNSServiceName,
+                                  DNSResourceRecordTypes  Type)
 
-            if (Type.HasValue)
-            {
-                staleAnswers.TryRemove(StaleKeyOf(DNSServiceName, Type.Value), out _);
-                return;
-            }
-
-            if (staleAnswers.IsEmpty)
-                return;
-
-            var everyType = $"{DNSServiceName}|";
-
-            foreach (var kept in staleAnswers)
-                if (kept.Key.StartsWith(everyType, StringComparison.OrdinalIgnoreCase))
-                    staleAnswers.TryRemove(kept.Key, out _);
-
-        }
+            => staleRRsets.NoData(DNSServiceName, Type);
 
         /// <summary>
         /// Keep the records a DNS Push subscription brought, which begin to age as the session
@@ -1724,14 +1659,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         internal void KeepPushedForStale(DNSServiceName          DNSServiceName,
                                          DNSResourceRecordTypes  Type,
                                          DNSInfo                 Pushed)
-        {
-            if (Pushed.Answers.Any())
-                KeepForStale(DNSServiceName, Type, Pushed);
-        }
+
+            => staleRRsets.Refresh(DNSServiceName, Type, Pushed, StaleTime);
 
         /// <summary>
-        /// The answer kept for the given name and type, as a stale one, where it is not older than
-        /// <see cref="ServeStale"/> allows.
+        /// The answer to the given question out of what is kept, as a stale one, where none of it
+        /// is older than <see cref="ServeStale"/> allows.
         /// </summary>
         private Boolean TryStale(DNSServiceName                     DNSServiceName,
                                  DNSResourceRecordTypes             Type,
@@ -1739,23 +1672,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                                  [NotNullWhen(true)] out DNSInfo?   Stale)
         {
 
-            Stale = null;
+            Stale = StaleTime > TimeSpan.Zero &&
+                    staleRRsets.TryGet(DNSServiceName, Type, StaleTime, !FollowCNAMEs, out var kept)
+                        ? kept.AsStale(StaleTimeToLive, Runtime)
+                        : null;
 
-            if (ServeStale <= TimeSpan.Zero || !UseCache ||
-                !staleAnswers.TryGetValue(StaleKeyOf(DNSServiceName, Type), out var kept))
-            {
-                return false;
-            }
-
-            if (kept.Expired + ServeStale < Timestamp.Now)
-            {
-                staleAnswers.TryRemove(StaleKeyOf(DNSServiceName, Type), out _);
-                return false;
-            }
-
-            Stale = kept.Response.AsStale(StaleTimeToLive, Runtime);
-
-            return true;
+            return Stale is not null;
 
         }
 

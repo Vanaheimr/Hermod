@@ -777,6 +777,80 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Clients
 
         }
 
+        /// <summary>
+        /// An alias that is answered leads to a name whose server is down. The answer put together of
+        /// both is a stale one: told to be, not cached, and asked for again at the next query.
+        /// </summary>
+        [Test]
+        public async Task A_Stale_Address_Behind_An_Alias_Makes_A_Stale_Answer()
+        {
+
+            var aliases  = Zone().Add(new CNAME(DomainName.Parse("www.example.test."),
+                                                DNSQueryClasses.IN,
+                                                TimeSpan.FromMinutes(5),
+                                                DomainName.Parse("host.elsewhere.test.")));
+
+            var targets  = new InMemoryDNSZone().
+                               Add(new SOA(DomainName.Parse("elsewhere.test."),
+                                           DNSQueryClasses.IN,
+                                           TimeSpan.FromMinutes(5),
+                                           DomainName.Parse("ns.elsewhere.test."),
+                                           SimpleEMailAddress.Parse("hostmaster@elsewhere.test"),
+                                           1, TimeSpan.FromHours(1), TimeSpan.FromMinutes(10), TimeSpan.FromDays(1), TimeSpan.FromMinutes(1))).
+                               Add(AnA("host.elsewhere.test.", "192.0.2.1"));
+
+            var down     = false;
+
+            using var client = new DNSClient(
+                                   [ DNSServerConfig.Delegated(
+                                         "lc1",
+                                         (queries, timeout, context, cancellationToken) => {
+
+                                             var forTheTarget = Read(queries[0]).Questions.First().DomainName.FullName.StartsWith("host.elsewhere", StringComparison.OrdinalIgnoreCase);
+
+                                             if (forTheTarget && down)
+                                                 throw new InvalidOperationException("not connected");
+
+                                             return new DNSBatchResponder(new AuthoritativeDNSRequestHandler(forTheTarget ? targets : aliases)).
+                                                        AnswerAsync(queries, timeout, CancellationToken: cancellationToken);
+
+                                         },
+                                         TimeSpan.FromSeconds(5)
+                                     ) ],
+                                   QueryTimeout: TimeSpan.FromSeconds(5)
+                               ) {
+                                   MaxRetries = 0,
+                                   ServeStale = TimeSpan.FromHours(1)
+                               };
+
+            Task<DNSInfo> Ask()
+                => client.Query(DomainName.Parse("www.example.test"), [ DNSResourceRecordTypes.A ]);
+
+            static String AddressOf(DNSInfo Answer)
+                => String.Join(", ", Answer.Answers.OfType<A>().Select(a => a.IPv4Address));
+
+            var fresh = await Ask();
+            Assert.That(client.StaleAnswers, Is.EqualTo(2), "the alias, and the address");
+
+            client.DNSCache.RemoveAll();
+            down      = true;
+            var stale = await Ask();
+
+            down      = false;
+            targets.Set(AnA("host.elsewhere.test.", "192.0.2.2"));
+            var again = await Ask();
+
+            Assert.Multiple(() => {
+                Assert.That(AddressOf(fresh),  Is.EqualTo("192.0.2.1"));
+                Assert.That(fresh.IsStale,     Is.False);
+                Assert.That(AddressOf(stale),  Is.EqualTo("192.0.2.1"));
+                Assert.That(stale.IsStale,     Is.True);
+                Assert.That(AddressOf(again),  Is.EqualTo("192.0.2.2"));
+                Assert.That(again.IsStale,     Is.False);
+            });
+
+        }
+
         [Test]
         public async Task Drops_The_Stale_Answers_When_Its_Name_Servers_Are_Given_Anew()
         {

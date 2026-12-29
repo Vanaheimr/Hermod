@@ -198,7 +198,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// no name server answered (RFC 8767), with a time to live of its own - see
         /// <see cref="DNSClient.ServeStale"/>.
         /// </summary>
-        public Boolean                          IsStale               { get; private init; }
+        public Boolean                          IsStale               { get; internal init; }
 
         #endregion
 
