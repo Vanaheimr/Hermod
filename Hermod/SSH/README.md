@@ -422,12 +422,20 @@ Three things about them are worth knowing:
 ## Hardening & observability
 
 - **A typed audit event stream.** `ISshAuditSink` receives an `SshAuditEvent` per thing that
-  happened — `KexCompletedEvent` (with the negotiated algorithms, `PostQuantum` and `StrictKex`),
-  `AuthAttemptEvent`, `HostKeyRejectedEvent` with the real reason, `PolicyDeniedEvent` with what
-  was denied and why - a tunnel to a target the policy forbids as much as a subsystem -,
-  `ExecFailedEvent` where an exec handler failed, `SftpOperationEvent`, `LimitExceededEvent`. One
-  record per event, not a format string — meant for a SIEM rather than a log file. `BoundedAuditSink`
-  keeps a slow SIEM from stalling connections, and counts what it could not deliver: `DroppedCount`
+  happened on the server — `KexCompletedEvent` (with the negotiated algorithms, `PostQuantum` and
+  `StrictKex`), `AuthMethodFailedEvent`, `AuthenticationSucceededEvent`, `ExecRequestedEvent`,
+  `ExecFailedEvent` where an exec handler failed, `ChannelOpenedEvent` with where a tunnel goes,
+  `RemoteForwardOpenedEvent` and `RemoteForwardClosedEvent` for what `ssh -R` listens on and until
+  when, `PolicyDeniedEvent` with what was denied and why - a tunnel to a target the policy forbids as
+  much as a subsystem -, `LimitExceededEvent`. One record per event, not a format string — meant for
+  a SIEM rather than a log file. Not audited so far: what a session does over SFTP, beyond that it
+  asked for it, and the host keys a client accepts or rejects.
+- **Nothing is granted that could not be recorded.** Where the audit sink throws, nobody signs in,
+  and no command, shell, subsystem, tunnel or remote forward starts; the client is told that it is
+  refused. A refusal or an end that cannot be recorded is lost, and nothing else happens.
+  **A sink that writes to a full disk, and says so, therefore locks everybody out - whoever came to
+  make room included.** If that must not happen, put a `BoundedAuditSink` in front of it: the server
+  goes on, a slow SIEM stalls no connection, and what was not delivered is counted - `DroppedCount`
   for a full queue, `FailedCount` and `LastFailure` for a sink behind it that fails.
 - **A generic `DISCONNECT` on the wire while the detail goes to the audit sink**: an attacker
   learns "protocol error", the operator learns which one.

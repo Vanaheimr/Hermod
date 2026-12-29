@@ -25,6 +25,7 @@ using NUnit.Framework;
 
 using org.GraphDefined.Vanaheimr.Illias;
 using org.GraphDefined.Vanaheimr.Hermod.SSH;
+using org.GraphDefined.Vanaheimr.Hermod.SSH.Server;
 
 #endregion
 
@@ -88,23 +89,18 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
             {
 
                 var (clientPipe, serverPipe) = DuplexPipe.CreateConnectedPair();
-                var hostKey = Ed25519KeyPair.Generate();
                 var userKey = SshHostKey.GenerateEd25519();
-                var authenticator = SshUserAuthenticator.ForAuthorizedKeys(userKey.PublicKeyBlob);
 
                 // Permit only loopback on exactly the echo port.
                 var policy = ForwardingPolicy.Custom(NetworkAcl.DenyByDefault().Allow(Cidr: "127.0.0.1/32", Ports: echoPort.ToString()));
 
-                var server = Task.Run(async () =>
-                {
-                    try
-                    {
-                        using var t = await SshTransport.ServerHandshakeAsync(serverPipe, hostKey, CancellationToken: CancellationToken);
-                        await UserAuthentication.ServerAuthenticateAsync(t, authenticator, CancellationToken: CancellationToken);
-                        await SshForwarding.ServeDirectTcpIpAsync(t, policy, CancellationToken: CancellationToken);
-                    }
-                    catch { }
-                }, CancellationToken);
+                await using var server = new SshServer(new SshServerOptions {
+                    HostKeys          = [ SshHostKey.GenerateEd25519() ],
+                    Authenticator     = SshUserAuthenticator.ForAuthorizedKeys(userKey.PublicKeyBlob),
+                    ForwardingPolicy  = policy
+                });
+
+                _ = server.ServeAsync(serverPipe, CancellationToken: CancellationToken);
 
                 using var client = await SshTransport.ClientHandshakeAsync(clientPipe, VerifyHostKey: SshHostKeyVerification.AcceptAnyUnsafe, CancellationToken: CancellationToken);
                 await UserAuthentication.ClientPublicKeyAuthenticateAsync(client, User_Id.Parse("achim"), userKey, CancellationToken: CancellationToken);
@@ -122,7 +118,6 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
                 await stream.ReadExactlyAsync(received, CancellationToken);
 
                 await stream.DisposeAsync();
-                await server;
 
                 Assert.Multiple(() => {
                     Assert.That(refused!.Message, Does.Contain("administratively prohibited").IgnoreCase);
