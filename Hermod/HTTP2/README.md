@@ -618,7 +618,16 @@ before, and the most a connection can be made to hold is four times that.
 
 ### Stream management & hardening (RFC 9113 §5)
 
-- **Rapid Reset mitigation (CVE-2023-44487)** — a peer-reset-ratio guard.
+- **Rapid Reset (CVE-2023-44487) and MadeYouReset (CVE-2025-8671) mitigation** —
+  a guard on the ratio of streams the client resets, or makes the server reset
+  with a stream error, to those it opens; and a bound on the handlers that run at
+  once, twice `MAX_CONCURRENT_STREAMS`, those of reset streams included. A new
+  stream past that is refused with `REFUSED_STREAM`, which the client may retry.
+  The guard counted the client's own `RST_STREAM`s only, and a `WINDOW_UPDATE` of
+  0 after each request ran 5000 handlers at once on one connection.
+- A refused stream leaves the connection as it was: its header block is decoded,
+  as HPACK has to see every block, and a body the client sent before it read the
+  `RST_STREAM` is discarded. Both used to end the connection.
 - **CONTINUATION-flood mitigation (CVE-2024-27316)** — bounded header-block
   accumulation (at most twice `MAX_HEADER_LIST_SIZE` of compressed bytes, held
   until the block can be decoded) + a per-block CONTINUATION cap (server **and**
@@ -1403,6 +1412,8 @@ they're common in the wild:
 | Threat | Defense |
 |---|---|
 | HTTP/2 Rapid Reset (CVE-2023-44487) | Peer-reset-ratio guard → `GOAWAY ENHANCE_YOUR_CALM` |
+| HTTP/2 MadeYouReset (CVE-2025-8671) | Resets the peer's stream errors cause count in the same ratio |
+| Handlers that outlive their reset streams | At most twice `MAX_CONCURRENT_STREAMS` handlers at once → `REFUSED_STREAM` |
 | CONTINUATION flood (CVE-2024-27316) | Header buffer bounded at twice `MAX_HEADER_LIST_SIZE` + per-block CONTINUATION cap (both roles) |
 | PING / SETTINGS / PRIORITY_UPDATE floods | Unproductive-frame counting |
 | Slowloris (trickle / withhold) | Handshake / preface / idle / in-progress / SETTINGS-ACK timeouts |

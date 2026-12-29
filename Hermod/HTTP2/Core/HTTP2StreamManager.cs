@@ -346,6 +346,37 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP2
         }
 
         /// <summary>
+        /// Take note of a new stream of the peer's that we refuse: it was never
+        /// open here, but its ID is used, and closed from now on (RFC 9113,
+        /// Section 5.1.1). What the peer sends on it before it reads our
+        /// RST_STREAM is discarded, as on a stream we reset — if
+        /// <paramref name="PeerMaySend"/>, its HEADERS not having ended its side.
+        /// Left idle, the stream made an error of the connection of a request body
+        /// that followed at once.
+        /// </summary>
+        public void RefuseStream(UInt32 StreamId, bool PeerMaySend)
+        {
+
+            lock (dictLock)
+            {
+
+                if (StreamId <= LastPeerStreamId)
+                    throw new HTTP2ConnectionException(HTTP2ErrorCode.PROTOCOL_ERROR,
+                        $"Stream ID {StreamId} is not greater than last peer stream ID {LastPeerStreamId}");
+
+                LastPeerStreamId = StreamId;
+
+                if (PeerMaySend && prunedDiscarding.Add(StreamId))
+                    prunedDiscardingOrder.Enqueue(StreamId);
+
+                while (prunedDiscardingOrder.Count > MaxConcurrentStreams)
+                    prunedDiscarding.Remove(prunedDiscardingOrder.Dequeue());
+
+            }
+
+        }
+
+        /// <summary>
         /// Remove closed streams to avoid unbounded memory growth.
         /// Call periodically or after processing.
         /// </summary>
