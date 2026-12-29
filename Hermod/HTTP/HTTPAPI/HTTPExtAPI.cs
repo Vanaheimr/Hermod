@@ -4804,6 +4804,66 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         #endregion
 
 
+        #region MapEventSource      (EventSource, URLTemplate, ...)
+
+        /// <summary>
+        /// Add a HTTP Sever Sent Events source for the given URL template, for whoever is signed in.
+        /// </summary>
+        /// <param name="EventSource">The event source.</param>
+        /// <param name="URLTemplate">The URL template.</param>
+        /// 
+        /// <param name="IncludeFilterAtRuntime">Include this events within the HTTP SSE output. Can e.g. be used to filter events by HTTP users.</param>
+        /// 
+        /// <param name="Hostname">The HTTP host.</param>
+        /// <param name="HttpMethod">The HTTP method.</param>
+        /// <param name="HTTPContentType">The HTTP content type.</param>
+        /// 
+        /// <param name="URLAuthentication">Whether this method needs explicit uri authentication or not.</param>
+        /// <param name="HTTPMethodAuthentication">Whether this method needs explicit HTTP method authentication or not.</param>
+        /// 
+        /// <param name="DefaultErrorHandler">The default error handler.</param>
+        /// <param name="Heartbeat">How long the stream may stay silent before a comment is sent down it: <see cref="HTTPEventSourceExtensions.DefaultHeartbeat"/> when not given, never when zero.</param>
+        /// <remarks>
+        /// Who says nothing about authentication gets it, also by way of a HTTPAPI.
+        /// A stream for everybody is asked for with RequireAuthentication: false.
+        /// </remarks>
+        public override Boolean MapEventSource<T>(IHTTPEventSource              EventSource,
+                                                  HTTPPath                      URLTemplate,
+
+                                                  Func<HTTPEvent<T>, Boolean>?  IncludeFilterAtRuntime     = null,
+
+                                                  HTTPHostname?                 Hostname                   = null,
+                                                  HTTPMethod?                   HttpMethod                 = null,
+                                                  HTTPContentType?              HTTPContentType            = null,
+
+                                                  HTTPAuthentication?           URLAuthentication          = null,
+                                                  HTTPAuthentication?           HTTPMethodAuthentication   = null,
+
+                                                  HTTPDelegate?                 DefaultErrorHandler        = null,
+                                                  TimeSpan?                     Heartbeat                  = null)
+
+            => MapEventSource<T>(
+
+                   EventSource,
+                   URLTemplate,
+                   true,
+
+                   IncludeFilterAtRuntime,
+
+                   Hostname,
+                   HttpMethod,
+                   HTTPContentType,
+
+                   URLAuthentication,
+                   HTTPMethodAuthentication,
+
+                   DefaultErrorHandler,
+                   Heartbeat
+
+               );
+
+        #endregion
+
         #region MapEventSource      (EventSource, URLTemplate, RequireAuthentication, ...)
 
         /// <summary>
@@ -4811,6 +4871,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         /// </summary>
         /// <param name="EventSource">The event source.</param>
         /// <param name="URLTemplate">The URL template.</param>
+        /// <param name="RequireAuthentication">Whether the stream is for whoever is signed in, or for everybody.</param>
         /// 
         /// <param name="IncludeFilterAtRuntime">Include this events within the HTTP SSE output. Can e.g. be used to filter events by HTTP users.</param>
         /// 

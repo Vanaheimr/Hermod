@@ -2783,6 +2783,85 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
 
         #endregion
 
+        #region An_Event_Source_Is_For_Who_Is_Signed_In_Unless_Told_Otherwise()
+
+        /// <summary>
+        /// An event source of a HTTPExtAPI that says nothing about authentication
+        /// requires it, whichever way it was mapped.
+        /// </summary>
+        /// <remarks>
+        /// Without RequireAuthentication the method of HTTPAPI was taken, which
+        /// knows no users, and the stream was open to everybody.
+        /// </remarks>
+        [Test]
+        public async Task An_Event_Source_Is_For_Who_Is_Signed_In_Unless_Told_Otherwise()
+        {
+
+            var (server, api, client, directory) = await StartAsync();
+
+            try
+            {
+
+                var alice     = new Browser(client);
+
+                Assert.That((await SignUp(alice, "alice")).Status,  Is.EqualTo(HttpStatusCode.Created));
+
+                var events    = api.AddEventSource<JObject>(HTTPEventSource_Id.Parse("quiet"), EnableLogging: false);
+                HTTPAPI plain = api;
+
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(api.  MapEventSource<JObject>(events, HTTPPath.Parse("/left-out")),                  Is.True);
+                    Assert.That(api.  MapEventSource<JObject>(events, HTTPPath.Parse("/filter"), httpEvent => true),  Is.True);
+                    Assert.That(api.  MapJSONEventSource     (events, HTTPPath.Parse("/json")),                      Is.True);
+                    Assert.That(plain.MapEventSource<JObject>(events, HTTPPath.Parse("/plain")),                     Is.True);
+                    Assert.That(plain.MapJSONEventSource     (events, HTTPPath.Parse("/plain-json")),                Is.True);
+                    Assert.That(api.  MapJSONEventSource     (events, HTTPPath.Parse("/public"), false),             Is.True);
+                }
+
+                // The stream does not end: its header is all there is to wait for.
+                async Task<HttpStatusCode> Open(String Path, String? Cookie = null)
+                {
+
+                    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                    using var request = new HttpRequestMessage(HttpMethod.Get, $"accounts/{Path}");
+
+                    request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
+
+                    if (Cookie is not null)
+                        request.Headers.Add("Cookie", Cookie);
+
+                    using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+
+                    return response.StatusCode;
+
+                }
+
+                var cookie = String.Join("; ", alice.Cookies.Select(pair => $"{pair.Key}={pair.Value}"));
+
+                using (Assert.EnterMultipleScope())
+                {
+
+                    foreach (var path in new[] { "left-out", "filter", "json", "plain", "plain-json" })
+                    {
+                        Assert.That(await Open(path),          Is.EqualTo(HttpStatusCode.Unauthorized),  $"{path}, nobody signed in");
+                        Assert.That(await Open(path, cookie),  Is.EqualTo(HttpStatusCode.OK),            $"{path}, a session");
+                    }
+
+                    Assert.That(await Open("public"),          Is.EqualTo(HttpStatusCode.OK),            "public, nobody signed in");
+
+                }
+
+            }
+            finally
+            {
+                await StopAsync(server, client, directory);
+            }
+
+        }
+
+        #endregion
+
         #region What_Is_The_Users_Own_Needs_No_Organization()
 
         /// <summary>

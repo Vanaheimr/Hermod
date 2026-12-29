@@ -1450,22 +1450,23 @@ Error:
         /// which an event source with nothing to say does all the time.
         ///
         /// The stream is open to everybody: this API knows no users. A HTTPExtAPI
-        /// does, and its MapEventSource can require authentication.
+        /// does, and overrides this: there the stream is for whoever is signed in,
+        /// unless its own MapEventSource is told RequireAuthentication: false.
         /// </remarks>
-        public Boolean MapEventSource<T>(IHTTPEventSource              EventSource,
-                                         HTTPPath                      URLTemplate,
+        public virtual Boolean MapEventSource<T>(IHTTPEventSource              EventSource,
+                                                 HTTPPath                      URLTemplate,
 
-                                         Func<HTTPEvent<T>, Boolean>?  IncludeFilterAtRuntime     = null,
+                                                 Func<HTTPEvent<T>, Boolean>?  IncludeFilterAtRuntime     = null,
 
-                                         HTTPHostname?                 Hostname                   = null,
-                                         HTTPMethod?                   HttpMethod                 = null,
-                                         HTTPContentType?              HTTPContentType            = null,
+                                                 HTTPHostname?                 Hostname                   = null,
+                                                 HTTPMethod?                   HttpMethod                 = null,
+                                                 HTTPContentType?              HTTPContentType            = null,
 
-                                         HTTPAuthentication?           URLAuthentication          = null,
-                                         HTTPAuthentication?           HTTPMethodAuthentication   = null,
+                                                 HTTPAuthentication?           URLAuthentication          = null,
+                                                 HTTPAuthentication?           HTTPMethodAuthentication   = null,
 
-                                         HTTPDelegate?                 DefaultErrorHandler        = null,
-                                         TimeSpan?                     Heartbeat                  = null)
+                                                 HTTPDelegate?                 DefaultErrorHandler        = null,
+                                                 TimeSpan?                     Heartbeat                  = null)
 
         {
 
