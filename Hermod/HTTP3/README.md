@@ -221,7 +221,7 @@ which drives this code over real sockets.
 
 ## Test
 
-492 tests live under [`HermodTests/HTTP3`](../../HermodTests/HTTP3), grouped the way
+496 tests live under [`HermodTests/HTTP3`](../../HermodTests/HTTP3), grouped the way
 this folder is:
 
 | Folder | Covers |
@@ -230,7 +230,7 @@ this folder is:
 | `Connection/` | End-to-end client↔server, GOAWAY, request cancellation, SETTINGS timing, injected clocks |
 | `Messages/` | Frames, the frame/stream state machine, malformed detection, trailers and 1xx, field-section size, priorities |
 | `QPack/` | RFC 9204 vectors, dynamic table, encoder↔decoder round trips over the full stack |
-| `Security/` | 0-RTT and its anti-replay, Encrypted Client Hello, mutual TLS, stateless Retry, server hardening, keying-material export |
+| `Security/` | 0-RTT and its anti-replay, 1-RTT packets ahead of the Finished, Encrypted Client Hello, mutual TLS, stateless Retry, server hardening, keying-material export |
 | `Tunnels/` | HTTP datagrams, WebSockets over HTTP/3, tunnel thread-safety |
 | `WebTransport/` | Sessions, streams, capsules, flow control, the choice of the draft, protocol negotiation |
 | `Robustness/` | The seeded lossy link and the allocation/throughput regression guards |

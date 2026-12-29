@@ -284,7 +284,7 @@ Verified against `openssl s_server` and `openssl s_client` of OpenSSL 3.5 with
 | RFC / draft | Title | Status |
 |---|---|---|
 | **9000** | QUIC: A UDP-Based Multiplexed and Secure Transport | ✅ Packets, frames, streams, flow control, connection lifecycle, migration incl. preferred_address, CID management, stateless reset, version negotiation, Retry (incl. stateless), NEW_TOKEN, path MTU discovery, bounded CRYPTO buffers (§7.5), transport-error matrix |
-| **9001** | Using TLS to Secure QUIC | ✅ Initial/handshake/1-RTT keys, header protection, key update (also by itself, ahead of the AEAD limits of §6.6), key discard, 0-RTT, Retry integrity. Appendix A vectors byte-exact |
+| **9001** | Using TLS to Secure QUIC | ✅ Initial/handshake/1-RTT keys, header protection, key update (also by itself, ahead of the AEAD limits of §6.6), key discard, no 1-RTT packet processed before the handshake is complete (§5.7), 0-RTT, Retry integrity. Appendix A vectors byte-exact |
 | **9002** | QUIC Loss Detection and Congestion Control | ✅ RTT estimation, ACK-based + PTO loss detection, NewReno, pacing, persistent congestion |
 | **8446** | TLS 1.3 | ✅ Full handshake engine: HelloRetryRequest, session resumption/PSK, 0-RTT, client certificates. Key schedule verified against RFC 8448 |
 | **9849 / 9180** | Encrypted Client Hello / HPKE | ✅ Client, and server in shared mode: `retry_configs`, HelloRetryRequest, GREASE. HPKE is the one of .NET. A resumption ticket goes into the ClientHelloInner, a GREASE one into the outer |

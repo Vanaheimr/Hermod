@@ -2059,12 +2059,39 @@ public abstract class QuicEndpoint : IDisposable
 
             offset += prefix.PacketEndOffset;
         }
+        ProcessHeldPackets();
 
         // After processing the datagram, discard keys no longer needed (RFC 9001 §4.9):
         // Initial once the server processed a Handshake packet; Handshake once the handshake is confirmed.
         MaybeDiscardInitialKeys();
         MaybeDiscardHandshakeKeys();
         MaybeDiscardServerZeroRttKeys(); // 0-RTT read keys after the 3×PTO deadline expires (§4.9.3)
+    }
+
+    // Server: 1-RTT packets that arrived before the client's Finished.
+    private readonly List<(byte[] Packet, EcnCodepoint Ecn)> _heldPackets = [];
+    private int _heldBytes;
+
+    /// <summary>
+    /// Bound on what a server holds before the handshake is complete: about the initial congestion
+    /// window of a client (RFC 9002 §7.2). What is beyond it the client sends again.
+    /// </summary>
+    private const int MaxHeldBytes = 16 * 1500;
+
+    internal int HeldBytesForTest => _heldBytes;
+
+    /// <summary>
+    /// The handshake is complete: what was held for it can be processed.
+    /// </summary>
+    private void ProcessHeldPackets()
+    {
+        if (_heldPackets.Count == 0 || !HandshakeIsConfirmed)
+            return;
+        (byte[] Packet, EcnCodepoint Ecn)[] held = [.. _heldPackets];
+        _heldPackets.Clear();
+        _heldBytes = 0;
+        foreach ((byte[] packet, EcnCodepoint ecn) in held)
+            ProcessShortHeaderPacket(packet, ecn);
     }
 
     private void ProcessShortHeaderPacket(ReadOnlySpan<byte> packetSpan, EcnCodepoint ecn)
@@ -2079,6 +2106,22 @@ public abstract class QuicEndpoint : IDisposable
         if (!_cids.IsLocalConnectionId(dcid))
         {
             TryHandleStatelessReset(packetSpan);
+            return;
+        }
+
+        // RFC 9001 §5.7: a server has the keys for these before the client's Finished is in, but "MUST
+        // NOT process incoming 1-RTT protected packets before the TLS handshake is complete", nor
+        // acknowledge them: until then nobody has shown who the client is. Until 2026-12-29 it did
+        // both. A client whose certificate was required had its requests handled without sending one,
+        // and msquic, which sends 1-RTT packets while it still checks the server's certificate, took
+        // the acknowledgment for the end of the handshake (§4.1.2) and never sent its Finished.
+        if (IsServer && !HandshakeIsConfirmed)
+        {
+            if (_heldBytes + packetSpan.Length <= MaxHeldBytes)
+            {
+                _heldPackets.Add((packetSpan.ToArray(), ecn));
+                _heldBytes += packetSpan.Length;
+            }
             return;
         }
 
