@@ -1500,7 +1500,8 @@ wire and ran under `Tests.HTTP` only, until HTTP1ConformanceTests' pin of
 `3e81892b` noticed. It joins now, which makes fifty-four: **1470**. The
 server's token ending the wait for a request added two cases to
 `HTTPServerSocketRegressionTests`: **1472**. Looking a status code up in a table
-added two to `HTTPStatusCodeTests`: **1474**.
+added two to `HTTPStatusCodeTests`: **1474**. The server parsing a header
+section once added one to `AbsoluteFormTests`: **1475**.
 
 Run it with:
 

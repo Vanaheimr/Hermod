@@ -55,7 +55,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         /// <summary>
         /// The collection of all HTTP headers.
         /// </summary>
-        protected readonly ConcurrentDictionary<String, Object?>  headerFields         = new (1, 17, StringComparer.OrdinalIgnoreCase);
+        protected readonly ConcurrentDictionary<String, Object?>  headerFields;
         protected readonly ConcurrentDictionary<String, Object>   headerFieldsParsed   = new (1,  7, StringComparer.OrdinalIgnoreCase);
 
         /// <summary>
@@ -1228,6 +1228,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
         #endregion
 
+        #region (internal, static) NewHeaderFields()
+
+        /// <summary>
+        /// Header fields for one message: names without case, and one lock.
+        /// </summary>
+        internal static ConcurrentDictionary<String, Object?> NewHeaderFields()
+            => new (1, 17, StringComparer.OrdinalIgnoreCase);
+
+        #endregion
+
         #region Constructor(s)
 
         #region (protected) AHTTPPDU()
@@ -1236,16 +1246,95 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         /// Creates a new HTTP protocol data unit.
         /// </summary>
         protected AHTTPPDU()
+
+            : this(Illias.Timestamp.Now,
+                   EventTracking_Id.New,
+                   NewHeaderFields())
+
+        { }
+
+        #endregion
+
+        #region (private)   AHTTPPDU(Timestamp, EventTrackingId, HeaderFields)
+
+        /// <summary>
+        /// What every constructor begins with.
+        /// </summary>
+        /// <param name="Timestamp">The timestamp of the message.</param>
+        /// <param name="EventTrackingId">An unique event tracking identification for correlating this message with other events.</param>
+        /// <param name="HeaderFields">The header fields, which are kept and not copied.</param>
+        private AHTTPPDU(DateTimeOffset                         Timestamp,
+                         EventTracking_Id                       EventTrackingId,
+                         ConcurrentDictionary<String, Object?>  HeaderFields)
         {
 
-            this.Timestamp                  = Illias.Timestamp.Now;
+            this.Timestamp                  = Timestamp;
+            this.EventTrackingId            = EventTrackingId;
+            this.headerFields               = HeaderFields;
             this.HTTPBodyReceiveBufferSize  = DefaultHTTPBodyReceiveBufferSize;
             this.MaxHTTPBodySize             = DefaultMaxHTTPBodySize;
             this.MaxBufferedHTTPBodySize     = DefaultMaxBufferedHTTPBodySize;
             this.RawHTTPHeader              = "";
             this.RawPDU                     = "";
             this.FirstPDULine               = "";
-            this.EventTrackingId            = EventTracking_Id.New;
+
+        }
+
+        #endregion
+
+        #region (private protected) AHTTPPDU(Timestamp, HTTPSource, LocalSocket, RemoteSocket, HTTPHeader, FirstPDULine, HeaderFields, ...)
+
+        /// <summary>
+        /// Creates a new HTTP protocol data unit from a header section that was
+        /// parsed already, and does not parse it a second time.
+        /// </summary>
+        /// <param name="Timestamp">The timestamp of the message.</param>
+        /// <param name="HTTPSource">The HTTP source.</param>
+        /// <param name="LocalSocket">The local TCP/IP socket.</param>
+        /// <param name="RemoteSocket">The remote TCP/IP socket.</param>
+        /// <param name="HTTPHeader">The text of the header section.</param>
+        /// <param name="FirstPDULine">The first line of the header section.</param>
+        /// <param name="HeaderFields">The header fields, which are kept and not copied.</param>
+        /// <param name="HTTPBody">The HTTP body as an array of bytes.</param>
+        /// <param name="HTTPBodyStream">The HTTP body as an stream of bytes.</param>
+        /// <param name="HTTPBodyReceiveBufferSize">The size of the HTTP body receive buffer.</param>
+        /// <param name="ConsumeChunkedTransferEncodingImmediately">Consume chunked transfer encoding immediately after reading the headers?</param>
+        /// <param name="EventTrackingId">An unique event tracking identification for correlating this message with other events.</param>
+        /// <param name="CancellationToken">A token to cancel the HTTP request processing.</param>
+        private protected AHTTPPDU(DateTimeOffset                         Timestamp,
+                                   HTTPSource                             HTTPSource,
+                                   IPSocket                               LocalSocket,
+                                   IPSocket                               RemoteSocket,
+                                   String                                 HTTPHeader,
+                                   String                                 FirstPDULine,
+                                   ConcurrentDictionary<String, Object?>  HeaderFields,
+                                   Byte[]?                                HTTPBody,
+                                   Stream?                                HTTPBodyStream,
+                                   UInt32?                                HTTPBodyReceiveBufferSize,
+                                   Boolean?                               ConsumeChunkedTransferEncodingImmediately,
+                                   EventTracking_Id?                      EventTrackingId,
+                                   CancellationToken                      CancellationToken)
+
+            : this(Timestamp,
+                   EventTrackingId ?? EventTracking_Id.New,
+                   HeaderFields)
+
+        {
+
+            this.HTTPSource                                 = HTTPSource;
+            this.LocalSocket                                = LocalSocket;
+            this.RemoteSocket                               = RemoteSocket;
+            this.RawHTTPHeader                              = HTTPHeader.Trim();
+            this.FirstPDULine                               = FirstPDULine;
+            this.httpBody                                   = HTTPBody;
+            this.HTTPBodyStream                             = HTTPBodyStream;
+            this.HTTPBodyReceiveBufferSize                  = HTTPBodyReceiveBufferSize.HasValue
+                                                                  ? HTTPBodyReceiveBufferSize.Value < MaxHTTPBodyReceiveBufferSize
+                                                                        ? HTTPBodyReceiveBufferSize.Value
+                                                                        : DefaultHTTPBodyReceiveBufferSize
+                                                                  : DefaultHTTPBodyReceiveBufferSize;
+            this.ConsumeChunkedTransferEncodingImmediately  = ConsumeChunkedTransferEncodingImmediately;
+            this.CancellationToken                          = CancellationToken;
 
         }
 
@@ -1316,25 +1405,21 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                            EventTracking_Id?  EventTrackingId                             = null,
                            CancellationToken  CancellationToken                           = default)
 
-            : this()
+            : this(Timestamp,
+                   HTTPSource,
+                   LocalSocket,
+                   RemoteSocket,
+                   HTTPHeader,
+                   "",
+                   NewHeaderFields(),
+                   HTTPBody,
+                   HTTPBodyStream,
+                   HTTPBodyReceiveBufferSize,
+                   ConsumeChunkedTransferEncodingImmediately,
+                   EventTrackingId,
+                   CancellationToken)
 
         {
-
-            this.Timestamp                                  = Timestamp;
-            this.HTTPSource                                 = HTTPSource;
-            this.LocalSocket                                = LocalSocket;
-            this.RemoteSocket                               = RemoteSocket;
-            this.RawHTTPHeader                              = HTTPHeader.Trim();
-            this.httpBody                                   = HTTPBody;
-            this.HTTPBodyStream                             = HTTPBodyStream;
-            this.HTTPBodyReceiveBufferSize                  = HTTPBodyReceiveBufferSize.HasValue
-                                                                  ? HTTPBodyReceiveBufferSize.Value < MaxHTTPBodyReceiveBufferSize
-                                                                        ? HTTPBodyReceiveBufferSize.Value
-                                                                        : DefaultHTTPBodyReceiveBufferSize
-                                                                  : DefaultHTTPBodyReceiveBufferSize;
-            this.ConsumeChunkedTransferEncodingImmediately  = ConsumeChunkedTransferEncodingImmediately;
-            this.CancellationToken                          = CancellationToken;
-            this.EventTrackingId                            = EventTrackingId ?? EventTracking_Id.New;
 
             #region Process first line...
 
