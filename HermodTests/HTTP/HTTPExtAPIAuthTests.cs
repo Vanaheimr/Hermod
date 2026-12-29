@@ -2431,6 +2431,253 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
 
         #endregion
 
+        #region Which_Other_Organizations_There_Are_Is_Not_Told()
+
+        /// <summary>
+        /// Somebody in another organization gets the same answer for an
+        /// organization there is as for one there is not, from every route that
+        /// names one. Its own people, and the admins of the API, are told.
+        /// </summary>
+        /// <remarks>
+        /// EXISTS said 200 to anybody in some organization, and every other route
+        /// 403 for the one and 404 for the other, which says as much.
+        /// </remarks>
+        [Test]
+        public async Task Which_Other_Organizations_There_Are_Is_Not_Told()
+        {
+
+            var (server, api, client, directory) = await StartAsync(WithTemplates: true);
+
+            try
+            {
+
+                var mallory  = new Browser(client);
+                var gustav   = new Browser(client);
+                var root     = new Browser(client);
+
+                Assert.That((await SignUp(mallory, "mallory")).Status,  Is.EqualTo(HttpStatusCode.Created));
+                Assert.That((await SignUp(gustav,  "gustav")). Status,  Is.EqualTo(HttpStatusCode.Created));
+                Assert.That((await SignUp(root,    "root")).   Status,  Is.EqualTo(HttpStatusCode.Created));
+
+                var acme     = new Organization(Organization_Id.Parse("acme"),   I18NString.Create("ACME"));
+                var other    = new Organization(Organization_Id.Parse("other"),  I18NString.Create("Other"));
+
+                Assert.That((await api.AddOrganization(acme)). Result,  Is.EqualTo(CommandResult.Success));
+                Assert.That((await api.AddOrganization(other)).Result,  Is.EqualTo(CommandResult.Success));
+
+                if (!api.TryGetOrganization(api.AdminOrganizationId, out var admins))
+                {
+                    var newAdmins = new Organization(api.AdminOrganizationId, I18NString.Create("Admins"));
+                    Assert.That((await api.AddOrganization(newAdmins)).Result,  Is.EqualTo(CommandResult.Success));
+                    admins = newAdmins;
+                }
+
+                Assert.That((await api.AddUserToOrganization(UserOf(api, User_Id.Parse("mallory")), User2OrganizationEdgeLabel.IsAdmin, other)). IsSuccess,  Is.True);
+                Assert.That((await api.AddUserToOrganization(UserOf(api, User_Id.Parse("gustav")),  User2OrganizationEdgeLabel.IsGuest, acme)).  IsSuccess,  Is.True);
+                Assert.That((await api.AddUserToOrganization(UserOf(api, User_Id.Parse("root")),    User2OrganizationEdgeLabel.IsAdmin, admins)).IsSuccess,  Is.True);
+
+                using (Assert.EnterMultipleScope())
+                {
+
+                    foreach (var (method, path, body) in new (String, String, Object?)[] {
+                                                             ("GET",     "",                 null),
+                                                             ("EXISTS",  "",                 null),
+                                                             ("SET",     "",                 new { }),
+                                                             ("DELETE",  "",                 null),
+                                                             ("ADD",     "/admins/mallory",   null),
+                                                             ("ADD",     "/members/mallory",  null),
+                                                             ("ADD",     "/guests/mallory",   null),
+                                                             ("DELETE",  "/_all/gustav",      null),
+                                                             ("DELETE",  "/admins/gustav",    null),
+                                                             ("DELETE",  "/members/gustav",   null),
+                                                             ("DELETE",  "/guests/gustav",    null),
+                                                             ("GET",     "/notifications",    null),
+                                                             ("SET",     "/notifications",    Array.Empty<Object>()),
+                                                             ("DELETE",  "/notifications",    Array.Empty<Object>())
+                                                         })
+                    {
+
+                        var there     = (await mallory.Call(new HttpMethod(method), $"accounts/organizations/acme{path}",     body)).Status;
+                        var thereBody = mallory.LastBody;
+                        var nowhere   = (await mallory.Call(new HttpMethod(method), $"accounts/organizations/nowhere{path}",  body)).Status;
+
+                        Assert.That(there,             Is.EqualTo(HttpStatusCode.Forbidden),  $"{method} {path} of an organization there is: {thereBody}");
+                        Assert.That(nowhere,           Is.EqualTo(HttpStatusCode.Forbidden),  $"{method} {path} of an organization there is not: {mallory.LastBody}");
+                        Assert.That(mallory.LastBody,  Is.EqualTo(thereBody),                 $"{method} {path}");
+
+                        // An admin of the API may know.
+                        Assert.That((await root.Call(new HttpMethod(method), $"accounts/organizations/nowhere{path}", body)).Status,
+                                    Is.EqualTo(HttpStatusCode.NotFound),
+                                    $"{method} {path}, an admin of the API: {root.LastBody}");
+
+                    }
+
+                    var exists = new HttpMethod("EXISTS");
+
+                    Assert.That((await gustav. Call(exists, "accounts/organizations/acme")). Status,  Is.EqualTo(HttpStatusCode.OK),  "a guest of the organization");
+                    Assert.That((await mallory.Call(exists, "accounts/organizations/other")).Status,  Is.EqualTo(HttpStatusCode.OK),  "an admin of the organization");
+                    Assert.That((await root.   Call(exists, "accounts/organizations/acme")). Status,  Is.EqualTo(HttpStatusCode.OK),  "an admin of the API");
+
+                }
+
+            }
+            finally
+            {
+                await StopAsync(server, client, directory);
+            }
+
+        }
+
+        #endregion
+
+        #region A_Membership_That_Does_Not_Change_Is_No_Lost_Session()
+
+        /// <summary>
+        /// Adding somebody who is in the organization already, and removing
+        /// somebody who is not, is told as what it is: 424 and why. It was 401,
+        /// which a page takes for the end of its session.
+        /// </summary>
+        [Test]
+        public async Task A_Membership_That_Does_Not_Change_Is_No_Lost_Session()
+        {
+
+            var (server, api, client, directory) = await StartAsync(WithTemplates: true);
+
+            try
+            {
+
+                var paula  = new Browser(client);
+                var hank   = new Browser(client);
+
+                Assert.That((await SignUp(paula, "paula")).Status,  Is.EqualTo(HttpStatusCode.Created));
+                Assert.That((await SignUp(hank,  "hank")). Status,  Is.EqualTo(HttpStatusCode.Created));
+
+                var acme   = new Organization(Organization_Id.Parse("acme"), I18NString.Create("ACME"));
+
+                Assert.That((await api.AddOrganization(acme)).Result,  Is.EqualTo(CommandResult.Success));
+                Assert.That((await api.AddUserToOrganization(UserOf(api, User_Id.Parse("paula")), User2OrganizationEdgeLabel.IsAdmin, acme)).IsSuccess,  Is.True);
+
+                async Task Expect(String Method, String Path, HttpStatusCode Status, String? Why = null)
+                {
+
+                    Assert.That((await paula.Call(new HttpMethod(Method), $"accounts/organizations/acme/{Path}")).Status,
+                                Is.EqualTo(Status),
+                                $"{Method} {Path}: {paula.LastBody}");
+
+                    if (Why is not null)
+                        Assert.That(paula.LastBody,  Does.Contain(Why),  $"{Method} {Path}");
+
+                }
+
+                using (Assert.EnterMultipleScope())
+                {
+
+                    foreach (var role in new[] { "admins", "members", "guests" })
+                    {
+                        await Expect("DELETE",  $"{role}/hank",  HttpStatusCode.FailedDependency,  "not found");
+                        await Expect("ADD",     $"{role}/hank",  HttpStatusCode.OK);
+                        await Expect("ADD",     $"{role}/hank",  HttpStatusCode.FailedDependency,  "already exists");
+                        await Expect("DELETE",  $"{role}/hank",  HttpStatusCode.OK);
+                    }
+
+                    await Expect("DELETE",  "_all/hank",  HttpStatusCode.FailedDependency,  "description");
+
+                    Assert.That((await paula.Call(HttpMethod.Get, "accounts/auth/me")).Status,  Is.EqualTo(HttpStatusCode.OK));
+
+                }
+
+            }
+            finally
+            {
+                await StopAsync(server, client, directory);
+            }
+
+        }
+
+        #endregion
+
+        #region An_Event_Source_Knows_Who_Is_Signed_In()
+
+        /// <summary>
+        /// An event source that requires authentication opens for whoever is
+        /// signed in, by a session or by an API key, and for nobody else - with
+        /// the authentication pipeline and without it.
+        /// </summary>
+        /// <remarks>
+        /// It asked Request.User, which only the pipeline sets: without one
+        /// everybody was told 401.
+        /// </remarks>
+        [Test]
+        public async Task An_Event_Source_Knows_Who_Is_Signed_In()
+        {
+
+            var (server, api, client, directory) = await StartAsync();
+
+            try
+            {
+
+                var alice   = new Browser(client);
+
+                Assert.That((await SignUp(alice, "alice")).Status,  Is.EqualTo(HttpStatusCode.Created));
+
+                var key     = APIKey_Id.Parse("alices-key-0123456789abcdef");
+
+                Assert.That((await api.AddAPIKey(new APIKey(key, User_Id.Parse("alice")).AsKept())).Result,  Is.EqualTo(CommandResult.Success));
+
+                var events  = api.AddEventSource<JObject>(HTTPEventSource_Id.Parse("quiet"), EnableLogging: false);
+
+                Assert.That(api.MapEventSource<JObject>(events, HTTPPath.Parse("/quiet"),  RequireAuthentication: true),   Is.True);
+                Assert.That(api.MapEventSource<JObject>(events, HTTPPath.Parse("/public"), RequireAuthentication: false),  Is.True);
+
+                // The stream does not end: its header is all there is to wait for.
+                async Task<HttpStatusCode> Open(String Path, String? HeaderName = null, String? HeaderValue = null)
+                {
+
+                    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                    using var request = new HttpRequestMessage(HttpMethod.Get, $"accounts/{Path}");
+
+                    request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
+
+                    if (HeaderName is not null)
+                        request.Headers.Add(HeaderName, HeaderValue);
+
+                    using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+
+                    return response.StatusCode;
+
+                }
+
+                var cookie = String.Join("; ", alice.Cookies.Select(pair => $"{pair.Key}={pair.Value}"));
+
+                foreach (var withPipeline in new[] { false, true })
+                {
+
+                    if (withPipeline)
+                        api.AddHTTPAuthPipeline();
+
+                    var how = withPipeline ? "with the pipeline" : "without the pipeline";
+
+                    using (Assert.EnterMultipleScope())
+                    {
+                        Assert.That(await Open("quiet"),                                            Is.EqualTo(HttpStatusCode.Unauthorized),  $"nobody signed in, {how}");
+                        Assert.That(await Open("quiet",  "API-Key", "nobodys-key-0123456789abc"),   Is.EqualTo(HttpStatusCode.Unauthorized),  $"an unknown API key, {how}");
+                        Assert.That(await Open("quiet",  "Cookie",  cookie),                        Is.EqualTo(HttpStatusCode.OK),            $"a session, {how}");
+                        Assert.That(await Open("quiet",  "API-Key", key.ToString()),                Is.EqualTo(HttpStatusCode.OK),            $"an API key, {how}");
+                        Assert.That(await Open("public"),                                           Is.EqualTo(HttpStatusCode.OK),            $"no authentication required, {how}");
+                    }
+
+                }
+
+            }
+            finally
+            {
+                await StopAsync(server, client, directory);
+            }
+
+        }
+
+        #endregion
+
         #region What_Is_The_Users_Own_Needs_No_Organization()
 
         /// <summary>

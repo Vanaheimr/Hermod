@@ -4373,6 +4373,102 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
         #endregion
 
+        #region (private) TryGetOrganizationFor(Request, User, HasAccess, AllowedMethods, out OrganizationId, out Organization, out ErrorResponseBuilder)
+
+        /// <summary>
+        /// The organization of the URL, when the user behind the request has access to it.
+        /// </summary>
+        /// <remarks>
+        /// Without access the answer is the same HTTP 403 Forbidden, whether there is such an
+        /// organization or not: it was 403 for the one and 404 for the other, and that told
+        /// everybody in some organization which others there are. The admins of this API are
+        /// told 404, as they may know.
+        /// </remarks>
+        /// <param name="Request">An HTTP request.</param>
+        /// <param name="User">The user behind the request.</param>
+        /// <param name="HasAccess">Whether the user has the access to an organization the request takes.</param>
+        /// <param name="AllowedMethods">The HTTP methods of the resource.</param>
+        /// <param name="OrganizationId">The identification of the organization.</param>
+        /// <param name="Organization">The organization.</param>
+        /// <param name="ErrorResponseBuilder">The answer that says why not.</param>
+        private Boolean TryGetOrganizationFor(HTTPRequest                                     Request,
+                                              IUser                                           User,
+                                              Func<IOrganization, Boolean>                    HasAccess,
+                                              IEnumerable<HTTPMethod>                         AllowedMethods,
+                                              [NotNullWhen(true)]  out Organization_Id?       OrganizationId,
+                                              [NotNullWhen(true)]  out IOrganization?         Organization,
+                                              [NotNullWhen(false)] out HTTPResponse.Builder?  ErrorResponseBuilder)
+        {
+
+            if (Request.ParseOrganization(this,
+                                          out OrganizationId,
+                                          out Organization,
+                                          out ErrorResponseBuilder))
+            {
+                if (HasAccess(Organization))
+                    return true;
+            }
+
+            // Not an identification at all, or an admin of this API.
+            else if (ErrorResponseBuilder.HTTPStatusCode != HTTPStatusCode.NotFound ||
+                     IsAdmin(User) != Access_Levels.None)
+            {
+                return false;
+            }
+
+            OrganizationId        = null;
+            Organization          = null;
+            ErrorResponseBuilder  = new HTTPResponse.Builder(Request) {
+                                        HTTPStatusCode              = HTTPStatusCode.Forbidden,
+                                        Server                      = HTTPServer?.HTTPServerName,
+                                        Date                        = Timestamp.Now,
+                                        AccessControlAllowOrigin    = "*",
+                                        AccessControlAllowMethods   = AllowedMethods,
+                                        AccessControlAllowHeaders   = [ "Content-Type", "Accept", "Authorization" ],
+                                        ContentType                 = HTTPContentType.Application.JSON_UTF8,
+                                        Content                     = JSONObject.Create(
+                                                                          new JProperty("description",  "There is no such organization, or you have no access to it!")
+                                                                      ).ToUTF8Bytes(),
+                                        Connection                  = ConnectionType.KeepAlive
+                                    };
+
+            return false;
+
+        }
+
+        #endregion
+
+        #region (private) MembershipNotChanged(Request, ErrorDescription)
+
+        /// <summary>
+        /// The answer when a user could not be added to, or removed from an organization, e.g.
+        /// as they are in it already, or are not: HTTP 424 Failed Dependency, as for everything
+        /// else this API could not do, and why.
+        /// </summary>
+        /// <remarks>
+        /// It was HTTP 401 Unauthorized. That tells a page that its session is gone.
+        /// </remarks>
+        /// <param name="Request">An HTTP request.</param>
+        /// <param name="ErrorDescription">Why not.</param>
+        private HTTPResponse MembershipNotChanged(HTTPRequest  Request,
+                                                  I18NString?  ErrorDescription)
+
+            => new HTTPResponse.Builder(Request) {
+                   HTTPStatusCode              = HTTPStatusCode.FailedDependency,
+                   Server                      = HTTPServer?.HTTPServerName,
+                   Date                        = Timestamp.Now,
+                   AccessControlAllowOrigin    = "*",
+                   AccessControlAllowMethods   = [ HTTPMethod.ADD, HTTPMethod.DELETE ],
+                   AccessControlAllowHeaders   = [ "Content-Type", "Accept", "Authorization" ],
+                   ContentType                 = HTTPContentType.Application.JSON_UTF8,
+                   Content                     = JSONObject.Create(
+                                                     new JProperty("description",  (ErrorDescription ?? I18NString.Empty).ToJSON())
+                                                 ).ToUTF8Bytes(),
+                   Connection                  = ConnectionType.KeepAlive
+               }.AsImmutable;
+
+        #endregion
+
         #region (private) NotAnAdminOf(Request, AllowedMethods)
 
         /// <summary>
@@ -4707,12 +4803,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
                         #region Check authentication
 
+                        // Not request.User: only a HTTPAuthPipeline sets it, and without one everybody was nobody.
                         if (RequireAuthentication &&
-                            request.User == null)
+                           !TryGetHTTPUser(request, out _))
                         {
 
                             return new HTTPResponse.Builder(request) {
-                                       HTTPStatusCode             = HTTPStatusCode.Unauthorized,
+                                       HTTPStatusCode             = IsRefusedForItsAPIKey(request)
+                                                                        ? HTTPStatusCode.Forbidden
+                                                                        : HTTPStatusCode.Unauthorized,
                                        Server                     = HTTPServerName,
                                        Date                       = Timestamp.Now,
                                        AccessControlAllowOrigin   = "*",
@@ -9909,10 +10008,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
                                   #region Check OrganizationId URL parameter
 
-                                  if (!Request.ParseOrganization(this,
-                                                                 out var organizationId,
-                                                                 out var organization,
-                                                                 out httpResponseBuilder))
+                                  if (!TryGetOrganizationFor(Request,
+                                                             httpUser,
+                                                             httpOrganizations.Contains,
+                                                             [ HTTPMethod.GET, HTTPMethod.EXISTS ],
+                                                             out var organizationId,
+                                                             out var organization,
+                                                             out httpResponseBuilder))
                                   {
                                       return Task.FromResult(httpResponseBuilder!.AsImmutable);
                                   }
@@ -10002,10 +10104,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
                                   #region Check OrganizationId URL parameter
 
-                                  if (!Request.ParseOrganization(this,
-                                                                 out var organizationId,
-                                                                 out var organization,
-                                                                 out httpResponseBuilder))
+                                  if (!TryGetOrganizationFor(Request,
+                                                             httpUser,
+                                                             organization => httpOrganizations.Contains(organization) || IsAdmin(httpUser) != Access_Levels.None,
+                                                             [ HTTPMethod.GET, HTTPMethod.EXISTS ],
+                                                             out var organizationId,
+                                                             out var organization,
+                                                             out httpResponseBuilder))
                                   {
                                       return Task.FromResult(httpResponseBuilder!.AsImmutable);
                                   }
@@ -10322,29 +10427,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
                                   #region Check OrganizationId URL parameter
 
-                                  if (!Request.ParseOrganization(this,
-                                                                 out var organizationIdURL,
-                                                                 out var organization,
-                                                                 out httpResponseBuilder))
+                                  if (!TryGetOrganizationFor(Request,
+                                                             httpUser,
+                                                             httpOrganizations.Contains,
+                                                             [ HTTPMethod.GET, HTTPMethod.SET, HTTPMethod.CHOWN ],
+                                                             out var organizationIdURL,
+                                                             out var organization,
+                                                             out httpResponseBuilder))
                                   {
                                       return httpResponseBuilder;
                                   }
-
-                                  #endregion
-
-
-                                  #region The organization exists, but the given user is not an admin!
-
-                                  if (organization is not null && !httpOrganizations.Contains(organization))
-                                      return new HTTPResponse.Builder(Request) {
-                                                 HTTPStatusCode              = HTTPStatusCode.Forbidden,
-                                                 Server                      = HTTPServer?.HTTPServerName,
-                                                 Date                        = Timestamp.Now,
-                                                 AccessControlAllowOrigin    = "*",
-                                                 AccessControlAllowMethods   = [ HTTPMethod.GET, HTTPMethod.SET, HTTPMethod.CHOWN ],
-                                                 AccessControlAllowHeaders   = [ "Content-Type", "Accept", "Authorization" ],
-                                                 Connection                  = ConnectionType.KeepAlive
-                                             }.AsImmutable;
 
                                   #endregion
 
@@ -10452,10 +10544,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
                                   #region Check OrganizationId URL parameter
 
-                                  if (!Request.ParseOrganization(this,
-                                                                 out var organizationIdURL,
-                                                                 out var organization,
-                                                                 out httpResponseBuilder))
+                                  if (!TryGetOrganizationFor(Request,
+                                                             httpUser,
+                                                             httpOrganizations.Contains,
+                                                             [ HTTPMethod.GET, HTTPMethod.SET, HTTPMethod.DELETE ],
+                                                             out var organizationIdURL,
+                                                             out var organization,
+                                                             out httpResponseBuilder))
                                   {
                                       return httpResponseBuilder;
                                   }
@@ -10464,20 +10559,6 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
 
                                   #region Check access rights
-
-                                  if (!httpOrganizations.Contains(organization))
-                                      return new HTTPResponse.Builder(Request) {
-                                                     HTTPStatusCode             = HTTPStatusCode.Forbidden,
-                                                     Server                     = HTTPServer?.HTTPServerName,
-                                                     Date                       = Timestamp.Now,
-                                                     AccessControlAllowOrigin   = "*",
-                                                     AccessControlAllowMethods  = [ HTTPMethod.GET, HTTPMethod.SET, HTTPMethod.DELETE ],
-                                                     AccessControlAllowHeaders  = [ "Content-Type", "Accept", "Authorization" ],
-                                                     ContentType                = HTTPContentType.Application.JSON_UTF8,
-                                                     Content                    = JSONObject.Create(
-                                                                                      new JProperty("description",  "Unknown parent organization!")
-                                                                                  ).ToUTF8Bytes()
-                                                 }.AsImmutable;
 
                                   // A member may write to the organization, but not delete it.
                                   if (!MayAdministrate(httpUser, organization))
@@ -10550,21 +10631,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
                                   #region Check OrganizationId URL parameter
 
-                                  if (!Request.ParseOrganization(this,
-                                                                 out var OrganizationId,
-                                                                 out var Organization,
-                                                                 out var HTTPResponse))
+                                  if (!TryGetOrganizationFor(Request,
+                                                             HTTPUser,
+                                                             organization => MayAdministrate(HTTPUser, organization),
+                                                             [ HTTPMethod.ADD, HTTPMethod.DELETE ],
+                                                             out var OrganizationId,
+                                                             out var Organization,
+                                                             out var HTTPResponse))
                                   {
                                       return HTTPResponse.AsImmutable;
                                   }
-
-                                  #endregion
-
-                                  #region Check access rights
-
-                                  // So far it is the admin of some organization, not yet of this one.
-                                  if (!MayAdministrate(HTTPUser, Organization))
-                                      return NotAnAdminOf(Request, [ HTTPMethod.ADD, HTTPMethod.DELETE ]);
 
                                   #endregion
 
@@ -10617,15 +10693,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                                                    Vary                        = "Accept"
                                                }.AsImmutable
 
-                                             : new HTTPResponse.Builder(Request) {
-                                                   HTTPStatusCode              = HTTPStatusCode.Unauthorized,
-                                                   Server                      = HTTPServer?.HTTPServerName,
-                                                   Date                        = Timestamp.Now,
-                                                   AccessControlAllowOrigin    = "*",
-                                                   AccessControlAllowMethods   = [ HTTPMethod.ADD, HTTPMethod.DELETE ],
-                                                   AccessControlAllowHeaders   = [ "Content-Type", "Accept", "Authorization" ],
-                                                   Connection                  = ConnectionType.KeepAlive
-                                               }.AsImmutable;
+                                             : MembershipNotChanged(Request, result?.ErrorDescription);
 
                               });
 
@@ -10659,21 +10727,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
                                   #region Check OrganizationId URL parameter
 
-                                  if (!Request.ParseOrganization(this,
-                                                                 out var OrganizationId,
-                                                                 out var Organization,
-                                                                 out var HTTPResponse))
+                                  if (!TryGetOrganizationFor(Request,
+                                                             HTTPUser,
+                                                             organization => MayAdministrate(HTTPUser, organization),
+                                                             [ HTTPMethod.ADD, HTTPMethod.DELETE ],
+                                                             out var OrganizationId,
+                                                             out var Organization,
+                                                             out var HTTPResponse))
                                   {
                                       return HTTPResponse.AsImmutable;
                                   }
-
-                                  #endregion
-
-                                  #region Check access rights
-
-                                  // So far it is the admin of some organization, not yet of this one.
-                                  if (!MayAdministrate(HTTPUser, Organization))
-                                      return NotAnAdminOf(Request, [ HTTPMethod.ADD, HTTPMethod.DELETE ]);
 
                                   #endregion
 
@@ -10726,15 +10789,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                                                    Vary                        = "Accept"
                                                }.AsImmutable
 
-                                             : new HTTPResponse.Builder(Request) {
-                                                   HTTPStatusCode              = HTTPStatusCode.Unauthorized,
-                                                   Server                      = HTTPServer?.HTTPServerName,
-                                                   Date                        = Timestamp.Now,
-                                                   AccessControlAllowOrigin    = "*",
-                                                   AccessControlAllowMethods   = [ HTTPMethod.ADD, HTTPMethod.DELETE ],
-                                                   AccessControlAllowHeaders   = [ "Content-Type", "Accept", "Authorization" ],
-                                                   Connection                  = ConnectionType.KeepAlive
-                                               }.AsImmutable;
+                                             : MembershipNotChanged(Request, result?.ErrorDescription);
 
                               });
 
@@ -10768,21 +10823,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
                                   #region Check OrganizationId URL parameter
 
-                                  if (!Request.ParseOrganization(this,
-                                                                 out var OrganizationId,
-                                                                 out var Organization,
-                                                                 out var HTTPResponse))
+                                  if (!TryGetOrganizationFor(Request,
+                                                             HTTPUser,
+                                                             organization => MayAdministrate(HTTPUser, organization),
+                                                             [ HTTPMethod.ADD, HTTPMethod.DELETE ],
+                                                             out var OrganizationId,
+                                                             out var Organization,
+                                                             out var HTTPResponse))
                                   {
                                       return HTTPResponse.AsImmutable;
                                   }
-
-                                  #endregion
-
-                                  #region Check access rights
-
-                                  // So far it is the admin of some organization, not yet of this one.
-                                  if (!MayAdministrate(HTTPUser, Organization))
-                                      return NotAnAdminOf(Request, [ HTTPMethod.ADD, HTTPMethod.DELETE ]);
 
                                   #endregion
 
@@ -10835,15 +10885,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                                                    Vary                        = "Accept"
                                                }.AsImmutable
 
-                                             : new HTTPResponse.Builder(Request) {
-                                                   HTTPStatusCode              = HTTPStatusCode.Unauthorized,
-                                                   Server                      = HTTPServer?.HTTPServerName,
-                                                   Date                        = Timestamp.Now,
-                                                   AccessControlAllowOrigin    = "*",
-                                                   AccessControlAllowMethods   = [ HTTPMethod.ADD, HTTPMethod.DELETE ],
-                                                   AccessControlAllowHeaders   = [ "Content-Type", "Accept", "Authorization" ],
-                                                   Connection                  = ConnectionType.KeepAlive
-                                               }.AsImmutable;
+                                             : MembershipNotChanged(Request, result?.ErrorDescription);
 
                               });
 
@@ -10877,21 +10919,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
                                   #region Check OrganizationId URL parameter
 
-                                  if (!Request.ParseOrganization(this,
-                                                                 out var OrganizationId,
-                                                                 out var Organization,
-                                                                 out var HTTPResponse))
+                                  if (!TryGetOrganizationFor(Request,
+                                                             HTTPUser,
+                                                             organization => MayAdministrate(HTTPUser, organization),
+                                                             [ HTTPMethod.ADD, HTTPMethod.DELETE ],
+                                                             out var OrganizationId,
+                                                             out var Organization,
+                                                             out var HTTPResponse))
                                   {
                                       return HTTPResponse.AsImmutable;
                                   }
-
-                                  #endregion
-
-                                  #region Check access rights
-
-                                  // So far it is the admin of some organization, not yet of this one.
-                                  if (!MayAdministrate(HTTPUser, Organization))
-                                      return NotAnAdminOf(Request, [ HTTPMethod.ADD, HTTPMethod.DELETE ]);
 
                                   #endregion
 
@@ -10943,15 +10980,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                                                    Vary                        = "Accept"
                                                }.AsImmutable
 
-                                             : new HTTPResponse.Builder(Request) {
-                                                   HTTPStatusCode              = HTTPStatusCode.Unauthorized,
-                                                   Server                      = HTTPServer?.HTTPServerName,
-                                                   Date                        = Timestamp.Now,
-                                                   AccessControlAllowOrigin    = "*",
-                                                   AccessControlAllowMethods   = [ HTTPMethod.ADD, HTTPMethod.DELETE ],
-                                                   AccessControlAllowHeaders   = [ "Content-Type", "Accept", "Authorization" ],
-                                                   Connection                  = ConnectionType.KeepAlive
-                                               }.AsImmutable;
+                                             : MembershipNotChanged(Request, result?.ErrorDescription);
 
                               });
 
@@ -10985,21 +11014,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
                                   #region Check OrganizationId URL parameter
 
-                                  if (!Request.ParseOrganization(this,
-                                                                 out var OrganizationId,
-                                                                 out var Organization,
-                                                                 out var HTTPResponse))
+                                  if (!TryGetOrganizationFor(Request,
+                                                             HTTPUser,
+                                                             organization => MayAdministrate(HTTPUser, organization),
+                                                             [ HTTPMethod.ADD, HTTPMethod.DELETE ],
+                                                             out var OrganizationId,
+                                                             out var Organization,
+                                                             out var HTTPResponse))
                                   {
                                       return HTTPResponse.AsImmutable;
                                   }
-
-                                  #endregion
-
-                                  #region Check access rights
-
-                                  // So far it is the admin of some organization, not yet of this one.
-                                  if (!MayAdministrate(HTTPUser, Organization))
-                                      return NotAnAdminOf(Request, [ HTTPMethod.ADD, HTTPMethod.DELETE ]);
 
                                   #endregion
 
@@ -11052,15 +11076,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                                                    Vary                        = "Accept"
                                                }.AsImmutable
 
-                                             : new HTTPResponse.Builder(Request) {
-                                                   HTTPStatusCode              = HTTPStatusCode.Unauthorized,
-                                                   Server                      = HTTPServer?.HTTPServerName,
-                                                   Date                        = Timestamp.Now,
-                                                   AccessControlAllowOrigin    = "*",
-                                                   AccessControlAllowMethods   = [ HTTPMethod.ADD, HTTPMethod.DELETE ],
-                                                   AccessControlAllowHeaders   = [ "Content-Type", "Accept", "Authorization" ],
-                                                   Connection                  = ConnectionType.KeepAlive
-                                               }.AsImmutable;
+                                             : MembershipNotChanged(Request, result?.ErrorDescription);
 
                               });
 
@@ -11094,21 +11110,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
                                   #region Check OrganizationId URL parameter
 
-                                  if (!Request.ParseOrganization(this,
-                                                                 out var OrganizationId,
-                                                                 out var Organization,
-                                                                 out var HTTPResponse))
+                                  if (!TryGetOrganizationFor(Request,
+                                                             HTTPUser,
+                                                             organization => MayAdministrate(HTTPUser, organization),
+                                                             [ HTTPMethod.ADD, HTTPMethod.DELETE ],
+                                                             out var OrganizationId,
+                                                             out var Organization,
+                                                             out var HTTPResponse))
                                   {
                                       return HTTPResponse.AsImmutable;
                                   }
-
-                                  #endregion
-
-                                  #region Check access rights
-
-                                  // So far it is the admin of some organization, not yet of this one.
-                                  if (!MayAdministrate(HTTPUser, Organization))
-                                      return NotAnAdminOf(Request, [ HTTPMethod.ADD, HTTPMethod.DELETE ]);
 
                                   #endregion
 
@@ -11161,15 +11172,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                                                    Vary                        = "Accept"
                                                }.AsImmutable
 
-                                             : new HTTPResponse.Builder(Request) {
-                                                   HTTPStatusCode              = HTTPStatusCode.Unauthorized,
-                                                   Server                      = HTTPServer?.HTTPServerName,
-                                                   Date                        = Timestamp.Now,
-                                                   AccessControlAllowOrigin    = "*",
-                                                   AccessControlAllowMethods   = [ HTTPMethod.ADD, HTTPMethod.DELETE ],
-                                                   AccessControlAllowHeaders   = [ "Content-Type", "Accept", "Authorization" ],
-                                                   Connection                  = ConnectionType.KeepAlive
-                                               }.AsImmutable;
+                                             : MembershipNotChanged(Request, result?.ErrorDescription);
 
                               });
 
@@ -11203,21 +11206,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
                                   #region Check OrganizationId URL parameter
 
-                                  if (!Request.ParseOrganization(this,
-                                                                 out var OrganizationId,
-                                                                 out var Organization,
-                                                                 out var HTTPResponse))
+                                  if (!TryGetOrganizationFor(Request,
+                                                             HTTPUser,
+                                                             organization => MayAdministrate(HTTPUser, organization),
+                                                             [ HTTPMethod.ADD, HTTPMethod.DELETE ],
+                                                             out var OrganizationId,
+                                                             out var Organization,
+                                                             out var HTTPResponse))
                                   {
                                       return HTTPResponse.AsImmutable;
                                   }
-
-                                  #endregion
-
-                                  #region Check access rights
-
-                                  // So far it is the admin of some organization, not yet of this one.
-                                  if (!MayAdministrate(HTTPUser, Organization))
-                                      return NotAnAdminOf(Request, [ HTTPMethod.ADD, HTTPMethod.DELETE ]);
 
                                   #endregion
 
@@ -11270,15 +11268,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                                                    Vary                        = "Accept"
                                                }.AsImmutable
 
-                                             : new HTTPResponse.Builder(Request) {
-                                                   HTTPStatusCode              = HTTPStatusCode.Unauthorized,
-                                                   Server                      = HTTPServer?.HTTPServerName,
-                                                   Date                        = Timestamp.Now,
-                                                   AccessControlAllowOrigin    = "*",
-                                                   AccessControlAllowMethods   = [ HTTPMethod.ADD, HTTPMethod.DELETE ],
-                                                   AccessControlAllowHeaders   = [ "Content-Type", "Accept", "Authorization" ],
-                                                   Connection                  = ConnectionType.KeepAlive
-                                               }.AsImmutable;
+                                             : MembershipNotChanged(Request, result?.ErrorDescription);
 
                               });
 
@@ -11314,33 +11304,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
                                   #region Check OrganizationId URL parameter
 
-                                  if (!Request.ParseOrganization(this,
-                                                                 out var organizationId,
-                                                                 out var organization,
-                                                                 out httpResponseBuilder))
+                                  // A member of this organization or of one above it. A guest is not enough: the URL of a webhook and the shared secret
+                                  // of a Telegram chat are all it takes to write there, so they are for those who
+                                  // may change them.
+                                  if (!TryGetOrganizationFor(Request,
+                                                             httpUser,
+                                                             organization => httpUser.HasAccessToOrganization(Access_Levels.ReadWrite, organization, Recursive: true),
+                                                             [ HTTPMethod.GET, HTTPMethod.SET ],
+                                                             out var organizationId,
+                                                             out var organization,
+                                                             out httpResponseBuilder))
                                   {
                                       return Task.FromResult(httpResponseBuilder!.AsImmutable);
                                   }
-
-                                  #endregion
-
-                                  #region Check access rights
-
-                                  // So far it is somebody in some organization, not yet a member of this one or of
-                                  // one above it. A guest is not enough: the URL of a webhook and the shared secret
-                                  // of a Telegram chat are all it takes to write there, so they are for those who
-                                  // may change them.
-                                  if (!httpUser.HasAccessToOrganization(Access_Levels.ReadWrite, organization, Recursive: true))
-                                      return Task.FromResult(
-                                                 new HTTPResponse.Builder(Request) {
-                                                     HTTPStatusCode              = HTTPStatusCode.Forbidden,
-                                                     Server                      = HTTPServer?.HTTPServerName,
-                                                     Date                        = Timestamp.Now,
-                                                     AccessControlAllowOrigin    = "*",
-                                                     AccessControlAllowMethods   = [ HTTPMethod.GET, HTTPMethod.SET ],
-                                                     AccessControlAllowHeaders   = [ "Content-Type", "Accept", "Authorization" ],
-                                                     Connection                  = ConnectionType.KeepAlive
-                                                 }.AsImmutable);
 
                                   #endregion
 
@@ -11398,29 +11374,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
                                   #region Check OrganizationId URL parameter
 
-                                  if (!Request.ParseOrganization(this,
-                                                                 out var organizationId,
-                                                                 out var organization,
-                                                                 out httpResponseBuilder))
+                                  if (!TryGetOrganizationFor(Request,
+                                                             httpUser,
+                                                             httpOrganizations.Contains,
+                                                             [ HTTPMethod.GET, HTTPMethod.SET, HTTPMethod.CHOWN ],
+                                                             out var organizationId,
+                                                             out var organization,
+                                                             out httpResponseBuilder))
                                   {
                                       return httpResponseBuilder;
                                   }
-
-                                  #endregion
-
-
-                                  #region Has the current HTTP user the required access rights to update?
-
-                                  if (!httpOrganizations.Contains(organization))
-                                      return new HTTPResponse.Builder(Request) {
-                                                 HTTPStatusCode              = HTTPStatusCode.Forbidden,
-                                                 Server                      = HTTPServer?.HTTPServerName,
-                                                 Date                        = Timestamp.Now,
-                                                 AccessControlAllowOrigin    = "*",
-                                                 AccessControlAllowMethods   = [ HTTPMethod.GET, HTTPMethod.SET, HTTPMethod.CHOWN ],
-                                                 AccessControlAllowHeaders   = [ "Content-Type", "Accept", "Authorization" ],
-                                                 Connection                  = ConnectionType.KeepAlive
-                                             }.AsImmutable;
 
                                   #endregion
 
@@ -11586,29 +11549,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
                                   #region Check OrganizationId URL parameter
 
-                                  if (!Request.ParseOrganization(this,
-                                                                 out var organizationId,
-                                                                 out var organization,
-                                                                 out httpResponseBuidler) || organization is null)
+                                  if (!TryGetOrganizationFor(Request,
+                                                             httpUser,
+                                                             httpOrganizations.Contains,
+                                                             [ HTTPMethod.GET, HTTPMethod.SET, HTTPMethod.CHOWN ],
+                                                             out var organizationId,
+                                                             out var organization,
+                                                             out httpResponseBuidler))
                                   {
                                       return httpResponseBuidler!;
                                   }
-
-                                  #endregion
-
-
-                                  #region Has the current HTTP user the required access rights to delete?
-
-                                  if (!httpOrganizations.Contains(organization))
-                                      return new HTTPResponse.Builder(Request) {
-                                                 HTTPStatusCode              = HTTPStatusCode.Forbidden,
-                                                 Server                      = HTTPServer?.HTTPServerName,
-                                                 Date                        = Timestamp.Now,
-                                                 AccessControlAllowOrigin    = "*",
-                                                 AccessControlAllowMethods   = [ HTTPMethod.GET, HTTPMethod.SET, HTTPMethod.CHOWN ],
-                                                 AccessControlAllowHeaders   = [ "Content-Type", "Accept", "Authorization" ],
-                                                 Connection                  = ConnectionType.KeepAlive
-                                             }.AsImmutable;
 
                                   #endregion
 
