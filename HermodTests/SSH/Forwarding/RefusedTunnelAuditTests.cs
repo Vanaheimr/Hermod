@@ -97,34 +97,6 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
 
         #endregion
 
-        #region ANameThatRebinds_IsAudited
-
-        /// <summary>
-        /// Allowed when the channel was opened, forbidden when connecting: a name that does this is worth
-        /// knowing about more than any other.
-        /// </summary>
-        [Test]
-        [CancelAfter(20000)]
-        public async Task ANameThatRebinds_IsAudited(CancellationToken CancellationToken)
-        {
-
-            var calls  = 0;
-
-            var denied = await RefusedAsync("rebind.example",
-                                            null,
-                                            (host, ct) => ValueTask.FromResult<IReadOnlyList<System.Net.IPAddress>>(
-                                                              [ System.Net.IPAddress.Parse(Interlocked.Increment(ref calls) == 1 ? "127.0.0.1" : "192.0.2.1") ]),
-                                            CancellationToken);
-
-            Assert.Multiple(() => {
-                Assert.That(denied.Target,  Is.EqualTo("rebind.example:80"));
-                Assert.That(denied.Reason,  Does.EndWith("as the name resolved when connecting"));
-            });
-
-        }
-
-        #endregion
-
         #region AnAuditSinkThatFailsLater_DoesNotEndTheConnection
 
         /// <summary>

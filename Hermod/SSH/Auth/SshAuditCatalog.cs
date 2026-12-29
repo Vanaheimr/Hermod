@@ -98,6 +98,23 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
     }
 
     /// <summary>
+    /// The client asked for a tunnel (<c>direct-tcpip</c>: <c>ssh -L</c>, <c>-J</c>, <c>-W</c>) and may have it.
+    /// Recorded before anything is connected to; a <see cref="ChannelOpenedEvent"/> or a
+    /// <see cref="TunnelFailedEvent"/> of the same target follows. One it may not have is a
+    /// <see cref="PolicyDeniedEvent"/>.
+    /// </summary>
+    /// <param name="Target">Where to, as the client asked for it (host:port).</param>
+    public sealed record TunnelRequestedEvent(DateTimeOffset Timestamp, String Target) : SshAuditEvent(Timestamp);
+
+    /// <summary>
+    /// The target of a tunnel could not be connected to, and why. The client is told no more than
+    /// "connect failed".
+    /// </summary>
+    /// <param name="Target">Where to, as the client asked for it (host:port).</param>
+    /// <param name="Reason">Why not: the error of the socket, a timeout, or the end of the connection.</param>
+    public sealed record TunnelFailedEvent(DateTimeOffset Timestamp, String Target, String Reason) : SshAuditEvent(Timestamp);
+
+    /// <summary>
     /// The server listens on behalf of the client (<c>ssh -R</c>, <c>tcpip-forward</c>), until the
     /// <see cref="RemoteForwardClosedEvent"/> of the same address and port.
     /// </summary>

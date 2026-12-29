@@ -177,7 +177,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Server
 
         /// <summary>
         /// Resolves a forwarding target's hostname to addresses; by default with <see cref="DNSClient"/>.
-        /// Injectable so the ACL's connect-time binding can be tested.
+        /// Asked once a tunnel: the addresses the policy allowed are the ones connected to.
         /// </summary>
         public SshAddressResolver?                  AddressResolver   { get; init; }
 
@@ -290,10 +290,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Server
             public Int32                    DirectTcpIp;
 
             /// <summary>
-            /// The handlers of the destinations answered for, by the open data of their channels -
-            /// the very bytes the channel is made with, taken from here once it is.
+            /// The tunnels asked for and not yet answered: a name is resolved, a target connected to.
             /// </summary>
-            public readonly ConcurrentDictionary<Byte[], SshDestinationHandler> Destinations = new (ReferenceEqualityComparer.Instance);
+            public readonly ConcurrentDictionary<Task, Boolean> Answering = new ();
             public Int32                    Authenticated;
 
             public void Dispose()
@@ -776,7 +775,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Server
 
                 transport.Rekeyed = count => _ = EmitAsync(audit, new RekeyedEvent(DateTimeOffset.UtcNow, count)).AsTask();
 
-                mux.ChannelAcceptor = info => AcceptChannelAsync(info, session, Connection);
+                mux.ChannelAcceptor   = info => AcceptChannelAsync(info, Connection);
+
+                mux.ChannelResponder  = info => info.ChannelType == "direct-tcpip"
+                                                    ? AnswerTunnel(info, session, Connection)
+                                                    : ValueTask.FromResult<Func<SshMuxChannel, Task>?>(null);
 
                 // no-port-forwarding / restrict and a certificate without permit-port-forwarding narrow -R
                 // exactly as they narrow -L in AcceptChannelAsync: the stricter side wins.
@@ -907,6 +910,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Server
                 catch
                 { }
 
+                // The tunnels under way end with that, and say so in the audit before the connection does.
+                try
+                {
+                    await Task.WhenAll(Connection.Answering.Keys).WaitAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(false);
+                }
+                catch
+                { }
+
                 // The pipe owns the socket and closes it on completion — without this the connection would
                 // linger for as long as the process lives. Where there is a transport, it completes the
                 // writer, after the send in flight is done with it: completed under a window adjust or a
@@ -977,7 +988,6 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Server
                 {
 
                     // The channel alone gives nothing: what is asked for on it is recorded before it is given.
-                    // A tunnel has been recorded where it was accepted.
                     await EmitAsync(Connection.Audit, new ChannelOpenedEvent(DateTimeOffset.UtcNow, channel.ChannelType)).ConfigureAwait(false);
 
                     var served = ServeSessionAsync(channel, Session, Connection.Audit, token);
@@ -991,31 +1001,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Server
 
                 }
 
-                else if (channel.ChannelType == "direct-tcpip")
-                {
-
-                    var relayed = Connection.Destinations.TryRemove(channel.OpenData, out var destination)
-                                      ? ServeDestinationAsync(channel, Session, destination, token)
-                                      : ServeDirectTcpIpAsync(channel, Connection.Audit, token);
-
-                    _ = relayed.ContinueWith(_ => Interlocked.Decrement(ref Connection.DirectTcpIp), TaskScheduler.Default);
-
-                }
-
             }
 
         }
 
         #endregion
 
-        #region (private) AcceptChannelAsync(Info, Session, Connection)
+        #region (private) AcceptChannelAsync(Info, Connection)
 
         private async ValueTask<Boolean> AcceptChannelAsync(SshChannelOpenInfo  Info,
-                                                            SshSessionInfo      Session,
                                                             Connection          Connection)
         {
-
-            var Restrictions = Session.Restrictions;
 
             if (stopping.IsCancellationRequested)
                 return false;
@@ -1037,116 +1033,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Server
 
             }
 
-            // A destination of the application's: asked first, and no port forwarding where it answers.
-            if (Info.ChannelType == "direct-tcpip" && options.Destinations is SshDestinationFactory destinations)
-            {
-
-                if (Interlocked.Increment(ref Connection.DirectTcpIp) > options.Limits.MaxDirectTcpIp)
-                {
-                    Interlocked.Decrement(ref Connection.DirectTcpIp);
-                    await EmitAsync(Connection.Audit, new LimitExceededEvent(DateTimeOffset.UtcNow, "direct-tcpip", $"{options.Limits.MaxDirectTcpIp} forwarding channel(s) are open on this connection")).ConfigureAwait(false);
-                    return false;
-                }
-
-                var (destinationHost, destinationPort) = ParseDirectTcpIp(Info.TypeData);
-
-                SshDestinationHandler? handler = null;
-
-                // Bounded, so that a slow answer cannot stall the multiplexer receive loop.
-                using var askingCts = CancellationTokenSource.CreateLinkedTokenSource(Connection.Ending.Token);
-                askingCts.CancelAfter(TimeSpan.FromSeconds(5));
-
-                try
-                {
-                    handler = await destinations(Session, destinationHost, destinationPort, askingCts.Token).ConfigureAwait(false);
-                }
-                catch (Exception e)
-                {
-                    Interlocked.Decrement(ref Connection.DirectTcpIp);
-                    await EmitAsync(Connection.Audit, new PolicyDeniedEvent(DateTimeOffset.UtcNow, "direct-tcpip", $"{destinationHost}:{destinationPort}", e.Message)).ConfigureAwait(false);
-                    return false;
-                }
-
-                if (handler is not null)
-                {
-
-                    if (!await GrantTunnelAsync(Connection, $"{destinationHost}:{destinationPort}").ConfigureAwait(false))
-                        return false;
-
-                    Connection.Destinations[Info.TypeData] = handler;
-                    return true;
-
-                }
-
-                Interlocked.Decrement(ref Connection.DirectTcpIp);
-
-            }
-
-            // no-port-forwarding / restrict on the authorizing entry narrows the server's own policy;
-            // the stricter of the two always wins.
-            if (Info.ChannelType == "direct-tcpip" && !Restrictions.AllowPortForwarding)
-            {
-                await EmitAsync(Connection.Audit, new PolicyDeniedEvent(DateTimeOffset.UtcNow, "direct-tcpip", DirectTcpIpTarget(Info.TypeData), "no port forwarding for this credential")).ConfigureAwait(false);
-                return false;
-            }
-
-            if (Info.ChannelType == "direct-tcpip" && options.ForwardingPolicy.DirectTcpIp is not null)
-            {
-
-                if (Interlocked.Increment(ref Connection.DirectTcpIp) > options.Limits.MaxDirectTcpIp)
-                {
-                    Interlocked.Decrement(ref Connection.DirectTcpIp);
-                    await EmitAsync(Connection.Audit, new LimitExceededEvent(DateTimeOffset.UtcNow, "direct-tcpip", $"{options.Limits.MaxDirectTcpIp} forwarding channel(s) are open on this connection")).ConfigureAwait(false);
-                    return false;
-                }
-
-                var (host, port) = ParseDirectTcpIp(Info.TypeData);
-
-                IReadOnlyList<IPAddress> addresses;
-
-                // Bound DNS resolution time so a slow resolver cannot stall the multiplexer receive loop.
-                using var resolveCts = CancellationTokenSource.CreateLinkedTokenSource(Connection.Ending.Token);
-                resolveCts.CancelAfter(TimeSpan.FromSeconds(5));
-
-                // A target that cannot be resolved is refused as one the policy does not allow.
-                try
-                {
-                    addresses = await ResolveAsync(host, resolveCts.Token).ConfigureAwait(false);
-                }
-                catch (Exception e) when (e is SshNameResolutionException or OperationCanceledException)
-                {
-
-                    Interlocked.Decrement(ref Connection.DirectTcpIp);
-
-                    // Where the connection has ended, nothing was refused.
-                    if (!Connection.Ending.IsCancellationRequested)
-                        await EmitAsync(Connection.Audit, new PolicyDeniedEvent(DateTimeOffset.UtcNow, "direct-tcpip", $"{host}:{port}", e is SshNameResolutionException ? e.Message : "the name was not resolved in time")).ConfigureAwait(false);
-
-                    return false;
-
-                }
-
-                // An early refusal, so a forbidden target is rejected with CHANNEL_OPEN_FAILURE rather than
-                // being accepted and then dropped. This is *not* the authoritative check: the binding
-                // decision is made at connect time against the addresses actually connected to.
-                if (!options.ForwardingPolicy.DirectTcpIp.AllowsAll(addresses, port, host))
-                {
-                    Interlocked.Decrement(ref Connection.DirectTcpIp);
-                    await EmitAsync(Connection.Audit, new PolicyDeniedEvent(DateTimeOffset.UtcNow, "direct-tcpip", $"{host}:{port}", "not allowed by the forwarding policy")).ConfigureAwait(false);
-                    return false;
-                }
-
-                return await GrantTunnelAsync(Connection, $"{host}:{port}").ConfigureAwait(false);
-
-            }
-
             // A channel type nobody serves leaves a trace too, as forwarding that is off does - x11,
             // auth-agent@openssh.com and agent-connect, which a client has no business opening here, or
             // anything else: an operator should find what was asked for and turned away in the log.
-            await EmitAsync(Connection.Audit,
-                            Info.ChannelType == "direct-tcpip"
-                                ? new PolicyDeniedEvent(DateTimeOffset.UtcNow, "direct-tcpip", "", "forwarding is off")
-                                : new PolicyDeniedEvent(DateTimeOffset.UtcNow, "channel", Info.ChannelType, "not served")).ConfigureAwait(false);
+            await EmitAsync(Connection.Audit, new PolicyDeniedEvent(DateTimeOffset.UtcNow, "channel", Info.ChannelType, "not served")).ConfigureAwait(false);
 
             return false;
 
@@ -1154,29 +1044,257 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Server
 
         #endregion
 
-        #region (private) GrantTunnelAsync(Connection, Target)
+        #region (private) AnswerTunnel(Info, Session, Connection)
 
         /// <summary>
-        /// Record a tunnel about to be accepted, which has been counted already. One that cannot be recorded
-        /// is refused, and counted no longer.
+        /// How long the name of a tunnel's target may take to resolve, or a destination factory to answer.
         /// </summary>
-        private static async ValueTask<Boolean> GrantTunnelAsync(Connection Connection, String Target)
+        private static readonly TimeSpan TunnelResolveTimeout  = TimeSpan.FromSeconds(5);
+
+        /// <summary>
+        /// How long the target of a tunnel may take to be connected to.
+        /// </summary>
+        private static readonly TimeSpan TunnelConnectTimeout  = TimeSpan.FromSeconds(15);
+
+        /// <summary>
+        /// Answer a <c>direct-tcpip</c> channel, and keep the answer in mind until it is there: the end of
+        /// the connection waits for it.
+        /// </summary>
+        private ValueTask<Func<SshMuxChannel, Task>?> AnswerTunnel(SshChannelOpenInfo  Info,
+                                                                   SshSessionInfo      Session,
+                                                                   Connection          Connection)
         {
 
-            if (await SshAudit.GrantAsync(Connection.Audit,
-                                          new ChannelOpenedEvent(DateTimeOffset.UtcNow, "direct-tcpip") { Target = Target },
-                                          "direct-tcpip",
-                                          Target,
-                                          Connection.Ending.Token).ConfigureAwait(false) is null)
+            var answer = AnswerTunnelAsync(Info, Session, Connection, Connection.Ending.Token).AsTask();
+
+            if (!answer.IsCompleted)
             {
-                return true;
+                Connection.Answering[answer] = true;
+                _ = answer.ContinueWith(_ => Connection.Answering.TryRemove(answer, out var __), TaskScheduler.Default);
             }
 
-            Interlocked.Decrement(ref Connection.DirectTcpIp);
-
-            return false;
+            return new ValueTask<Func<SshMuxChannel, Task>?>(answer);
 
         }
+
+        /// <summary>
+        /// Decide on a tunnel, record it, connect to its target, and only then answer how to serve it: what
+        /// cannot be reached is refused as sshd refuses it, with "connect failed", rather than opened and
+        /// closed at once.
+        /// </summary>
+        /// <exception cref="SshChannelOpenException">The tunnel is refused, or its target cannot be reached.</exception>
+        private async ValueTask<Func<SshMuxChannel, Task>?> AnswerTunnelAsync(SshChannelOpenInfo  Info,
+                                                                              SshSessionInfo      Session,
+                                                                              Connection          Connection,
+                                                                              CancellationToken   Ending)
+        {
+
+            static SshChannelOpenException Prohibited()
+                => new (SshChannelOpenException.AdministrativelyProhibited, "administratively prohibited");
+
+            async ValueTask<SshChannelOpenException> Denied(String Target, String Reason)
+            {
+                await EmitAsync(Connection.Audit, new PolicyDeniedEvent(DateTimeOffset.UtcNow, "direct-tcpip", Target, Reason)).ConfigureAwait(false);
+                return Prohibited();
+            }
+
+            // no-port-forwarding / restrict on the authorizing entry narrows the server's own policy;
+            // the stricter of the two always wins.
+            async ValueTask MayForward()
+            {
+
+                if (!Session.Restrictions.AllowPortForwarding)
+                    throw await Denied(DirectTcpIpTarget(Info.TypeData), "no port forwarding for this credential").ConfigureAwait(false);
+
+                if (options.ForwardingPolicy.DirectTcpIp is null)
+                    throw await Denied("", "forwarding is off").ConfigureAwait(false);
+
+            }
+
+            if (stopping.IsCancellationRequested)
+                throw Prohibited();
+
+            // A destination of the application's is asked for first, and is no port forwarding where it answers.
+            if (options.Destinations is null)
+                await MayForward().ConfigureAwait(false);
+
+            if (Interlocked.Increment(ref Connection.DirectTcpIp) > options.Limits.MaxDirectTcpIp)
+            {
+                Interlocked.Decrement(ref Connection.DirectTcpIp);
+                await EmitAsync(Connection.Audit, new LimitExceededEvent(DateTimeOffset.UtcNow, "direct-tcpip", $"{options.Limits.MaxDirectTcpIp} forwarding channel(s) are open on this connection")).ConfigureAwait(false);
+                throw Prohibited();
+            }
+
+            try
+            {
+
+                var (host, port)  = ParseDirectTcpIp(Info.TypeData);
+                var target        = $"{host}:{port}";
+
+                if (options.Destinations is SshDestinationFactory destinations)
+                {
+
+                    SshDestinationHandler? handler;
+
+                    using var askingCts = CancellationTokenSource.CreateLinkedTokenSource(Ending);
+                    askingCts.CancelAfter(TunnelResolveTimeout);
+
+                    try
+                    {
+                        handler = await destinations(Session, host, port, askingCts.Token).ConfigureAwait(false);
+                    }
+                    catch (Exception e)
+                    {
+
+                        // Where the connection has ended, nothing was refused.
+                        if (Ending.IsCancellationRequested)
+                            throw Prohibited();
+
+                        throw await Denied(target, e.Message).ConfigureAwait(false);
+
+                    }
+
+                    if (handler is not null)
+                    {
+
+                        if (!await GrantTunnelAsync(Connection, target, Ending).ConfigureAwait(false))
+                            throw Prohibited();
+
+                        await EmitAsync(Connection.Audit, new ChannelOpenedEvent(DateTimeOffset.UtcNow, "direct-tcpip") { Target = target }).ConfigureAwait(false);
+
+                        return channel => CountedAsync(ServeDestinationAsync(channel, Session, handler, Ending));
+
+                    }
+
+                    await MayForward().ConfigureAwait(false);
+
+                }
+
+                // Resolved ONCE, and exactly what the policy allows is connected to. Checking one resolution
+                // and then connecting to a second lets an attacker-controlled name return an allowed address
+                // for the check and a forbidden one for the connection (DNS rebinding), which is precisely
+                // what AllowsAll's caller contract forbids.
+                IReadOnlyList<IPAddress> addresses;
+
+                using var resolveCts = CancellationTokenSource.CreateLinkedTokenSource(Ending);
+                resolveCts.CancelAfter(TunnelResolveTimeout);
+
+                // A target that cannot be resolved is refused as one the policy does not allow: whoever may
+                // not reach a name need not learn whether it exists.
+                try
+                {
+                    addresses = await ResolveAsync(host, resolveCts.Token).ConfigureAwait(false);
+                }
+                catch (Exception e) when (e is SshNameResolutionException or OperationCanceledException)
+                {
+
+                    // Where the connection has ended, nothing was refused.
+                    if (Ending.IsCancellationRequested)
+                        throw Prohibited();
+
+                    throw await Denied(target, e is SshNameResolutionException ? e.Message : "the name was not resolved in time").ConfigureAwait(false);
+
+                }
+
+                if (!options.ForwardingPolicy.DirectTcpIp!.AllowsAll(addresses, port, host))
+                    throw await Denied(target, "not allowed by the forwarding policy").ConfigureAwait(false);
+
+                // Before the target is connected to: that alone tells the client something, and must not
+                // happen unrecorded.
+                if (!await GrantTunnelAsync(Connection, target, Ending).ConfigureAwait(false))
+                    throw Prohibited();
+
+                var socket = await ConnectTunnelAsync(addresses, port, target, Connection, Ending).ConfigureAwait(false);
+
+                await EmitAsync(Connection.Audit, new ChannelOpenedEvent(DateTimeOffset.UtcNow, "direct-tcpip") { Target = target }).ConfigureAwait(false);
+
+                return channel => CountedAsync(SshTcpRelay.RelayAsync(channel, socket, Ending));
+
+            }
+            catch
+            {
+                Interlocked.Decrement(ref Connection.DirectTcpIp);
+                throw;
+            }
+
+            async Task CountedAsync(Task Served)
+            {
+                try
+                {
+                    await Served.ConfigureAwait(false);
+                }
+                finally
+                {
+                    Interlocked.Decrement(ref Connection.DirectTcpIp);
+                }
+            }
+
+        }
+
+        #endregion
+
+        #region (private) ConnectTunnelAsync(Addresses, Port, Target, Connection, Ending)
+
+        /// <summary>
+        /// Connect to the target of a tunnel: to each of its addresses in turn, until one answers. Why none
+        /// did is for the audit alone.
+        /// </summary>
+        /// <exception cref="SshChannelOpenException">The target cannot be reached.</exception>
+        private async Task<Socket> ConnectTunnelAsync(IReadOnlyList<IPAddress>  Addresses,
+                                                      IPPort                    Port,
+                                                      String                    Target,
+                                                      Connection                Connection,
+                                                      CancellationToken         Ending)
+        {
+
+            using var connectCts  = CancellationTokenSource.CreateLinkedTokenSource(Ending, stopping.Token);
+            connectCts.CancelAfter(TunnelConnectTimeout);
+
+            var socket            = new Socket(SocketType.Stream, ProtocolType.Tcp);
+
+            try
+            {
+                SshTcp.ConfigureConnectedSocket(socket);
+                await socket.ConnectAsync([.. Addresses], Port.ToInt32(), connectCts.Token).ConfigureAwait(false);
+                return socket;
+            }
+            catch (Exception exception)
+            {
+
+                socket.Dispose();
+
+                var reason = exception switch {
+                                 SocketException socketException                                   => socketException.SocketErrorCode.ToString(),
+                                 OperationCanceledException when Ending.  IsCancellationRequested  => "the connection ended",
+                                 OperationCanceledException when stopping.IsCancellationRequested  => "the server is stopping",
+                                 OperationCanceledException                                        => $"not connected within {TunnelConnectTimeout.TotalSeconds} seconds",
+                                 _                                                                 => exception.Message
+                             };
+
+                await EmitAsync(Connection.Audit, new TunnelFailedEvent(DateTimeOffset.UtcNow, Target, reason)).ConfigureAwait(false);
+
+                throw new SshChannelOpenException(SshChannelOpenException.ConnectFailed, "connect failed");
+
+            }
+
+        }
+
+        #endregion
+
+        #region (private) GrantTunnelAsync(Connection, Target, CancellationToken)
+
+        /// <summary>
+        /// Record a tunnel the client may have. One that cannot be recorded is refused.
+        /// </summary>
+        private static async ValueTask<Boolean> GrantTunnelAsync(Connection         Connection,
+                                                                 String             Target,
+                                                                 CancellationToken  CancellationToken)
+
+            => await SshAudit.GrantAsync(Connection.Audit,
+                                         new TunnelRequestedEvent(DateTimeOffset.UtcNow, Target),
+                                         "direct-tcpip",
+                                         Target,
+                                         CancellationToken).ConfigureAwait(false) is null;
 
         #endregion
 
@@ -1445,52 +1563,6 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Server
                 { }
             }
 
-        }
-
-        #endregion
-
-        #region (private) ServeDirectTcpIpAsync(Channel, Audit, CancellationToken)
-
-        private async Task ServeDirectTcpIpAsync(SshMuxChannel Channel, SshAuditContext? Audit, CancellationToken CancellationToken)
-        {
-            try
-            {
-                var (host, port) = ParseDirectTcpIp(Channel.OpenData);
-
-                // Resolve ONCE and gate exactly what we are about to connect to. Checking one resolution and then
-                // connecting to a second lets an attacker-controlled name return an allowed address for the check
-                // and a forbidden one for the connection (DNS rebinding), which is precisely what
-                // AllowsAll's caller contract forbids.
-                using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(CancellationToken);
-                connectCts.CancelAfter(TimeSpan.FromSeconds(15));
-
-                var addresses = await ResolveAsync(host, connectCts.Token).ConfigureAwait(false);
-
-                if (options.ForwardingPolicy.DirectTcpIp is null ||
-                    !options.ForwardingPolicy.DirectTcpIp.AllowsAll(addresses, port, host))
-                {
-                    await EmitAsync(Audit, new PolicyDeniedEvent(DateTimeOffset.UtcNow, "direct-tcpip", $"{host}:{port}", "not allowed by the forwarding policy, as the name resolved when connecting")).ConfigureAwait(false);
-                    await Channel.CloseAsync(CancellationToken).ConfigureAwait(false);
-                    return;
-                }
-
-                var socket = new Socket(SocketType.Stream, ProtocolType.Tcp);
-                SshTcp.ConfigureConnectedSocket(socket);
-
-                try
-                {
-                    // Try every resolved address (IPv6 / IPv4 fallback) rather than only addresses[0].
-                    await socket.ConnectAsync([.. addresses], port.ToInt32(), connectCts.Token).ConfigureAwait(false);
-                }
-                catch
-                {
-                    socket.Dispose();
-                    throw;
-                }
-
-                await SshTcpRelay.RelayAsync(Channel, socket, CancellationToken).ConfigureAwait(false);
-            }
-            catch { try { await Channel.CloseAsync(CancellationToken).ConfigureAwait(false); } catch { } }
         }
 
         #endregion

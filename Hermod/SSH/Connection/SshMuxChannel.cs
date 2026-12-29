@@ -37,10 +37,33 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
 
     /// <summary>
-    /// Thrown when a channel open is refused by the peer.
+    /// Thrown when a channel open is refused by the peer. Thrown by <see cref="SshChannelMultiplexer.ChannelResponder"/>
+    /// or <see cref="SshChannelMultiplexer.ChannelAcceptor"/>, it refuses the peer's channel with this
+    /// reason - and its message, which the peer reads.
     /// </summary>
     public sealed class SshChannelOpenException : Exception
     {
+
+        /// <summary>
+        /// SSH_OPEN_ADMINISTRATIVELY_PROHIBITED (RFC 4254, section 5.1).
+        /// </summary>
+        public const UInt32 AdministrativelyProhibited  = 1;
+
+        /// <summary>
+        /// SSH_OPEN_CONNECT_FAILED: what the channel was to go to cannot be reached.
+        /// </summary>
+        public const UInt32 ConnectFailed               = 2;
+
+        /// <summary>
+        /// SSH_OPEN_UNKNOWN_CHANNEL_TYPE.
+        /// </summary>
+        public const UInt32 UnknownChannelType          = 3;
+
+        /// <summary>
+        /// SSH_OPEN_RESOURCE_SHORTAGE.
+        /// </summary>
+        public const UInt32 ResourceShortage            = 4;
+
         /// <summary>
         /// The SSH_MSG_CHANNEL_OPEN_FAILURE reason code.
         /// </summary>

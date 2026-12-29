@@ -492,7 +492,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
                     info.ChannelType == "forwarded-tcpip"                               &&
                     TryReadAddressAndPort(info.TypeData, out var address, out var port) &&
                     forwards.TryGetValue((address, port), out var forward)
-                        ? ValueTask.FromResult<Func<SshMuxChannel, Task>?>(channel => forward.RelayAsync(channel))
+                        ? forward.AnswerAsync()
                         : previous?.Invoke(info) ?? ValueTask.FromResult<Func<SshMuxChannel, Task>?>(null);
 
                 clientForwards.Add(Mux, forwards);
@@ -503,40 +503,28 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
         #endregion
 
-        #region (internal) ConnectAndRelayAsync(Channel, LocalHost, LocalPort, CancellationToken)
+        #region (internal) ConnectAsync(LocalHost, LocalPort, DNSClient, CancellationToken)
 
         /// <summary>
-        /// Connect to the local target of a remote forward and relay one forwarded channel to it.
+        /// Connect to the local target of a remote forward.
         /// </summary>
-        internal static async Task ConnectAndRelayAsync(SshMuxChannel Channel, String LocalHost, IPPort LocalPort, DNS.IDNSClient? DNSClient, CancellationToken CancellationToken)
+        internal static async Task<Socket> ConnectAsync(String LocalHost, IPPort LocalPort, DNS.IDNSClient? DNSClient, CancellationToken CancellationToken)
         {
 
             // Resolved as every host is here: never by the operating system.
-            IReadOnlyList<IPAddress> addresses;
-
-            try
-            {
-                addresses = await SshTcp.ResolveAsync(LocalHost, DNSClient, CancellationToken).ConfigureAwait(false);
-            }
-            catch
-            {
-                await Channel.CloseAsync(CancellationToken).ConfigureAwait(false);
-                throw;
-            }
-
-            var socket = new Socket(SocketType.Stream, ProtocolType.Tcp);
+            var addresses = await SshTcp.ResolveAsync(LocalHost, DNSClient, CancellationToken).ConfigureAwait(false);
+            var socket    = new Socket(SocketType.Stream, ProtocolType.Tcp);
 
             try
             {
                 await socket.ConnectAsync([.. addresses], LocalPort.ToUInt16(), CancellationToken).ConfigureAwait(false);
+                return socket;
             }
             catch
             {
                 socket.Dispose();
                 throw;
             }
-
-            await SshTcpRelay.RelayAsync(Channel, socket, CancellationToken).ConfigureAwait(false);
 
         }
 

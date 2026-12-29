@@ -93,28 +93,31 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         #endregion
 
 
-        #region (internal) RelayAsync(Channel)
+        #region (internal) AnswerAsync()
 
         /// <summary>
-        /// Relay one of this forward's channels to its local target, until either side ends or the forward
-        /// is disposed.
+        /// Connect to the local target for one of this forward's channels, and answer how to relay it - until
+        /// either side ends or the forward is disposed. A target that cannot be reached refuses the channel,
+        /// so that whoever connected on the server's side is not kept.
         /// </summary>
-        internal Task RelayAsync(SshMuxChannel Channel)
+        internal async ValueTask<Func<SshMuxChannel, Task>?> AnswerAsync()
         {
-
-            CancellationToken token;
 
             try
             {
-                token = cts.Token;
-            }
-            catch (ObjectDisposedException)
-            {
-                // Disposed between the channel's arrival and now.
-                return Channel.CloseAsync().AsTask();
-            }
 
-            return SshRemoteForwarding.ConnectAndRelayAsync(Channel, LocalHost, LocalPort, dnsClient, token);
+                var token  = cts.Token;
+                var socket = await SshRemoteForwarding.ConnectAsync(LocalHost, LocalPort, dnsClient, token).ConfigureAwait(false);
+
+                return channel => SshTcpRelay.RelayAsync(channel, socket, token);
+
+            }
+            catch (Exception)
+            {
+                // Not reached, or the forward was disposed of meanwhile. The server learns nothing about
+                // this side's network but that.
+                throw new SshChannelOpenException(SshChannelOpenException.ConnectFailed, "connect failed");
+            }
 
         }
 
