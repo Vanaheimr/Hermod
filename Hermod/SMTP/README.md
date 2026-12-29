@@ -152,6 +152,12 @@ Last verified: **2026-10-15**
   cuts short the attempts under way - they do not count - and returns when what
   became of every message is written
   (`SMTPOutboundClientTests.Interrupted`).
+- When the next hop takes some recipients of a message and refuses others for
+  now, those wait for `RetryIntervals`, `MaxRetries` and `GiveUpAfter` as a
+  message refused as a whole does (RFC 5321 §4.5.4.1). Recipients over the
+  number it takes in a transaction (`452 4.5.3`) were not refused: they go in
+  the next transaction, which does not count as a retry (§4.5.3.1.8)
+  (`SMTPOutboundClientTests.PartlyRefused`).
 - All DNS (TXT, MX, A/AAAA, PTR, MTA-STS, TLSA, and DNSSEC RRSIG/DNSKEY/DS) goes
   through the injected Hermod `DNSClient`; there are no `nslookup`/`dig`
   subprocesses or `System.Net.Dns` calls in the active code.
