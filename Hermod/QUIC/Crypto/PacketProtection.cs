@@ -97,6 +97,12 @@ public sealed class PacketProtection : IDisposable
     // ---- AEAD encrypt/decrypt --------------------------------------------------------------
 
     /// <summary>
+    /// How many packets these keys have protected: an AEAD takes only so many with one key
+    /// (RFC 9001 §6.6, see <see cref="AeadLimits"/>).
+    /// </summary>
+    public ulong PacketsProtected { get; private set; }
+
+    /// <summary>
     /// Encrypts <paramref name="plaintext"/> with the header as associated data.
     /// <paramref name="output"/> must hold <c>plaintext.Length + 16</c> bytes; the return value is the written length.
     /// </summary>
@@ -111,6 +117,7 @@ public sealed class PacketProtection : IDisposable
             _chacha.Encrypt(nonce, plaintext, ciphertext, tag, header);
         else
             _aesGcm!.Encrypt(nonce, plaintext, ciphertext, tag, header);
+        PacketsProtected++;
         return plaintext.Length + TagLength;
     }
 
