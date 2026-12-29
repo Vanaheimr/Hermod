@@ -24,7 +24,7 @@ using System.Text;
 namespace org.GraphDefined.Vanaheimr.Hermod.HTTP3.WebTransport;
 
 /// <summary>
-/// Application protocol negotiation for WebTransport (draft-ietf-webtrans-http3-13 §3.3): in the
+/// Application protocol negotiation for WebTransport (draft-ietf-webtrans-http3-17 §3.3): in the
 /// CONNECT request the client offers protocols in order of preference via
 /// <c>WT-Available-Protocols</c> (a structured-fields list of strings, RFC 9651); the server picks
 /// exactly one of them in the 2xx response via <c>WT-Protocol</c> (an SF item string). Value types

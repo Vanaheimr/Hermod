@@ -38,7 +38,7 @@ hand-rolled.
 | `UdpBatchSender.cs` | One `sendmsg` per batch via UDP_SEGMENT (GSO) where the platform offers it, a plain send loop otherwise |
 | `QPack/` | RFC 9204: static + dynamic table, Huffman, encoder/decoder, encoder-stream instructions |
 | `WebSocket/` | RFC 6455 framing on top of a tunnel — see [its README](WebSocket/README.md) |
-| `WebTransport/` | draft-ietf-webtrans-http3-13: sessions, streams, datagrams, capsules, flow control |
+| `WebTransport/` | draft-ietf-webtrans-http3-17, and the drafts back to 07: sessions, streams, datagrams, capsules, flow control |
 
 ## Two layers, on purpose
 
@@ -102,6 +102,11 @@ The cancellation token is cancelled when the client aborts the request (RFC 9114
 §4.1.1) or the server stops. A handler that throws produces a 500, never a connection
 error.
 
+A request the client resets gives its stream back at once, but its handler runs until
+it heeds the token. So at most twice as many handlers run on a connection as the client
+may have requests open at first, those of reset requests included. Past that a request
+is refused with H3_REQUEST_REJECTED, which the client may repeat.
+
 ### Bodies that do not fit in memory
 
 Responses stream from a `Stream`, and the pump only reads the next chunk while less
@@ -149,8 +154,23 @@ new Http3ServerConnection(certificate, handler,
 ```
 
 A WebTransport session gives you unidirectional and bidirectional streams, unreliable
-datagrams, the session-bound keying-material exporter (draft §4.7) and the
+datagrams, the session-bound keying-material exporter (draft §4.8) and the
 flow-control capsules — the whole draft, not a subset.
+
+- **Which draft** a session speaks follows from the SETTINGS of both sides (§7.1): the
+  highest both have, of 17, 15, 13 and 07. `Version` of the session says which.
+  Browsers speak 07 today.
+- **Flow control** is on where both sides announce a limit. `Write` takes everything and
+  holds back what the peer has not granted yet (`BlockedBytes`); new credit goes out as the application
+  reads. Without flow control a connection has one session at a time (since draft-15).
+- **`Drain()`** asks the peer to wind the session down (WT_DRAIN_SESSION). `IsDraining`
+  says that the peer asked, or sent a GOAWAY.
+- **`WebTransportOriginAllowed`** decides on the `origin` of a browser's request; what
+  it turns down is answered with 403.
+- **`requireProtocol`** of `ConnectWebTransport` ends the session with WT_ALPN_ERROR
+  where the server picks none of the offered protocols. A pick that was not offered
+  always does.
+- **`SessionErrorCode`** says why a session ended that broke a rule of the draft.
 
 What is over is let go of:
 - A tunnel once both its directions are: each side's FIN or reset.
@@ -172,14 +192,15 @@ you have called `ForgetRequest` for it, as it does with a request.
 | **8441 / 9220** | Bootstrapping WebSockets with HTTP/2 / HTTP/3 | ✅ Extended CONNECT, `SETTINGS_ENABLE_CONNECT_PROTOCOL`, tunnel bytes in DATA frames |
 | **6455** | The WebSocket Protocol | ✅ Framing, close handshake, `permessage-deflate` |
 | **9297 / 9221** | HTTP Datagrams / QUIC DATAGRAM frames | ✅ `SETTINGS_H3_DATAGRAM`, quarter-stream-ID mapping, unreliable delivery to a tunnel |
-| **draft-ietf-webtrans-http3-13** | WebTransport over HTTP/3 | ✅ Complete: sessions, uni/bidi streams, datagrams, capsules, flow control, protocol negotiation (§3.3), keying-material exporter (§4.7) |
+| **draft-ietf-webtrans-http3-17** | WebTransport over HTTP/3 | ✅ Complete: sessions, uni/bidi streams, datagrams, capsules, flow control, draining, protocol negotiation (§3.3), keying-material exporter (§4.8); drafts 15, 13 and 07 for peers that speak those (§7.1) |
+| **9849 / 9460** | Encrypted Client Hello / HTTPS records | ✅ In the TLS engine of [QUIC](../QUIC/README.md); `Http3Client` finds the configurations in DNS, retries once with `retry_configs`, and sends GREASE where there are none |
 | **9110 / 9111** | HTTP Semantics / Caching | ◑ Only what §4 of RFC 9114 requires of a mapping — this is not a full HTTP semantics layer |
 | **9114 §4.6** | Server push | ⬜ Deliberately not implemented — see below |
 
 ## Interop
 
 The server answers `curl --http3` in two independent builds (ngtcp2/LibreSSL and
-OpenSSL-QUIC) and, as of 2026-07-30, **Chrome 150 and Edge 150** — the browsers pass
+OpenSSL-QUIC) and, as of 2026-12-29, **Chrome 159 and Edge 159** — the browsers pass
 a self-test page covering a 300 KB body verified byte for byte, a 64 KiB request body,
 103 Early Hints with trailers, and a complete WebTransport session with datagram,
 bidirectional and unidirectional echo.
@@ -200,7 +221,7 @@ which drives this code over real sockets.
 
 ## Test
 
-247 tests live under [`HermodTests/HTTP3`](../../HermodTests/HTTP3), grouped the way
+490 tests live under [`HermodTests/HTTP3`](../../HermodTests/HTTP3), grouped the way
 this folder is:
 
 | Folder | Covers |
@@ -209,9 +230,9 @@ this folder is:
 | `Connection/` | End-to-end client↔server, GOAWAY, request cancellation, SETTINGS timing, injected clocks |
 | `Messages/` | Frames, the frame/stream state machine, malformed detection, trailers and 1xx, field-section size, priorities |
 | `QPack/` | RFC 9204 vectors, dynamic table, encoder↔decoder round trips over the full stack |
-| `Security/` | 0-RTT and its anti-replay, mutual TLS, stateless Retry, server hardening, keying-material export |
+| `Security/` | 0-RTT and its anti-replay, Encrypted Client Hello, mutual TLS, stateless Retry, server hardening, keying-material export |
 | `Tunnels/` | HTTP datagrams, WebSockets over HTTP/3, tunnel thread-safety |
-| `WebTransport/` | Sessions, streams, capsules, protocol negotiation |
+| `WebTransport/` | Sessions, streams, capsules, flow control, the choice of the draft, protocol negotiation |
 | `Robustness/` | The seeded lossy link and the allocation/throughput regression guards |
 
 ```powershell

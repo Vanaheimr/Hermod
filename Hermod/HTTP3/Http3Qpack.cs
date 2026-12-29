@@ -98,6 +98,18 @@ internal sealed class Http3Qpack
     /// flow-control limits. <c>WtMaxSessions</c> = 0 ⇒ the peer accepts no WebTransport sessions.
     /// </summary>
     public ulong PeerWtMaxSessions { get; private set; }
+
+    /// <summary>
+    /// The highest draft of WebTransport the peer announced that we speak as well (§7.1), or
+    /// <c>null</c> where it announced none.
+    /// </summary>
+    public WebTransport.WebTransportVersion? PeerWtVersion { get; private set; }
+
+    private void PeerSpeaks(WebTransport.WebTransportVersion version)
+    {
+        if (PeerWtVersion is not { } known || version > known)
+            PeerWtVersion = version;
+    }
     public ulong PeerWtInitialMaxStreamsUni { get; private set; }
     public ulong PeerWtInitialMaxStreamsBidi { get; private set; }
     public ulong PeerWtInitialMaxData { get; private set; }
@@ -211,8 +223,10 @@ internal sealed class Http3Qpack
             RoutePeerStream(peer);
 
             // A stream that ends before its type has arrived (§6.2: to be tolerated) will never
-            // say what it is.
-            if (peer.Type is null && (stream.IsResetByPeer || stream.IsReceiveComplete))
+            // say what it is, nor a WebTransport stream without its session ID whose it is. After a
+            // RESET_STREAM_AT it may still.
+            if ((peer.Type is null || (peer.Type == WebTransport.WebTransportConstants.UniStreamType && _peerStreams.ContainsKey(id))) &&
+                (stream.IsResetAndRead || stream.IsReceiveComplete))
             {
                 HandBack(peer);
                 continue;
@@ -317,7 +331,7 @@ internal sealed class Http3Qpack
                 break;
 
             case WebTransport.WebTransportConstants.UniStreamType when OnWebTransportUniStream is not null:
-                // WebTransport uni stream (draft §4.1): 0x54 ‖ session ID ‖ payload. Read the session
+                // WebTransport uni stream (draft §4.2): 0x54 ‖ session ID ‖ payload. Read the session
                 // ID, then hand the stream to the WebTransport manager (which reads directly from then on).
                 var wtReader = new BufferReader(peer.Buffer.Span);
                 if (!wtReader.TryReadVarInt(out ulong wtSessionId))
@@ -325,7 +339,9 @@ internal sealed class Http3Qpack
                 byte[] wtLeftover = peer.Buffer.Span[wtReader.Position..].ToArray();
                 _webTransportUniStreams.Add(peer.Stream.Id.Value); // the WebTransport manager from now on
                 _peerStreams.Remove(peer.Stream.Id.Value);
-                OnWebTransportUniStream(peer.Stream, wtSessionId, wtLeftover);
+                // The type was read before, in however many bytes: a varint need not be the shortest.
+                int wtHeader = (int)peer.Stream.Receive.ReadOffset - wtLeftover.Length;
+                OnWebTransportUniStream(peer.Stream, wtSessionId, wtHeader, wtLeftover);
                 break;
 
             default:
@@ -359,10 +375,10 @@ internal sealed class Http3Qpack
     public Action<ulong>? OnStreamDone { get; set; }
 
     /// <summary>
-    /// Callback for a recognised WebTransport uni stream (draft §4.1): (stream, session ID, payload
-    /// already read along). When set, the HTTP/3 layer announces WebTransport.
+    /// Callback for a recognised WebTransport uni stream (draft §4.2): (stream, session ID, length
+    /// of the header, payload already read along). Set where the HTTP/3 layer announces WebTransport.
     /// </summary>
-    public Action<QuicStream, ulong, byte[]>? OnWebTransportUniStream { get; set; }
+    public Action<QuicStream, ulong, int, byte[]>? OnWebTransportUniStream { get; set; }
 
     /// <summary>
     /// Frame state machine of the control stream (RFC 9114 §6.2.1, §7.2). Returns <c>false</c>
@@ -423,6 +439,11 @@ internal sealed class Http3Qpack
                 return false;
             case Http3FrameType.PriorityUpdateRequest:
                 return HandlePriorityUpdate(frame);
+
+            case WebTransport.WebTransportConstants.BidiStreamSignal when OnWebTransportUniStream is not null:
+                // draft-ietf-webtrans-http3 §4.3: only ever the first bytes of a bidirectional stream.
+                _fatal(Http3Error.FrameUnexpected, "WT_STREAM on control stream");
+                return false;
 
             default:
                 if (IsReservedHttp2FrameType(frame.Type))
@@ -556,12 +577,32 @@ internal sealed class Http3Qpack
                 }
                 PeerH3Datagram = value == 1;
             }
-            // Either codepoint counts (draft-webtrans-http3 §9.2 and the draft-07 value browsers still
-            // send). A peer that sends both sends the same number twice, so last-wins is harmless;
-            // one that sends only the old one is understood all the same.
+            // Each draft of WebTransport has its codepoint, and a peer sends those of all it speaks
+            // (draft-17 §7.1). Browsers send that of draft-07 only, and are understood all the same.
+            else if (id == WebTransport.WebTransportConstants.SettingEnabled)
+            {
+                if (_weAreClient && value > 1)
+                {
+                    _fatal(Http3Error.SettingsError, "WT_ENABLED must be 0 or 1"); // draft-17 §3.1
+                    return false;
+                }
+                if (!_weAreClient || value == 1) // from a client it says which draft, not whether
+                    PeerSpeaks(WebTransport.WebTransportVersion.Draft17);
+            }
+            else if (id == WebTransport.WebTransportConstants.SettingEnabledDraft15)
+            {
+                if (value > 0)
+                    PeerSpeaks(WebTransport.WebTransportVersion.Draft15);
+            }
             else if (id == WebTransport.WebTransportConstants.SettingMaxSessions ||
                      id == WebTransport.WebTransportConstants.SettingMaxSessionsDraft07)
+            {
                 PeerWtMaxSessions = value;
+                if (value > 0)
+                    PeerSpeaks(id == WebTransport.WebTransportConstants.SettingMaxSessions
+                                   ? WebTransport.WebTransportVersion.Draft13
+                                   : WebTransport.WebTransportVersion.Draft07);
+            }
             else if (id == WebTransport.WebTransportConstants.SettingInitialMaxStreamsUni)
                 PeerWtInitialMaxStreamsUni = value;
             else if (id == WebTransport.WebTransportConstants.SettingInitialMaxStreamsBidi)

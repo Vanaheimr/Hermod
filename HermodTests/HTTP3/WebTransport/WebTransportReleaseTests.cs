@@ -31,7 +31,7 @@ using org.GraphDefined.Vanaheimr.Hermod.Quic.Tls.Handshake;
 namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP3.WebTransport;
 
 /// <summary>
-/// WebTransport lets go of what is over (draft-ietf-webtrans-http3-13): a session's streams once
+/// WebTransport lets go of what is over (draft-ietf-webtrans-http3): a session's streams once
 /// they are done, a session once it has ended, and streams that arrive for a session that has. Both
 /// connections used to keep every session and every stream of one for as long as they lived.
 /// </summary>

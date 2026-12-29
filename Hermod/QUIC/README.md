@@ -283,20 +283,21 @@ Verified against `openssl s_server` and `openssl s_client` of OpenSSL 3.5 with
 
 | RFC / draft | Title | Status |
 |---|---|---|
-| **9000** | QUIC: A UDP-Based Multiplexed and Secure Transport | ✅ Packets, frames, streams, flow control, connection lifecycle, migration incl. preferred_address, CID management, stateless reset, version negotiation, Retry (incl. stateless), NEW_TOKEN, path MTU discovery, transport-error matrix |
-| **9001** | Using TLS to Secure QUIC | ✅ Initial/handshake/1-RTT keys, header protection, key update, key discard, 0-RTT, Retry integrity. Appendix A vectors byte-exact |
+| **9000** | QUIC: A UDP-Based Multiplexed and Secure Transport | ✅ Packets, frames, streams, flow control, connection lifecycle, migration incl. preferred_address, CID management, stateless reset, version negotiation, Retry (incl. stateless), NEW_TOKEN, path MTU discovery, bounded CRYPTO buffers (§7.5), transport-error matrix |
+| **9001** | Using TLS to Secure QUIC | ✅ Initial/handshake/1-RTT keys, header protection, key update (also by itself, ahead of the AEAD limits of §6.6), key discard, 0-RTT, Retry integrity. Appendix A vectors byte-exact |
 | **9002** | QUIC Loss Detection and Congestion Control | ✅ RTT estimation, ACK-based + PTO loss detection, NewReno, pacing, persistent congestion |
 | **8446** | TLS 1.3 | ✅ Full handshake engine: HelloRetryRequest, session resumption/PSK, 0-RTT, client certificates. Key schedule verified against RFC 8448 |
+| **9849 / 9180** | Encrypted Client Hello / HPKE | ✅ Client, and server in shared mode: `retry_configs`, HelloRetryRequest, GREASE. HPKE is the one of .NET. A client that offers ECH offers no resumption ticket |
 | **7250** | Raw Public Keys in TLS | ✅ `server_certificate_type` and `client_certificate_type` in ClientHello and EncryptedExtensions, as server and as client; for key-pinned peers |
 | **8448** | Example Handshake Traces for TLS 1.3 | ✅ Used as test vectors for the key schedule and exporter |
 | **7748 / 8032 / 8410** | X25519, X448, Ed25519, Ed448 | ✅ Key exchange + signatures (via BouncyCastle) |
 | **FIPS 204 / draft-ietf-tls-mldsa** | ML-DSA certificates | ✅ BCL-native; a fully post-quantum handshake runs end-to-end |
 | **draft-ietf-tls-hybrid-design** | X25519MLKEM768 hybrid key exchange | ✅ |
-| **draft-ietf-quic-reliable-stream-reset** | RESET_STREAM_AT | ✅ `reset_stream_at` transport parameter + frame 0x24 |
+| **draft-ietf-quic-reliable-stream-reset** | RESET_STREAM_AT | ✅ `reset_stream_at` transport parameter + frame 0x24; `ResetAt` may promise bytes not sent yet, `ReliablePrefix` covers a reset that STOP_SENDING asks for |
 | **draft-ietf-quic-ack-frequency** | ACK Frequency | ✅ `min_ack_delay` transport parameter + ACK_FREQUENCY (0xaf) / IMMEDIATE_ACK (0x1f); receiver honours the negotiated thresholds incl. the §6.2 reordering window, sender API is opt-in |
 | **draft-ietf-quic-qlog-\*** | qlog main schema 14 / QUIC events 13 | ✅ JSON-SEQ traces, qvis-ready |
 | **9369** | QUIC Version 2 | ◑ Recognised for version negotiation; v1 is what we speak |
-| **8899** | Datagram PLPMTUD | ⬜ Not implemented — see below |
+| **8899** | Datagram PLPMTUD | ✅ As RFC 9000 §14.3 uses it — see [above](#path-mtu-discovery-rfc-9000-143) |
 
 ## Interop
 
@@ -320,7 +321,7 @@ TLS with a client certificate from an OpenSSL CA.
 
 ## Test
 
-358 tests live under [`HermodTests/QUIC`](../../HermodTests/QUIC), mirroring this
+541 tests live under [`HermodTests/QUIC`](../../HermodTests/QUIC), mirroring this
 folder layout.
 
 ```powershell
@@ -389,8 +390,9 @@ stays until its connection ends.
 
 ## Not here yet
 
-- **Receive-side GRO and per-connection parallelism** — send-side GSO exists;
-  the receive path is still one loop.
+- **Receive-side GRO of the kernel** — send-side GSO exists. `Http3Server` drains what
+  its socket holds in batches and works on the connections in parallel, but every
+  datagram is a receive call of its own.
 - Delayed acknowledgments per RFC 9000 §13.2.2 are on by default
   (`DelayedAcknowledgments`). The **draft ACK-frequency extension** on top of them
   is implemented: we advertise `min_ack_delay` and honour a peer's ACK_FREQUENCY /
