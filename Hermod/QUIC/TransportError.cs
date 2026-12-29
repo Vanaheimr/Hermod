@@ -15,33 +15,36 @@
  * limitations under the License.
  */
 
-namespace org.GraphDefined.Vanaheimr.Hermod.Quic;
-
-/// <summary>
-/// QUIC transport error codes (RFC 9000, §20.1) for CONNECTION_CLOSE (type 0x1c).
-/// </summary>
-public enum TransportError : ulong
+namespace org.GraphDefined.Vanaheimr.Hermod.Quic
 {
-    NoError = 0x00,
-    InternalError = 0x01,
-    ConnectionRefused = 0x02,
-    FlowControlError = 0x03,
-    StreamLimitError = 0x04,
-    StreamStateError = 0x05,
-    FinalSizeError = 0x06,
-    FrameEncodingError = 0x07,
-    TransportParameterError = 0x08,
-    ConnectionIdLimitError = 0x09,
-    ProtocolViolation = 0x0a,
-    InvalidToken = 0x0b,
-    ApplicationError = 0x0c,
-    CryptoBufferExceeded = 0x0d,
-    KeyUpdateError = 0x0e,
-    AeadLimitReached = 0x0f,
-    NoViablePath = 0x10,
 
     /// <summary>
-    /// Base value for crypto errors (0x0100–0x01ff): 0x0100 + TLS alert.
+    /// QUIC transport error codes (RFC 9000, §20.1) for CONNECTION_CLOSE (type 0x1c).
     /// </summary>
-    CryptoErrorBase = 0x0100,
+    public enum TransportError : ulong
+    {
+        NoError = 0x00,
+        InternalError = 0x01,
+        ConnectionRefused = 0x02,
+        FlowControlError = 0x03,
+        StreamLimitError = 0x04,
+        StreamStateError = 0x05,
+        FinalSizeError = 0x06,
+        FrameEncodingError = 0x07,
+        TransportParameterError = 0x08,
+        ConnectionIdLimitError = 0x09,
+        ProtocolViolation = 0x0a,
+        InvalidToken = 0x0b,
+        ApplicationError = 0x0c,
+        CryptoBufferExceeded = 0x0d,
+        KeyUpdateError = 0x0e,
+        AeadLimitReached = 0x0f,
+        NoViablePath = 0x10,
+
+        /// <summary>
+        /// Base value for crypto errors (0x0100–0x01ff): 0x0100 + TLS alert.
+        /// </summary>
+        CryptoErrorBase = 0x0100,
+    }
+
 }

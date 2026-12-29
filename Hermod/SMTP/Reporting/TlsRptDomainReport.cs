@@ -27,12 +27,15 @@ using org.GraphDefined.Vanaheimr.Illias;
 
 #endregion
 
-namespace org.GraphDefined.Vanaheimr.Hermod.SMTP;
+namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
+{
 
-/// <summary>
-/// A per-domain TLS-RPT report ready for JSON serialization + delivery.
-/// </summary>
-public sealed record TlsRptDomainReport(String                            PolicyDomain,
-                                        DateTimeOffset                    WindowBegin,
-                                        DateTimeOffset                    WindowEnd,
-                                        IReadOnlyList<TlsRptPolicyReport> Policies);
+    /// <summary>
+    /// A per-domain TLS-RPT report ready for JSON serialization + delivery.
+    /// </summary>
+    public sealed record TlsRptDomainReport(String                            PolicyDomain,
+                                            DateTimeOffset                    WindowBegin,
+                                            DateTimeOffset                    WindowEnd,
+                                            IReadOnlyList<TlsRptPolicyReport> Policies);
+
+}

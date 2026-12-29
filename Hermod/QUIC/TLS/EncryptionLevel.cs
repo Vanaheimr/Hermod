@@ -15,15 +15,18 @@
  * limitations under the License.
  */
 
-namespace org.GraphDefined.Vanaheimr.Hermod.Quic.Tls;
-
-/// <summary>
-/// The encryption levels of QUIC/TLS 1.3 (RFC 9001 §2.1). Each level has its own keys, its own
-/// packet-number space and its own CRYPTO byte stream. 0-RTT is not (yet) used.
-/// </summary>
-public enum EncryptionLevel : byte
+namespace org.GraphDefined.Vanaheimr.Hermod.Quic.Tls
 {
-    Initial = 0,
-    Handshake = 1,
-    Application = 2,
+
+    /// <summary>
+    /// The encryption levels of QUIC/TLS 1.3 (RFC 9001 §2.1). Each level has its own keys, its own
+    /// packet-number space and its own CRYPTO byte stream. 0-RTT is not (yet) used.
+    /// </summary>
+    public enum EncryptionLevel : byte
+    {
+        Initial = 0,
+        Handshake = 1,
+        Application = 2,
+    }
+
 }

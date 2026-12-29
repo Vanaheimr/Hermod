@@ -15,16 +15,19 @@
  * limitations under the License.
  */
 
-namespace org.GraphDefined.Vanaheimr.Hermod.Quic.Tls.Handshake;
+namespace org.GraphDefined.Vanaheimr.Hermod.Quic.Tls.Handshake
+{
 
-/// <summary>
-/// A server sent a post-handshake CertificateRequest, which RFC 9001 §4.4 forbids: QUIC's
-/// multiplexing "prevents clients from correlating the certificate request with the application-level
-/// event that triggered it", so servers MUST NOT send one and clients MUST treat receipt as a
-/// connection error of type PROTOCOL_VIOLATION.
-/// <para>
-/// Its own type, so the QUIC layer above can map it to that specific transport error rather than to
-/// the generic crypto failure every other handshake exception becomes.
-/// </para>
-/// </summary>
-public sealed class PostHandshakeAuthenticationException(string message) : Exception(message);
+    /// <summary>
+    /// A server sent a post-handshake CertificateRequest, which RFC 9001 §4.4 forbids: QUIC's
+    /// multiplexing "prevents clients from correlating the certificate request with the application-level
+    /// event that triggered it", so servers MUST NOT send one and clients MUST treat receipt as a
+    /// connection error of type PROTOCOL_VIOLATION.
+    /// <para>
+    /// Its own type, so the QUIC layer above can map it to that specific transport error rather than to
+    /// the generic crypto failure every other handshake exception becomes.
+    /// </para>
+    /// </summary>
+    public sealed class PostHandshakeAuthenticationException(string message) : Exception(message);
+
+}

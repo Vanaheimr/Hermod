@@ -23,59 +23,62 @@ using org.GraphDefined.Vanaheimr.Hermod.HTTP3.Qpack;
 
 #endregion
 
-namespace org.GraphDefined.Vanaheimr.Hermod.Benchmarks;
-
-[MemoryDiagnoser]
-public class QpackBenchmarks
+namespace org.GraphDefined.Vanaheimr.Hermod.Benchmarks
 {
 
-    private HeaderField[] requestHeaders  = [];
-    private HeaderField[] responseHeaders = [];
-    private Byte[]        encodedRequest  = [];
-    private Byte[]        encodedResponse = [];
-
-    [GlobalSetup]
-    public void Setup()
+    [MemoryDiagnoser]
+    public class QpackBenchmarks
     {
 
-        requestHeaders = [
-            new HeaderField(":method",         "GET"),
-            new HeaderField(":scheme",         "https"),
-            new HeaderField(":authority",      "api.example.org"),
-            new HeaderField(":path",           "/api/v1/stations/DE-ABC-001/status"),
-            new HeaderField("accept",          "application/json"),
-            new HeaderField("accept-encoding", "gzip, deflate, br"),
-            new HeaderField("user-agent",      "Hermod-HTTP3/1.0"),
-            new HeaderField("x-trace-id",      "0194f0a17c2b70008000000000000001")
-        ];
+        private HeaderField[] requestHeaders  = [];
+        private HeaderField[] responseHeaders = [];
+        private Byte[]        encodedRequest  = [];
+        private Byte[]        encodedResponse = [];
 
-        responseHeaders = [
-            new HeaderField(":status",         "200"),
-            new HeaderField("content-type",    "application/json; charset=utf-8"),
-            new HeaderField("cache-control",   "no-cache"),
-            new HeaderField("content-length",  "1284"),
-            new HeaderField("server",          "Hermod/HTTP3")
-        ];
+        [GlobalSetup]
+        public void Setup()
+        {
 
-        encodedRequest  = QpackEncoder.Encode(requestHeaders);
-        encodedResponse = QpackEncoder.Encode(responseHeaders);
+            requestHeaders = [
+                new HeaderField(":method",         "GET"),
+                new HeaderField(":scheme",         "https"),
+                new HeaderField(":authority",      "api.example.org"),
+                new HeaderField(":path",           "/api/v1/stations/DE-ABC-001/status"),
+                new HeaderField("accept",          "application/json"),
+                new HeaderField("accept-encoding", "gzip, deflate, br"),
+                new HeaderField("user-agent",      "Hermod-HTTP3/1.0"),
+                new HeaderField("x-trace-id",      "0194f0a17c2b70008000000000000001")
+            ];
+
+            responseHeaders = [
+                new HeaderField(":status",         "200"),
+                new HeaderField("content-type",    "application/json; charset=utf-8"),
+                new HeaderField("cache-control",   "no-cache"),
+                new HeaderField("content-length",  "1284"),
+                new HeaderField("server",          "Hermod/HTTP3")
+            ];
+
+            encodedRequest  = QpackEncoder.Encode(requestHeaders);
+            encodedResponse = QpackEncoder.Encode(responseHeaders);
+
+        }
+
+        [Benchmark]
+        public Byte[] EncodeRequestHeaders()
+            => QpackEncoder.Encode(requestHeaders);
+
+        [Benchmark]
+        public QpackResult DecodeRequestHeaders()
+            => QpackDecoder.Decode(encodedRequest, out _);
+
+        [Benchmark]
+        public Byte[] EncodeResponseHeaders()
+            => QpackEncoder.Encode(responseHeaders);
+
+        [Benchmark]
+        public QpackResult DecodeResponseHeaders()
+            => QpackDecoder.Decode(encodedResponse, out _);
 
     }
-
-    [Benchmark]
-    public Byte[] EncodeRequestHeaders()
-        => QpackEncoder.Encode(requestHeaders);
-
-    [Benchmark]
-    public QpackResult DecodeRequestHeaders()
-        => QpackDecoder.Decode(encodedRequest, out _);
-
-    [Benchmark]
-    public Byte[] EncodeResponseHeaders()
-        => QpackEncoder.Encode(responseHeaders);
-
-    [Benchmark]
-    public QpackResult DecodeResponseHeaders()
-        => QpackDecoder.Decode(encodedResponse, out _);
 
 }

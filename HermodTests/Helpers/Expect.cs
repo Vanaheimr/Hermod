@@ -15,32 +15,35 @@
  * limitations under the License.
  */
 
-namespace org.GraphDefined.Vanaheimr.Hermod.Tests;
-
-/// <summary>
-/// Small NUnit test helpers that CHECK a condition and RETURN the checked value — handy when
-/// parsing (confirm an element's type and use it right away). Internally via
-/// <see cref="Assert.That(object, NUnit.Framework.Constraints.IResolveConstraint)"/>, i.e. NUnit-native.
-/// </summary>
-internal static class Expect
+namespace org.GraphDefined.Vanaheimr.Hermod.Tests
 {
-    /// <summary>
-    /// Confirms that <paramref name="value"/> is of type <typeparamref name="T"/> and returns it
-    /// typed.
-    /// </summary>
-    public static T Type<T>(object? value)
-    {
-        Assert.That(value, Is.TypeOf<T>());
-        return (T)value!;
-    }
 
     /// <summary>
-    /// Confirms that <paramref name="items"/> contains exactly one element and returns it.
+    /// Small NUnit test helpers that CHECK a condition and RETURN the checked value — handy when
+    /// parsing (confirm an element's type and use it right away). Internally via
+    /// <see cref="Assert.That(object, NUnit.Framework.Constraints.IResolveConstraint)"/>, i.e. NUnit-native.
     /// </summary>
-    public static T Single<T>(IEnumerable<T> items)
+    internal static class Expect
     {
-        var list = items.ToList();
-        Assert.That(list, Has.Count.EqualTo(1));
-        return list[0];
+        /// <summary>
+        /// Confirms that <paramref name="value"/> is of type <typeparamref name="T"/> and returns it
+        /// typed.
+        /// </summary>
+        public static T Type<T>(object? value)
+        {
+            Assert.That(value, Is.TypeOf<T>());
+            return (T)value!;
+        }
+
+        /// <summary>
+        /// Confirms that <paramref name="items"/> contains exactly one element and returns it.
+        /// </summary>
+        public static T Single<T>(IEnumerable<T> items)
+        {
+            var list = items.ToList();
+            Assert.That(list, Has.Count.EqualTo(1));
+            return list[0];
+        }
     }
+
 }

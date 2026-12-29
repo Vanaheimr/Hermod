@@ -25,18 +25,21 @@ using System.Text.RegularExpressions;
 
 #endregion
 
-namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server;
-
-/// <summary>
-/// A parsed inbound TLS-RPT aggregate report (RFC 8460 §4).
-/// </summary>
-public sealed record TlsRptReceivedReport(String?                              OrganizationName,
-                                          String?                              ReportId,
-                                          String?                              ContactInfo,
-                                          DateTimeOffset?                      StartDateTime,
-                                          DateTimeOffset?                      EndDateTime,
-                                          IReadOnlyList<TlsRptReceivedPolicy>  Policies)
+namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
 {
-    public Int64 TotalSuccess => Policies.Sum(p => p.SuccessCount);
-    public Int64 TotalFailure => Policies.Sum(p => p.FailureCount);
+
+    /// <summary>
+    /// A parsed inbound TLS-RPT aggregate report (RFC 8460 §4).
+    /// </summary>
+    public sealed record TlsRptReceivedReport(String?                              OrganizationName,
+                                              String?                              ReportId,
+                                              String?                              ContactInfo,
+                                              DateTimeOffset?                      StartDateTime,
+                                              DateTimeOffset?                      EndDateTime,
+                                              IReadOnlyList<TlsRptReceivedPolicy>  Policies)
+    {
+        public Int64 TotalSuccess => Policies.Sum(p => p.SuccessCount);
+        public Int64 TotalFailure => Policies.Sum(p => p.FailureCount);
+    }
+
 }

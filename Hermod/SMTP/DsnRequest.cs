@@ -22,18 +22,21 @@ using System.Text;
 
 #endregion
 
-namespace org.GraphDefined.Vanaheimr.Hermod.SMTP;
-
-/// <summary>
-/// DSN parameters from MAIL FROM and RCPT TO
-/// </summary>
-public sealed class DsnRequest
+namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 {
-    // From MAIL FROM
-    public string?      EnvId       { get; set; }   // ENVID=
-    public DsnRet?      Ret         { get; set; }                   // null: no RET
-    
-    // Per-recipient from RCPT TO
-    public DsnNotify?   Notify      { get; set; }                   // null: no NOTIFY
-    public string?      OriginalRecipient { get; set; }  // ORCPT=
+
+    /// <summary>
+    /// DSN parameters from MAIL FROM and RCPT TO
+    /// </summary>
+    public sealed class DsnRequest
+    {
+        // From MAIL FROM
+        public string?      EnvId       { get; set; }   // ENVID=
+        public DsnRet?      Ret         { get; set; }                   // null: no RET
+
+        // Per-recipient from RCPT TO
+        public DsnNotify?   Notify      { get; set; }                   // null: no NOTIFY
+        public string?      OriginalRecipient { get; set; }  // ORCPT=
+    }
+
 }

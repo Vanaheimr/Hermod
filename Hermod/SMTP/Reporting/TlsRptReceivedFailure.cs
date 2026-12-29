@@ -25,13 +25,16 @@ using System.Text.RegularExpressions;
 
 #endregion
 
-namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server;
+namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
+{
 
-/// <summary>
-/// One failure-details entry of a received TLS-RPT report (RFC 8460 §4.4).
-/// </summary>
-public sealed record TlsRptReceivedFailure(String   ResultType,
-                                           String?  SendingMtaIp,
-                                           String?  ReceivingMxHostname,
-                                           String?  ReceivingIp,
-                                           Int64    FailedSessionCount);
+    /// <summary>
+    /// One failure-details entry of a received TLS-RPT report (RFC 8460 §4.4).
+    /// </summary>
+    public sealed record TlsRptReceivedFailure(String   ResultType,
+                                               String?  SendingMtaIp,
+                                               String?  ReceivingMxHostname,
+                                               String?  ReceivingIp,
+                                               Int64    FailedSessionCount);
+
+}

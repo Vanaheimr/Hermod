@@ -21,54 +21,57 @@ using org.GraphDefined.Vanaheimr.Hermod.Quic.Core.Buffers;
 
 #endregion
 
-namespace org.GraphDefined.Vanaheimr.Hermod.Quic.Frames;
-
-/// <summary>
-/// ACK_FREQUENCY frame (type 0xaf, draft-ietf-quic-ack-frequency §4): the data sender tells the
-/// receiver how to delay its acknowledgments. Ack-eliciting and congestion controlled.
-/// </summary>
-/// <param name="SequenceNumber">Monotonically increasing; the receiver ignores any frame whose
-/// sequence number is not larger than the largest it has processed.</param>
-/// <param name="AckElicitingThreshold">Maximum ack-eliciting packets the receiver may take in
-/// without acknowledging (0 = acknowledge every packet; 1 = the RFC 9000 §13.2.2 default).</param>
-/// <param name="RequestedMaxAckDelayUs">The value the receiver should adopt as its max_ack_delay,
-/// in MICROSECONDS (the max_ack_delay transport parameter is in milliseconds).</param>
-/// <param name="ReorderingThreshold">Minimum packet reordering that triggers an immediate ACK
-/// (§6.2); 0 = out-of-order packets never do, 1 = the RFC 9000 §13.2 default.</param>
-public sealed record AckFrequencyFrame(
-    ulong SequenceNumber,
-    ulong AckElicitingThreshold,
-    ulong RequestedMaxAckDelayUs,
-    ulong ReorderingThreshold) : Frame
+namespace org.GraphDefined.Vanaheimr.Hermod.Quic.Frames
 {
-    public override void Write(ref BufferWriter writer)
+
+    /// <summary>
+    /// ACK_FREQUENCY frame (type 0xaf, draft-ietf-quic-ack-frequency §4): the data sender tells the
+    /// receiver how to delay its acknowledgments. Ack-eliciting and congestion controlled.
+    /// </summary>
+    /// <param name="SequenceNumber">Monotonically increasing; the receiver ignores any frame whose
+    /// sequence number is not larger than the largest it has processed.</param>
+    /// <param name="AckElicitingThreshold">Maximum ack-eliciting packets the receiver may take in
+    /// without acknowledging (0 = acknowledge every packet; 1 = the RFC 9000 §13.2.2 default).</param>
+    /// <param name="RequestedMaxAckDelayUs">The value the receiver should adopt as its max_ack_delay,
+    /// in MICROSECONDS (the max_ack_delay transport parameter is in milliseconds).</param>
+    /// <param name="ReorderingThreshold">Minimum packet reordering that triggers an immediate ACK
+    /// (§6.2); 0 = out-of-order packets never do, 1 = the RFC 9000 §13.2 default.</param>
+    public sealed record AckFrequencyFrame(
+        ulong SequenceNumber,
+        ulong AckElicitingThreshold,
+        ulong RequestedMaxAckDelayUs,
+        ulong ReorderingThreshold) : Frame
     {
-        writer.WriteVarInt(FrameType.AckFrequency);
-        writer.WriteVarInt(SequenceNumber);
-        writer.WriteVarInt(AckElicitingThreshold);
-        writer.WriteVarInt(RequestedMaxAckDelayUs);
-        writer.WriteVarInt(ReorderingThreshold);
+        public override void Write(ref BufferWriter writer)
+        {
+            writer.WriteVarInt(FrameType.AckFrequency);
+            writer.WriteVarInt(SequenceNumber);
+            writer.WriteVarInt(AckElicitingThreshold);
+            writer.WriteVarInt(RequestedMaxAckDelayUs);
+            writer.WriteVarInt(ReorderingThreshold);
+        }
+
+        public static bool TryReadBody(ref BufferReader reader, out AckFrequencyFrame? frame)
+        {
+            frame = null;
+            if (!reader.TryReadVarInt(out ulong sequenceNumber) ||
+                !reader.TryReadVarInt(out ulong ackElicitingThreshold) ||
+                !reader.TryReadVarInt(out ulong requestedMaxAckDelayUs) ||
+                !reader.TryReadVarInt(out ulong reorderingThreshold))
+                return false;
+            frame = new AckFrequencyFrame(sequenceNumber, ackElicitingThreshold, requestedMaxAckDelayUs, reorderingThreshold);
+            return true;
+        }
     }
 
-    public static bool TryReadBody(ref BufferReader reader, out AckFrequencyFrame? frame)
+    /// <summary>
+    /// IMMEDIATE_ACK frame (type 0x1f, draft-ietf-quic-ack-frequency §5): carries no fields and asks the
+    /// receiver to send an ACK at once. Ack-eliciting; not retransmitted when lost (§5).
+    /// </summary>
+    public sealed record ImmediateAckFrame : Frame
     {
-        frame = null;
-        if (!reader.TryReadVarInt(out ulong sequenceNumber) ||
-            !reader.TryReadVarInt(out ulong ackElicitingThreshold) ||
-            !reader.TryReadVarInt(out ulong requestedMaxAckDelayUs) ||
-            !reader.TryReadVarInt(out ulong reorderingThreshold))
-            return false;
-        frame = new AckFrequencyFrame(sequenceNumber, ackElicitingThreshold, requestedMaxAckDelayUs, reorderingThreshold);
-        return true;
+        public static readonly ImmediateAckFrame Instance = new();
+        public override void Write(ref BufferWriter writer) => writer.WriteVarInt(FrameType.ImmediateAck);
     }
-}
 
-/// <summary>
-/// IMMEDIATE_ACK frame (type 0x1f, draft-ietf-quic-ack-frequency §5): carries no fields and asks the
-/// receiver to send an ACK at once. Ack-eliciting; not retransmitted when lost (§5).
-/// </summary>
-public sealed record ImmediateAckFrame : Frame
-{
-    public static readonly ImmediateAckFrame Instance = new();
-    public override void Write(ref BufferWriter writer) => writer.WriteVarInt(FrameType.ImmediateAck);
 }

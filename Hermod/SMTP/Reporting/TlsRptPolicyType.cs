@@ -27,23 +27,26 @@ using org.GraphDefined.Vanaheimr.Illias;
 
 #endregion
 
-namespace org.GraphDefined.Vanaheimr.Hermod.SMTP;
-
-/// <summary>
-/// Which TLS security policy governed an outbound delivery attempt (RFC 8460 §4.2).
-/// </summary>
-public enum TlsRptPolicyType
+namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 {
+
     /// <summary>
-    /// MTA-STS policy (RFC 8461).
+    /// Which TLS security policy governed an outbound delivery attempt (RFC 8460 §4.2).
     /// </summary>
-    Sts,
-    /// <summary>
-    /// DANE / TLSA policy (RFC 7672).
-    /// </summary>
-    Tlsa,
-    /// <summary>
-    /// No STS or DANE policy applied to the session.
-    /// </summary>
-    NoPolicyFound
+    public enum TlsRptPolicyType
+    {
+        /// <summary>
+        /// MTA-STS policy (RFC 8461).
+        /// </summary>
+        Sts,
+        /// <summary>
+        /// DANE / TLSA policy (RFC 7672).
+        /// </summary>
+        Tlsa,
+        /// <summary>
+        /// No STS or DANE policy applied to the session.
+        /// </summary>
+        NoPolicyFound
+    }
+
 }

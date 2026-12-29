@@ -25,14 +25,17 @@ using System.Text.RegularExpressions;
 
 #endregion
 
-namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server;
+namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
+{
 
-/// <summary>
-/// One policy block of a received TLS-RPT report (RFC 8460 §4).
-/// </summary>
-public sealed record TlsRptReceivedPolicy(String                                PolicyType,
-                                          String?                               PolicyDomain,
-                                          IReadOnlyList<String>                 MxHosts,
-                                          Int64                                 SuccessCount,
-                                          Int64                                 FailureCount,
-                                          IReadOnlyList<TlsRptReceivedFailure>  Failures);
+    /// <summary>
+    /// One policy block of a received TLS-RPT report (RFC 8460 §4).
+    /// </summary>
+    public sealed record TlsRptReceivedPolicy(String                                PolicyType,
+                                              String?                               PolicyDomain,
+                                              IReadOnlyList<String>                 MxHosts,
+                                              Int64                                 SuccessCount,
+                                              Int64                                 FailureCount,
+                                              IReadOnlyList<TlsRptReceivedFailure>  Failures);
+
+}

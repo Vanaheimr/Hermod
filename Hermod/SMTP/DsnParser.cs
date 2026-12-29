@@ -22,112 +22,115 @@ using System.Text;
 
 #endregion
 
-namespace org.GraphDefined.Vanaheimr.Hermod.SMTP;
-
-/// <summary>
-/// Parse DSN parameters from SMTP commands
-/// </summary>
-public static class DsnParser
+namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 {
-    /// <summary>
-    /// Parse MAIL FROM parameters for DSN
-    /// </summary>
-    public static (string? EnvId, DsnRet? Ret) ParseMailFromParams(string parameters)
-    {
-        string? envId = null;
-        DsnRet? ret   = null;          // RFC 3461 §5.2.1 (b): no RET is not RET=FULL
 
-        var parts = parameters.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        foreach (var part in parts)
+    /// <summary>
+    /// Parse DSN parameters from SMTP commands
+    /// </summary>
+    public static class DsnParser
+    {
+        /// <summary>
+        /// Parse MAIL FROM parameters for DSN
+        /// </summary>
+        public static (string? EnvId, DsnRet? Ret) ParseMailFromParams(string parameters)
         {
-            if (part.StartsWith("ENVID=", StringComparison.OrdinalIgnoreCase))
+            string? envId = null;
+            DsnRet? ret   = null;          // RFC 3461 §5.2.1 (b): no RET is not RET=FULL
+
+            var parts = parameters.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            foreach (var part in parts)
             {
-                envId = part[6..];
-            }
-            else if (part.StartsWith("RET=", StringComparison.OrdinalIgnoreCase))
-            {
-                ret = part[4..].ToUpperInvariant() switch
+                if (part.StartsWith("ENVID=", StringComparison.OrdinalIgnoreCase))
                 {
-                    "HDRS" => DsnRet.Hdrs,
-                    "FULL" => DsnRet.Full,
-                    _ => DsnRet.Full
+                    envId = part[6..];
+                }
+                else if (part.StartsWith("RET=", StringComparison.OrdinalIgnoreCase))
+                {
+                    ret = part[4..].ToUpperInvariant() switch
+                    {
+                        "HDRS" => DsnRet.Hdrs,
+                        "FULL" => DsnRet.Full,
+                        _ => DsnRet.Full
+                    };
+                }
+            }
+
+            return (envId, ret);
+        }
+
+        /// <summary>
+        /// Parse RCPT TO parameters for DSN
+        /// </summary>
+        public static (DsnNotify? Notify, string? Orcpt) ParseRcptToParams(string parameters)
+        {
+            DsnNotify? notify = null;      // RFC 3461 §5.2.1 (c): no NOTIFY is not NOTIFY=FAILURE
+            string? orcpt = null;
+
+            var parts = parameters.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            foreach (var part in parts)
+            {
+                if (part.StartsWith("NOTIFY=", StringComparison.OrdinalIgnoreCase))
+                {
+                    notify = ParseNotifyValue(part[7..]);
+                }
+                else if (part.StartsWith("ORCPT=", StringComparison.OrdinalIgnoreCase))
+                {
+                    orcpt = part[6..];
+                }
+            }
+
+            return (notify, orcpt);
+        }
+
+        /// <summary>
+        /// Decode xtext (RFC 3461 §4): "+" and two upper-case hex digits stand for one octet.
+        /// ENVID and ORCPT travel as xtext; in a DSN they appear decoded (§6.3 (a)).
+        /// </summary>
+        public static string DecodeXtext(string xtext)
+        {
+
+            if (!xtext.Contains('+'))
+                return xtext;
+
+            var octets = new List<byte>(xtext.Length);
+
+            for (var i = 0; i < xtext.Length; i++)
+            {
+                if (xtext[i] == '+' && i + 2 < xtext.Length && Uri.IsHexDigit(xtext[i + 1]) && Uri.IsHexDigit(xtext[i + 2]))
+                {
+                    octets.Add(Convert.ToByte(xtext.Substring(i + 1, 2), 16));
+                    i += 2;
+                }
+                else
+                    octets.AddRange(System.Text.Encoding.UTF8.GetBytes(xtext[i].ToString()));
+            }
+
+            return System.Text.Encoding.UTF8.GetString([.. octets]);
+
+        }
+
+        private static DsnNotify ParseNotifyValue(string value)
+        {
+            if (value.Equals("NEVER", StringComparison.OrdinalIgnoreCase))
+                return DsnNotify.Never;
+
+            var notify = DsnNotify.Never;
+            var parts = value.Split(',');
+
+            foreach (var part in parts)
+            {
+                notify |= part.Trim().ToUpperInvariant() switch
+                {
+                    "SUCCESS" => DsnNotify.Success,
+                    "FAILURE" => DsnNotify.Failure,
+                    "DELAY" => DsnNotify.Delay,
+                    _ => DsnNotify.Never
                 };
             }
-        }
 
-        return (envId, ret);
+            return notify;
+        }
     }
 
-    /// <summary>
-    /// Parse RCPT TO parameters for DSN
-    /// </summary>
-    public static (DsnNotify? Notify, string? Orcpt) ParseRcptToParams(string parameters)
-    {
-        DsnNotify? notify = null;      // RFC 3461 §5.2.1 (c): no NOTIFY is not NOTIFY=FAILURE
-        string? orcpt = null;
-
-        var parts = parameters.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        foreach (var part in parts)
-        {
-            if (part.StartsWith("NOTIFY=", StringComparison.OrdinalIgnoreCase))
-            {
-                notify = ParseNotifyValue(part[7..]);
-            }
-            else if (part.StartsWith("ORCPT=", StringComparison.OrdinalIgnoreCase))
-            {
-                orcpt = part[6..];
-            }
-        }
-
-        return (notify, orcpt);
-    }
-
-    /// <summary>
-    /// Decode xtext (RFC 3461 §4): "+" and two upper-case hex digits stand for one octet.
-    /// ENVID and ORCPT travel as xtext; in a DSN they appear decoded (§6.3 (a)).
-    /// </summary>
-    public static string DecodeXtext(string xtext)
-    {
-
-        if (!xtext.Contains('+'))
-            return xtext;
-
-        var octets = new List<byte>(xtext.Length);
-
-        for (var i = 0; i < xtext.Length; i++)
-        {
-            if (xtext[i] == '+' && i + 2 < xtext.Length && Uri.IsHexDigit(xtext[i + 1]) && Uri.IsHexDigit(xtext[i + 2]))
-            {
-                octets.Add(Convert.ToByte(xtext.Substring(i + 1, 2), 16));
-                i += 2;
-            }
-            else
-                octets.AddRange(System.Text.Encoding.UTF8.GetBytes(xtext[i].ToString()));
-        }
-
-        return System.Text.Encoding.UTF8.GetString([.. octets]);
-
-    }
-
-    private static DsnNotify ParseNotifyValue(string value)
-    {
-        if (value.Equals("NEVER", StringComparison.OrdinalIgnoreCase))
-            return DsnNotify.Never;
-
-        var notify = DsnNotify.Never;
-        var parts = value.Split(',');
-        
-        foreach (var part in parts)
-        {
-            notify |= part.Trim().ToUpperInvariant() switch
-            {
-                "SUCCESS" => DsnNotify.Success,
-                "FAILURE" => DsnNotify.Failure,
-                "DELAY" => DsnNotify.Delay,
-                _ => DsnNotify.Never
-            };
-        }
-
-        return notify;
-    }
 }

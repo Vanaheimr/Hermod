@@ -23,79 +23,82 @@ using org.GraphDefined.Vanaheimr.Hermod.WebSocket;
 
 #endregion
 
-namespace org.GraphDefined.Vanaheimr.Hermod.Benchmarks;
-
-[MemoryDiagnoser]
-public class WebSocketFrameBenchmarks
+namespace org.GraphDefined.Vanaheimr.Hermod.Benchmarks
 {
 
-    private Byte[] smallPayload       = [];
-    private Byte[] mediumPayload      = [];
-    private Byte[] maskingKey         = [ 0x37, 0xFA, 0x21, 0x3D ];
-    private Byte[] smallMaskedWire    = [];
-    private Byte[] mediumUnmaskedWire = [];
-    private Byte[] mediumMaskedWire   = [];
-
-    [GlobalSetup]
-    public void Setup()
+    [MemoryDiagnoser]
+    public class WebSocketFrameBenchmarks
     {
 
-        smallPayload  = new Byte[64];
-        mediumPayload = new Byte[4096];
+        private Byte[] smallPayload       = [];
+        private Byte[] mediumPayload      = [];
+        private Byte[] maskingKey         = [ 0x37, 0xFA, 0x21, 0x3D ];
+        private Byte[] smallMaskedWire    = [];
+        private Byte[] mediumUnmaskedWire = [];
+        private Byte[] mediumMaskedWire   = [];
 
-        new Random(42).NextBytes(smallPayload);
-        new Random(43).NextBytes(mediumPayload);
+        [GlobalSetup]
+        public void Setup()
+        {
 
-        smallMaskedWire = WebSocketFrame.Binary(
-                              smallPayload,
-                              WebSocketFrame.Fin.Final,
-                              WebSocketFrame.MaskStatus.On,
-                              maskingKey
-                          ).ToByteArray();
+            smallPayload  = new Byte[64];
+            mediumPayload = new Byte[4096];
 
-        mediumUnmaskedWire = WebSocketFrame.Binary(
-                                 mediumPayload,
-                                 WebSocketFrame.Fin.Final,
-                                 WebSocketFrame.MaskStatus.Off
-                             ).ToByteArray();
+            new Random(42).NextBytes(smallPayload);
+            new Random(43).NextBytes(mediumPayload);
 
-        mediumMaskedWire = WebSocketFrame.Binary(
-                               mediumPayload,
-                               WebSocketFrame.Fin.Final,
-                               WebSocketFrame.MaskStatus.On,
-                               maskingKey
-                           ).ToByteArray();
+            smallMaskedWire = WebSocketFrame.Binary(
+                                  smallPayload,
+                                  WebSocketFrame.Fin.Final,
+                                  WebSocketFrame.MaskStatus.On,
+                                  maskingKey
+                              ).ToByteArray();
+
+            mediumUnmaskedWire = WebSocketFrame.Binary(
+                                     mediumPayload,
+                                     WebSocketFrame.Fin.Final,
+                                     WebSocketFrame.MaskStatus.Off
+                                 ).ToByteArray();
+
+            mediumMaskedWire = WebSocketFrame.Binary(
+                                   mediumPayload,
+                                   WebSocketFrame.Fin.Final,
+                                   WebSocketFrame.MaskStatus.On,
+                                   maskingKey
+                               ).ToByteArray();
+
+        }
+
+        [Benchmark]
+        public Byte[] EncodeSmallMasked64B()
+            => WebSocketFrame.Binary(
+                   smallPayload,
+                   WebSocketFrame.Fin.Final,
+                   WebSocketFrame.MaskStatus.On,
+                   maskingKey
+               ).ToByteArray();
+
+        [Benchmark]
+        public Byte[] EncodeMediumMasked4KB()
+            => WebSocketFrame.Binary(
+                   mediumPayload,
+                   WebSocketFrame.Fin.Final,
+                   WebSocketFrame.MaskStatus.On,
+                   maskingKey
+               ).ToByteArray();
+
+        [Benchmark]
+        public Boolean ParseSmallMasked64B()
+            => WebSocketFrame.TryParse(smallMaskedWire, out _, out _, out _);
+
+        [Benchmark]
+        public Boolean ParseMediumUnmasked4KB()
+            => WebSocketFrame.TryParse(mediumUnmaskedWire, out _, out _, out _);
+
+        [Benchmark]
+        public Boolean ParseMediumMasked4KB()
+            => WebSocketFrame.TryParse(mediumMaskedWire, out _, out _, out _);
 
     }
-
-    [Benchmark]
-    public Byte[] EncodeSmallMasked64B()
-        => WebSocketFrame.Binary(
-               smallPayload,
-               WebSocketFrame.Fin.Final,
-               WebSocketFrame.MaskStatus.On,
-               maskingKey
-           ).ToByteArray();
-
-    [Benchmark]
-    public Byte[] EncodeMediumMasked4KB()
-        => WebSocketFrame.Binary(
-               mediumPayload,
-               WebSocketFrame.Fin.Final,
-               WebSocketFrame.MaskStatus.On,
-               maskingKey
-           ).ToByteArray();
-
-    [Benchmark]
-    public Boolean ParseSmallMasked64B()
-        => WebSocketFrame.TryParse(smallMaskedWire, out _, out _, out _);
-
-    [Benchmark]
-    public Boolean ParseMediumUnmasked4KB()
-        => WebSocketFrame.TryParse(mediumUnmaskedWire, out _, out _, out _);
-
-    [Benchmark]
-    public Boolean ParseMediumMasked4KB()
-        => WebSocketFrame.TryParse(mediumMaskedWire, out _, out _, out _);
 
 }

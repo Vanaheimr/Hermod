@@ -21,52 +21,55 @@ using System.Security.Cryptography;
 
 #endregion
 
-namespace org.GraphDefined.Vanaheimr.Hermod.Quic.Tls.Crypto;
-
-/// <summary>
-/// Running transcript hash over the handshake messages (RFC 8446 §4.4.1). Messages are appended
-/// in their order of occurrence; the hash can be queried at any time without a reset
-/// (necessary because different secrets are derived at different points of the transcript).
-/// </summary>
-public sealed class Transcript : IDisposable
+namespace org.GraphDefined.Vanaheimr.Hermod.Quic.Tls.Crypto
 {
-    private readonly IncrementalHash _hash;
-    private readonly int _hashLength;
-
-    public Transcript(HashAlgorithmName hash)
-    {
-        _hash = IncrementalHash.CreateHash(hash);
-        _hashLength = hash == HashAlgorithmName.SHA384 ? 48 : 32;
-    }
 
     /// <summary>
-    /// Appends a complete handshake message (incl. type + 3-byte length).
+    /// Running transcript hash over the handshake messages (RFC 8446 §4.4.1). Messages are appended
+    /// in their order of occurrence; the hash can be queried at any time without a reset
+    /// (necessary because different secrets are derived at different points of the transcript).
     /// </summary>
-    public void Append(ReadOnlySpan<byte> handshakeMessage) => _hash.AppendData(handshakeMessage);
-
-    /// <summary>
-    /// The current transcript hash, without resetting the running state.
-    /// </summary>
-    public byte[] CurrentHash()
+    public sealed class Transcript : IDisposable
     {
-        byte[] output = new byte[_hashLength];
-        _hash.GetCurrentHash(output);
-        return output;
+        private readonly IncrementalHash _hash;
+        private readonly int _hashLength;
+
+        public Transcript(HashAlgorithmName hash)
+        {
+            _hash = IncrementalHash.CreateHash(hash);
+            _hashLength = hash == HashAlgorithmName.SHA384 ? 48 : 32;
+        }
+
+        /// <summary>
+        /// Appends a complete handshake message (incl. type + 3-byte length).
+        /// </summary>
+        public void Append(ReadOnlySpan<byte> handshakeMessage) => _hash.AppendData(handshakeMessage);
+
+        /// <summary>
+        /// The current transcript hash, without resetting the running state.
+        /// </summary>
+        public byte[] CurrentHash()
+        {
+            byte[] output = new byte[_hashLength];
+            _hash.GetCurrentHash(output);
+            return output;
+        }
+
+        /// <summary>
+        /// The hash the transcript would have with <paramref name="handshakeMessage"/> appended,
+        /// without appending it - for the confirmation of ECH (RFC 9849 §7.2), which is computed over
+        /// a ServerHello that is then changed.
+        /// </summary>
+        public byte[] HashWith(ReadOnlySpan<byte> handshakeMessage)
+        {
+            using IncrementalHash copy = _hash.Clone();
+            copy.AppendData(handshakeMessage);
+            byte[] output = new byte[_hashLength];
+            copy.GetCurrentHash(output);
+            return output;
+        }
+
+        public void Dispose() => _hash.Dispose();
     }
 
-    /// <summary>
-    /// The hash the transcript would have with <paramref name="handshakeMessage"/> appended,
-    /// without appending it - for the confirmation of ECH (RFC 9849 §7.2), which is computed over
-    /// a ServerHello that is then changed.
-    /// </summary>
-    public byte[] HashWith(ReadOnlySpan<byte> handshakeMessage)
-    {
-        using IncrementalHash copy = _hash.Clone();
-        copy.AppendData(handshakeMessage);
-        byte[] output = new byte[_hashLength];
-        copy.GetCurrentHash(output);
-        return output;
-    }
-
-    public void Dispose() => _hash.Dispose();
 }

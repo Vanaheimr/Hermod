@@ -15,23 +15,26 @@
  * limitations under the License.
  */
 
-namespace org.GraphDefined.Vanaheimr.Hermod.SunSpecModbusTLS.Common;
-
-/// <summary>
-/// Modbus exception codes (subset)
-/// </summary>
-public enum ModbusExceptionCode : Byte
+namespace org.GraphDefined.Vanaheimr.Hermod.SunSpecModbusTLS.Common
 {
+
     /// <summary>
-    /// FC unsupported, or AuthZ denied (per SunSpecTCP-32 / R-66).
+    /// Modbus exception codes (subset)
     /// </summary>
-    IllegalFunction         = 0x01,
-    IllegalDataAddress      = 0x02,
-    IllegalDataValue        = 0x03,
-    ServerDeviceFailure     = 0x04,
-    Acknowledge             = 0x05,
-    ServerDeviceBusy        = 0x06,
-    MemoryParityError       = 0x08,
-    GatewayPathUnavailable  = 0x0A,
-    GatewayTargetFailed     = 0x0B,
+    public enum ModbusExceptionCode : Byte
+    {
+        /// <summary>
+        /// FC unsupported, or AuthZ denied (per SunSpecTCP-32 / R-66).
+        /// </summary>
+        IllegalFunction         = 0x01,
+        IllegalDataAddress      = 0x02,
+        IllegalDataValue        = 0x03,
+        ServerDeviceFailure     = 0x04,
+        Acknowledge             = 0x05,
+        ServerDeviceBusy        = 0x06,
+        MemoryParityError       = 0x08,
+        GatewayPathUnavailable  = 0x0A,
+        GatewayTargetFailed     = 0x0B,
+    }
+
 }

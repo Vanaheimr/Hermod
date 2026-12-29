@@ -27,14 +27,17 @@ using org.GraphDefined.Vanaheimr.Illias;
 
 #endregion
 
-namespace org.GraphDefined.Vanaheimr.Hermod.SMTP;
+namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
+{
 
-/// <summary>
-/// Static options for <see cref="TlsRptReportService"/>.
-/// </summary>
-public sealed record TlsRptReportingOptions(String    OrgName,
-                                            String    ReportFromDisplay,   // e.g. "TLS Reports <tls-reports@mx.example>"
-                                            String    ReportFromAddress,   // bare address used as envelope sender
-                                            String    ReportingDomain,     // domain of the report sender (filenames / message-ids)
-                                            String    ContactInfo,         // contact-info field (e.g. postmaster@...)
-                                            TimeSpan  Interval);
+    /// <summary>
+    /// Static options for <see cref="TlsRptReportService"/>.
+    /// </summary>
+    public sealed record TlsRptReportingOptions(String    OrgName,
+                                                String    ReportFromDisplay,   // e.g. "TLS Reports <tls-reports@mx.example>"
+                                                String    ReportFromAddress,   // bare address used as envelope sender
+                                                String    ReportingDomain,     // domain of the report sender (filenames / message-ids)
+                                                String    ContactInfo,         // contact-info field (e.g. postmaster@...)
+                                                TimeSpan  Interval);
+
+}

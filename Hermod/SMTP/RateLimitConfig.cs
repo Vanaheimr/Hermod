@@ -23,71 +23,74 @@ using org.GraphDefined.Vanaheimr.Illias;
 
 #endregion
 
-namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server;
-
-public sealed record RateLimitConfig
+namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
 {
-    /// <summary>
-    /// Maximum concurrent connections total
-    /// </summary>
-    public int      MaxTotalConnections         { get; init; } = 100;
 
-    /// <summary>
-    /// Maximum concurrent connections per IP
-    /// </summary>
-    public int      MaxConnectionsPerIp         { get; init; } = 10;
+    public sealed record RateLimitConfig
+    {
+        /// <summary>
+        /// Maximum concurrent connections total
+        /// </summary>
+        public int      MaxTotalConnections         { get; init; } = 100;
 
-    /// <summary>
-    /// Maximum new connections per IP per minute
-    /// </summary>
-    public int      MaxConnectionsPerIpPerMinute{ get; init; } = 30;
+        /// <summary>
+        /// Maximum concurrent connections per IP
+        /// </summary>
+        public int      MaxConnectionsPerIp         { get; init; } = 10;
 
-    /// <summary>
-    /// Maximum AUTH attempts per IP per hour
-    /// </summary>
-    public int      MaxAuthAttemptsPerIpPerHour { get; init; } = 10;
+        /// <summary>
+        /// Maximum new connections per IP per minute
+        /// </summary>
+        public int      MaxConnectionsPerIpPerMinute{ get; init; } = 30;
 
-    /// <summary>
-    /// Maximum recipients accepted in one session, over all its transactions. Once they are
-    /// reached, the next MAIL is answered 421 and the connection closed - like
-    /// <see cref="MaxMessagesPerSession"/>, never in the middle of a message: RFC 5321
-    /// §4.5.3.1.8 wants 100 recipients buffered for each message, and a client to send a
-    /// larger one "in 100-recipient chunks", one transaction after another. The recipients
-    /// of one message are limited by <see cref="SMTPServerConfig.MaxRecipients"/>.
-    /// Applies to every client, whitelisted or not.
-    /// </summary>
-    public int      MaxRcptPerSession           { get; init; } = 1000;
+        /// <summary>
+        /// Maximum AUTH attempts per IP per hour
+        /// </summary>
+        public int      MaxAuthAttemptsPerIpPerHour { get; init; } = 10;
 
-    /// <summary>
-    /// Maximum messages accepted in one session; the next MAIL is answered 421 and the
-    /// connection closed. Applies to every client, whitelisted or not.
-    /// </summary>
-    public int      MaxMessagesPerSession       { get; init; } = 100;
+        /// <summary>
+        /// Maximum recipients accepted in one session, over all its transactions. Once they are
+        /// reached, the next MAIL is answered 421 and the connection closed - like
+        /// <see cref="MaxMessagesPerSession"/>, never in the middle of a message: RFC 5321
+        /// §4.5.3.1.8 wants 100 recipients buffered for each message, and a client to send a
+        /// larger one "in 100-recipient chunks", one transaction after another. The recipients
+        /// of one message are limited by <see cref="SMTPServerConfig.MaxRecipients"/>.
+        /// Applies to every client, whitelisted or not.
+        /// </summary>
+        public int      MaxRcptPerSession           { get; init; } = 1000;
 
-    /// <summary>
-    /// Maximum messages per IP per hour (unauthenticated)
-    /// </summary>
-    public int      MaxMessagesPerIpPerHour     { get; init; } = 50;
+        /// <summary>
+        /// Maximum messages accepted in one session; the next MAIL is answered 421 and the
+        /// connection closed. Applies to every client, whitelisted or not.
+        /// </summary>
+        public int      MaxMessagesPerSession       { get; init; } = 100;
 
-    /// <summary>
-    /// Maximum invalid commands before disconnect
-    /// </summary>
-    public int      MaxInvalidCommands          { get; init; } = 5;
+        /// <summary>
+        /// Maximum messages per IP per hour (unauthenticated)
+        /// </summary>
+        public int      MaxMessagesPerIpPerHour     { get; init; } = 50;
 
-    /// <summary>
-    /// How long a failed AUTH waits before it is answered (milliseconds); 0 answers at once.
-    /// Applies to every client, whitelisted or not.
-    /// </summary>
-    public int      AuthFailDelayMs             { get; init; } = 3000;
+        /// <summary>
+        /// Maximum invalid commands before disconnect
+        /// </summary>
+        public int      MaxInvalidCommands          { get; init; } = 5;
 
-    /// <summary>
-    /// IPs that bypass rate limiting
-    /// </summary>
-    public HashSet<string> WhitelistedIps       { get; init; } = ["127.0.0.1", "::1"];
+        /// <summary>
+        /// How long a failed AUTH waits before it is answered (milliseconds); 0 answers at once.
+        /// Applies to every client, whitelisted or not.
+        /// </summary>
+        public int      AuthFailDelayMs             { get; init; } = 3000;
 
-    /// <summary>
-    /// IPs that are always blocked
-    /// </summary>
-    public HashSet<string> BlacklistedIps       { get; init; } = [];
+        /// <summary>
+        /// IPs that bypass rate limiting
+        /// </summary>
+        public HashSet<string> WhitelistedIps       { get; init; } = ["127.0.0.1", "::1"];
+
+        /// <summary>
+        /// IPs that are always blocked
+        /// </summary>
+        public HashSet<string> BlacklistedIps       { get; init; } = [];
+
+    }
 
 }

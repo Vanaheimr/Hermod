@@ -22,16 +22,19 @@ using System.Text;
 
 #endregion
 
-namespace org.GraphDefined.Vanaheimr.Hermod.SMTP;
-
-/// <summary>
-/// NOTIFY parameter values (RFC 3461)
-/// </summary>
-[Flags]
-public enum DsnNotify
+namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 {
-    Never   = 0,
-    Success = 1,
-    Failure = 2,
-    Delay   = 4
+
+    /// <summary>
+    /// NOTIFY parameter values (RFC 3461)
+    /// </summary>
+    [Flags]
+    public enum DsnNotify
+    {
+        Never   = 0,
+        Success = 1,
+        Failure = 2,
+        Delay   = 4
+    }
+
 }
