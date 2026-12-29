@@ -2526,7 +2526,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
                 #region ...process all other header lines
 
-                var headerFields = new ConcurrentDictionary<String, Object?>(StringComparer.OrdinalIgnoreCase);
+                var headerFields = new ConcurrentDictionary<String, Object?>(1, 17, StringComparer.OrdinalIgnoreCase);
 
                 foreach (var headerLine in allLines.Skip(1))
                 {
