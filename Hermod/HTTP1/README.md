@@ -1445,7 +1445,8 @@ protocol of their own; and WebSockets, which have a filter of their own,
 `FullyQualifiedName~Hermod.Tests.HTTP.WebSockets`. `HTTPClientLazyDNSClientTests`
 is not in it either: its subject is when a client builds its DNS client, which
 is a cost and not the protocol. Nor is `HTTPMessageAllocationTests`, what a
-small message costs in memory.
+message costs in memory, nor `PooledBodyBufferTests`, the buffer its body is
+collected in.
 
 A fixture joins the selection when it is named here, and not before. Until
 2026-11-03 the filter had eleven names, and twenty-seven protocol fixtures were

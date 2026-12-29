@@ -18,7 +18,6 @@
 #region Usings
 
 using System.Text;
-using System.Buffers;
 using System.Collections;
 using System.Net.Sockets;
 using System.Collections.Concurrent;
@@ -2350,18 +2349,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                     );
                 }
 
-                // Never use Content-Length as an allocation size. Start with a
-                // small bounded buffer and grow only with bytes actually read.
-                using var memoryStream = new MemoryStream(16 * 1024);
-                var buffer             = ArrayPool<Byte>.Shared.Rent(16 * 1024);
-                UInt64 totalRead       = 0;
+                // Never use Content-Length as an allocation size. The buffer
+                // grows only with bytes actually read.
+                using var buffer  = new PooledBodyBuffer();
+                UInt64 totalRead  = 0;
 
                 try
                 {
                     while (true)
                     {
                         var read = await HTTPBodyStream.ReadAsync(
-                                             buffer.AsMemory(),
+                                             buffer.GetMemory(),
                                              CancellationToken
                                          ).ConfigureAwait(false);
 
@@ -2372,10 +2370,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                         if (totalRead > maxBufferedSize)
                             throw new HTTPBodyTooLargeException(totalRead, maxBufferedSize);
 
-                        await memoryStream.WriteAsync(
-                            buffer.AsMemory(0, read),
-                            CancellationToken
-                        ).ConfigureAwait(false);
+                        buffer.Advance(read);
 
                         if (!IsChunkedTransferEncoding &&
                             ContentLength is UInt64 expectedLength &&
@@ -2397,7 +2392,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                         ChunkExtensions = chunkedStream.ChunkExtensions;
                     }
 
-                    httpBody = memoryStream.ToArray();
+                    httpBody = buffer.ToArray();
 
                     return IsChunkedTransferEncoding ||
                            ContentLength is not UInt64 expectedBodyLength ||
@@ -2449,7 +2444,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                     if (ex.InnerException is SocketException socketException &&
                         socketException.ErrorCode == 10060)
                     {
-                        httpBody = memoryStream.ToArray();
+                        httpBody = buffer.ToArray();
                         return false;
                     }
 
@@ -2459,10 +2454,6 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                 {
                     DebugX.LogT($"{nameof(AHTTPPDU)} could not read HTTP body ({ContentLength?.ToString() ?? "chunked"} bytes): {e.Message}");
                     return false;
-                }
-                finally
-                {
-                    ArrayPool<Byte>.Shared.Return(buffer);
                 }
 
             }
