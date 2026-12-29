@@ -2064,14 +2064,23 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                                 // that cannot be undone.
                                 HTTPTransferCoding.TryGetCodingsToUndo(response.TransferCodings, out var transferCodings, out _);
 
+                                // An event stream is not supposed to end, so it is
+                                // handed over while it is still arriving, whatever
+                                // frames it: to read it here to its end would be to
+                                // never return.
+                                var isEventStream = !responseHasNoBody &&
+                                                     response.ContentType == HTTPContentType.Text.EVENTSTREAM;
+
                                 if (!responseHasNoBody &&
                                     (response.IsChunkedTransferEncoding ||
                                      response.ContentLength.HasValue ||
                                      isCloseDelimitedBody))
                                 {
 
+                                    // The buffer is given back before an event stream
+                                    // is read, so what is in it already is copied.
                                     bodyDataStream = new PrefixStream(
-                                                         prefix,
+                                                         isEventStream ? prefix.ToArray() : prefix,
                                                          httpStream,
                                                          LeaveInnerStreamOpen: true
                                                      );
@@ -2081,12 +2090,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
                                         var chunkedStream = new ChunkedTransferEncodingStream(
                                                                 bodyDataStream,
-                                                                LeaveInnerStreamOpen: true
+                                                                LeaveInnerStreamOpen: true,
+                                                                IsEndless:            isEventStream
                                                             );
 
                                         bodyStream = chunkedStream;
 
-                                        if (response.ConsumeChunkedTransferEncodingImmediately == true)
+                                        if (response.ConsumeChunkedTransferEncodingImmediately == true && !isEventStream)
                                         {
 
                                             var chunks         = new MemoryStream();
@@ -2131,22 +2141,23 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
                                 #endregion
 
-                                if (!responseHasNoBody &&
-                                    response.ContentType == HTTPContentType.Text.EVENTSTREAM)
+                                if (isEventStream)
                                 {
 
-                                    bodyStream?.Dispose();
-
-                                    if (!ReferenceEquals(bodyStream, bodyDataStream))
-                                        bodyDataStream?.Dispose();
-
-                                    response.HTTPBodyStream = dataLength > 0
-                                                                  ? new PrefixStream(
-                                                                        prefix.ToArray(),
-                                                                        httpStream,
-                                                                        LeaveInnerStreamOpen: true
-                                                                    )
-                                                                  : httpStream;
+                                    // Framed, the stream set up above reads the events
+                                    // out of their framing and ends where it does. With
+                                    // no framing at all, not even "Connection: close",
+                                    // what comes over the connection is the stream.
+                                    response.HTTPBodyStream = bodyStream
+                                                                  ?? (response.ContentLength.HasValue
+                                                                          ? Stream.Null
+                                                                          : dataLength > 0
+                                                                                ? new PrefixStream(
+                                                                                      prefix.ToArray(),
+                                                                                      httpStream,
+                                                                                      LeaveInnerStreamOpen: true
+                                                                                  )
+                                                                                : httpStream);
 
                                     // An event stream can be gzipped like anything
                                     // else — nginx does it by default — and this is

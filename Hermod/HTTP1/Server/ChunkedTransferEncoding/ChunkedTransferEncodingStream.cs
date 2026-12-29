@@ -55,6 +55,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         private                 Boolean  finished           = false;
         private                 Boolean  hasStarted         = false;
         private readonly        Boolean  leaveInnerOpen;
+        private readonly        Boolean  isEndless;
         private                 UInt64   metadataBytesRead;
         private                 UInt64   trailerBytesRead;
         private                 UInt32   trailerCount;
@@ -80,13 +81,25 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
         #region Constructor(s)
 
+        /// <summary>
+        /// Create a new chunked transfer encoding stream.
+        /// </summary>
+        /// <param name="InnerStream">The stream the chunks are read from or written to.</param>
+        /// <param name="LeaveInnerStreamOpen">Whether disposing this stream leaves the inner one open.</param>
+        /// <param name="MaxChunkSizeLineLength">The maximum length of a chunk-size line, its extensions included.</param>
+        /// <param name="MaxTrailerLineLength">The maximum length of a trailer field line.</param>
+        /// <param name="MaxTrailerCount">The maximum number of trailer fields.</param>
+        /// <param name="MaxTrailerSize">The maximum size of the trailer section.</param>
+        /// <param name="MaxChunkMetadataSize">The maximum size of everything that is not chunk data.</param>
+        /// <param name="IsEndless">Whether the body read is one that is not supposed to end, an event stream: MaxChunkMetadataSize is then the limit of each chunk and not of all of them together, which such a body would reach just by lasting, and ChunkExtensions stays empty, as it would grow for as long as the body does.</param>
         public ChunkedTransferEncodingStream(Stream   InnerStream,
                                              Boolean  LeaveInnerStreamOpen    = false,
                                              UInt32   MaxChunkSizeLineLength  = DefaultMaxChunkSizeLineLength,
                                              UInt32   MaxTrailerLineLength    = DefaultMaxTrailerLineLength,
                                              UInt32   MaxTrailerCount         = DefaultMaxTrailerCount,
                                              UInt32   MaxTrailerSize          = DefaultMaxTrailerSize,
-                                             UInt32   MaxChunkMetadataSize    = DefaultMaxChunkMetadataSize)
+                                             UInt32   MaxChunkMetadataSize    = DefaultMaxChunkMetadataSize,
+                                             Boolean  IsEndless               = false)
         {
 
             ArgumentNullException.ThrowIfNull(InnerStream);
@@ -108,6 +121,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
             innerStream                 = InnerStream;
             leaveInnerOpen              = LeaveInnerStreamOpen;
+            isEndless                   = IsEndless;
             this.MaxChunkSizeLineLength = MaxChunkSizeLineLength;
             this.MaxTrailerLineLength   = MaxTrailerLineLength;
             this.MaxTrailerCount        = MaxTrailerCount;
@@ -158,6 +172,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
         /// <summary>
         /// The chunk extensions received for each chunk-size line, in wire order.
+        /// Not kept for an endless body.
         /// </summary>
         public IReadOnlyList<IReadOnlyDictionary<String, IReadOnlyList<String>>> ChunkExtensions
             => chunkExtensions;
@@ -184,6 +199,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                                       );
 
             throw terminalReadException;
+        }
+
+        /// <summary>
+        /// A chunk begins: the metadata of an endless body is counted anew.
+        /// </summary>
+        private void AccountNewChunk()
+        {
+            if (isEndless)
+                metadataBytesRead = 0;
         }
 
         private void AccountMetadataByte(Boolean IsTrailer)
@@ -701,9 +725,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
                     hasStarted = true;
 
+                    AccountNewChunk();
+
                     var sizeLine      = ReadLine(MaxChunkSizeLineLength, false);
                     currentChunkSize  = ParseChunkSize(sizeLine, out var extensions);
-                    if (extensions is not null)
+                    if (extensions is not null && !isEndless)
                         chunkExtensions.Add(extensions);
                     currentChunkRead  = 0;
 
@@ -772,13 +798,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
                     hasStarted = true;
 
+                    AccountNewChunk();
+
                     var sizeLine      = await ReadLineAsync(
                                                    MaxChunkSizeLineLength,
                                                    false,
                                                    CancellationToken
                                                );
                     currentChunkSize  = ParseChunkSize(sizeLine, out var extensions);
-                    if (extensions is not null)
+                    if (extensions is not null && !isEndless)
                         chunkExtensions.Add(extensions);
                     currentChunkRead  = 0;
 

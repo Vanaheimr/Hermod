@@ -1142,6 +1142,10 @@ Server capabilities:
 
 Client capabilities:
 
+- a live stream in `HTTPBodyStream`, however the server frames it: chunked,
+  by `Content-Length`, or by the end of the connection. A chunked one is never
+  read ahead of its caller, whatever `ConsumeResponseChunkedTEImmediately` says,
+  and the limit on chunk metadata holds for each chunk instead of for all of them;
 - parsing of event fields and multiple data lines;
 - ignoring comments and unknown fields;
 - propagation of server-provided retry intervals;
