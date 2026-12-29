@@ -380,6 +380,123 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
         #endregion
 
 
+        #region The_Last_Of_The_Root_Group_Stays()
+
+        /// <summary>
+        /// Somebody in the root group may be deleted as long as somebody else is
+        /// left in it. The last one is not: nobody would be let in to the
+        /// administrative routes any more, and nobody could change that.
+        /// </summary>
+        /// <param name="MembersMayBeDeleted">Whether the API overrides canDeleteUser(...), which must not open this as well.</param>
+        [TestCase(false)]
+        [TestCase(true)]
+        public async Task The_Last_Of_The_Root_Group_Stays(Boolean MembersMayBeDeleted)
+        {
+
+            var api    = await StartAPI(MembersMayBeDeleted);
+            var root   = await NewGroup(api, HTTPExtAPI.rootGroupId.ToString());
+            var alice  = await NewUser (api, User_Id.Parse("alice"), OldPassword);
+            var bob    = await NewUser (api, User_Id.Parse("bob"));
+            var carol  = await NewUser (api, User_Id.Parse("carol"));
+            var dave   = await NewUser (api, User_Id.Parse("dave"));
+
+            Assert.That((await api.AddUserToUserGroup(alice, User2UserGroupEdgeLabel.IsAdmin,  root)).IsSuccess,  Is.True);
+            Assert.That((await api.AddUserToUserGroup(bob,   User2UserGroupEdgeLabel.IsMember, root)).IsSuccess,  Is.True);
+            Assert.That((await api.AddUserToUserGroup(carol, User2UserGroupEdgeLabel.IsGuest,  root)).IsSuccess,  Is.True);
+
+            // Alice is left.
+            await Delete(api, bob);
+
+            // Carol is a guest of the group only, and Dave is not in it.
+            var refused = await api.DeleteUser(alice, SkipUserDeletedNotifications: true);
+
+            Assert.Multiple(() => {
+                Assert.That(refused.Result,                              Is.EqualTo(CommandResult.CanNotBeRemoved));
+                Assert.That(refused.Description.FirstText(),             Does.Contain("root"));
+                Assert.That(api.TryGetUser(alice.Id, out _),             Is.True);
+                Assert.That(api.IsMember(alice, root.Id),                Is.True,  "refused, and out of the group all the same");
+                Assert.That(api.VerifyPassword(alice.Id, OldPassword),   Is.True);
+            });
+
+            // Those who are not in it are none of its business.
+            await Delete(api, carol);
+
+            var restarted  = await StartAPI(MembersMayBeDeleted);
+
+            Assert.That((await restarted.DeleteUser(UserOf(restarted, alice.Id), SkipUserDeletedNotifications: true)).Result,
+                        Is.EqualTo(CommandResult.CanNotBeRemoved),
+                        "after a restart");
+
+            // With somebody else in it Alice may go, and then that one is the last.
+            Assert.That(restarted.TryGetUserGroup(root.Id, out var reloaded),  Is.True);
+            Assert.That((await restarted.AddUserToUserGroup(UserOf(restarted, dave.Id), User2UserGroupEdgeLabel.IsAdmin, (UserGroup) reloaded!)).IsSuccess,  Is.True);
+
+            await Delete(restarted, UserOf(restarted, alice.Id));
+
+            Assert.That((await restarted.DeleteUser(UserOf(restarted, dave.Id), SkipUserDeletedNotifications: true)).Result,
+                        Is.EqualTo(CommandResult.CanNotBeRemoved));
+
+        }
+
+        #endregion
+
+        #region Of_Two_Of_The_Root_Group_Deleted_At_Once_One_Stays()
+
+        [Test]
+        public async Task Of_Two_Of_The_Root_Group_Deleted_At_Once_One_Stays()
+        {
+
+            var api    = await StartAPI();
+            var root   = await NewGroup(api, HTTPExtAPI.rootGroupId.ToString());
+            var alice  = await NewUser (api, User_Id.Parse("alice"));
+            var bob    = await NewUser (api, User_Id.Parse("bob"));
+
+            Assert.That((await api.AddUserToUserGroup(alice, User2UserGroupEdgeLabel.IsAdmin, root)).IsSuccess,  Is.True);
+            Assert.That((await api.AddUserToUserGroup(bob,   User2UserGroupEdgeLabel.IsAdmin, root)).IsSuccess,  Is.True);
+
+            var results = await Task.WhenAll(
+                                    Task.Run(() => api.DeleteUser(alice, SkipUserDeletedNotifications: true)),
+                                    Task.Run(() => api.DeleteUser(bob,   SkipUserDeletedNotifications: true))
+                                );
+
+            Assert.That(results.Select(result => result.Result),
+                        Is.EquivalentTo(new[] { CommandResult.Success, CommandResult.CanNotBeRemoved }));
+
+        }
+
+        #endregion
+
+        #region A_Disabled_Account_Does_Not_Keep_The_Root_Group()
+
+        /// <summary>
+        /// Somebody left in the root group who cannot sign in is nobody left.
+        /// </summary>
+        [Test]
+        public async Task A_Disabled_Account_Does_Not_Keep_The_Root_Group()
+        {
+
+            var api    = await StartAPI();
+            var root   = await NewGroup(api, HTTPExtAPI.rootGroupId.ToString());
+            var alice  = await NewUser (api, User_Id.Parse("alice"));
+            var bob    = await NewUser (api, User_Id.Parse("bob"));
+
+            Assert.That((await api.AddUserToUserGroup(alice, User2UserGroupEdgeLabel.IsAdmin, root)).IsSuccess,  Is.True);
+            Assert.That((await api.AddUserToUserGroup(bob,   User2UserGroupEdgeLabel.IsAdmin, root)).IsSuccess,  Is.True);
+
+            Assert.That((await api.UpdateUser(bob, user => user.IsDisabled = true, SkipUserUpdatedNotifications: true)).Result,
+                        Is.EqualTo(CommandResult.Success));
+
+            Assert.That((await api.DeleteUser(UserOf(api, alice.Id), SkipUserDeletedNotifications: true)).Result,
+                        Is.EqualTo(CommandResult.CanNotBeRemoved));
+
+            // The disabled one may go: Alice is left.
+            await Delete(api, UserOf(api, bob.Id));
+
+        }
+
+        #endregion
+
+
         #region (private) Helpers
 
         /// <summary>

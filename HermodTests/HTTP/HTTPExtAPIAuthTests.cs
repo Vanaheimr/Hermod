@@ -3166,6 +3166,54 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
 
         #endregion
 
+        #region The_Last_Of_The_Root_Group_Cannot_Delete_Their_Own_Account()
+
+        /// <summary>
+        /// DELETE ~/users/{UserId} of the own account is for everybody, those of
+        /// the root group included - but not for the last of them.
+        /// </summary>
+        [Test]
+        public async Task The_Last_Of_The_Root_Group_Cannot_Delete_Their_Own_Account()
+        {
+
+            var (server, api, client, directory) = await StartAsync(WithTemplates: true);
+
+            try
+            {
+
+                var rita  = new Browser(client);
+                var ruth  = new Browser(client);
+
+                Assert.That((await SignUp(rita, "rita")).Status,  Is.EqualTo(HttpStatusCode.Created));
+                Assert.That((await SignUp(ruth, "ruth")).Status,  Is.EqualTo(HttpStatusCode.Created));
+
+                Assert.That((await api.AddUserGroup(new UserGroup(HTTPExtAPI.rootGroupId, I18NString.Create("Root")))).Result,  Is.EqualTo(CommandResult.Success));
+                Assert.That(api.TryGetUserGroup(HTTPExtAPI.rootGroupId, out var root),  Is.True);
+
+                foreach (var name in new[] { "rita", "ruth" })
+                    Assert.That((await api.AddUserToUserGroup((User) UserOf(api, User_Id.Parse(name)), User2UserGroupEdgeLabel.IsMember, (UserGroup) root!)).IsSuccess,  Is.True);
+
+                using (Assert.EnterMultipleScope())
+                {
+
+                    Assert.That((await rita.Call(HttpMethod.Delete, "accounts/users/rita")).Status,  Is.EqualTo(HttpStatusCode.OK),                rita.LastBody);
+                    Assert.That((await ruth.Call(HttpMethod.Delete, "accounts/users/ruth")).Status,  Is.EqualTo(HttpStatusCode.FailedDependency),  ruth.LastBody);
+
+                    Assert.That(ruth.LastBody,                                                       Does.Contain("root group"));
+                    Assert.That((await ruth.Call(HttpMethod.Get,    "accounts/users/ruth")).Status,  Is.EqualTo(HttpStatusCode.OK),                "refused, and signed out all the same");
+
+                }
+
+            }
+            finally
+            {
+                await StopAsync(server, client, directory);
+            }
+
+        }
+
+        #endregion
+
         #region Disabling_An_Account_Closes_Every_Door()
 
         /// <summary>

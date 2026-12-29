@@ -4314,7 +4314,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         /// Somebody without an organization was told 403 about their own API keys, SSH keys and
         /// notifications, and a guest could not change their own password.
         /// Nor could anybody delete their own account: without an organization they were told 403,
-        /// and with one canDeleteUser(...) refuses.
+        /// and with one canDeleteUser(...) refuses. The last one of the root group still cannot.
         ///
         /// Only the account of the URL is let through, and not everybody signed in: the routes
         /// answer 404 for an account there is not, which would tell anybody who had signed
@@ -17884,6 +17884,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
         /// <summary>
         /// Determines whether the user can safely be deleted from the API.
+        /// The last one of the root group is kept without asking this.
         /// </summary>
         /// <param name="User">The user to be deleted.</param>
         protected internal virtual I18NString? canDeleteUser(IUser User)
@@ -17895,6 +17896,30 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
             return null;
 
         }
+
+        #endregion
+
+        #region (private) IsTheLastOfTheRootGroup  (User)
+
+        /// <summary>
+        /// Whether the given user is in the root group, and nobody else is left in it
+        /// who can sign in: without this user nobody would be let in to the administrative
+        /// routes any more, and nobody could change that.
+        /// </summary>
+        /// <remarks>
+        /// Not a part of canDeleteUser(...): an API that overrides it to let the members
+        /// of an organization be deleted does not mean its last administrator.
+        ///
+        /// To be asked while holding the UsersSemaphore, as every deletion does. Two of
+        /// the root group deleted at once would otherwise each find the other one left.
+        /// </remarks>
+        /// <param name="User">A user.</param>
+        private Boolean IsTheLastOfTheRootGroup(IUser User)
+
+            => IsMember(User, rootGroupId) &&
+              !users.Values.Any(other => other.Id != User.Id     &&
+                                         CanAuthenticate(other)  &&
+                                         IsMember(other, rootGroupId));
 
         #endregion
 
@@ -18300,7 +18325,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                        );
 
 
-            var veto = canDeleteUser(User);
+            var veto = IsTheLastOfTheRootGroup(User)
+                           ? "The user is the last one in the root group who can sign in!".ToI18NString()
+                           : canDeleteUser(User);
 
             if (veto is not null)
                 return DeleteUserResult.CanNotBeRemoved(
@@ -18434,7 +18461,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         /// </summary>
         /// <remarks>
         /// A user who is still in an organization is not deleted at all, unless
-        /// canDeleteUser is overridden to allow it.
+        /// canDeleteUser is overridden to allow it. Nor is the last one in the
+        /// root group who can sign in, whatever canDeleteUser says.
         /// </remarks>
         /// <param name="User">The user to be deleted.</param>
         /// <param name="OnDeleted">A delegate run whenever the user has been deleted successfully.</param>
