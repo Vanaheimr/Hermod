@@ -4438,6 +4438,66 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
         #endregion
 
+        #region (private) TryGetParentOrganizationFor(Request, User, Organizations, ParentOrganizationId, AllowedMethods, out ParentOrganization, out ErrorResponseBuilder)
+
+        /// <summary>
+        /// The parent of a new organization, when the user behind the request may add one to it.
+        /// </summary>
+        /// <remarks>
+        /// As TryGetOrganizationFor(...): one that is not there and one that is somebody else's
+        /// are the same HTTP 403 Forbidden, and only the admins of this API are told which.
+        /// </remarks>
+        /// <param name="Request">An HTTP request.</param>
+        /// <param name="User">The user behind the request.</param>
+        /// <param name="Organizations">The organizations the user may write to.</param>
+        /// <param name="ParentOrganizationId">The identification of the parent organization.</param>
+        /// <param name="AllowedMethods">The HTTP methods of the resource.</param>
+        /// <param name="ParentOrganization">The parent organization.</param>
+        /// <param name="ErrorResponseBuilder">The answer that says why not.</param>
+        private Boolean TryGetParentOrganizationFor(HTTPRequest                                     Request,
+                                                    IUser                                           User,
+                                                    HashSet<IOrganization>                          Organizations,
+                                                    Organization_Id                                 ParentOrganizationId,
+                                                    IEnumerable<HTTPMethod>                         AllowedMethods,
+                                                    [NotNullWhen(true)]  out IOrganization?         ParentOrganization,
+                                                    [NotNullWhen(false)] out HTTPResponse.Builder?  ErrorResponseBuilder)
+        {
+
+            ErrorResponseBuilder  = null;
+
+            if (_TryGetOrganization(ParentOrganizationId, out ParentOrganization) &&
+                Organizations.Contains(ParentOrganization))
+            {
+                return true;
+            }
+
+            var mayKnow           = ParentOrganization is null && IsAdmin(User) != Access_Levels.None;
+
+            ParentOrganization    = null;
+            ErrorResponseBuilder  = new HTTPResponse.Builder(Request) {
+                                        HTTPStatusCode              = mayKnow
+                                                                          ? HTTPStatusCode.BadRequest
+                                                                          : HTTPStatusCode.Forbidden,
+                                        Server                      = HTTPServer?.HTTPServerName,
+                                        Date                        = Timestamp.Now,
+                                        AccessControlAllowOrigin    = "*",
+                                        AccessControlAllowMethods   = AllowedMethods,
+                                        AccessControlAllowHeaders   = [ "Content-Type", "Accept", "Authorization" ],
+                                        ContentType                 = HTTPContentType.Application.JSON_UTF8,
+                                        Content                     = JSONObject.Create(
+                                                                          new JProperty("description",  mayKnow
+                                                                                                            ? $"Unknown parent organization '{ParentOrganizationId}'!"
+                                                                                                            : "There is no such parent organization, or you may not add one to it!")
+                                                                      ).ToUTF8Bytes(),
+                                        Connection                  = ConnectionType.KeepAlive
+                                    };
+
+            return false;
+
+        }
+
+        #endregion
+
         #region (private) MembershipNotChanged(Request, ErrorDescription)
 
         /// <summary>
@@ -9918,23 +9978,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
                                   }
 
-                                  if (!organizations.TryGetValue(parentOrganizationId, out var parentOrganization) || parentOrganization is null)
+                                  if (!TryGetParentOrganizationFor(Request,
+                                                                   httpUser,
+                                                                   httpOrganizations,
+                                                                   parentOrganizationId,
+                                                                   [ HTTPMethod.OPTIONS, HTTPMethod.GET, HTTPMethod.COUNT, HTTPMethod.ADD ],
+                                                                   out var parentOrganization,
+                                                                   out httpResponseBuilder))
                                   {
-
-                                      return new HTTPResponse.Builder(Request) {
-                                              HTTPStatusCode             = HTTPStatusCode.BadRequest,
-                                              Server                     = HTTPServer?.HTTPServerName,
-                                              Date                       = Timestamp.Now,
-                                              AccessControlAllowOrigin   = "*",
-                                              AccessControlAllowMethods  = [ HTTPMethod.OPTIONS, HTTPMethod.GET, HTTPMethod.COUNT, HTTPMethod.ADD ],
-                                              AccessControlAllowHeaders  = [ "Content-Type", "Accept", "Authorization" ],
-                                              ContentType                = HTTPContentType.Application.JSON_UTF8,
-                                              Content                    = JSONObject.Create(
-                                                                               new JProperty("description",  "Unknown parent organization!")
-                                                                           ).ToUTF8Bytes(),
-                                              Connection                 = ConnectionType.KeepAlive
-                                          }.AsImmutable;
-
+                                      return httpResponseBuilder;
                                   }
 
                                   #endregion
@@ -10248,11 +10300,28 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
                                   }
 
-                                  if (!_TryGetOrganization(parentOrganizationId, out var parentOrganization) || parentOrganization is null)
+                                  if (!TryGetParentOrganizationFor(Request,
+                                                                   httpUser,
+                                                                   httpOrganizations,
+                                                                   parentOrganizationId,
+                                                                   [ HTTPMethod.GET, HTTPMethod.SET ],
+                                                                   out var parentOrganization,
+                                                                   out httpResponseBuilder))
+                                  {
+                                      return httpResponseBuilder;
+                                  }
+
+                                  #endregion
+
+                                  #region Is there such an organization already?
+
+                                  // 409, as for an API key there is already. AddOrganization stays the backstop
+                                  // for an organization added between here and there.
+                                  if (_OrganizationExists(organizationIdURL))
                                   {
 
                                       return new HTTPResponse.Builder(Request) {
-                                                 HTTPStatusCode             = HTTPStatusCode.BadRequest,
+                                                 HTTPStatusCode             = HTTPStatusCode.Conflict,
                                                  Server                     = HTTPServer?.HTTPServerName,
                                                  Date                       = Timestamp.Now,
                                                  AccessControlAllowOrigin   = "*",
@@ -10260,8 +10329,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                                                  AccessControlAllowHeaders  = [ "Content-Type", "Accept", "Authorization" ],
                                                  ContentType                = HTTPContentType.Application.JSON_UTF8,
                                                  Content                    = JSONObject.Create(
-                                                                                  new JProperty("description",  $"Unknown parent organization '{parentOrganizationId}'!")
-                                                                              ).ToUTF8Bytes()
+                                                                                  new JProperty("description",  $"The organization '{organizationIdURL}' exists already!")
+                                                                              ).ToUTF8Bytes(),
+                                                 Connection                 = ConnectionType.KeepAlive
                                              }.AsImmutable;
 
                                   }
@@ -10353,16 +10423,36 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
                                   var result = await AddOrganization(newChildOrganization,
                                                                      parentOrganization,
-                                                                     async (_organization, _eventTrackingId) => {
+                                                                     EventTrackingId: Request.EventTrackingId,
+                                                                     CurrentUserId:   httpUser.Id);
 
-                                                                         foreach (var admin in Admins)
-                                                                             await addUserToOrganization(admin,
-                                                                                                         User2OrganizationEdgeLabel.IsAdmin,
-                                                                                                         _organization);
+                                  if (result.Result != CommandResult.Success)
+                                      return new HTTPResponse.Builder(Request) {
+                                                 HTTPStatusCode              = HTTPStatusCode.BadRequest,
+                                                 Server                      = HTTPServer?.HTTPServerName,
+                                                 Date                        = Timestamp.Now,
+                                                 AccessControlAllowOrigin    = "*",
+                                                 AccessControlAllowMethods   = [ HTTPMethod.GET, HTTPMethod.SET ],
+                                                 AccessControlAllowHeaders   = [ "Content-Type", "Accept", "Authorization" ],
+                                                 ContentType                 = HTTPContentType.Application.JSON_UTF8,
+                                                 Content                     = result.ToJSON().ToUTF8Bytes(),
+                                                 Connection                  = ConnectionType.KeepAlive
+                                             }.AsImmutable;
 
-                                                                     },
-                                                                     Request.EventTrackingId,
-                                                                     httpUser.Id);
+                                  // Before the 201, which says that they are its admins.
+                                  foreach (var admin in Admins.Distinct())
+                                  {
+
+                                      var added = await AddUserToOrganization(admin,
+                                                                              User2OrganizationEdgeLabel.IsAdmin,
+                                                                              newChildOrganization,
+                                                                              Request.EventTrackingId,
+                                                                              httpUser.Id);
+
+                                      if (!added.IsSuccess)
+                                          return MembershipNotChanged(Request, added.ErrorDescription);
+
+                                  }
 
                                   return new HTTPResponse.Builder(Request) {
                                           HTTPStatusCode              = HTTPStatusCode.Created,
@@ -26155,7 +26245,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         /// <param name="EventTrackingId">An optional unique event tracking identification for correlating this request with other events.</param>
         /// <param name="CurrentUserId">An optional organization identification initiating this command/request.</param>
         protected internal async Task<AddOrganizationResult> addOrganization(IOrganization                             Organization,
-                                                                              Action<IOrganization, EventTracking_Id>?  OnAdded           = null,
+                                                                              Func<IOrganization, EventTracking_Id, Task>?  OnAdded     = null,
                                                                               EventTracking_Id?                         EventTrackingId   = null,
                                                                               User_Id?                                  CurrentUserId     = null)
         {
@@ -26213,8 +26303,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
             organizations.TryAdd(Organization.Id, Organization);
 
-            OnAdded?.Invoke(Organization,
-                            eventTrackingId);
+            // Awaited: an organization is added when it is linked to its parent, not before.
+            if (OnAdded is not null)
+                await OnAdded(Organization,
+                              eventTrackingId);
 
             var now = Timestamp.Now;
             await LogEvent(

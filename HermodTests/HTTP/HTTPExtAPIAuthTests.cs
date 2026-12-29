@@ -2530,6 +2530,111 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
 
         #endregion
 
+        #region Only_An_Organization_That_Was_Added_Is_Created()
+
+        /// <summary>
+        /// ADD ~/organizations/{OrganizationId} was a 201 whatever had come of it.
+        /// It is one when there is the organization, below its parent and with its
+        /// admins, and says why when there is not - but not whether somebody
+        /// else's parent organization exists.
+        /// </summary>
+        [Test]
+        public async Task Only_An_Organization_That_Was_Added_Is_Created()
+        {
+
+            var (server, api, client, directory) = await StartAsync(WithTemplates: true);
+
+            try
+            {
+
+                var paula  = new Browser(client);
+                var root   = new Browser(client);
+
+                Assert.That((await SignUp(paula,               "paula")).Status,  Is.EqualTo(HttpStatusCode.Created));
+                Assert.That((await SignUp(root,                "root1")).Status,  Is.EqualTo(HttpStatusCode.Created));
+                Assert.That((await SignUp(new Browser(client), "hank")). Status,  Is.EqualTo(HttpStatusCode.Created));
+
+                var admins = await api.CreateOrganizationIfNotExists(api.AdminOrganizationId, I18NString.Create("Admins"))
+                                 ?? throw new InvalidOperationException("The admins' organization was not created!");
+                var acme   = new Organization(Organization_Id.Parse("acme"),  I18NString.Create("ACME"));
+                var other  = new Organization(Organization_Id.Parse("other"), I18NString.Create("Other"));
+
+                Assert.That((await api.AddOrganization(acme)). Result,  Is.EqualTo(CommandResult.Success));
+                Assert.That((await api.AddOrganization(other)).Result,  Is.EqualTo(CommandResult.Success));
+                Assert.That((await api.AddUserToOrganization(UserOf(api, User_Id.Parse("paula")), User2OrganizationEdgeLabel.IsAdmin, acme)).  IsSuccess,  Is.True);
+                Assert.That((await api.AddUserToOrganization(UserOf(api, User_Id.Parse("root1")), User2OrganizationEdgeLabel.IsAdmin, admins)).IsSuccess,  Is.True);
+
+                static Dictionary<String, Object> Lab(String Id, String Parent, params String[] Admins)
+
+                    => new() {
+                           [ "@id"                ] = Id,
+                           [ "@context"           ] = Organization.DefaultJSONLDContext.ToString(),
+                           [ "name"               ] = new { en = "A Lab" },
+                           [ "parentOrganization" ] = Parent,
+                           [ "admins"             ] = Admins.Select(admin => new Dictionary<String, Object> { [ "@id" ] = admin }).ToArray()
+                       };
+
+                async Task<HttpStatusCode> Add(Browser Browser, String Id, String Parent, params String[] Admins)
+
+                    => (await Browser.Call(new HttpMethod("ADD"), $"accounts/organizations/{Id}", Lab(Id, Parent, Admins))).Status;
+
+
+                using (Assert.EnterMultipleScope())
+                {
+
+                    // Several: when the 201 comes, everything is there.
+                    for (var i = 1; i <= 10; i++)
+                    {
+
+                        var id = $"acme-lab{i}";
+
+                        Assert.That(await Add(paula, id, "acme", "hank", "hank"),                          Is.EqualTo(HttpStatusCode.Created),  paula.LastBody);
+                        Assert.That(api.TryGetOrganization(Organization_Id.Parse(id), out var lab),        Is.True,                             id);
+                        Assert.That(lab?.Admins.Select(admin => admin.Id.ToString()),                      Is.EqualTo(new[] { "hank" }),        id);
+                        Assert.That((await paula.Call(HttpMethod.Get, $"accounts/organizations/{id}")).Status,  Is.EqualTo(HttpStatusCode.OK),       id);
+
+                    }
+
+                    Assert.That(await Add(paula, "acme-lab1", "acme", "paula"),   Is.EqualTo(HttpStatusCode.Conflict),  paula.LastBody);
+                    Assert.That(paula.LastBody,                                   Does.Contain("exists already"));
+                    Assert.That(api.TryGetOrganization(Organization_Id.Parse("acme-lab1"), out var lab1),  Is.True);
+                    Assert.That(lab1?.Admins.Select(admin => admin.Id.ToString()),                         Is.EqualTo(new[] { "hank" }));
+
+                    // Somebody else's, and none: the same, for both ways to add one.
+                    Assert.That(await Add(paula, "other-lab", "other",   "paula"),  Is.EqualTo(HttpStatusCode.Forbidden),  paula.LastBody);
+                    var foreign = paula.LastBody;
+                    Assert.That(await Add(paula, "other-lab", "nowhere", "paula"),  Is.EqualTo(HttpStatusCode.Forbidden),  paula.LastBody);
+                    Assert.That(paula.LastBody,                                     Is.EqualTo(foreign));
+
+                    foreach (var parent in new[] { "other", "nowhere" })
+                    {
+
+                        var lab  = Lab("other-lab", parent);
+                        lab.Remove("@id");
+
+                        Assert.That((await paula.Call(new HttpMethod("ADD"), "accounts/organizations", lab)).Status,  Is.EqualTo(HttpStatusCode.Forbidden),  paula.LastBody);
+                        Assert.That(paula.LastBody,                                                                   Is.EqualTo(foreign),                   parent);
+
+                    }
+
+                    Assert.That(api.TryGetOrganization(Organization_Id.Parse("other-lab"), out _),  Is.False);
+
+                    // The admins of the API may know.
+                    Assert.That(await Add(root, "other-lab", "nowhere", "root1"),  Is.EqualTo(HttpStatusCode.BadRequest),  root.LastBody);
+                    Assert.That(root.LastBody,                                     Does.Contain("nowhere"));
+
+                }
+
+            }
+            finally
+            {
+                await StopAsync(server, client, directory);
+            }
+
+        }
+
+        #endregion
+
         #region A_Membership_That_Does_Not_Change_Is_No_Lost_Session()
 
         /// <summary>
