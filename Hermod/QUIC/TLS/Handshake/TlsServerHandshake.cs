@@ -458,6 +458,7 @@ public sealed class TlsServerHandshake : ITlsHandshake
             // Second ClientHello after HRR: the transcript already holds synthetic+HRR; now append CH2.
             if (!ch.KeyShares.TryGetValue((ushort)_requestedGroup, out byte[]? clientKeyShare2))
                 throw new InvalidOperationException("ClientHello2 does not contain the requested group.");
+            TryAcceptResumption(ch, hello, isSecond: true);
             _transcript!.Append(hello);
             NegotiateCertificateTypes(ch);
             EmitServerFlight(_requestedGroup, clientKeyShare2);
@@ -471,8 +472,8 @@ public sealed class TlsServerHandshake : ITlsHandshake
         {
             _ks = new KeySchedule(_cipherSuite);
             _transcript = new Transcript(_ks.Hash);
-            _transcript.Append(_clientHello1);
-            TryAcceptResumption(ch);
+            TryAcceptResumption(ch, hello, isSecond: false);
+            _transcript.Append(hello);
             NegotiateCertificateTypes(ch);
             EmitServerFlight(group, clientKeyShare!);
             return;
@@ -738,9 +739,14 @@ public sealed class TlsServerHandshake : ITlsHandshake
     /// <summary>
     /// Checks a client PSK offer (RFC 8446 §4.2.11): resolves the ticket identity in the store and
     /// verifies the binder over the truncated ClientHello. On success, resumption is accepted.
-    /// Precondition: _ks and _transcript are created and the ClientHello has been appended.
+    /// Precondition: _ks and _transcript are created, and the ClientHello has not been appended yet.
+    /// <para>
+    /// After a HelloRetryRequest the ticket of the second ClientHello counts, and its binder covers
+    /// what came before as well (§4.2.11.2). Until 2026-12-29 it was not looked at, and the
+    /// handshake was a full one.
+    /// </para>
     /// </summary>
-    private void TryAcceptResumption(ClientHelloInfo ch)
+    private void TryAcceptResumption(ClientHelloInfo ch, byte[] hello, bool isSecond)
     {
         if (_resumptionCache is null || !ch.OffersPskDheKe || ch.OfferedPsks.Count == 0 || ch.PskBinderListOffset < 0)
             return;
@@ -765,7 +771,7 @@ public sealed class TlsServerHandshake : ITlsHandshake
         // A hash mismatch (wrong suite) automatically fails here on the length difference.
         byte[] psk = found.Psk;
         byte[] binderKey = _ks!.ResumptionBinderKey(psk);
-        byte[] truncatedHash = _ks.TranscriptHash(_clientHello1.AsSpan(0, ch.PskBinderListOffset));
+        byte[] truncatedHash = _transcript!.HashWith(hello.AsSpan(0, ch.PskBinderListOffset));
         byte[] expected = _ks.FinishedVerifyData(binderKey, truncatedHash);
         if (!CryptographicOperations.FixedTimeEquals(expected, offer.Binder))
             return;
@@ -782,9 +788,12 @@ public sealed class TlsServerHandshake : ITlsHandshake
             ClientKey = found.ClientKey; // the key this client showed when the ticket was issued
 
         // Accept 0-RTT when the client offers early_data, we permit it (max_early_data_size > 0) AND
-        // the ticket age claimed by the client is plausible (freshness check, RFC 8446 §8.3).
+        // the ticket age claimed by the client is plausible (freshness check, RFC 8446 §8.3), and
+        // the cipher suite is the ticket's, whose keys protect it (§4.2.10). After a
+        // HelloRetryRequest there is none.
         // The QUIC layer derives the early secret (client_early_traffic_secret) to READ the 0-RTT packets.
-        if (ch.OffersEarlyData && _maxEarlyDataSize > 0 && found.EarlyDataFresh)
+        if (!isSecond && ch.OffersEarlyData && _maxEarlyDataSize > 0 && found.EarlyDataFresh &&
+            found.CipherSuite == _cipherSuite)
         {
             EarlyDataAccepted = true;
             _earlyTrafficSecret = _ks.ClientEarlyTrafficSecret(psk, _ks.TranscriptHash(_clientHello1));

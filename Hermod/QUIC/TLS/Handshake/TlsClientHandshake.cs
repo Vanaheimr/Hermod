@@ -61,8 +61,12 @@ public sealed class TlsClientHandshake : ITlsHandshake
 
     // Session resumption (RFC 8446 §2.2): the offered ticket, the binder key derived from it,
     // this connection's resumption_master_secret and the new tickets received from the server.
+    // The binder and the early secret go by the hash of the ticket's suite, the handshake by the
+    // one the server chooses - which may be another where it does not take the ticket.
     private readonly ResumptionTicket? _resumptionTicket;
+    private KeySchedule? _ticketKeySchedule;
     private byte[]? _binderKey;
+    private bool _pskOffered; // in the ClientHello sent last
     private bool _pskAccepted;
     private byte[]? _resumptionMasterSecret;
     private byte[]? _exporterMasterSecret; // exporter_master_secret (RFC 8446 §7.1) for §7.5 exports
@@ -71,6 +75,9 @@ public sealed class TlsClientHandshake : ITlsHandshake
     // 0-RTT (RFC 8446 §2.3): offered/derived early traffic secret + whether the server accepted it.
     private bool _earlyDataOffered;
     private byte[]? _earlyTrafficSecret;
+
+    // What stands in the ClientHelloOuter for the ticket of the ClientHelloInner (RFC 9849 §6.1.2).
+    private PskIdentity? _greasePskIdentity;
 
     // Wall clock for the obfuscated ticket age (RFC 8446 §4.2.11); injectable for tests.
     private readonly TimeProvider _timeProvider;
@@ -256,11 +263,7 @@ public sealed class TlsClientHandshake : ITlsHandshake
         // A ticket remembers the key pin it was issued under. At a key-pinned endpoint a ticket of
         // a server whose pin is no longer among the pins - or of one that was never checked
         // against any - is not offered: the handshake is a full one, and the key is checked.
-        //
-        // With ECH no ticket is offered: a PSK belongs in the ClientHelloInner alone, with a GREASE
-        // one in the outer (§6.1.2), and neither is done here yet.
-        _resumptionTicket = _echConfig is not null ||
-                            _validation.KeyPins is { } pins &&
+        _resumptionTicket = _validation.KeyPins is { } pins &&
                             resumptionTicket is not null &&
                             (resumptionTicket.ServerKeyPin is not { } ticketPin || !pins.Contains(ticketPin))
                                 ? null
@@ -348,8 +351,8 @@ public sealed class TlsClientHandshake : ITlsHandshake
         // ClientHello can carry the PSK binder.
         if (_resumptionTicket is { } ticket)
         {
-            _ks = new KeySchedule(ticket.CipherSuite);
-            _binderKey = _ks.ResumptionBinderKey(ticket.Psk);
+            _ticketKeySchedule = new KeySchedule(ticket.CipherSuite);
+            _binderKey = _ticketKeySchedule.ResumptionBinderKey(ticket.Psk);
             _earlyDataOffered = ticket.AllowsEarlyData; // if the ticket allows 0-RTT, we offer it
         }
 
@@ -370,10 +373,13 @@ public sealed class TlsClientHandshake : ITlsHandshake
 
         // 0-RTT: derive the early traffic secret over the hash of the (complete) ClientHello – from it
         // the QUIC layer installs the 0-RTT write keys in order to send application data immediately.
-        if (_earlyDataOffered && _resumptionTicket is { } t && _ks is not null)
+        // With ECH that is the ClientHelloInner, which carries the ticket (RFC 9849 §6.1.5): a server
+        // that does not decrypt it cannot read the early data either.
+        if (_earlyDataOffered && _resumptionTicket is { } t && _ticketKeySchedule is { } tks)
         {
-            _earlyTrafficSecret = _ks.ClientEarlyTrafficSecret(t.Psk, _ks.TranscriptHash(_clientHello1));
-            _keyLog?.Write(KeyLog.ClientEarlyTrafficSecret, ClientRandom, _earlyTrafficSecret);
+            byte[] hello = _echConfig is null ? _clientHello1 : _clientHelloInner1;
+            _earlyTrafficSecret = tks.ClientEarlyTrafficSecret(t.Psk, tks.TranscriptHash(hello));
+            _keyLog?.Write(KeyLog.ClientEarlyTrafficSecret, ClientHelloParser.ClientRandom(hello), _earlyTrafficSecret);
         }
 
         _state = State.WaitServerHello;
@@ -551,6 +557,12 @@ public sealed class TlsClientHandshake : ITlsHandshake
         if (!ServerHello.TryParse(message.Full.Span, out ServerHelloInfo? sh) || sh is null)
             throw new InvalidOperationException("Invalid ServerHello.");
 
+        // RFC 8446 §4.1.4: the cipher suite of a HelloRetryRequest is kept - the transcript, and
+        // the ticket's place in the second ClientHello, went by it.
+        if (_hrrHandled && !sh.IsHelloRetryRequest && sh.CipherSuite != NegotiatedCipherSuite)
+            throw new TlsHandshakeException(TlsAlert.IllegalParameter,
+                                            $"The server asked for {NegotiatedCipherSuite} in its HelloRetryRequest and chose {sh.CipherSuite} in its ServerHello.");
+
         NegotiatedCipherSuite = sh.CipherSuite;
 
         if (sh.IsHelloRetryRequest)
@@ -569,13 +581,12 @@ public sealed class TlsClientHandshake : ITlsHandshake
             DecideEch(message.Full.Span, sh);
 
         // Did the server accept our PSK offer? Then the handshake runs via resumption (no certificate).
-        _pskAccepted = _resumptionTicket is not null && sh.SelectedPskIdentity == 0;
+        _pskAccepted = AcceptsPsk(sh);
 
-        // Create the transcript at the first (non-HRR-triggered) ServerHello. With resumption, _ks is
-        // already created with the ticket suite (for the binder) and is kept.
+        // Create the transcript at the first (non-HRR-triggered) ServerHello.
         if (_transcript is null)
         {
-            _ks ??= new KeySchedule(sh.CipherSuite);
+            _ks = new KeySchedule(sh.CipherSuite);
             _transcript = new Transcript(_ks.Hash);
             _transcript.Append(_clientHello1);
         }
@@ -588,6 +599,33 @@ public sealed class TlsClientHandshake : ITlsHandshake
         HandshakeSecrets = _ks!.DeriveHandshakeSecrets(shared, _transcript.CurrentHash(), psk);
         LogHandshakeSecrets();
         _state = State.WaitServerFinished;
+    }
+
+    /// <summary>
+    /// Whether the ServerHello resumes the session of the ticket offered. A pre_shared_key in it is
+    /// refused where the ClientHello the handshake runs on offered no ticket: unsupported_extension
+    /// (RFC 8446 §4.2), or illegal_parameter where ECH was not accepted, as the one in a
+    /// ClientHelloOuter is GREASE (RFC 9849 §6.1.2). So is one that names another identity than the
+    /// one offered, or comes with a cipher suite of another hash than the ticket's (RFC 8446
+    /// §4.2.11): illegal_parameter.
+    /// </summary>
+    private bool AcceptsPsk(ServerHelloInfo sh)
+    {
+        if (sh.SelectedPskIdentity is not { } selected)
+            return false;
+        if (EchStatus == EchStatus.Rejected)
+            throw new TlsHandshakeException(TlsAlert.IllegalParameter,
+                                            "The server did not accept ECH and took the GREASE pre_shared_key of the ClientHelloOuter.");
+        if (!_pskOffered)
+            throw new TlsHandshakeException(TlsAlert.UnsupportedExtension,
+                                            "The server sent pre_shared_key, which was not offered.");
+        if (selected != 0)
+            throw new TlsHandshakeException(TlsAlert.IllegalParameter,
+                                            $"The server selected the PSK identity {selected}, where one was offered.");
+        if (new KeySchedule(sh.CipherSuite).Hash != _ticketKeySchedule!.Hash)
+            throw new TlsHandshakeException(TlsAlert.IllegalParameter,
+                                            $"The server took the ticket with {sh.CipherSuite}, whose hash is not the ticket's.");
+        return true;
     }
 
     private void HandleHelloRetryRequest(HandshakeMessage hrr, ServerHelloInfo sh)
@@ -658,12 +696,18 @@ public sealed class TlsClientHandshake : ITlsHandshake
         PskIdentity? pskIdentity = null;
         int binderLength = 0;
         Func<ReadOnlyMemory<byte>, byte[]>? computeBinder = null;
-        if (_resumptionTicket is { } ticket && _ks is { } ks && _binderKey is { } binderKey)
+        // A HelloRetryRequest names the cipher suite. A ticket of another hash cannot be taken with
+        // it, and is left out of the second ClientHello (RFC 8446 §4.1.4).
+        _pskOffered = _ticketKeySchedule is not null && (!_hrrHandled || _ticketKeySchedule.Hash == _ks!.Hash);
+        if (_pskOffered && _resumptionTicket is { } ticket && _ticketKeySchedule is { } ks && _binderKey is { } binderKey)
         {
             pskIdentity = new PskIdentity(ticket.Identity, ticket.ObfuscatedTicketAge(_timeProvider.GetUtcNow()));
             binderLength = ks.HashLength;
-            // Binder = HMAC(finished_key(binder_key), transcript hash(truncated ClientHello)).
-            computeBinder = truncated => ks.FinishedVerifyData(binderKey, ks.TranscriptHash(truncated.Span));
+            // Binder = HMAC(finished_key(binder_key), transcript hash(truncated ClientHello)) - after a
+            // HelloRetryRequest over what came before as well: message_hash, HelloRetryRequest and
+            // the truncated second ClientHello (RFC 8446 §4.2.11.2).
+            computeBinder = truncated => ks.FinishedVerifyData(
+                binderKey, _hrrHandled ? _transcript!.HashWith(truncated.Span) : ks.TranscriptHash(truncated.Span));
         }
 
         byte[] Build(byte[]? encryptedClientHello) => ClientHello.Build(new ClientHelloOptions
@@ -677,7 +721,7 @@ public sealed class TlsClientHandshake : ITlsHandshake
             PskIdentity = pskIdentity,
             PskBinderLength = binderLength,
             ComputeBinder = computeBinder,
-            OfferEarlyData = _earlyDataOffered,
+            OfferEarlyData = OffersEarlyDataNow,
             ServerCertificateTypes = _offeredServerCertificateTypes,
             ClientCertificateTypes = _offeredClientCertificateTypes,
             EncryptedClientHello = encryptedClientHello,
@@ -695,8 +739,14 @@ public sealed class TlsClientHandshake : ITlsHandshake
         // ECH: what was built is the ClientHelloInner; what is sent is the ClientHelloOuter it is
         // encrypted into.
         _currentInner = hello;
-        return _currentClientHello = BuildClientHelloOuter(config, shares);
+        return _currentClientHello = BuildClientHelloOuter(config, shares, binderLength);
     }
+
+    /// <summary>
+    /// Early data is offered in the first ClientHello alone: after a HelloRetryRequest it is not
+    /// permitted, and the extension has to go (RFC 8446 §4.1.2, §4.2.10).
+    /// </summary>
+    private bool OffersEarlyDataNow => _earlyDataOffered && !_hrrHandled;
 
     /// <summary>
     /// A GREASE encrypted_client_hello (§6.2.1): a random config_id, a cipher suite of those in
@@ -719,13 +769,27 @@ public sealed class TlsClientHandshake : ITlsHandshake
 
     /// <summary>
     /// The ClientHelloOuter (RFC 9849 §6.1.1) for the ClientHelloInner just built: the public
-    /// name in server_name, the same key shares - which the inner takes from it - no PSK and no
-    /// raw public keys (a server that does not decrypt the inner is authenticated for the public
-    /// name by its certificate), and as its last extension the encrypted_client_hello whose
-    /// payload is the sealed EncodedClientHelloInner, with this very hello as the AAD.
+    /// name in server_name, the same key shares - which the inner takes from it - no raw public
+    /// keys (a server that does not decrypt the inner is authenticated for the public name by its
+    /// certificate), and the encrypted_client_hello whose payload is the sealed
+    /// EncodedClientHelloInner, with this very hello as the AAD.
+    /// <para>
+    /// Where the inner offers a ticket, the outer carries a GREASE pre_shared_key (§6.1.2), so that
+    /// the pre_shared_key in the answer of a server that takes the ticket does not look unasked
+    /// for: a random identity as long as the ticket, a random age and a random binder as long as
+    /// the inner's (<paramref name="innerBinderLength"/>, 0 for no ticket). The ticket itself never
+    /// shows outside the inner. Where the inner offers early data, so does the outer (§6.1, rule
+    /// 7): a server that goes on with the outer then knows to skip it.
+    /// </para>
     /// </summary>
-    private byte[] BuildClientHelloOuter(EchConfig config, IReadOnlyList<KeyShareEntry> shares)
+    private byte[] BuildClientHelloOuter(EchConfig config, IReadOnlyList<KeyShareEntry> shares, int innerBinderLength)
     {
+        // Drawn once: a real identity is the same in both ClientHellos, the binder is not.
+        if (innerBinderLength > 0)
+            _greasePskIdentity ??= new PskIdentity(
+                RandomNumberGenerator.GetBytes(_resumptionTicket!.Identity.Length),
+                BitConverter.ToUInt32(RandomNumberGenerator.GetBytes(4)));
+
         byte[] encoded = EchCodec.EncodeInner(_currentInner, EchFromOuter, config.MaximumNameLength);
         int payloadLength = encoded.Length + EchCodec.AeadTagLength;
 
@@ -740,6 +804,10 @@ public sealed class TlsClientHandshake : ITlsHandshake
             SupportedGroups = _supportedGroups,
             KeyShares = shares,
             QuicTransportParameters = _quicTransportParameters,
+            PskIdentity = innerBinderLength > 0 ? _greasePskIdentity : null,
+            PskBinderLength = innerBinderLength,
+            ComputeBinder = _ => RandomNumberGenerator.GetBytes(innerBinderLength),
+            OfferEarlyData = OffersEarlyDataNow,
             EncryptedClientHello = EchClientHelloExtension.Outer(_echCipherSuite, config.ConfigId, enc, new byte[payloadLength]),
         });
 
@@ -846,7 +914,7 @@ public sealed class TlsClientHandshake : ITlsHandshake
             if (type == (ushort)ExtensionType.QuicTransportParameters)
                 PeerQuicTransportParameters = data.ToArray();
             else if (type == (ushort)ExtensionType.EarlyData)
-                EarlyDataAccepted = true; // server confirms 0-RTT (RFC 8446 §4.2.10)
+                AcceptEarlyData();
             else if (type == (ushort)ExtensionType.ServerCertificateType)
                 ServerCertificateType = ChosenCertificateType(data, OfferedServerCertificateTypes, "server_certificate_type");
             else if (type == (ushort)ExtensionType.ClientCertificateType)
@@ -854,6 +922,23 @@ public sealed class TlsClientHandshake : ITlsHandshake
             else if (type == (ushort)ExtensionType.EncryptedClientHello)
                 ProcessEchRetryConfigs(data);
         }
+    }
+
+    /// <summary>
+    /// The server confirms 0-RTT (RFC 8446 §4.2.10). It can only where early data was offered in
+    /// the ClientHello it answers - unsupported_extension otherwise - and only along with the
+    /// ticket and its cipher suite: illegal_parameter otherwise. Taken for granted, early data the
+    /// server never read would not be sent again.
+    /// </summary>
+    private void AcceptEarlyData()
+    {
+        if (!OffersEarlyDataNow)
+            throw new TlsHandshakeException(TlsAlert.UnsupportedExtension,
+                                            "The server sent early_data, which was not offered.");
+        if (!_pskAccepted || NegotiatedCipherSuite != _resumptionTicket!.CipherSuite)
+            throw new TlsHandshakeException(TlsAlert.IllegalParameter,
+                                            "The server accepted early data without the ticket and the cipher suite it belongs to.");
+        EarlyDataAccepted = true;
     }
 
     /// <summary>

@@ -221,7 +221,7 @@ which drives this code over real sockets.
 
 ## Test
 
-490 tests live under [`HermodTests/HTTP3`](../../HermodTests/HTTP3), grouped the way
+492 tests live under [`HermodTests/HTTP3`](../../HermodTests/HTTP3), grouped the way
 this folder is:
 
 | Folder | Covers |
