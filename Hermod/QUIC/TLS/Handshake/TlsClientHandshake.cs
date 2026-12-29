@@ -409,11 +409,8 @@ public sealed class TlsClientHandshake : ITlsHandshake
             _recvBuffers[level] = buffer = [];
         buffer.AddRange(data);
 
-        if (!HandshakeMessages.TryReadAll(buffer.ToArray(), out List<HandshakeMessage> messages, out int consumed))
-            return;
-        foreach (HandshakeMessage message in messages)
+        foreach (HandshakeMessage message in HandshakeMessages.TakeComplete(buffer))
             ProcessMessage(message);
-        buffer.RemoveRange(0, consumed);
     }
 
     private void ProcessMessage(HandshakeMessage message)
