@@ -80,6 +80,87 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
                };
 
 
+        #region Long ids
+
+        // The file name of an id of up to 212 octets, and that of the temporary file, fit into 255.
+        [TestCase(212)]
+        [TestCase(213)]
+        [TestCase(288)]
+        [TestCase(1000)]
+        [Description("RFC 5321 \u00a74.5.3.1.2: a domain name has up to 255 octets, and the server's ids have the domain of the recipients in them - a mail is queued, found, updated and delivered whatever the length of its id")]
+        public async Task A_mail_with_a_long_id_is_kept_like_any_other(Int32 Length)
+        {
+
+            var id = "0190".PadRight(Length, 'd');
+
+            using (var queue = new FileMailQueue(dir, new RecordingLogger()))
+            {
+
+                var mail = Mail(id);
+                await queue.EnqueueAsync(mail);
+
+                mail.Status    = QueueItemStatus.Deferred;
+                mail.NextRetry = Timestamp.Now.AddMinutes(-1);
+                await queue.UpdateAsync(mail);
+
+            }
+
+            using var reopened = new FileMailQueue(dir, new RecordingLogger());
+
+            Assert.That((await reopened.GetPendingAsync()).Select(mail => mail.Id), Is.EqualTo(new[] { id }));
+
+            var again = await reopened.GetByIdAsync(id);
+            Assert.That(again, Is.Not.Null);
+
+            again!.Status = QueueItemStatus.Delivered;
+            await reopened.UpdateAsync(again);
+
+            Assert.Multiple(() => {
+                Assert.That(Directory.GetFiles(pending),            Is.Empty);
+                Assert.That(Directory.GetFiles(delivered).Length,   Is.EqualTo(1));
+            });
+
+        }
+
+        [Test(Description = "Every id the queue could write before it shortened long ones names its file as before: a queue of then is still read")]
+        public async Task The_longest_id_that_fits_names_its_file_as_it_is()
+        {
+
+            using var queue = new FileMailQueue(dir, new RecordingLogger());
+
+            var id = new String('d', 212);
+            await queue.EnqueueAsync(Mail(id));
+
+            Assert.That(Directory.GetFiles(pending).Select(Path.GetFileName), Is.EqualTo(new[] { id + ".json" }));
+
+        }
+
+        [Test(Description = "Two long ids that differ only at their end name two files, and a character of several octets is not cut")]
+        public async Task Long_ids_that_begin_alike_have_files_of_their_own()
+        {
+
+            using var queue = new FileMailQueue(dir, new RecordingLogger());
+
+            var ids = new[] { "x" + new String('\u00e4', 200) + "1", "x" + new String('\u00e4', 200) + "2" };
+
+            foreach (var id in ids)
+                await queue.EnqueueAsync(Mail(id));
+
+            foreach (var id in ids)
+                Assert.That((await queue.GetByIdAsync(id))?.Id, Is.EqualTo(id));
+
+            Assert.That(Directory.GetFiles(pending).Select(file => Path.GetFileName(file)!).ToArray(),
+                        Has.Length.EqualTo(2).And.All.Matches<String>(name => Encoding.UTF8.GetByteCount(name!) <= 217 && !name!.Contains('\ufffd')));
+
+            await queue.RemoveAsync(ids[0]);
+
+            Assert.That((await queue.GetPendingAsync()).Select(mail => mail.Id), Is.EqualTo(new[] { ids[1] }));
+
+        }
+
+        #endregion
+
+
         #region Atomic writes
 
         [Test]

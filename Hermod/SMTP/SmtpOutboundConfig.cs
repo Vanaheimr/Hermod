@@ -36,7 +36,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         public required String   LocalHostname        { get; init; }
         public          UInt32   ConnectTimeoutMs     { get; init; } = 30_000;
         /// <summary>
-        /// How long the next hop may take to answer: the greeting, EHLO, MAIL, RCPT, DATA. RFC 5321
+        /// How long the next hop may take to answer, to the end of its reply, in however many
+        /// pieces it comes: the greeting, EHLO, MAIL, RCPT, DATA. RFC 5321
         /// §4.5.3.2: "the minimum per-command timeout values SHOULD be as follows" - 5 minutes for
         /// the initial 220 message (§4.5.3.2.1: "Many SMTP servers accept a TCP connection but
         /// delay delivery of the 220 message until their system load permits"), MAIL and RCPT.

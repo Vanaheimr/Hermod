@@ -53,7 +53,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         // Per-instance send lock (was a process-wide static that serialized every SMTPSubmissionClient).
         private readonly SemaphoreSlim         sendLock            = new (1, 1);
 
-        // Per-command read/response timeout — bounds how long a silent server can stall us.
+        // Per-command read/response timeout — bounds how long a server can stall us, silent or
+        // sending its reply an octet at a time.
         private readonly TimeSpan              commandTimeout;
 
         // How long the server may take to answer the end of the message (RFC 5321 §4.5.3.2.6).
@@ -67,6 +68,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
         // A reply longer than this is not one.
         private const    Int32                 MaxReplyLength      = 1024 * 1024;
+
+        // RFC 5321 §4.5.3.2: "a timer is set for each SMTP command and for each buffer of the data
+        // transfer. The latter means that the overall timeout is inherently proportional to the size
+        // of the message."
+        private const    Int32                 WriteBlockSize      = 64 * 1024;
 
         // Whether the server sent anything behind the last reply that was read.
         private Boolean                        dataAfterLastReply  => replyBuffered > 0;
@@ -150,7 +156,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         /// <param name="UseTLS">Whether Transport Layer Security should be used or not.</param>
         /// <param name="RemoteCertificateValidator">A callback for validating the remote server certificate.</param>
         /// <param name="ConnectionTimeout">The timeout connecting to the remote service.</param>
-        /// <param name="CommandTimeout">How long the server may take to answer a command, and how long a TLS handshake may take. Default is 5 minutes, RFC 5321 §4.5.3.2's minimum for the greeting, MAIL and RCPT.</param>
+        /// <param name="CommandTimeout">How long the server may take to answer a command - to the end of its reply -, to take a block of the message, and for a TLS handshake. Default is 5 minutes, RFC 5321 §4.5.3.2's minimum for the greeting, MAIL and RCPT.</param>
         /// <param name="DataTerminationTimeout">How long the server may take to answer the end of the message. Default is 10 minutes, RFC 5321 §4.5.3.2.6: "A spurious timeout at this point ... would typically result in delivery of multiple copies of the message".</param>
         /// <param name="DNSClient">An optional DNS client used to resolve DNS names.</param>
         /// <param name="AutoConnect">Connect to the TCP service automatically on startup. Default is false.</param>
@@ -312,7 +318,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
 
         /// <summary>
-        /// Write octets as they are, within the command timeout.
+        /// Write octets as they are, each block of them within the command timeout: a message sent
+        /// by BDAT may take as long as its size needs, as long as the server keeps taking it.
         /// </summary>
         /// <param name="Octets">What to send.</param>
         /// <param name="LogText">What to log for it.</param>
@@ -325,12 +332,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             var stream = ActiveStream ?? throw new SMTPConnectionClosedException("SMTP client is not connected.");
 
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(CancellationToken);
-            cts.CancelAfter(commandTimeout);
 
             try
             {
-                await stream.WriteAsync(Octets, cts.Token).ConfigureAwait(false);
-                await stream.FlushAsync(cts.Token).           ConfigureAwait(false);
+
+                for (var offset = 0; offset < Octets.Length; offset += WriteBlockSize)
+                {
+                    cts.CancelAfter(commandTimeout);
+                    await stream.WriteAsync(Octets.AsMemory(offset, Math.Min(WriteBlockSize, Octets.Length - offset)), cts.Token).ConfigureAwait(false);
+                }
+
+                cts.CancelAfter(commandTimeout);
+                await stream.FlushAsync(cts.Token).ConfigureAwait(false);
+
             }
             catch (OperationCanceledException) when (cts.IsCancellationRequested && !CancellationToken.IsCancellationRequested)
             {
@@ -395,6 +409,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             // the buffer for the next call.
             Int32 replyEnd;
 
+            // Bound the reply so a non-responsive server ("mean" test) is detected within the command
+            // timeout instead of blocking indefinitely. Async I/O ignores the stream's
+            // Read/WriteTimeout, so the deadline is a linked, self-cancelling token - one for the
+            // whole reply, RFC 5321 §4.5.3.2: "a timer is set for each SMTP command". Begun again
+            // with every read, it never ended for a server that sends an octet now and then.
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(CancellationToken);
+            cts.CancelAfter(Timeout ?? commandTimeout);
+
             while ((replyEnd = EndOfFirstReply(replyBuffer.AsSpan(0, replyBuffered))) < 0)
             {
 
@@ -407,28 +429,18 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
                 Int32 nread;
 
-                // Bound each read so a silent, non-responsive server ("mean" test) is detected within
-                // the command timeout instead of blocking indefinitely. Async I/O ignores the stream's
-                // Read/WriteTimeout, so the deadline is a linked, self-cancelling token per read.
-                using (var cts = CancellationTokenSource.CreateLinkedTokenSource(CancellationToken))
+                try
                 {
-
-                    cts.CancelAfter(Timeout ?? commandTimeout);
-
-                    try
-                    {
-                        nread = await stream.ReadAsync(replyBuffer.AsMemory(replyBuffered), cts.Token).ConfigureAwait(false);
-                    }
-                    catch (OperationCanceledException) when (cts.IsCancellationRequested && !CancellationToken.IsCancellationRequested)
-                    {
-                        throw new SMTPTimeoutException();
-                    }
-                    catch (Exception e) when (e is IOException or SocketException or ObjectDisposedException)
-                    {
-                        // Connection reset / aborted / disposed mid-read → treat as an abrupt close.
-                        throw new SMTPConnectionClosedException($"The SMTP connection was lost: {e.Message}");
-                    }
-
+                    nread = await stream.ReadAsync(replyBuffer.AsMemory(replyBuffered), cts.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (cts.IsCancellationRequested && !CancellationToken.IsCancellationRequested)
+                {
+                    throw new SMTPTimeoutException();
+                }
+                catch (Exception e) when (e is IOException or SocketException or ObjectDisposedException)
+                {
+                    // Connection reset / aborted / disposed mid-read → treat as an abrupt close.
+                    throw new SMTPConnectionClosedException($"The SMTP connection was lost: {e.Message}");
                 }
 
                 // A graceful close (FIN) surfaces as a 0-byte read → fail fast, do not spin.

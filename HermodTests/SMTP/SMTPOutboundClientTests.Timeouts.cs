@@ -32,13 +32,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
     public partial class SMTPOutboundClientTests
     {
 
-        private static async Task<SendResult> SendWithTimeouts(NextHop NextHop, UInt32 ReadTimeoutMs, UInt32 DataTerminationTimeoutMs)
+        private static Task<SendResult> SendWithTimeouts(NextHop NextHop, UInt32 ReadTimeoutMs, UInt32 DataTerminationTimeoutMs)
+            => SendWithTimeouts(NextHop.Port, ReadTimeoutMs, DataTerminationTimeoutMs);
+
+        private static async Task<SendResult> SendWithTimeouts(IPPort Port, UInt32 ReadTimeoutMs, UInt32 DataTerminationTimeoutMs)
         {
 
             var client = new SMTPOutboundClient(new SmtpOutboundConfig {
                                                     LocalHostname             = "relay.hermod.test",
                                                     SmartHost                 = "127.0.0.1",
-                                                    SmartHostPort             = NextHop.Port,
+                                                    SmartHostPort             = Port,
                                                     ConnectTimeoutMs          = 3_000,
                                                     ReadTimeoutMs             = ReadTimeoutMs,
                                                     WriteTimeoutMs            = 3_000,
@@ -87,6 +90,47 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
             var result = await SendWithTimeouts(nextHop, ReadTimeoutMs: 5_000, DataTerminationTimeoutMs: 500);
 
             Assert.That(result.Status, Is.EqualTo(SendStatus.TempFail), result.ResponseText);
+
+        }
+
+
+        // A reply in 13 pieces or more, 300 ms before each: some 4 seconds in all, and a timer of 1.
+        [TestCase("",      false)]
+        [TestCase("EHLO",  false)]
+        [TestCase("MAIL",  false)]
+        [TestCase("MAIL",  true)]
+        [TestCase("RCPT",  false)]
+        [TestCase("DATA",  false)]
+        [TestCase(".",     false)]
+        [TestCase(".",     true)]
+        [Description("RFC 5321 §4.5.3.2: \"a timer is set for each SMTP command\" - it does not begin again with every piece of the reply")]
+        public async Task A_reply_that_is_not_complete_in_time_is_none(String SlowReplyTo, Boolean ByOctets)
+        {
+
+            using var nextHop = new SlowReplyServer { SlowReplyTo = SlowReplyTo, ByOctets = ByOctets, Pause = TimeSpan.FromMilliseconds(300) }.Start();
+
+            var result = await SendWithTimeouts(nextHop.Port, ReadTimeoutMs: 1_000, DataTerminationTimeoutMs: 1_000);
+
+            Assert.That(result.Status, Is.EqualTo(SendStatus.TempFail), result.ResponseText);
+
+        }
+
+
+        [TestCase("",      false)]
+        [TestCase("MAIL",  true)]
+        [TestCase(".",     false)]
+        [Description("RFC 5321 §4.2.1: a reply of several lines, complete in time, is read in however many pieces it comes")]
+        public async Task A_reply_in_pieces_is_read_when_it_is_complete_in_time(String SlowReplyTo, Boolean ByOctets)
+        {
+
+            using var nextHop = new SlowReplyServer { SlowReplyTo = SlowReplyTo, ByOctets = ByOctets, Pause = TimeSpan.FromMilliseconds(20) }.Start();
+
+            var result = await SendWithTimeouts(nextHop.Port, ReadTimeoutMs: 10_000, DataTerminationTimeoutMs: 10_000);
+
+            Assert.Multiple(() => {
+                Assert.That(result.Status,     Is.EqualTo(SendStatus.Success), result.ResponseText);
+                Assert.That(nextHop.Messages,  Is.EqualTo(1));
+            });
 
         }
 

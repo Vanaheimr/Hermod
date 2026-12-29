@@ -33,7 +33,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
     /// <summary>
     /// RFC 5321 §4.5.3.2.6, DATA Termination: 10 minutes - "A spurious timeout at this point
     /// would be very wasteful and would typically result in delivery of multiple copies of the
-    /// message". The reply to the end of data has a timeout of its own.
+    /// message". The reply to the end of data has a timeout of its own; a timer is for a command
+    /// and the whole of its reply, or for a block of the message.
     /// </summary>
     [TestFixture]
     public class SMTPSubmissionClientTimeoutTests
@@ -132,11 +133,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
         }
 
-        private static async Task<MailSentStatus> Send(SlowServer Server, TimeSpan? CommandTimeout, TimeSpan? DataTerminationTimeout)
+        private static Task<MailSentStatus> Send(SlowServer Server, TimeSpan? CommandTimeout, TimeSpan? DataTerminationTimeout)
+            => Send(Server.Port, CommandTimeout, DataTerminationTimeout, NumberOfRetries: 1);
+
+        private static async Task<MailSentStatus> Send(IPPort Port, TimeSpan? CommandTimeout, TimeSpan? DataTerminationTimeout, Byte NumberOfRetries = 0, String[]? Body = null)
         {
 
             using var client = new SMTPSubmissionClient(DomainName.Parse("127.0.0.1"),
-                                                        Server.Port,
+                                                        Port,
                                                         LocalDomain:                 "client.example",
                                                         UseTLS:                      TLSUsage.NoTLS,
                                                         RemoteCertificateValidator:  (_, _, _, _, _) => TLSValidationResult.Success(),
@@ -149,9 +153,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
                                          "To: you@slow.test",
                                          "Subject: slow",
                                          "",
-                                         "hello"
+                                         .. Body ?? [ "hello" ]
                                      ])),
-                                     NumberOfRetries: 1);
+                                     NumberOfRetries: NumberOfRetries);
 
         }
 
@@ -181,6 +185,82 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
             var result = await Send(server, CommandTimeout: TimeSpan.FromSeconds(5), DataTerminationTimeout: TimeSpan.FromMilliseconds(500));
 
             Assert.That(result, Is.EqualTo(MailSentStatus.Timeout));
+
+        }
+
+
+        // A reply in 13 pieces or more, 300 ms before each: some 4 seconds in all, and a timer of 1.
+        [TestCase("",      false)]
+        [TestCase("EHLO",  false)]
+        [TestCase("MAIL",  false)]
+        [TestCase("MAIL",  true)]
+        [TestCase("RCPT",  false)]
+        [TestCase("DATA",  false)]
+        [TestCase(".",     false)]
+        [TestCase(".",     true)]
+        [Description("RFC 5321 §4.5.3.2: \"a timer is set for each SMTP command\" - it does not begin again with every piece of the reply")]
+        public async Task A_reply_that_is_not_complete_in_time_is_none(String SlowReplyTo, Boolean ByOctets)
+        {
+
+            using var server = new SlowReplyServer { SlowReplyTo = SlowReplyTo, ByOctets = ByOctets, Pause = TimeSpan.FromMilliseconds(300) }.Start();
+
+            var result = await Send(server.Port, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1));
+
+            Assert.That(result, Is.EqualTo(MailSentStatus.Timeout));
+
+        }
+
+
+        [TestCase("",      false)]
+        [TestCase("MAIL",  true)]
+        [TestCase(".",     false)]
+        [Description("RFC 5321 §4.2.1: a reply of several lines, complete in time, is read in however many pieces it comes")]
+        public async Task A_reply_in_pieces_is_read_when_it_is_complete_in_time(String SlowReplyTo, Boolean ByOctets)
+        {
+
+            using var server = new SlowReplyServer { SlowReplyTo = SlowReplyTo, ByOctets = ByOctets, Pause = TimeSpan.FromMilliseconds(20) }.Start();
+
+            var result = await Send(server.Port, TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(10));
+
+            Assert.Multiple(() => {
+                Assert.That(result,           Is.EqualTo(MailSentStatus.ok));
+                Assert.That(server.Messages,  Is.EqualTo(1));
+            });
+
+        }
+
+
+        // 36 MiB: more than the socket buffers of both sides hold.
+        private static String[] LargeBody
+            => [.. Enumerable.Repeat(new String('x', 894), 36 * 1024 * 1024 / 896)];
+
+
+        // Some 12 seconds for the message, a buffer of 128 KiB every 40 ms. Sent in one write, it is
+        // given up on after the 3 seconds of a command on Linux, where the write waits for the
+        // server, and after the 10 of the end of data on Windows, where it is all buffered at once.
+        [Test(Description = "RFC 5321 §4.5.3.2: a timer is set \"for each buffer of the data transfer. The latter means that the overall timeout is inherently proportional to the size of the message\" - a message sent by BDAT may take longer than the command timeout, as long as the server keeps taking it")]
+        public async Task A_large_message_may_take_longer_than_the_command_timeout()
+        {
+
+            using var server = new SlowReplyServer { Chunking = true, Pause = TimeSpan.FromMilliseconds(40) }.Start();
+
+            var result = await Send(server.Port, TimeSpan.FromSeconds(3), TimeSpan.FromSeconds(10), Body: LargeBody);
+
+            Assert.Multiple(() => {
+                Assert.That(result,           Is.EqualTo(MailSentStatus.ok));
+                Assert.That(server.Messages,  Is.EqualTo(1));
+            });
+
+        }
+
+
+        [Test(Description = "RFC 5321 §4.5.3.2: a server that takes no more of the message is given up on when the timer of the block is over")]
+        public async Task A_server_that_takes_no_more_of_the_message_is_given_up_on()
+        {
+
+            using var server = new SlowReplyServer { Chunking = true, TakesNothing = true }.Start();
+
+            Assert.That(await Send(server.Port, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(30), Body: LargeBody), Is.EqualTo(MailSentStatus.Timeout));
 
         }
 
