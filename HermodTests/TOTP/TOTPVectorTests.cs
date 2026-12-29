@@ -20,6 +20,7 @@
 using NUnit.Framework;
 
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 
 using org.GraphDefined.Vanaheimr.TOTP;
 using org.GraphDefined.Vanaheimr.Hermod.HTTP;
@@ -415,6 +416,70 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.TOTP
         public static IEnumerable<TestCaseData> HttpHeaderInvalidInputs()
             => httpHeaderFile.Value.InvalidInputs .Select(vector => new TestCaseData(vector).SetArgDisplayNames(vector.Id));
 
+        private sealed class ConfigVectorFile
+        {
+            [JsonProperty("vectors")]
+            public List<ConfigVector> Vectors { get; set; } = [];
+        }
+
+        public sealed class ConfigVector
+        {
+            [JsonProperty("id")]
+            public String   Id       { get; set; } = "";
+
+            [JsonProperty("json")]
+            public String   Json     { get; set; } = "";
+
+            [JsonProperty("expected")]
+            public JObject? Expected { get; set; }
+        }
+
+        private sealed class UrlVectorFile
+        {
+            [JsonProperty("vectors")]
+            public List<UrlVector> Vectors { get; set; } = [];
+        }
+
+        public sealed class UrlVector
+        {
+            [JsonProperty("id")]
+            public String  Id        { get; set; } = "";
+
+            [JsonProperty("template")]
+            public String  Template  { get; set; } = "";
+
+            [JsonProperty("expected")]
+            public String  Expected  { get; set; } = "";
+
+            [JsonProperty("params")]
+            public JObject Params    { get; set; } = new();
+
+            [JsonProperty("config")]
+            public JObject Config    { get; set; } = new();
+
+            [JsonProperty("timestamp")]
+            public Int64   Timestamp { get; set; }
+        }
+
+        private static T LoadAdditionalVectorFile<T>(String FileName)
+        {
+            var path = Path.Combine(AppContext.BaseDirectory, "TOTP", "TestVectors", FileName);
+            return JsonConvert.DeserializeObject<T>(File.ReadAllText(path))
+                       ?? throw new InvalidOperationException($"Could not parse '{path}'!");
+        }
+
+        public static IEnumerable<TestCaseData> ConfigVectors()
+            => LoadAdditionalVectorFile<ConfigVectorFile>("totp-config-vectors.json").Vectors
+                   .Select(v => new TestCaseData(v).SetArgDisplayNames(v.Id));
+
+        public static IEnumerable<TestCaseData> UrlTemplateVectors()
+            => LoadAdditionalVectorFile<UrlVectorFile>("totp-url-template-vectors.json").Vectors
+                   .Select(v => new TestCaseData(v).SetArgDisplayNames(v.Id));
+
+        public static IEnumerable<TestCaseData> OcppV1Vectors()
+            => LoadAdditionalVectorFile<UrlVectorFile>("totp-ocpp-v1-vectors.json").Vectors
+                   .Select(v => new TestCaseData(v).SetArgDisplayNames(v.Id));
+
         #endregion
 
         #region HttpAuthFile_IsApplicable
@@ -549,6 +614,62 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.TOTP
                 Is.False,
                 Vector.Id
             );
+
+        }
+
+        [TestCaseSource(nameof(ConfigVectors))]
+        public void ConfigVector_MatchesCanonicalExpected(ConfigVector Vector)
+        {
+
+            var parsedOk = TOTPConfig.TryParse(JObject.Parse(Vector.Json), out var config, out _);
+
+            if (Vector.Expected is null)
+            {
+                Assert.That(parsedOk, Is.False, $"'{Vector.Id}' must be rejected!");
+                return;
+            }
+
+            Assert.That(parsedOk, Is.True, $"'{Vector.Id}' must parse!");
+            var actual = config!.ToJSON();
+            Assert.That(JToken.DeepEquals(actual, Vector.Expected),
+                        Is.True,
+                        $"'{Vector.Id}': expected {Vector.Expected.ToString(Formatting.None)}, got {actual.ToString(Formatting.None)}");
+
+        }
+
+        [TestCaseSource(nameof(UrlTemplateVectors))]
+        public void UrlTemplateVector_MatchesCanonicalExpected(UrlVector Vector)
+            => AssertUrlVector(Vector);
+
+        [TestCaseSource(nameof(OcppV1Vectors))]
+        public void OcppV1Vector_MatchesCanonicalExpected(UrlVector Vector)
+            => AssertUrlVector(Vector);
+
+        private static void AssertUrlVector(UrlVector Vector)
+        {
+
+            Assert.That(TOTPConfig.TryParse(Vector.Config, out var cfg, out _), Is.True, Vector.Id);
+            var at    = DateTimeOffset.FromUnixTimeMilliseconds(Vector.Timestamp);
+            var token = org.GraphDefined.Vanaheimr.TOTP.TOTPGenerator.GenerateTOTPs(
+                            cfg!.SharedSecret,
+                            cfg.ValidityTime,
+                            cfg.Length,
+                            cfg.Alphabet,
+                            at,
+                            HashAlgorithm: cfg.HashAlgorithm
+                        ).Current;
+
+            var url = org.GraphDefined.Vanaheimr.TOTP.TOTPGenerator.ProcessURLTemplate(
+                          Vector.Template,
+                          token,
+                          Version:           (String?) Vector.Params["version"],
+                          ChargingStationId: (String?) Vector.Params["chargingStationId"],
+                          EVSEId:            (String?) Vector.Params["evseId"],
+                          ConnectorId:       (String?) Vector.Params["connectorId"],
+                          EVRoamingEVSEId:   (String?) Vector.Params["evRoamingEVSEId"]
+                      );
+
+            Assert.That(url, Is.EqualTo(Vector.Expected), Vector.Id);
 
         }
 
