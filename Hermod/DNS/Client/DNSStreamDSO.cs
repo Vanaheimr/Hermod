@@ -155,6 +155,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             public Int32            LongLived           { get; set; }
 
             /// <summary>
+            /// Whether a SUBSCRIBE was sent on it: a PUSH may come from then on, for a
+            /// subscription ended meanwhile as well (RFC 8765 §6).
+            /// </summary>
+            public Boolean          Subscribed          { get; set; }
+
+            /// <summary>
             /// Whether its end has been told.
             /// </summary>
             public Boolean          Ended               { get; set; }
@@ -248,12 +254,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         public TimeSpan           ResponseTimeout          { get; set; } = TimeSpan.FromSeconds(30);
 
         /// <summary>
+        /// How long the UNSUBSCRIBE of a SUBSCRIBE given up on may take to go out.
+        /// </summary>
+        public TimeSpan           UnsubscribeTimeout       { get; set; } = TimeSpan.FromSeconds(5);
+
+        /// <summary>
         /// A unidirectional message from the server whose Primary TLV is none of
         /// RFC 8490's: a PUSH (RFC 8765 §6.3). Called on the reader, in the order
         /// the messages arrived, with the connection, the message and its wire
         /// form (the owner names of a PUSH are compressed against it). Returns
         /// null when it took the message, or why the connection is to be
-        /// aborted. Without it, every such message is a fatal error (§5.4.5).
+        /// aborted. Without it, every such message is a fatal error (§5.4.5) - but
+        /// for a PUSH after a SUBSCRIBE, which is ignored: its subscription has
+        /// ended (RFC 8765 §6).
         /// </summary>
         public Func<Int32, DSOMessage, Byte[], String?>?  OnUnidirectional  { get; set; }
 
@@ -551,7 +564,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// </summary>
         /// <param name="PrimaryTLV">The request's Primary TLV: a SUBSCRIBE, mostly.</param>
         /// <param name="StartsLongLived">Whether a NOERROR response starts a long-lived operation, which keeps the session from being inactive until <see cref="EndLongLived"/> (§6.3).</param>
-        /// <param name="CancellationToken">Stops the waits. A request already written stays outstanding: its response is still matched and, where it says NOERROR, still starts its operation.</param>
+        /// <param name="CancellationToken">Stops the waits. A request already written stays outstanding: its response is still matched and, where it says NOERROR, still starts its operation - but for a SUBSCRIBE, which is unsubscribed.</param>
         /// <remarks>
         /// A server that does not answer within <see cref="ResponseTimeout"/> has
         /// left the session "in an unspecified state" (§5.1.1): the connection is
@@ -582,6 +595,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
                 if (StartsLongLived)
                     current.StartsLongLived.Add(id);
+
+                if (PrimaryTLV is DSOSubscribeTLV)
+                    current.Subscribed = true;
 
             }
 
@@ -619,6 +635,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             {
                 response = await waiter.Task.WaitAsync(ResponseTimeout, CancellationToken).ConfigureAwait(false);
             }
+            catch (OperationCanceledException) when (PrimaryTLV is DSOSubscribeTLV)
+            {
+                await UnsubscribeUnansweredAsync(current, id, waiter.Task).ConfigureAwait(false);
+                throw;
+            }
             catch (TimeoutException)
             {
                 Fatal(current, $"the server did not answer a DSO request with Primary TLV {PrimaryTLV.Type} within {ResponseTimeout} (RFC 8490 §5.1.1)");
@@ -628,6 +649,48 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             return response is not null
                        ? (current.Connection, response)
                        : null;
+
+        }
+
+        /// <summary>
+        /// A SUBSCRIBE that went out, and that nobody waits for any more: an
+        /// UNSUBSCRIBE goes after it at once, as "the client is NOT required to
+        /// wait for the SUBSCRIBE response before issuing the UNSUBSCRIBE message"
+        /// (RFC 8765 §6.4.1). Without it the server would hold the subscription,
+        /// and take the next SUBSCRIBE for the same name on this session as a
+        /// duplicate, "a fatal error" (§6.2.1).
+        /// </summary>
+        private async Task UnsubscribeUnansweredAsync(Session            Session,
+                                                      UInt16             MessageId,
+                                                      Task<DSOMessage?>  Answer)
+        {
+
+            Boolean unanswered;
+
+            // From here on, a NOERROR still to come starts no operation of the
+            // session. Its MESSAGE ID stays pending: the response is expected.
+            lock (sync)
+                unanswered = Session.StartsLongLived.Remove(MessageId);
+
+            // The response came while the wait was given up: handed over in a
+            // moment - or null, where the session ended.
+            if (!unanswered &&
+                (await Answer.ConfigureAwait(false))?.ResponseCode != DNSResponseCodes.NoError)
+            {
+                return;
+            }
+
+            using var timeout = new CancellationTokenSource(UnsubscribeTimeout);
+
+            try
+            {
+                await SendUnidirectionalAsync(new DSOUnsubscribeTLV(MessageId), Session.Connection, timeout.Token).ConfigureAwait(false);
+            }
+            catch (Exception e) when (e is OperationCanceledException or ObjectDisposedException)
+            { }
+
+            if (!unanswered)
+                EndLongLived(Session.Connection);
 
         }
 
@@ -1096,6 +1159,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 return;
             }
 
+            // Once: a DNS Push client may be let go of at any moment.
+            var taker = OnUnidirectional;
+
             switch (Message.PrimaryTLV)
             {
 
@@ -1117,13 +1183,24 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 // One that whoever uses the session knows: a PUSH, for a DNS
                 // Push client. A complete message, so both timers start anew
                 // (§6.3).
-                case DSOTLV other when other.Type != DSOType.EncryptionPadding && OnUnidirectional is not null:
+                case DSOTLV other when other.Type != DSOType.EncryptionPadding && taker is not null:
 
                     lock (sync)
                         Touch(Session, Activity: true);
 
-                    if (OnUnidirectional(Session.Connection, Message, Wire) is String reason)
+                    if (taker(Session.Connection, Message, Wire) is String reason)
                         Fatal(Session, reason);
+
+                    break;
+
+                // RFC 8765 §6: "a client MUST be prepared to receive (and silently
+                // ignore) Push Notifications for subscriptions it has previously
+                // removed" - also when the DNS Push client that had them is gone,
+                // and the next one not there yet.
+                case { Type: DSOType.Push } when Session.Subscribed:
+
+                    lock (sync)
+                        Touch(Session, Activity: true);
 
                     break;
 
