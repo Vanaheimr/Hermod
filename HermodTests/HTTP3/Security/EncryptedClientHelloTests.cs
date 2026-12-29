@@ -135,6 +135,84 @@ public class EncryptedClientHelloTests
         Assert.That(client.Connection.EchStatus, Is.EqualTo(EchStatus.Accepted));
     }
 
+    #region Resumption and 0-RTT (RFC 9849 §6.1.2)
+
+    /// <summary>
+    /// A request made before the handshake, with the ticket and the ECH configuration given: what
+    /// the server got to read, and the response. 0-RTT is negotiated here, but the request does not
+    /// leave as early data yet, with ECH or without: the client knows no flow control limits
+    /// before the handshake, as it does not take them from the ticket (RFC 9000 §7.4.1).
+    /// </summary>
+    private static (Http3ClientConnection Client, Http3ServerConnection Server, Http3Response? Response) Request(
+        ServerCertificate certificate, ServerResumptionCache cache, EchServerKey serverKey, EchConfig config,
+        ResumptionTicket? ticket, List<string> requested)
+    {
+        var server = new Http3ServerConnection(certificate,
+                                               request => { requested.Add(request.Path); return new Http3Response { Status = 200 }; },
+                                               resumptionCache: cache, maxEarlyDataSize: 0xffffffff,
+                                               ech: new EchServerOptions { Keys = [serverKey] });
+        var client = new Http3ClientConnection(SecretName,
+                                               certificateValidation: new CertificateValidationOptions { CustomTrustRoots = [certificate.Certificate] },
+                                               resumptionTicket: ticket,
+                                               echConfigs: [config]);
+        client.Start();
+        client.InitializeHttp3();
+        ulong stream = client.SendRequest(Http3Request.Get(SecretName, "/early"));
+        Http3Response? response = null;
+        for (int round = 0; round < 40 && (response is null || client.NewSessionTickets.Count == 0); round++)
+        {
+            foreach (byte[] datagram in client.GetDatagramsToSend().ToArray()) server.ProcessDatagram(datagram);
+            foreach (byte[] datagram in server.GetDatagramsToSend().ToArray()) client.ProcessDatagram(datagram);
+            client.TryGetResponse(stream, out response);
+        }
+        return (client, server, response);
+    }
+
+    [Test]
+    public void ATicket_ResumesTheConnection_AndEarlyDataIsAccepted()
+    {
+        using ServerCertificate certificate = Certificate(SecretName, PublicName);
+        EchServerKey key = EchServerKey.Generate(1, PublicName);
+        var cache = new ServerResumptionCache();
+
+        var (first, firstServer, _) = Request(certificate, cache, key, key.Config, null, []);
+        using (first) using (firstServer)
+            Assert.That(first.NewSessionTickets, Is.Not.Empty);
+
+        var (client, server, response) = Request(certificate, cache, key, key.Config, first.NewSessionTickets[0], []);
+        using (client) using (server)
+        {
+            Assert.That(client.EchStatus, Is.EqualTo(EchStatus.Accepted));
+            Assert.That(client.ResumptionAccepted, Is.True);
+            Assert.That(client.EarlyDataAccepted && server.EarlyDataAccepted, Is.True);
+            Assert.That(response?.Status, Is.EqualTo(200));
+        }
+    }
+
+    [Test]
+    public void ARequestWithATicket_IsNotReadByAServerThatDoesNotAcceptEch()
+    {
+        using ServerCertificate certificate = Certificate(SecretName, PublicName);
+        EchServerKey key = EchServerKey.Generate(1, PublicName);
+        var cache = new ServerResumptionCache();
+        var (first, firstServer, _) = Request(certificate, cache, key, key.Config, null, []);
+        using (first) using (firstServer) { }
+
+        var requested = new List<string>();
+        var (client, server, response) = Request(certificate, cache, EchServerKey.Generate(2, PublicName), key.Config,
+                                                 first.NewSessionTickets[0], requested);
+        using (client) using (server)
+        {
+            Assert.That(client.EchStatus, Is.EqualTo(EchStatus.Rejected));
+            Assert.That(client.Quic.LocalCloseErrorCode, Is.EqualTo(0x100UL + (ulong)TlsAlert.EchRequired));
+            Assert.That(client.EarlyDataAccepted || server.EarlyDataAccepted, Is.False);
+            Assert.That(response, Is.Null);
+            Assert.That(requested, Is.Empty, "The request is for the secret name: the server never gets to read it.");
+        }
+    }
+
+    #endregion
+
     #region Http3Client: the configurations from DNS, and the retry (RFC 9849 §6.1.6)
 
     private static Http3Server Server(ServerCertificate certificate, EchServerOptions? ech)

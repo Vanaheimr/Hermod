@@ -116,8 +116,8 @@ public sealed class ClientHelloOptions
 
     /// <summary>
     /// The payload of an <c>encrypted_client_hello</c> extension (RFC 9849 §5), or <c>null</c>
-    /// for none. It is written after every other extension but early_data and pre_shared_key -
-    /// in a ClientHelloOuter, which has no pre_shared_key, last.
+    /// for none. It is written after every other extension but early_data and pre_shared_key,
+    /// which has to be the last (RFC 8446 §4.2.11).
     /// </summary>
     public byte[]? EncryptedClientHello { get; init; }
 }

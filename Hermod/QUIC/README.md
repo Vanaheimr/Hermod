@@ -287,7 +287,7 @@ Verified against `openssl s_server` and `openssl s_client` of OpenSSL 3.5 with
 | **9001** | Using TLS to Secure QUIC | ✅ Initial/handshake/1-RTT keys, header protection, key update (also by itself, ahead of the AEAD limits of §6.6), key discard, 0-RTT, Retry integrity. Appendix A vectors byte-exact |
 | **9002** | QUIC Loss Detection and Congestion Control | ✅ RTT estimation, ACK-based + PTO loss detection, NewReno, pacing, persistent congestion |
 | **8446** | TLS 1.3 | ✅ Full handshake engine: HelloRetryRequest, session resumption/PSK, 0-RTT, client certificates. Key schedule verified against RFC 8448 |
-| **9849 / 9180** | Encrypted Client Hello / HPKE | ✅ Client, and server in shared mode: `retry_configs`, HelloRetryRequest, GREASE. HPKE is the one of .NET. A client that offers ECH offers no resumption ticket |
+| **9849 / 9180** | Encrypted Client Hello / HPKE | ✅ Client, and server in shared mode: `retry_configs`, HelloRetryRequest, GREASE. HPKE is the one of .NET. A resumption ticket goes into the ClientHelloInner, a GREASE one into the outer |
 | **7250** | Raw Public Keys in TLS | ✅ `server_certificate_type` and `client_certificate_type` in ClientHello and EncryptedExtensions, as server and as client; for key-pinned peers |
 | **8448** | Example Handshake Traces for TLS 1.3 | ✅ Used as test vectors for the key schedule and exporter |
 | **7748 / 8032 / 8410** | X25519, X448, Ed25519, Ed448 | ✅ Key exchange + signatures (via BouncyCastle) |
@@ -321,7 +321,7 @@ TLS with a client certificate from an OpenSSL CA.
 
 ## Test
 
-541 tests live under [`HermodTests/QUIC`](../../HermodTests/QUIC), mirroring this
+562 tests live under [`HermodTests/QUIC`](../../HermodTests/QUIC), mirroring this
 folder layout.
 
 ```powershell
