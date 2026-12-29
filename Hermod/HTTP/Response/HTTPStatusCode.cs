@@ -15,6 +15,13 @@
  * limitations under the License.
  */
 
+#region Usings
+
+using System.Collections.Frozen;
+using System.Reflection;
+
+#endregion
+
 namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 {
 
@@ -1012,6 +1019,31 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         #endregion
 
 
+        #region (private) Lookup
+
+        /// <summary>
+        /// Every status code defined above, by its code.
+        ///
+        /// A class of its own, so that the table is built at the first look-up,
+        /// when all fields above have their values, whatever their order.
+        /// </summary>
+        private static class Lookup
+        {
+
+            internal static readonly FrozenDictionary<UInt32, HTTPStatusCode> ByCode
+
+                = typeof(HTTPStatusCode).
+                      GetFields (BindingFlags.Public | BindingFlags.Static).
+                      Select    (fieldInfo => fieldInfo.GetValue(null)).
+                      OfType    <HTTPStatusCode>().
+                      DistinctBy(httpStatusCode => httpStatusCode.Code).
+                      ToFrozenDictionary(httpStatusCode => httpStatusCode.Code);
+
+        }
+
+        #endregion
+
+
         #region ParseUInt16   (StatusCode)
 
         /// <summary>
@@ -1058,15 +1090,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         public static Boolean TryParseUInt16(UInt16 StatusCode, out HTTPStatusCode HTTPStatusCode)
         {
 
-            var httpStatusCodes = from   fieldInfo in typeof(HTTPStatusCode).GetFields()
-                                  let    httpStatusCode = fieldInfo.GetValue(null) as HTTPStatusCode
-                                  where  httpStatusCode is not null
-                                  where  httpStatusCode.Code == StatusCode
-                                  select httpStatusCode;
+            HTTPStatusCode = Lookup.ByCode.TryGetValue(StatusCode, out var httpStatusCode)
 
-            HTTPStatusCode = httpStatusCodes?.Any() == true
-
-                                 ? httpStatusCodes.First()
+                                 ? httpStatusCode
 
                                  : new HTTPStatusCode(
                                        StatusCode,

@@ -123,8 +123,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
 
         /// <summary>
         /// Every HTTPStatusCode this class defines as a public static field —
-        /// which is also exactly the set TryParseUInt16(...) searches, since it
-        /// resolves a code by reflecting over these fields.
+        /// which is also exactly the set TryParseUInt16(...) knows, since its
+        /// table is built by reflecting over these fields.
         /// </summary>
         private static IEnumerable<HTTPStatusCode> Defined()
 
@@ -402,6 +402,69 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
                 Assert.That(HTTPStatusCode.ClientError.IsServerError, Is.False);
 
             });
+
+        }
+
+        #endregion
+
+        #region ACodeIsLookedUpAsTheVeryFieldThatDefinesIt()
+
+        /// <summary>
+        /// Every code this class defines is found as the field itself, the
+        /// ClientError sentinel with its code 0 included, by number and by text.
+        /// A code it does not define is answered with its number for a name.
+        /// </summary>
+        [Test]
+        public void ACodeIsLookedUpAsTheVeryFieldThatDefinesIt()
+        {
+
+            Assert.Multiple(() => {
+
+                foreach (var statusCode in Defined())
+                {
+                    Assert.That(HTTPStatusCode.ParseUInt16((UInt16) statusCode.Code),   Is.SameAs(statusCode), $"{statusCode.SimpleString} by number");
+                    Assert.That(HTTPStatusCode.ParseString(statusCode.Code.ToString()), Is.SameAs(statusCode), $"{statusCode.SimpleString} by text");
+                }
+
+                foreach (var code in new UInt16[] { 1, 299, 599, 999, UInt16.MaxValue })
+                {
+                    Assert.That(HTTPStatusCode.TryParseUInt16(code, out var statusCode), Is.True, $"{code}");
+                    Assert.That(statusCode.Code,        Is.EqualTo(code));
+                    Assert.That(statusCode.Name,        Is.EqualTo(code.ToString()));
+                    Assert.That(statusCode.Description, Is.Null);
+                }
+
+                Assert.That(HTTPStatusCode.TryParseString("OK", out var none), Is.False);
+                Assert.That(none, Is.Null);
+
+            });
+
+        }
+
+        #endregion
+
+        #region LookingUpADefinedCodeAllocatesNothing()
+
+        /// <summary>
+        /// The status code of every response is looked up once. That was done by
+        /// reflecting over all fields of this class, for 1.9 KB and a fifth of
+        /// the time it took to make a small response.
+        /// </summary>
+        [Test]
+        public void LookingUpADefinedCodeAllocatesNothing()
+        {
+
+            // The table is built by the first look-up.
+            _ = HTTPStatusCode.ParseUInt16(200);
+
+            var before = GC.GetAllocatedBytesForCurrentThread();
+
+            for (var i = 0; i < 1000; i++)
+                _ = HTTPStatusCode.ParseUInt16(404);
+
+            var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+            Assert.That(allocated, Is.LessThan(1000), "bytes in 1000 look-ups");
 
         }
 

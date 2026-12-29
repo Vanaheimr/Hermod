@@ -47,16 +47,21 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
         #region Data
 
+        // Without a concurrency level a ConcurrentDictionary makes a lock for
+        // every processor: 1 KB each on 16 of them and 3 KB on 64, for every
+        // message, whether it holds anything or not. One lock is as safe, and a
+        // message is not written to by many threads at once.
+
         /// <summary>
         /// The collection of all HTTP headers.
         /// </summary>
-        protected readonly ConcurrentDictionary<String, Object?>  headerFields         = new (StringComparer.OrdinalIgnoreCase);
-        protected readonly ConcurrentDictionary<String, Object>   headerFieldsParsed   = new (StringComparer.OrdinalIgnoreCase);
+        protected readonly ConcurrentDictionary<String, Object?>  headerFields         = new (1, 17, StringComparer.OrdinalIgnoreCase);
+        protected readonly ConcurrentDictionary<String, Object>   headerFieldsParsed   = new (1,  7, StringComparer.OrdinalIgnoreCase);
 
         /// <summary>
         /// The HTTP trailer header fields received after a chunked message body.
         /// </summary>
-        public ConcurrentDictionary<String, String>               TrailingHeaders      { get; } = new (StringComparer.OrdinalIgnoreCase);
+        public ConcurrentDictionary<String, String>               TrailingHeaders      { get; } = new (1, 1, StringComparer.OrdinalIgnoreCase);
 
         /// <summary>
         /// The chunk extensions received for each chunk-size line, in wire order.

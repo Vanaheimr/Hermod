@@ -1440,7 +1440,8 @@ handlers; the `HTTPTestServer`; logging; Server-Sent Events, an application
 protocol of their own; and WebSockets, which have a filter of their own,
 `FullyQualifiedName~Hermod.Tests.HTTP.WebSockets`. `HTTPClientLazyDNSClientTests`
 is not in it either: its subject is when a client builds its DNS client, which
-is a cost and not the protocol.
+is a cost and not the protocol. Nor is `HTTPMessageAllocationTests`, what a
+small message costs in memory.
 
 A fixture joins the selection when it is named here, and not before. Until
 2026-11-03 the filter had eleven names, and twenty-seven protocol fixtures were
@@ -1496,7 +1497,10 @@ with it, which makes fifty-three: **1464**. `FormatRefusal` added one case to
 on 2026-12-13 with `f4edb53b`, the server closing a response's body stream
 once it is sent, and did not join: its five tests drive the server over the
 wire and ran under `Tests.HTTP` only, until HTTP1ConformanceTests' pin of
-`3e81892b` noticed. It joins now, which makes fifty-four: **1470**.
+`3e81892b` noticed. It joins now, which makes fifty-four: **1470**. The
+server's token ending the wait for a request added two cases to
+`HTTPServerSocketRegressionTests`: **1472**. Looking a status code up in a table
+added two to `HTTPStatusCodeTests`: **1474**.
 
 Run it with:
 

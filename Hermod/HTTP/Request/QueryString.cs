@@ -110,10 +110,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
         #region Data
 
+        // One lock each instead of one for every processor: every request has a
+        // query string, and most of them are empty (see AHTTPPDU.headerFields).
+
         /// <summary>
         /// The values of every parameter, each whole, in the order they were given.
         /// </summary>
-        private        readonly ConcurrentDictionary<String, List<String>>  internalDictionary   = [];
+        private        readonly ConcurrentDictionary<String, List<String>>  internalDictionary   = new (1, 3);
 
         /// <summary>
         /// The position at which each parameter was added.
@@ -123,7 +126,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         ///       even varying order. This keeps the order in which the parameters were parsed or
         ///       added, so that a query string round-trips and can be compared as text.
         /// </summary>
-        private        readonly ConcurrentDictionary<String, Int64>         insertionOrder       = [];
+        private        readonly ConcurrentDictionary<String, Int64>         insertionOrder       = new (1, 3);
 
         private                 Int64                                       insertionCounter;
 
