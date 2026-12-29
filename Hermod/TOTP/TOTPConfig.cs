@@ -238,6 +238,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod
 
                 #region Parse Validity Time        [optional]
 
+                if (JSON["validityTime"] is JToken seconds &&
+                    (seconds.Type is not (JTokenType.Integer or JTokenType.Float) ||
+                     seconds.Value<Decimal>() <= 0 ||
+                     seconds.Value<Decimal>() % 1 != 0))
+                {
+                    ErrorResponse = "The validity time must be a positive integer number of seconds!";
+                    return false;
+                }
+
                 if (JSON.ParseOptional("validityTime",
                                        "validity time of the time-based one-time password",
                                        TimeSpanExtensions.TryParseSeconds,
@@ -273,6 +282,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod
                 }
 
                 #endregion
+
+                if (totpLength < 4)
+                {
+                    ErrorResponse = "The expected length of the TOTP must be between 4 and 255 characters!";
+                    return false;
+                }
 
                 #region Parse Alphabet             [optional]
 
@@ -359,12 +374,18 @@ namespace org.GraphDefined.Vanaheimr.Hermod
         public JObject ToJSON(CustomJObjectSerializerDelegate<TOTPConfig>? CustomTOTPConfigSerializerDelegate = null)
         {
 
+            if (ValidityTime.HasValue &&
+                (ValidityTime.Value.Ticks <= 0 || ValidityTime.Value.Ticks % TimeSpan.TicksPerSecond != 0))
+            {
+                throw new ArgumentOutOfRangeException(nameof(ValidityTime), "Expected positive whole seconds.");
+            }
+
             var json = JSONObject.Create(
 
                                  new JProperty("sharedSecret",        SharedSecret),
 
                            ValidityTime.          HasValue
-                               ? new JProperty("validityTime",        ValidityTime.Value.TotalSeconds)
+                               ? new JProperty("validityTime",        ValidityTime.Value.Ticks / TimeSpan.TicksPerSecond)
                                : null,
 
                            Length.                HasValue

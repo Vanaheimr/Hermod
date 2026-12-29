@@ -142,7 +142,7 @@
     },
     {
       "id": "length-fractional",
-      "description": "A non-integer token length is rejected. (Unrepresentable in the C# and Rust APIs: the parameter is an unsigned 32 bit integer.)",
+      "description": "A non-integer token length is rejected. (Unrepresentable in the C#, Rust and Go APIs: the parameter is an integer.)",
       "input": {
         "unixTimestampMillis": 1716423785000,
         "sharedSecret": "secure!Charging!",
@@ -151,7 +151,8 @@
       "expectedError": "The expected length of the TOTP must be between 4 and 255 characters!",
       "notApplicable": [
         "hermod",
-        "totp.rs"
+        "totp.rs",
+        "totp.go"
       ]
     },
     {
