@@ -30,7 +30,7 @@ using org.GraphDefined.Vanaheimr.Hermod.Quic.Tls.Handshake;
 namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP3.WebTransport;
 
 /// <summary>
-/// WebTransport over HTTP/3 (draft-ietf-webtrans-http3-13): session establishment via Extended
+/// WebTransport over HTTP/3 (draft-ietf-webtrans-http3): session establishment via Extended
 /// CONNECT (:protocol=webtransport), uni/bidirectional WebTransport streams, datagrams, flow-control
 /// capsules and session termination via WT_CLOSE_SESSION.
 /// </summary>

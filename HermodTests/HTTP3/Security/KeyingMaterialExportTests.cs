@@ -30,7 +30,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP3.Security;
 
 /// <summary>
 /// TLS keying-material exporter (RFC 8446 §7.5) via <c>exporter_master_secret</c> (§7.1) and the
-/// session-bound WebTransport exporter built on top of it (draft-ietf-webtrans-http3-13 §4.7).
+/// session-bound WebTransport exporter built on top of it (draft-ietf-webtrans-http3-17 §4.8).
 /// </summary>
 [TestFixture]
 public class KeyingMaterialExportTests
@@ -96,7 +96,7 @@ public class KeyingMaterialExportTests
         Assert.Throws<InvalidOperationException>(() => server.ExportKeyingMaterial("EXPORTER-Test", [], 32));
     }
 
-    // ---- Integration (WebTransport §4.7): session-bound exports ----------------------------
+    // ---- Integration (WebTransport §4.8): session-bound exports ----------------------------
 
     [Test]
     public void WebTransportSessions_ExportMatchingMaterial_ButSeparatePerSession()
@@ -119,13 +119,13 @@ public class KeyingMaterialExportTests
 
         Assert.That(c1, Is.EqualTo(s1)); // both ends of the same session agree …
         Assert.That(c2, Is.EqualTo(s2));
-        Assert.That(c1, Is.Not.EqualTo(c2)); // … different sessions of the same connection do not (§4.7)
+        Assert.That(c1, Is.Not.EqualTo(c2)); // … different sessions of the same connection do not (§4.8)
 
         // Label/context separation at the session level too.
         Assert.That(client1.ExportKeyingMaterial("other-label", context, 32), Is.Not.EqualTo(c1));
         Assert.That(client1.ExportKeyingMaterial("app-label", [9], 32), Is.Not.EqualTo(c1));
 
-        // draft §4.7: label 1–255 bytes, context 0–255 bytes.
+        // draft §4.8: label 1–255 bytes, context 0–255 bytes.
         Assert.Throws<ArgumentException>(() => client1.ExportKeyingMaterial("", [], 32));
         Assert.Throws<ArgumentException>(() => client1.ExportKeyingMaterial(new string('x', 256), [], 32));
         Assert.Throws<ArgumentException>(() => client1.ExportKeyingMaterial("ok", new byte[256], 32));

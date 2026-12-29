@@ -27,7 +27,7 @@ using org.GraphDefined.Vanaheimr.Hermod.Quic.Tls.Handshake;
 namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP3.WebTransport;
 
 /// <summary>
-/// WebTransport application protocol negotiation (draft-ietf-webtrans-http3-13 §3.3): the ALPN-like
+/// WebTransport application protocol negotiation (draft-ietf-webtrans-http3-17 §3.3): the ALPN-like
 /// exchange via the structured-fields headers WT-Available-Protocols (list of strings) and
 /// WT-Protocol (item string).
 /// </summary>
