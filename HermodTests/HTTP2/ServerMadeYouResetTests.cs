@@ -325,6 +325,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP2
 
                 }
 
+                // The server counts a handler before its task runs, and this one's own
+                // count follows once it does. Under load the refusal was faster, and
+                // 199 of the 200 had started.
+                await H2.EventuallyAsync(() => handlers.Started >= 2 * MaxConcurrentStreams);
+
                 var goAway  = await GoAwayAsync(peer);
                 var reset   = peer.FramesOn(streamId - 4).FirstOrDefault(frame => frame.Frame.Type == HTTP2FrameType.RST_STREAM)?.ToString();
 
