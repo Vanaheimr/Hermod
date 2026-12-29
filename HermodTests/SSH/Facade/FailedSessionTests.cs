@@ -173,26 +173,66 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
         #region ASessionThatFails_ClosesItsChannel
 
         /// <summary>
-        /// Whatever else ends the serving of a session closes its channel: here an audit sink that fails on
-        /// the command, before the client was answered.
+        /// Whatever else ends the serving of a session closes its channel: here by an entry in AcceptEnv
+        /// that is none, which nothing on the way expects.
         /// </summary>
         [Test]
         [CancelAfter(20000)]
         public async Task ASessionThatFails_ClosesItsChannel(CancellationToken CancellationToken)
         {
 
-            await using var server = await StartAsync(CancellationToken,
-                                                      new DelegateAuditSink(auditEvent => {
-                                                          if (auditEvent is ExecRequestedEvent { Command: "unaudited" })
-                                                              throw new IOException("the disk is full");
-                                                      }));
-
+            await using var server = await StartAsync(CancellationToken);
             await using var client = await server.ConnectAsync(CancellationToken);
 
-            await Assert.ThatAsync(async () => await client.Execute("unaudited", CancellationToken),
-                                   Throws.InstanceOf<SshChannelClosedException>());
+            var channel = await client.Multiplexer.OpenChannelAsync("session", CancellationToken: CancellationToken);
+            await channel.SendRequestAsync("env", false, [ .. SshString("LANG"), .. SshString("C") ], CancellationToken);
+            await channel.Closed.WaitAsync(TimeSpan.FromSeconds(10), CancellationToken);
 
             Assert.That((await client.Execute("work", CancellationToken)).ExitCode, Is.Zero);
+
+        }
+
+        #endregion
+
+        #region AnApplicationThatThrowsWhenCancelled_DoesNotKeepALostConnection
+
+        /// <summary>
+        /// The end of a connection cancels what was asked of the application on it, and what the application
+        /// does on that may throw. A lost connection is closed and forgotten all the same.
+        /// </summary>
+        [Test]
+        [CancelAfter(20000)]
+        public async Task AnApplicationThatThrowsWhenCancelled_DoesNotKeepALostConnection(CancellationToken CancellationToken)
+        {
+
+            var (clientPipe, serverPipe)  = DuplexPipe.CreateConnectedPair();
+            var userKey                   = SshHostKey.GenerateEd25519();
+            var audit                     = new CollectingAuditSink();
+
+            await using var server        = new SshServer(new SshServerOptions {
+                                                HostKeys       = [ SshHostKey.GenerateEd25519() ],
+                                                Authenticator  = SshUserAuthenticator.ForAuthorizedKeys(userKey.PublicKeyBlob),
+                                                AuditSink      = audit,
+                                                Subsystems     = (session, name, ct) => {
+                                                    ct.Register(() => throw new InvalidOperationException("not now"));
+                                                    return ValueTask.FromResult<SshSubsystemHandler?>(null);
+                                                }
+                                            });
+
+            var served                    = server.ServeAsync(serverPipe, CancellationToken: CancellationToken);
+            var transport                 = await SshTransport.ClientHandshakeAsync(clientPipe, VerifyHostKey: SshHostKeyVerification.AcceptAnyUnsafe, CancellationToken: CancellationToken);
+            await UserAuthentication.ClientPublicKeyAuthenticateAsync(transport, User_Id.Parse("achim"), userKey, CancellationToken: CancellationToken);
+
+            await using var client        = new SshChannelMultiplexer(transport).Start();
+            var channel                   = await client.OpenChannelAsync("session", CancellationToken: CancellationToken);
+
+            Assert.That(await channel.SendRequestAsync("subsystem", true, SshString("any"), CancellationToken), Is.False);
+
+            // The end of its bytes, and no DISCONNECT before it.
+            await clientPipe.Output.CompleteAsync();
+            await served.WaitAsync(TimeSpan.FromSeconds(10), CancellationToken);
+
+            Assert.That(audit.Events.OfType<ConnectionClosedEvent>().Count(), Is.EqualTo(1));
 
         }
 
@@ -240,7 +280,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
 
         }
 
-        private static async Task<TestServer> StartAsync(CancellationToken CancellationToken, ISshAuditSink? AuditSink = null)
+        private static async Task<TestServer> StartAsync(CancellationToken CancellationToken)
         {
 
             var userKey      = SshHostKey.GenerateEd25519();
@@ -250,7 +290,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
             var server       = new SshServer(new SshServerOptions {
                                    HostKeys       = [ SshHostKey.GenerateEd25519() ],
                                    Authenticator  = SshUserAuthenticator.ForAuthorizedKeys(userKey.PublicKeyBlob),
-                                   AuditSink      = AuditSink ?? audit,
+                                   AuditSink      = audit,
+                                   AcceptEnv      = [ null! ],
                                    ExecHandler    = async (context, ct) => {
 
                                        switch (context.Command)

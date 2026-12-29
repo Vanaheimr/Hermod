@@ -176,8 +176,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Server
         public ForwardingPolicy                     ForwardingPolicy  { get; init; } = ForwardingPolicy.None;
 
         /// <summary>
-        /// Resolves a forwarding target's hostname to addresses; by default with <see cref="DNSClient"/>. The
-        /// same seam <see cref="SshForwarding"/> uses — injectable so the ACL's connect-time binding can be tested.
+        /// Resolves a forwarding target's hostname to addresses; by default with <see cref="DNSClient"/>.
+        /// Injectable so the ACL's connect-time binding can be tested.
         /// </summary>
         public SshAddressResolver?                  AddressResolver   { get; init; }
 
@@ -192,6 +192,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Server
         /// An optional typed audit-event sink. Every event of a connection carries the connection's id and
         /// its peer.
         /// </summary>
+        /// <remarks>
+        /// Nothing is granted that it failed to record: where it throws, nobody signs in, and no command,
+        /// shell, subsystem or forwarding starts - see <see cref="ISshAuditSink.WriteAsync"/>. With a
+        /// <see cref="BoundedAuditSink"/> in front of it, the server goes on and the losses are counted.
+        /// </remarks>
         public ISshAuditSink?                       AuditSink         { get; init; }
 
         /// <summary>
@@ -776,9 +781,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Server
                 // no-port-forwarding / restrict and a certificate without permit-port-forwarding narrow -R
                 // exactly as they narrow -L in AcceptChannelAsync: the stricter side wins.
                 SshRemoteForwarding.ServeRemoteForwards(mux,
-                                                        auth.Restrictions.AllowPortForwarding
-                                                            ? options.ForwardingPolicy
-                                                            : options.ForwardingPolicy with { TcpIpForward = null },
+                                                        options.ForwardingPolicy,
+                                                        audit,
+                                                        auth.Restrictions.AllowPortForwarding,
                                                         token);
 
                 if (options.AdvertiseHostKeys)
@@ -849,6 +854,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Server
                 { }
 
             }
+            catch (SshAuditException exception)
+            {
+
+                // Whoever this is authenticated, and must not be told otherwise - only that it is no use now.
+                await SendDisconnectAsync(transport, DisconnectReason.ServiceNotAvailable, "nobody can sign in at the moment").ConfigureAwait(false);
+
+                await EmitAsync(audit, new DisconnectedEvent(DateTimeOffset.UtcNow,
+                                                             (UInt32) DisconnectReason.ServiceNotAvailable,
+                                                             exception.Message)).ConfigureAwait(false);
+
+            }
             catch (Exception exception) when (IsConnectionLost(exception))
             {
 
@@ -879,6 +895,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Server
             {
 
                 Authenticated(Connection);
+
+                // However the connection ended: a client that was lost, rather than leaving, would otherwise
+                // leave behind what runs until this is cancelled - the ports it had the server listen on
+                // (ssh -R) for as long as the process lives. What an application's handler does on being
+                // cancelled may throw, and is no reason to keep the connection.
+                try
+                {
+                    await Connection.Ending.CancelAsync().ConfigureAwait(false);
+                }
+                catch
+                { }
 
                 // The pipe owns the socket and closes it on completion — without this the connection would
                 // linger for as long as the process lives. Where there is a transport, it completes the
@@ -946,10 +973,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Server
                     throw;
                 }
 
-                await EmitAsync(Connection.Audit, new ChannelOpenedEvent(DateTimeOffset.UtcNow, channel.ChannelType)).ConfigureAwait(false);
-
                 if (channel.ChannelType == "session")
                 {
+
+                    // The channel alone gives nothing: what is asked for on it is recorded before it is given.
+                    // A tunnel has been recorded where it was accepted.
+                    await EmitAsync(Connection.Audit, new ChannelOpenedEvent(DateTimeOffset.UtcNow, channel.ChannelType)).ConfigureAwait(false);
 
                     var served = ServeSessionAsync(channel, Session, Connection.Audit, token);
 
@@ -1040,8 +1069,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Server
 
                 if (handler is not null)
                 {
+
+                    if (!await GrantTunnelAsync(Connection, $"{destinationHost}:{destinationPort}").ConfigureAwait(false))
+                        return false;
+
                     Connection.Destinations[Info.TypeData] = handler;
                     return true;
+
                 }
 
                 Interlocked.Decrement(ref Connection.DirectTcpIp);
@@ -1102,7 +1136,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Server
                     return false;
                 }
 
-                return true;
+                return await GrantTunnelAsync(Connection, $"{host}:{port}").ConfigureAwait(false);
 
             }
 
@@ -1113,6 +1147,32 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Server
                             Info.ChannelType == "direct-tcpip"
                                 ? new PolicyDeniedEvent(DateTimeOffset.UtcNow, "direct-tcpip", "", "forwarding is off")
                                 : new PolicyDeniedEvent(DateTimeOffset.UtcNow, "channel", Info.ChannelType, "not served")).ConfigureAwait(false);
+
+            return false;
+
+        }
+
+        #endregion
+
+        #region (private) GrantTunnelAsync(Connection, Target)
+
+        /// <summary>
+        /// Record a tunnel about to be accepted, which has been counted already. One that cannot be recorded
+        /// is refused, and counted no longer.
+        /// </summary>
+        private static async ValueTask<Boolean> GrantTunnelAsync(Connection Connection, String Target)
+        {
+
+            if (await SshAudit.GrantAsync(Connection.Audit,
+                                          new ChannelOpenedEvent(DateTimeOffset.UtcNow, "direct-tcpip") { Target = Target },
+                                          "direct-tcpip",
+                                          Target,
+                                          Connection.Ending.Token).ConfigureAwait(false) is null)
+            {
+                return true;
+            }
+
+            Interlocked.Decrement(ref Connection.DirectTcpIp);
 
             return false;
 
@@ -1527,22 +1587,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Server
                    ? new SshAuditContext(options.AuditSink, ConnectionId ?? "", Peer?.ToString(), SshRole.Server)
                    : null;
 
-        private static async ValueTask EmitAsync(ISshAuditSink? Sink, SshAuditEvent Event)
-        {
-
-            if (Sink is null)
-                return;
-
-            try
-            {
-                await Sink.WriteAsync(Event).ConfigureAwait(false);
-            }
-            catch
-            {
-                // A broken sink must not take a connection with it - whether it fails at once or later.
-            }
-
-        }
+        private static ValueTask EmitAsync(ISshAuditSink? Sink, SshAuditEvent Event)
+            => SshAudit.RecordAsync(Sink, Event);
 
         /// <summary>
         /// Tell the client why the connection ends - where there is a transport to tell it on, and it is

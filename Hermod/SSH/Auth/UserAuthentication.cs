@@ -85,8 +85,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         /// <param name="Authenticator">The authentication policy.</param>
         /// <param name="Banner">An optional pre-auth banner (SSH_MSG_USERAUTH_BANNER).</param>
         /// <param name="MaxAuthTries">The maximum number of failed attempts before disconnecting.</param>
+        /// <param name="AuditSink">Where the attempts are recorded, and who is let in.</param>
         /// <param name="Client">The address of the client, which a password guess is asked about with; null where it can not be told.</param>
         /// <param name="CancellationToken">An optional cancellation token.</param>
+        /// <exception cref="SshAuthenticationException">The client did not authenticate.</exception>
+        /// <exception cref="SshAuditException">The client did, and the audit sink failed to record it.</exception>
         public static async ValueTask<SshAuthResult> ServerAuthenticateAsync(SshTransport           Transport,
                                                                              ISshUserAuthenticator  Authenticator,
                                                                              String?                Banner             = null,
@@ -154,9 +157,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
                     authenticatedUser ??= request.Username;
                     completedMethods.Add(request.Method);
-                    await EmitAsync(AuditSink, new AuthMethodSucceededEvent(clock.GetUtcNow(), request.Username, request.Method) {
-                                                   Identity = request.Method == PublicKeyMethod ? SshFingerprint.Sha256(request.PublicKeyBlob) : null
-                                               }, CancellationToken).ConfigureAwait(false);
+                    await GrantAsync(AuditSink, new AuthMethodSucceededEvent(clock.GetUtcNow(), request.Username, request.Method) {
+                                                    Identity = request.Method == PublicKeyMethod ? SshFingerprint.Sha256(request.PublicKeyBlob) : null
+                                                }, request.Username, CancellationToken).ConfigureAwait(false);
 
                     if (request.Method == PublicKeyMethod)
                     {
@@ -187,8 +190,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
                     if (remaining.Count == 0)
                     {
+                        await GrantAsync(AuditSink, new AuthenticationSucceededEvent(clock.GetUtcNow(), request.Username, [.. completedMethods]), request.Username, CancellationToken).ConfigureAwait(false);
                         await Transport.SendPacketAsync(new Byte[] { (Byte) SshMessageNumber.UserAuthSuccess }, CancellationToken).ConfigureAwait(false);
-                        await EmitAsync(AuditSink, new AuthenticationSucceededEvent(clock.GetUtcNow(), request.Username, [.. completedMethods]), CancellationToken).ConfigureAwait(false);
                         return new SshAuthResult(request.Username, request.Method, restrictions, authenticatedKey);
                     }
 
@@ -221,7 +224,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         }
 
         private static ValueTask EmitAsync(ISshAuditSink? Sink, SshAuditEvent Event, CancellationToken CancellationToken)
-            => Sink?.WriteAsync(Event, CancellationToken) ?? ValueTask.CompletedTask;
+            => SshAudit.RecordAsync(Sink, Event, CancellationToken);
+
+        // Nobody is let in unrecorded - and nobody is told that an attempt failed which did not.
+        private static async ValueTask GrantAsync(ISshAuditSink? Sink, SshAuditEvent Event, User_Id Username, CancellationToken CancellationToken)
+        {
+            if (await SshAudit.GrantAsync(Sink, Event, "authentication", Username.ToString(), CancellationToken).ConfigureAwait(false) is Exception exception)
+                throw new SshAuditException($"The authentication of '{Username}' could not be recorded.", exception);
+        }
 
         #endregion
 

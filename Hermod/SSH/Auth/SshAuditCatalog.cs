@@ -55,21 +55,25 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
     /// <summary>
     /// The peer's host key was accepted, and how it was trusted (pin / known_hosts / cert / sshfp).
     /// </summary>
+    /// <remarks>Not raised by this library so far.</remarks>
     public sealed record HostKeyAcceptedEvent(DateTimeOffset Timestamp, String Fingerprint, String TrustSource) : SshAuditEvent(Timestamp);
 
     /// <summary>
     /// The peer's host key was rejected, with the real reason.
     /// </summary>
+    /// <remarks>Not raised by this library so far.</remarks>
     public sealed record HostKeyRejectedEvent(DateTimeOffset Timestamp, String Fingerprint, String Reason) : SshAuditEvent(Timestamp);
 
     /// <summary>
     /// An authentication attempt was made with a given method and identity.
     /// </summary>
+    /// <remarks>Not raised by this library so far.</remarks>
     public sealed record AuthAttemptEvent(DateTimeOffset Timestamp, User_Id Username, String Method, String? Identity) : SshAuditEvent(Timestamp);
 
     /// <summary>
     /// Authentication succeeded and an access profile was assigned.
     /// </summary>
+    /// <remarks>Not raised by this library so far.</remarks>
     public sealed record AuthorizedEvent(DateTimeOffset Timestamp, User_Id Username, String? AccessProfile) : SshAuditEvent(Timestamp);
 
     /// <summary>
@@ -83,9 +87,31 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
     public sealed record SessionClosedEvent(DateTimeOffset Timestamp, User_Id Username) : SshAuditEvent(Timestamp);
 
     /// <summary>
-    /// A channel of the given type was opened (session / direct-tcpip / tcpip-forward).
+    /// The client opened a channel of the given type (<c>session</c> / <c>direct-tcpip</c>).
     /// </summary>
-    public sealed record ChannelOpenedEvent(DateTimeOffset Timestamp, String ChannelType) : SshAuditEvent(Timestamp);
+    public sealed record ChannelOpenedEvent(DateTimeOffset Timestamp, String ChannelType) : SshAuditEvent(Timestamp)
+    {
+        /// <summary>
+        /// Where a <c>direct-tcpip</c> channel goes, as the client asked for it (host:port); null for a session.
+        /// </summary>
+        public String? Target { get; init; }
+    }
+
+    /// <summary>
+    /// The server listens on behalf of the client (<c>ssh -R</c>, <c>tcpip-forward</c>), until the
+    /// <see cref="RemoteForwardClosedEvent"/> of the same address and port.
+    /// </summary>
+    /// <param name="BindAddress">The address as the client asked for it: a name, an IP address, or empty for all of them.</param>
+    /// <param name="Port">The port, which the server chose where the client asked for 0.</param>
+    /// <param name="Listening">What the server listens on.</param>
+    public sealed record RemoteForwardOpenedEvent(DateTimeOffset Timestamp, String BindAddress, IPPort Port, IReadOnlyList<IPSocket> Listening) : SshAuditEvent(Timestamp);
+
+    /// <summary>
+    /// The server listens on behalf of the client no longer: the client cancelled it, or its connection ended.
+    /// </summary>
+    /// <param name="BindAddress">The address as the client asked for it.</param>
+    /// <param name="Port">The port.</param>
+    public sealed record RemoteForwardClosedEvent(DateTimeOffset Timestamp, String BindAddress, IPPort Port) : SshAuditEvent(Timestamp);
 
     /// <summary>
     /// A command was requested via <c>exec</c>.
@@ -105,6 +131,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
     /// <summary>
     /// An SFTP operation was handled.
     /// </summary>
+    /// <remarks>Not raised by this library so far.</remarks>
     public sealed record SftpOperationEvent(DateTimeOffset Timestamp, String Operation, String Path, Int64 Bytes, String Result) : SshAuditEvent(Timestamp);
 
     /// <summary>

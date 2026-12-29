@@ -69,6 +69,28 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         /// </para>
         /// </remarks>
         public static void ServeRemoteForwards(SshChannelMultiplexer Mux, ForwardingPolicy Policy, CancellationToken CancellationToken = default)
+
+            => ServeRemoteForwards(Mux,
+                                   Policy,
+                                   AuditSink:          null,
+                                   Permitted:          true,
+                                   CancellationToken:  CancellationToken);
+
+
+        /// <summary>
+        /// As above, and record what is listened on (<see cref="RemoteForwardOpenedEvent"/>), until when
+        /// (<see cref="RemoteForwardClosedEvent"/>), and what was refused and why (<see cref="PolicyDeniedEvent"/>).
+        /// </summary>
+        /// <param name="Mux">The connection.</param>
+        /// <param name="Policy">What may be listened on.</param>
+        /// <param name="AuditSink">Where it is recorded. A forward it fails to record is refused.</param>
+        /// <param name="Permitted">Whether the credential the client signed in with may forward at all.</param>
+        /// <param name="CancellationToken">Ends every forward, as the connection ends.</param>
+        public static void ServeRemoteForwards(SshChannelMultiplexer  Mux,
+                                               ForwardingPolicy       Policy,
+                                               ISshAuditSink?         AuditSink,
+                                               Boolean                Permitted           = true,
+                                               CancellationToken      CancellationToken   = default)
         {
 
             var forwards = new ConcurrentDictionary<(String Address, IPPort Port), RemoteForwardListener>();
@@ -76,13 +98,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
             // A connection that ends takes its listeners with it.
             CancellationToken.Register(() => {
-                foreach (var forward in forwards.Values)
-                    forward.StopAndDispose();
+                foreach (var forward in forwards.Keys)
+                    _ = EndAsync(forwards, forward, AuditSink);
             });
 
             Mux.GlobalRequestResponder = info => info.Name switch {
-                "tcpip-forward"         => ValueTask.FromResult<SshGlobalRequestReply?>(Listen(Mux, Policy, forwards, info.Data, CancellationToken)),
-                "cancel-tcpip-forward"  => CancelAsync(forwards, info.Data),
+                "tcpip-forward"         => ListenAsync(Mux, Policy, AuditSink, Permitted, forwards, info.Data, CancellationToken),
+                "cancel-tcpip-forward"  => CancelAsync(forwards, AuditSink, info.Data),
                 _                       => previous?.Invoke(info) ?? ValueTask.FromResult<SshGlobalRequestReply?>(null)
             };
 
@@ -92,29 +114,48 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
         #region (private) Listen / Cancel
 
-        private static SshGlobalRequestReply Listen(SshChannelMultiplexer                                                   Mux,
-                                                    ForwardingPolicy                                                        Policy,
-                                                    ConcurrentDictionary<(String Address, IPPort Port), RemoteForwardListener>  Forwards,
-                                                    Byte[]                                                                  Data,
-                                                    CancellationToken                                                       CancellationToken)
+        private static async ValueTask<SshGlobalRequestReply?> ListenAsync(SshChannelMultiplexer                                                       Mux,
+                                                                           ForwardingPolicy                                                            Policy,
+                                                                           ISshAuditSink?                                                              AuditSink,
+                                                                           Boolean                                                                     Permitted,
+                                                                           ConcurrentDictionary<(String Address, IPPort Port), RemoteForwardListener>  Forwards,
+                                                                           Byte[]                                                                      Data,
+                                                                           CancellationToken                                                           CancellationToken)
         {
 
-            if (!TryReadAddressAndPort(Data, out var bindAddress, out var requestedPort) || Policy.TcpIpForward is null)
+            // The client is told no more than that it is refused (RFC 4254 §7.1 has no room for a reason);
+            // the audit is.
+            async ValueTask<SshGlobalRequestReply?> Refused(String Target, String Reason)
+            {
+                await SshAudit.RecordAsync(AuditSink, new PolicyDeniedEvent(DateTimeOffset.UtcNow, "tcpip-forward", Target, Reason), CancellationToken).ConfigureAwait(false);
                 return SshGlobalRequestReply.Failed;
+            }
+
+            if (!TryReadAddressAndPort(Data, out var bindAddress, out var requestedPort))
+                return await Refused("", "the request cannot be read").ConfigureAwait(false);
+
+            var target = TargetOf(bindAddress, requestedPort);
+
+            if (!Permitted)
+                return await Refused(target, "no port forwarding for this credential").ConfigureAwait(false);
+
+            if (Policy.TcpIpForward is null)
+                return await Refused(target, "forwarding is off").ConfigureAwait(false);
 
             var addresses = BindAddresses(bindAddress);
             if (addresses.Count == 0)
-                return SshGlobalRequestReply.Failed;
+                return await Refused(target, "not an address to listen on").ConfigureAwait(false);
 
             // A named port is checked before anything is bound; a chosen one can only be checked after.
             if (!requestedPort.IsZero && !addresses.All(address => Policy.TcpIpForward.Allows(address, requestedPort)))
-                return SshGlobalRequestReply.Failed;
+                return await Refused(target, "not allowed by the forwarding policy").ConfigureAwait(false);
 
             // "localhost" and the wildcard are two addresses. Bind what can be bound, on one port: the first
             // listener decides the port when the client left it to us, the others follow it. One address
             // that cannot be bound (say, IPv6 switched off) does not void the rest, as with sshd.
             var listeners = new List<TcpListener>();
             var port      = requestedPort;
+            var unbound   = SocketError.Success;
 
             foreach (var address in addresses)
             {
@@ -125,8 +166,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
                 {
                     listener.Start();
                 }
-                catch (SocketException)
+                catch (SocketException exception)
                 {
+                    unbound = exception.SocketErrorCode;
                     continue;
                 }
 
@@ -137,18 +179,57 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
             }
 
-            var forward = new RemoteForwardListener(listeners, CancellationToken);
+            if (listeners.Count == 0)
+                return await Refused(target, $"cannot be listened on: {unbound}").ConfigureAwait(false);
 
-            if (listeners.Count == 0                                                                                        ||
-                !listeners.All(listener => Policy.TcpIpForward.Allows(((System.Net.IPEndPoint) listener.LocalEndpoint).Address, port)) ||
-                !Forwards.TryAdd((bindAddress, port), forward))
+            target        = TargetOf(bindAddress, port);
+
+            var bound     = listeners.Select(listener => (System.Net.IPEndPoint) listener.LocalEndpoint).ToArray();
+            var forward   = new RemoteForwardListener(listeners, CancellationToken);
+
+            if (!bound.All(endpoint => Policy.TcpIpForward.Allows(endpoint.Address, port)))
             {
-                forward.Stop();
-                return SshGlobalRequestReply.Failed;
+                forward.StopAndDispose();
+                return await Refused(target, "not allowed by the forwarding policy").ConfigureAwait(false);
             }
+
+            // "localhost" of which one address was taken may be asked for again, once that one is free. Requests
+            // are answered one after the other, so none can add it between here and below.
+            if (Forwards.ContainsKey((bindAddress, port)))
+            {
+                forward.StopAndDispose();
+                return await Refused(target, "forwarded already").ConfigureAwait(false);
+            }
+
+            // Recorded while nobody is let in yet: what cannot be recorded, or not before the connection
+            // ends, is not listened on.
+            var recorded  = false;
+
+            try
+            {
+                recorded  = await SshAudit.GrantAsync(AuditSink,
+                                                      new RemoteForwardOpenedEvent(DateTimeOffset.UtcNow, bindAddress, port, [.. bound.Select(IPSocket.FromIPEndPoint)]),
+                                                      "tcpip-forward",
+                                                      target,
+                                                      CancellationToken).ConfigureAwait(false) is null;
+            }
+            finally
+            {
+                if (!recorded)
+                    forward.StopAndDispose();
+            }
+
+            if (!recorded)
+                return SshGlobalRequestReply.Failed;
 
             foreach (var listener in listeners)
                 forward.Runs(AcceptLoopAsync(Mux, listener, bindAddress, port, forward.Token));
+
+            Forwards[(bindAddress, port)] = forward;
+
+            // The connection ended while this was under way, and what ends its forwards did not see this one.
+            if (CancellationToken.IsCancellationRequested)
+                await EndAsync(Forwards, (bindAddress, port), AuditSink).ConfigureAwait(false);
 
             if (!requestedPort.IsZero)
                 return SshGlobalRequestReply.Ok;
@@ -159,8 +240,27 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
         }
 
+        /// <summary>
+        /// End a forward and record that it ended - once, whoever comes first: the client that cancels it, or
+        /// the end of the connection.
+        /// </summary>
+        private static async Task EndAsync(ConcurrentDictionary<(String Address, IPPort Port), RemoteForwardListener>  Forwards,
+                                           (String Address, IPPort Port)                                               Forward,
+                                           ISshAuditSink?                                                              AuditSink)
+        {
+
+            if (!Forwards.TryRemove(Forward, out var forward))
+                return;
+
+            forward.StopAndDispose();
+
+            await SshAudit.RecordAsync(AuditSink, new RemoteForwardClosedEvent(DateTimeOffset.UtcNow, Forward.Address, Forward.Port)).ConfigureAwait(false);
+
+        }
+
         private static async ValueTask<SshGlobalRequestReply?> CancelAsync(ConcurrentDictionary<(String Address, IPPort Port), RemoteForwardListener>  Forwards,
-                                                                           Byte[]                                                                  Data)
+                                                                           ISshAuditSink?                                                              AuditSink,
+                                                                           Byte[]                                                                      Data)
         {
 
             if (!TryReadAddressAndPort(Data, out var bindAddress, out var port) ||
@@ -179,6 +279,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
             {
                 forward.Dispose();
             }
+
+            await SshAudit.RecordAsync(AuditSink, new RemoteForwardClosedEvent(DateTimeOffset.UtcNow, bindAddress, port)).ConfigureAwait(false);
 
             return SshGlobalRequestReply.Ok;
 
@@ -216,6 +318,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
             }
 
         }
+
+        /// <summary>
+        /// An address and a port for the audit log: the address as the client spelled it, "*" for all of them.
+        /// </summary>
+        private static String TargetOf(String BindAddress, IPPort Port)
+
+            => BindAddress.Length == 0
+                   ? $"*:{Port}"
+                   : BindAddress.Contains(':')
+                         ? $"[{BindAddress}]:{Port}"
+                         : $"{BindAddress}:{Port}";
 
         private static IReadOnlyList<IPAddress> BindAddresses(String BindAddress)
         {

@@ -18,7 +18,6 @@
 #region Usings
 
 using System.Buffers;
-using System.Net.Sockets;
 
 #endregion
 
@@ -34,12 +33,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
 
     /// <summary>
-    /// TCP/IP port forwarding over the SSH connection protocol (RFC 4254 §7). The client opens a
-    /// <c>direct-tcpip</c> channel (the <c>ssh -L</c> / in-process tunnel primitive) as a plain
-    /// <see cref="Stream"/>; the server accepts such channels, gates them against a
-    /// <see cref="ForwardingPolicy"/> (DNS-rebinding safe — resolve once, connect to exactly the checked
-    /// addresses), and relays the bytes to the real destination. Denials answer
-    /// <c>SSH_MSG_CHANNEL_OPEN_FAILURE (ADMINISTRATIVELY_PROHIBITED)</c> and leave the session healthy.
+    /// The client side of TCP/IP port forwarding (RFC 4254 §7) on a bare transport: a <c>direct-tcpip</c>
+    /// channel (the <c>ssh -L</c> / in-process tunnel primitive) as a plain <see cref="Stream"/>. The server
+    /// side is the <c>SshServer</c>, whose <see cref="ForwardingPolicy"/> says where tunnels may go.
     /// </summary>
     public static class SshForwarding
     {
@@ -48,10 +44,6 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
         private const UInt32 InitialWindow  = 2 * 1024 * 1024;
         private const UInt32 MaxPacket      = 32 * 1024;
-
-        private const UInt32 AdministrativelyProhibited = 1;
-        private const UInt32 ConnectFailed              = 2;
-        private const UInt32 UnknownChannelType         = 3;
 
         #endregion
 
@@ -101,152 +93,6 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
         #endregion
 
-        #region ServeDirectTcpIpAsync(Transport, Policy, Resolver, CancellationToken)
-
-        /// <summary>
-        /// Serve <c>direct-tcpip</c> requests on this connection: accept a channel, gate its destination
-        /// against <paramref name="Policy"/>, connect to the (already-resolved) address and relay the bytes.
-        /// A destination's host name is resolved with <paramref name="Resolver"/> - SshTcp.ResolverOf(DNSClient)
-        /// for a DNS client; without one only IP addresses and "localhost" are reached, and the resolver of the
-        /// operating system is never asked.
-        /// A denied destination is refused with ADMINISTRATIVELY_PROHIBITED and the loop keeps serving. The
-        /// call returns once a permitted forward has been relayed to completion (single-forward per call).
-        /// </summary>
-        public static async ValueTask ServeDirectTcpIpAsync(SshTransport         Transport,
-                                                            ForwardingPolicy     Policy,
-                                                            SshAddressResolver?  Resolver           = null,
-                                                            CancellationToken    CancellationToken   = default)
-        {
-
-            const UInt32 localChannel = 0;
-            Resolver ??= DefaultResolver;
-
-            while (true)
-            {
-
-                var payload = await Transport.ReceivePacketAsync(CancellationToken).ConfigureAwait(false);
-                var message = (SshMessageNumber) payload[0];
-
-                if (message != SshMessageNumber.ChannelOpen)
-                {
-                    await HandleTransportTrafficAsync(Transport, payload, CancellationToken).ConfigureAwait(false);
-                    continue;
-                }
-
-                var open = ParseChannelOpen(payload);
-                if (open.ChannelType != "direct-tcpip")
-                {
-                    await Transport.SendPacketAsync(BuildChannelOpenFailure(open.SenderChannel, UnknownChannelType, "unknown channel type"), CancellationToken).ConfigureAwait(false);
-                    continue;
-                }
-
-                // Resolve once, gate every resolved address, then connect to exactly those (no re-resolve).
-                IReadOnlyList<IPAddress> addresses;
-                try   { addresses = await Resolver(open.Host, CancellationToken).ConfigureAwait(false); }
-                catch { addresses = []; }
-
-                if (Policy.DirectTcpIp is null || !Policy.DirectTcpIp.AllowsAll(addresses, open.Port, open.Host))
-                {
-                    await Transport.SendPacketAsync(BuildChannelOpenFailure(open.SenderChannel, AdministrativelyProhibited, "administratively prohibited"), CancellationToken).ConfigureAwait(false);
-                    continue;
-                }
-
-                Socket socket;
-                try
-                {
-                    socket = new Socket(SocketType.Stream, ProtocolType.Tcp);
-                    await socket.ConnectAsync(new System.Net.IPEndPoint(addresses[0], open.Port.ToInt32()), CancellationToken).ConfigureAwait(false);
-                }
-                catch
-                {
-                    await Transport.SendPacketAsync(BuildChannelOpenFailure(open.SenderChannel, ConnectFailed, "connect failed"), CancellationToken).ConfigureAwait(false);
-                    continue;
-                }
-
-                await Transport.SendPacketAsync(BuildChannelOpenConfirmation(open.SenderChannel, localChannel, InitialWindow, MaxPacket), CancellationToken).ConfigureAwait(false);
-
-                var channel       = new SshChannelDuplex(Transport, open.SenderChannel, open.InitialWindow);
-                var channelStream = new SshChannelStream(channel);
-                await using var channelStreamScope = channelStream.ConfigureAwait(false);
-                var targetStream  = new NetworkStream(socket, ownsSocket: true);
-                await using var targetStreamScope  = targetStream.ConfigureAwait(false);
-
-                await RelayAsync(channelStream, targetStream, CancellationToken).ConfigureAwait(false);
-                return;
-
-            }
-
-        }
-
-        #endregion
-
-
-        #region (private) relay
-
-        private static async Task RelayAsync(Stream A, Stream B, CancellationToken CancellationToken)
-        {
-            using var cts = CancellationTokenSource.CreateLinkedTokenSource(CancellationToken);
-            var one = PumpAsync(A, B, cts.Token);
-            var two = PumpAsync(B, A, cts.Token);
-            await Task.WhenAny(one, two).ConfigureAwait(false);
-            await cts.CancelAsync().ConfigureAwait(false);
-            try { await Task.WhenAll(one, two).ConfigureAwait(false); } catch { }
-        }
-
-        private static async Task PumpAsync(Stream From, Stream To, CancellationToken CancellationToken)
-        {
-            var buffer = new Byte[MaxPacket];
-            try
-            {
-                while (true)
-                {
-                    var read = await From.ReadAsync(buffer, CancellationToken).ConfigureAwait(false);
-                    if (read == 0)
-                        return;
-                    await To.WriteAsync(buffer.AsMemory(0, read), CancellationToken).ConfigureAwait(false);
-                    await To.FlushAsync(CancellationToken).ConfigureAwait(false);
-                }
-            }
-            catch (OperationCanceledException) { }
-            catch (IOException) { }
-        }
-
-        // Without a DNS client: IP addresses and "localhost" only, never the resolver of the operating system.
-        private static readonly SshAddressResolver DefaultResolver = SshTcp.ResolverOf(null);
-
-        #endregion
-
-        #region (private) transport traffic (PING/PONG, global requests)
-
-        private static async ValueTask HandleTransportTrafficAsync(SshTransport Transport, Byte[] Payload, CancellationToken CancellationToken)
-        {
-            var message = (SshMessageNumber) Payload[0];
-
-            if (message == SshMessageNumber.Ping)
-            {
-                var reader = new SshPacketReader(Payload);
-                reader.ReadByte();
-                var data = reader.ReadBinaryString();
-                var abw = new ArrayBufferWriter<Byte>(); var w = new SshPacketWriter(abw);
-                w.WriteByte((Byte) SshMessageNumber.Pong);
-                w.WriteBinaryString(data);
-                await Transport.SendPacketAsync(abw.WrittenSpan.ToArray(), CancellationToken).ConfigureAwait(false);
-            }
-            else if (message == SshMessageNumber.GlobalRequest)
-            {
-                var reader = new SshPacketReader(Payload);
-                reader.ReadByte(); reader.ReadString();
-                if (reader.ReadBoolean())
-                {
-                    var abw = new ArrayBufferWriter<Byte>(); var w = new SshPacketWriter(abw);
-                    w.WriteByte((Byte) SshMessageNumber.RequestFailure);
-                    await Transport.SendPacketAsync(abw.WrittenSpan.ToArray(), CancellationToken).ConfigureAwait(false);
-                }
-            }
-        }
-
-        #endregion
-
         #region (private) message builders / parsers
 
         private static Byte[] BuildDirectTCPIPOpen(UInt32  Sender,
@@ -269,42 +115,6 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
             return abw.WrittenSpan.ToArray();
 
-        }
-
-        private static Byte[] BuildChannelOpenConfirmation(UInt32 Recipient, UInt32 Sender, UInt32 Window, UInt32 MaxPacketSize)
-        {
-            var abw = new ArrayBufferWriter<Byte>(); var w = new SshPacketWriter(abw);
-            w.WriteByte((Byte) SshMessageNumber.ChannelOpenConfirmation);
-            w.WriteUInt32(Recipient); w.WriteUInt32(Sender); w.WriteUInt32(Window); w.WriteUInt32(MaxPacketSize);
-            return abw.WrittenSpan.ToArray();
-        }
-
-        private static Byte[] BuildChannelOpenFailure(UInt32 Recipient, UInt32 Reason, String Description)
-        {
-            var abw = new ArrayBufferWriter<Byte>(); var w = new SshPacketWriter(abw);
-            w.WriteByte((Byte) SshMessageNumber.ChannelOpenFailure);
-            w.WriteUInt32(Recipient); w.WriteUInt32(Reason); w.WriteString(Description); w.WriteString("");
-            return abw.WrittenSpan.ToArray();
-        }
-
-        private readonly record struct DirectTcpIpOpen(String ChannelType, UInt32 SenderChannel, UInt32 InitialWindow, UInt32 MaxPacketSize, String Host, IPPort Port);
-
-        private static DirectTcpIpOpen ParseChannelOpen(ReadOnlySpan<Byte> Payload)
-        {
-            var reader = new SshPacketReader(Payload);
-            reader.ReadByte();
-            var type   = reader.ReadString();
-            var sender = reader.ReadUInt32();
-            var window = reader.ReadUInt32();
-            var maxPkt = reader.ReadUInt32();
-            var host   = "";
-            var port   = IPPort.Zero;
-            if (type == "direct-tcpip")
-            {
-                host = reader.ReadString();
-                port = IPPort.Parse((UInt16) reader.ReadUInt32());
-            }
-            return new DirectTcpIpOpen(type, sender, window, maxPkt, host, port);
         }
 
         #endregion

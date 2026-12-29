@@ -141,7 +141,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         /// <param name="ExecHandler">Runs <c>exec</c> requests; none, and they are refused.</param>
         /// <param name="ShellHandler">Runs <c>shell</c> requests; none, and they go to the exec handler.</param>
         /// <param name="Subsystems">The subsystems served, by name.</param>
-        /// <param name="AuditSink">Where what the session asked for and was refused is recorded.</param>
+        /// <param name="AuditSink">Where what the session asked for is recorded. What it is given is given
+        /// only once that is done: a sink that fails refuses it.</param>
         /// <param name="Stopping">Fires when the server is stopping: a shell is then asked to end.</param>
         /// <param name="CancellationToken">Ends everything at once.</param>
         /// <param name="AcceptEnv">The variables an <c>env</c> request may set, as sshd's <c>AcceptEnv</c>
@@ -251,7 +252,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
                     if (serve is not null)
                     {
-                        await EmitAsync(AuditSink, new SubsystemRequestedEvent(DateTimeOffset.UtcNow, name), CancellationToken).ConfigureAwait(false);
+                        if (!await GrantAsync(Channel, AuditSink, new SubsystemRequestedEvent(DateTimeOffset.UtcNow, name), "subsystem", name, request.Value.WantReply, CancellationToken).ConfigureAwait(false))
+                            return;
+
                         if (request.Value.WantReply) await Channel.ReplyAsync(true, CancellationToken).ConfigureAwait(false);
 
                         // As for a shell, the channel's requests go on being read while the subsystem runs:
@@ -299,10 +302,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
                 if (type == "shell" && ShellHandler is not null && restrictions.ForcedCommand is null)
                 {
 
+                    if (!await GrantAsync(Channel, AuditSink, new SessionOpenedEvent(DateTimeOffset.UtcNow, Session.Username), "shell", "", request.Value.WantReply, CancellationToken).ConfigureAwait(false))
+                        return;
+
                     if (request.Value.WantReply)
                         await Channel.ReplyAsync(true, CancellationToken).ConfigureAwait(false);
-
-                    await EmitAsync(AuditSink, new SessionOpenedEvent(DateTimeOffset.UtcNow, Session.Username), CancellationToken).ConfigureAwait(false);
 
                     try
                     {
@@ -472,7 +476,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
                                                     CancellationToken  CancellationToken)
         {
 
-            await EmitAsync(AuditSink, new ExecRequestedEvent(DateTimeOffset.UtcNow, Command), CancellationToken).ConfigureAwait(false);
+            if (!await GrantAsync(Channel, AuditSink, new ExecRequestedEvent(DateTimeOffset.UtcNow, Command), "exec", Command, WantReply, CancellationToken).ConfigureAwait(false))
+                return;
 
             if (WantReply)
                 await Channel.ReplyAsync(true, CancellationToken).ConfigureAwait(false);
@@ -669,7 +674,37 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         #region (private) EmitAsync(Sink, Event, CancellationToken)
 
         private static ValueTask EmitAsync(ISshAuditSink? Sink, SshAuditEvent Event, CancellationToken CancellationToken)
-            => Sink?.WriteAsync(Event, CancellationToken) ?? ValueTask.CompletedTask;
+            => SshAudit.RecordAsync(Sink, Event, CancellationToken);
+
+        #endregion
+
+        #region (private) GrantAsync(Channel, Sink, Event, Type, Target, WantReply, CancellationToken)
+
+        /// <summary>
+        /// Record what the session is about to be given. Where the sink fails, the client is refused it and
+        /// its channel closed: nothing runs unrecorded.
+        /// </summary>
+        /// <returns>Whether it is recorded, and may be given.</returns>
+        private static async ValueTask<Boolean> GrantAsync(SshMuxChannel      Channel,
+                                                           ISshAuditSink?     Sink,
+                                                           SshAuditEvent      Event,
+                                                           String             Type,
+                                                           String             Target,
+                                                           Boolean            WantReply,
+                                                           CancellationToken  CancellationToken)
+        {
+
+            if (await SshAudit.GrantAsync(Sink, Event, Type, Target, CancellationToken).ConfigureAwait(false) is null)
+                return true;
+
+            if (WantReply)
+                await Channel.ReplyAsync(false, CancellationToken).ConfigureAwait(false);
+
+            await Channel.CloseAsync(CancellationToken).ConfigureAwait(false);
+
+            return false;
+
+        }
 
         #endregion
 
@@ -756,49 +791,6 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         }
 
         #endregion
-
-    }
-
-
-    /// <summary>
-    /// Bidirectional stream relay for tunnels (channel ↔ socket): copies both ways until either side ends, then tears down.
-    /// </summary>
-    public static class SshChannelRelay
-    {
-
-        private const Int32 Buffer = 32 * 1024;
-
-        /// <summary>
-        /// Relay bytes both ways between two streams until either ends; disposes both on completion.
-        /// </summary>
-        public static async Task RelayAsync(Stream A, Stream B, CancellationToken CancellationToken = default)
-        {
-            using var cts = CancellationTokenSource.CreateLinkedTokenSource(CancellationToken);
-            var one = PumpAsync(A, B, cts.Token);
-            var two = PumpAsync(B, A, cts.Token);
-            await Task.WhenAny(one, two).ConfigureAwait(false);
-            await cts.CancelAsync().ConfigureAwait(false);
-            try { await Task.WhenAll(one, two).ConfigureAwait(false); } catch { }
-            try { await A.DisposeAsync().ConfigureAwait(false); } catch { }
-            try { await B.DisposeAsync().ConfigureAwait(false); } catch { }
-        }
-
-        private static async Task PumpAsync(Stream From, Stream To, CancellationToken CancellationToken)
-        {
-            var buffer = new Byte[Buffer];
-            try
-            {
-                Int32 read;
-                while ((read = await From.ReadAsync(buffer, CancellationToken).ConfigureAwait(false)) > 0)
-                {
-                    await To.WriteAsync(buffer.AsMemory(0, read), CancellationToken).ConfigureAwait(false);
-                    await To.FlushAsync(CancellationToken).ConfigureAwait(false);
-                }
-            }
-            catch (OperationCanceledException) { }
-            catch (IOException) { }
-            catch (SshChannelClosedException) { }
-        }
 
     }
 

@@ -24,6 +24,7 @@ using NUnit.Framework;
 using org.GraphDefined.Vanaheimr.Illias;
 using org.GraphDefined.Vanaheimr.Hermod;
 using org.GraphDefined.Vanaheimr.Hermod.SSH;
+using org.GraphDefined.Vanaheimr.Hermod.SSH.Server;
 
 #endregion
 
@@ -60,18 +61,21 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
             return (listener, port, run);
         }
 
-        // A bastion SSH server (over a pipe) that serves a single direct-tcpip forward under the given policy.
-        private static Task StartBastion(IDuplexPipe ServerPipe, ISshHostKey HostKey, Byte[] UserPublicKey, ForwardingPolicy Policy, CancellationToken CancellationToken)
-            => Task.Run(async () =>
-               {
-                   try
-                   {
-                       using var t = await SshTransport.ServerHandshakeAsync(ServerPipe, HostKey, CancellationToken: CancellationToken);
-                       await UserAuthentication.ServerAuthenticateAsync(t, SshUserAuthenticator.ForAuthorizedKeys(UserPublicKey), CancellationToken: CancellationToken);
-                       await SshForwarding.ServeDirectTcpIpAsync(t, Policy, CancellationToken: CancellationToken);
-                   }
-                   catch { }
-               }, CancellationToken);
+        // A bastion SSH server (over a pipe) that forwards under the given policy, and does nothing else.
+        private static SshServer StartBastion(IDuplexPipe ServerPipe, ISshHostKey HostKey, Byte[] UserPublicKey, ForwardingPolicy Policy, CancellationToken CancellationToken)
+        {
+
+            var bastion = new SshServer(new SshServerOptions {
+                              HostKeys          = [ HostKey ],
+                              Authenticator     = SshUserAuthenticator.ForAuthorizedKeys(UserPublicKey),
+                              ForwardingPolicy  = Policy
+                          });
+
+            _ = bastion.ServeAsync(ServerPipe, CancellationToken: CancellationToken);
+
+            return bastion;
+
+        }
 
 
         #region ProxyJump_OneBastion_ExecOnTarget
@@ -93,7 +97,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
 
                 var (clientPipe, bastionPipe) = DuplexPipe.CreateConnectedPair();
                 var policy   = ForwardingPolicy.Custom(NetworkAcl.DenyByDefault().Allow(Cidr: "127.0.0.1/32", Ports: targetPort.ToString()));
-                var bastion  = StartBastion(bastionPipe, bastionHostKey, bastionUserKey.PublicKeyBlob, policy, CancellationToken);
+                await using var bastion = StartBastion(bastionPipe, bastionHostKey, bastionUserKey.PublicKeyBlob, policy, CancellationToken);
 
                 using var client = await SshTransport.ClientHandshakeAsync(clientPipe, VerifyHostKey: SshHostKeyVerification.AcceptAnyUnsafe, CancellationToken: CancellationToken);
                 await UserAuthentication.ClientPublicKeyAuthenticateAsync(client, User_Id.Parse("achim"), bastionUserKey, CancellationToken: CancellationToken);
@@ -141,7 +145,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
 
                 var (clientPipe, bastionPipe) = DuplexPipe.CreateConnectedPair();
                 var policy  = ForwardingPolicy.Custom(NetworkAcl.DenyByDefault().Allow(Cidr: "127.0.0.1/32", Ports: targetPort.ToString()));
-                _ = StartBastion(bastionPipe, bastionHostKey, bastionUserKey.PublicKeyBlob, policy, CancellationToken);
+                await using var bastion = StartBastion(bastionPipe, bastionHostKey, bastionUserKey.PublicKeyBlob, policy, CancellationToken);
 
                 using var client = await SshTransport.ClientHandshakeAsync(clientPipe, VerifyHostKey: SshHostKeyVerification.AcceptAnyUnsafe, CancellationToken: CancellationToken);
                 await UserAuthentication.ClientPublicKeyAuthenticateAsync(client, User_Id.Parse("achim"), bastionUserKey, CancellationToken: CancellationToken);
