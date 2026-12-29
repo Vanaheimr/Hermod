@@ -61,13 +61,20 @@ public readonly record struct WebTransportCapsule(ulong Type, ReadOnlyMemory<byt
     }
 
     /// <summary>
-    /// The WT_CLOSE_SESSION capsule (§6): 32-bit error code (big-endian) ‖ UTF-8 message (≤ 1024 B).
+    /// The WT_CLOSE_SESSION capsule (§6): 32-bit error code (big-endian) ‖ UTF-8 message, of which at
+    /// most 1024 bytes are sent. A longer one is cut between two characters, not within one: what
+    /// is not valid UTF-8 the receiver has to refuse.
     /// </summary>
     public static byte[] BuildCloseSession(uint errorCode, string reason)
     {
         byte[] reasonBytes = System.Text.Encoding.UTF8.GetBytes(reason);
-        if (reasonBytes.Length > 1024)
-            reasonBytes = reasonBytes[..1024];
+        if (reasonBytes.Length > WebTransportConstants.MaxCloseReasonLength)
+        {
+            int length = WebTransportConstants.MaxCloseReasonLength;
+            while ((reasonBytes[length] & 0xC0) == 0x80) // the first byte left out continues a character
+                length--;
+            reasonBytes = reasonBytes[..length];
+        }
         var value = new byte[4 + reasonBytes.Length];
         System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(value, errorCode);
         reasonBytes.CopyTo(value, 4);

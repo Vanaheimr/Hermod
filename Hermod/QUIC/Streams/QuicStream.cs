@@ -64,7 +64,7 @@ public sealed class QuicStream
 
     /// <summary>
     /// Aborts the send side but guarantees reliable delivery of the first
-    /// <paramref name="reliableSize"/> already-sent bytes (draft-ietf-quic-reliable-stream-reset §5):
+    /// <paramref name="reliableSize"/> bytes, sent or not (draft-ietf-quic-reliable-stream-reset §5):
     /// the endpoint sends a RESET_STREAM_AT (when the peer supports the extension, otherwise an
     /// ordinary RESET_STREAM). Useful when the receiver must see a critical prefix (e.g. the
     /// WebTransport stream header) despite the abort.
@@ -94,6 +94,11 @@ public sealed class QuicStream
     /// for an ordinary RESET_STREAM or no reset at all.
     /// </summary>
     public ulong? PeerReliableSize => Receive.ReliableSize;
+
+    /// <summary>
+    /// The peer has reset the stream, and what it promised to deliver all the same has been read.
+    /// </summary>
+    public bool IsResetAndRead => Receive.ResetReceived && Receive.ReadOffset >= (Receive.ReliableSize ?? 0);
 
     /// <summary>
     /// The error code from a received peer STOP_SENDING, if received (our send side was thereupon

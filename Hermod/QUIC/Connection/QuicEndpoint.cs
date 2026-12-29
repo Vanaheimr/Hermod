@@ -1483,6 +1483,11 @@ public abstract class QuicEndpoint : IDisposable
     public ulong PeerMaxDatagramFrameSize => PeerParams?.MaxDatagramFrameSizeValue ?? 0;
 
     /// <summary>
+    /// The peer takes RESET_STREAM_AT frames (draft-ietf-quic-reliable-stream-reset §3).
+    /// </summary>
+    public bool PeerSupportsResetStreamAt => PeerParams?.PeerSupportsResetStreamAt ?? false;
+
+    /// <summary>
     /// The connection's TLS keying-material exporter (RFC 8446 §7.5): both endpoints obtain identical
     /// keying material for the same label and context — e.g. for channel binding or the WebTransport
     /// exporter (draft-webtrans-http3 §4.7). Available once the 1-RTT secrets are in place; before

@@ -197,15 +197,62 @@ public class ResetStreamAtTests
     }
 
     [Test]
-    public void SendBuffer_ResetAt_ClampsReliableSizeToSentOffset()
+    public void SendBuffer_ResetAt_ClampsReliableSizeToWhatWasWritten()
     {
         var send = new StreamSendBuffer(8) { MaxData = 1000 };
         send.Write(new byte[10]);
         Assert.That(send.NextFrame(10), Is.Not.Null); // only 10 bytes sent
 
-        // Only already-sent bytes can be guaranteed ⇒ reliable size clamped to 10.
+        // Only what was written can be guaranteed ⇒ reliable size clamped to 10.
         send.ResetAt(0x0c, reliableSize: 999);
         Assert.That(send.ReliableSize, Is.EqualTo(10UL));
+    }
+
+    [Test]
+    public void SendBuffer_ResetAt_StillSendsWhatItPromises()
+    {
+        var send = new StreamSendBuffer(8) { MaxData = 1000 };
+        send.Write([1, 2, 3, 4, 5, 6]);
+        Assert.That(send.NextFrame(2), Is.Not.Null); // 2 of 6 bytes sent
+        send.Finish();
+
+        send.ResetAt(0x0c, reliableSize: 4);
+        Assert.That(send.IsComplete, Is.False);
+        Assert.That(send.TakeResetFrame(peerSupportsResetAt: true), Is.Null, "not ahead of what it promises");
+
+        StreamFrame? rest = send.NextFrame(100);
+        Assert.That(rest?.Data.ToArray(), Is.EqualTo(new byte[] { 3, 4 }));
+        Assert.That(rest?.Fin, Is.False);
+        Assert.That(send.NextFrame(100), Is.Null);
+        Assert.That(send.IsComplete, Is.True);
+
+        var reset = Expect.Type<ResetStreamAtFrame>(send.TakeResetFrame(peerSupportsResetAt: true));
+        Assert.That((reset.FinalSize, reset.ReliableSize), Is.EqualTo((4UL, 4UL)));
+    }
+
+    /// <summary>
+    /// A stream with a reliable prefix delivers it whoever ends the stream, here the reader.
+    /// </summary>
+    [Test]
+    public void AReliablePrefix_ArrivesAfterTheReadersStopSending()
+    {
+        (QuicClientConnection client, QuicServerConnection server, ServerCertificate cert) = HandshakeInProcess();
+        using ServerCertificate _ = cert;
+        using QuicClientConnection c = client;
+        using QuicServerConnection s = server;
+
+        QuicStream stream = client.OpenBidirectionalStream();
+        stream.Send.ReliablePrefix = 2;
+        stream.Write([1, 2, 3, 4]);
+        for (int round = 0; round < 3; round++)
+            Pump(client, server);
+        server.Streams[stream.Id.Value].AbortRead(0x0c);
+        for (int round = 0; round < 5; round++)
+            Pump(client, server);
+
+        Assert.That(stream.Send.IsResetAt, Is.True);
+        Assert.That(server.Streams[stream.Id.Value].PeerReliableSize, Is.EqualTo(2UL));
+        Assert.That(server.IsClosing || client.IsClosing, Is.False);
     }
 
     // ---- Integration (QUIC): end to end via real frame processing -------------------------

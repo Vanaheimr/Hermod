@@ -77,7 +77,7 @@ public class Http3WebTransportTests
     }
 
     [Test]
-    public void SessionEstablishment_And404Rejection()
+    public void SessionEstablishment_And405Rejection()
     {
         (Http3ClientConnection client, Http3ServerConnection server, ServerCertificate cert) =
             Pair(serverMaxSessions: 4, accept: request => request.Path == "/wt" ? _ => { } : null);
@@ -87,10 +87,10 @@ public class Http3WebTransportTests
 
         Assert.That(client.ServerSupportsWebTransport, Is.True);
 
-        // Unknown resource ⇒ 404 (draft §3.2).
+        // Unknown resource ⇒ 405 (draft §3.2).
         ulong badId = client.ConnectWebTransport("localhost", "/unknown");
         for (int r = 0; r < 20 && client.WebTransportConnectStatus(badId) is null; r++) Pump(client, server);
-        Assert.That(client.WebTransportConnectStatus(badId), Is.EqualTo(404));
+        Assert.That(client.WebTransportConnectStatus(badId), Is.EqualTo(405));
         Assert.That(client.TryGetWebTransportSession(badId, out _), Is.False);
 
         // Valid resource ⇒ session.

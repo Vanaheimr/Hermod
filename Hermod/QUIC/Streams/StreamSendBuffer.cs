@@ -64,14 +64,18 @@ public sealed class StreamSendBuffer(ulong streamId)
     public ulong ResetErrorCode { get; private set; }
 
     /// <summary>
-    /// The final size communicated in the RESET_STREAM (RFC 9000 §4.5: number of bytes already sent).
+    /// The final size communicated in the RESET_STREAM (RFC 9000 §4.5): what was sent, and with a
+    /// RESET_STREAM_AT what will still be.
     /// </summary>
     public ulong ResetFinalSize { get; private set; }
 
     /// <summary>
-    /// A RESET_STREAM frame is waiting to be emitted (picked up by the endpoint).
+    /// A RESET_STREAM frame is waiting to be emitted (picked up by the endpoint). It leaves after
+    /// the bytes a <see cref="ResetAt"/> promises: its final size counts against the peer's
+    /// flow-control limits as they do, and must not get ahead of them.
     /// </summary>
-    public bool ResetPending { get; private set; }
+    public bool ResetPending => _resetQueued && _pending.Count == 0;
+    private bool _resetQueued;
 
     /// <summary>
     /// The abort happened via RESET_STREAM_AT (draft-ietf-quic-reliable-stream-reset) with guaranteed
@@ -86,6 +90,13 @@ public sealed class StreamSendBuffer(ulong streamId)
     public ulong ReliableSize { get; private set; }
 
     /// <summary>
+    /// So many bytes at the start of the stream are delivered in any case: whatever resets it, a
+    /// <see cref="Reset"/> or the peer's STOP_SENDING included, becomes a RESET_STREAM_AT of at
+    /// least this size. For a header the peer has to see, as that of a WebTransport stream.
+    /// </summary>
+    public ulong ReliablePrefix { get; set; }
+
+    /// <summary>
     /// Bytes written but not yet emitted in frames. The backpressure signal for a streaming
     /// producer: keep filling only while this stays below a watermark, otherwise a fast producer
     /// would buffer the whole body in memory and defeat the point of streaming.
@@ -93,9 +104,10 @@ public sealed class StreamSendBuffer(ulong streamId)
     public int PendingBytes => _pending.Count;
 
     /// <summary>
-    /// There is still unemitted data or a pending FIN.
+    /// There is still unemitted data or a pending FIN — after a reset, what of the bytes it
+    /// promises to deliver has not gone out yet.
     /// </summary>
-    public bool HasPending => !IsReset && (_pending.Count > 0 || (_finQueued && !_finSent));
+    public bool HasPending => _pending.Count > 0 || (_finQueued && !_finSent && !IsReset);
 
     /// <summary>
     /// The sender is blocked by the flow-control window (data present, but no credit).
@@ -103,8 +115,8 @@ public sealed class StreamSendBuffer(ulong streamId)
     public bool IsBlocked => !IsReset && _pending.Count > 0 && _sentOffset >= MaxData;
 
     /// <summary>
-    /// Nothing more will ever be sent on this stream: either it was reset, or the FIN has gone out
-    /// and no data is waiting behind it.
+    /// Nothing more will ever be sent on this stream: either it was reset, or the FIN has gone out,
+    /// and no data is waiting.
     /// </summary>
     /// <remarks>
     /// Deliberately not "and everything was acknowledged". This drives stream-credit accounting
@@ -113,7 +125,7 @@ public sealed class StreamSendBuffer(ulong streamId)
     /// Note the asymmetry with <see cref="HasPending"/>: a stream on which the application has
     /// written nothing and called nothing has no pending data either, but it is not complete.
     /// </remarks>
-    public bool IsComplete => IsReset || (_finQueued && _finSent && _pending.Count == 0);
+    public bool IsComplete => _pending.Count == 0 && (IsReset || (_finQueued && _finSent));
 
     public void Write(ReadOnlySpan<byte> data)
     {
@@ -136,8 +148,13 @@ public sealed class StreamSendBuffer(ulong streamId)
     {
         if (IsReset)
             return;
+        if (ReliablePrefix > 0)
+        {
+            ResetAt(errorCode, ReliablePrefix);
+            return;
+        }
         IsReset = true;
-        ResetPending = true;
+        _resetQueued = true;
         ResetErrorCode = errorCode;
         ResetFinalSize = _sentOffset;
         _pending.Release();
@@ -145,9 +162,9 @@ public sealed class StreamSendBuffer(ulong streamId)
 
     /// <summary>
     /// Aborts the send side but guarantees reliable delivery of the first
-    /// <paramref name="reliableSize"/> bytes (draft-ietf-quic-reliable-stream-reset §5). Only
-    /// already-sent bytes can be guaranteed — the reliable size is clamped to the current send
-    /// offset; unsent data is discarded as with an ordinary reset. Idempotent.
+    /// <paramref name="reliableSize"/> bytes (draft-ietf-quic-reliable-stream-reset §5), as far as
+    /// that many were written. What of them has not been sent yet still goes out, ahead of the
+    /// RESET_STREAM_AT; the rest is discarded as with an ordinary reset. Idempotent.
     /// </summary>
     public void ResetAt(ulong errorCode, ulong reliableSize)
     {
@@ -155,11 +172,14 @@ public sealed class StreamSendBuffer(ulong streamId)
             return;
         IsReset = true;
         IsResetAt = true;
-        ResetPending = true;
+        _resetQueued = true;
         ResetErrorCode = errorCode;
-        ResetFinalSize = _sentOffset;
-        ReliableSize = Math.Min(reliableSize, _sentOffset); // only what was already sent can be guaranteed
+        ReliableSize = Math.Min(Math.Max(reliableSize, ReliablePrefix), _sentOffset + (ulong)_pending.Count);
+        ResetFinalSize = Math.Max(_sentOffset, ReliableSize);
+
+        byte[] promised = _pending.Span[..(int)(ResetFinalSize - _sentOffset)].ToArray();
         _pending.Release();
+        _pending.Append(promised);
     }
 
     /// <summary>
@@ -172,7 +192,7 @@ public sealed class StreamSendBuffer(ulong streamId)
     {
         if (!ResetPending)
             return null;
-        ResetPending = false;
+        _resetQueued = false;
         return IsResetAt && peerSupportsResetAt
             ? new ResetStreamAtFrame(StreamId.Value, ResetErrorCode, ResetFinalSize, ReliableSize)
             : new ResetStreamFrame(StreamId.Value, ResetErrorCode, ResetFinalSize);
@@ -184,14 +204,14 @@ public sealed class StreamSendBuffer(ulong streamId)
     /// </summary>
     public StreamFrame? NextFrame(int maxPayload)
     {
-        if (_finSent || IsReset)
+        if (_finSent || (IsReset && _pending.Count == 0))
             return null;
 
         ulong window = _sentOffset < MaxData ? MaxData - _sentOffset : 0;
         int count = (int)Math.Min(Math.Min((ulong)_pending.Count, (ulong)maxPayload), window);
 
         // Send a pure FIN frame (without data) only when no data remains outstanding.
-        bool fin = _finQueued && _pending.Count == count;
+        bool fin = _finQueued && !IsReset && _pending.Count == count;
         if (count == 0 && !fin)
             return null;
 

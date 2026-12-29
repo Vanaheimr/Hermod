@@ -56,6 +56,11 @@ public sealed class StreamReceiveBuffer
     private ulong? _reliableSize;       // smallest reliable size of a RESET_STREAM_AT (draft §5.2)
 
     /// <summary>
+    /// How far the stream has been read.
+    /// </summary>
+    public ulong ReadOffset => _readOffset;
+
+    /// <summary>
     /// Highest received offset (end of the farthest-reaching fragment).
     /// </summary>
     public ulong HighestReceivedOffset { get; private set; }

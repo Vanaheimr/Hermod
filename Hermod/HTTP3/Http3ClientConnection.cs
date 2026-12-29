@@ -93,8 +93,9 @@ public sealed class Http3ClientConnection : IDisposable, IWebTransportHost
         _quic = new QuicClientConnection(serverName, transportParameters, certificateValidation: certificateValidation, cipherSuites: cipherSuites, keyExchangeGroups: keyExchangeGroups, resumptionTicket: resumptionTicket, timeProvider: timeProvider, keyLog: keyLog, qlog: qlog, clientCertificate: clientCertificate, addressValidationToken: addressValidationToken, echConfigs: echConfigs, greaseEch: greaseEch);
         _qpack = new Http3Qpack(qpackMaxTableCapacity, weAreClient: true, FatalConnectionError)
         {
-            OnWebTransportUniStream = (stream, sessionId, leftover) =>
-                _webTransport.ClaimStream(stream, sessionId, leftover, bidirectional: false),
+            OnWebTransportUniStream = webTransportMaxSessions == 0 ? null
+                : (stream, sessionId, headerLength, leftover) =>
+                    _webTransport.ClaimStream(stream, sessionId, headerLength, leftover, bidirectional: false),
             OnStreamDone = streamId => _quic.ReleaseStream(streamId),
         };
         _localMaxFieldSectionSize = maxFieldSectionSize;
@@ -149,12 +150,20 @@ public sealed class Http3ClientConnection : IDisposable, IWebTransportHost
                 return;
             }
 
-            // WebTransport datagram (draft §4.4): the quarter stream ID addresses the CONNECT stream = session.
+            // WebTransport datagram (draft §4.5): the quarter stream ID addresses the CONNECT stream = session.
             if (_webTransport.TryDeliverDatagram(quarter * 4, datagram[reader.Position..]))
                 continue;
 
             if (!_requests.TryGetValue(quarter * 4, out RequestState? state))
                 continue; // unknown stream ⇒ drop silently (§2.1 SHALL drop or buffer)
+
+            // One that is ahead of the response to our CONNECT waits for it, to a limit (draft §4.6).
+            if (state is { IsWebTransport: true, WebTransportSession: null })
+            {
+                if (state.ConnectStatus is null && !state.Cancelled)
+                    _webTransport.BufferDatagram(quarter * 4, datagram[reader.Position..]);
+                continue;
+            }
 
             if (state.Tunnel is { } tunnel)
             {
@@ -453,24 +462,36 @@ public sealed class Http3ClientConnection : IDisposable, IWebTransportHost
     // ---- WebTransport (draft-ietf-webtrans-http3) -----------------------------------------
 
     /// <summary>
-    /// The server supports WebTransport (SETTINGS_WT_MAX_SESSIONS &gt; 0 + Extended CONNECT + datagrams).
+    /// The server supports WebTransport, in a draft we speak, with all it requires (draft §3.1):
+    /// Extended CONNECT, datagrams and, since draft-17, RESET_STREAM_AT.
     /// </summary>
     public bool ServerSupportsWebTransport
-        => _qpack.PeerWtMaxSessions > 0 && _qpack.PeerEnableConnectProtocol && DatagramsNegotiated;
+        => _qpack.PeerWtVersion is { } version && _qpack.PeerEnableConnectProtocol && DatagramsNegotiated &&
+           (version < WebTransportVersion.Draft17 || _quic.PeerSupportsResetStreamAt);
 
     /// <summary>
     /// Opens a WebTransport session (draft-webtrans-http3 §3.2): sends an Extended CONNECT with
-    /// <c>:protocol = webtransport</c>. Returns the CONNECT stream ID (= session ID); the session
-    /// itself is available after the 2xx response via <see cref="TryGetWebTransportSession"/>.
-    /// With <paramref name="availableProtocols"/> (preference first) an ALPN-like application
-    /// protocol is negotiated (draft §3.3, header <c>WT-Available-Protocols</c>); the server pick is
-    /// afterwards in <see cref="WebTransportSession.NegotiatedProtocol"/>.
+    /// <c>:protocol = webtransport-h3</c>, or what the draft calls it that the server speaks.
+    /// Returns the CONNECT stream ID (= session ID); the session itself is available after the 2xx
+    /// response via <see cref="TryGetWebTransportSession"/>. With <paramref name="availableProtocols"/>
+    /// (preference first) an ALPN-like application protocol is negotiated (draft §3.3, header
+    /// <c>WT-Available-Protocols</c>); the server pick is afterwards in
+    /// <see cref="WebTransportSession.NegotiatedProtocol"/>. A pick that was not offered ends the
+    /// session with WT_ALPN_ERROR, and with <paramref name="requireProtocol"/> so does none.
     /// </summary>
+    /// <remarks>
+    /// Without flow control a connection takes one session at a time (§5.1).
+    /// </remarks>
     public ulong ConnectWebTransport(string authority, string path, IReadOnlyList<HeaderField>? headers = null,
-                                     IReadOnlyList<string>? availableProtocols = null)
+                                     IReadOnlyList<string>? availableProtocols = null, bool requireProtocol = false)
     {
         if (!ServerSupportsWebTransport)
-            throw new InvalidOperationException("The server does not support WebTransport (draft §3.1: WT_MAX_SESSIONS/datagrams missing).");
+            throw new InvalidOperationException("The server does not support WebTransport (draft §3.1: WT_ENABLED, Extended CONNECT, datagrams or reset_stream_at missing).");
+        WebTransportVersion version = _qpack.PeerWtVersion!.Value;
+        if (version >= WebTransportVersion.Draft15 && !WebTransportManager.FlowControlAgreed(this, version) &&
+            _requests.Values.Any(r => r is { IsWebTransport: true, WebTransportSession: { IsClosed: false } } or
+                                           { IsWebTransport: true, ConnectStatus: null, Cancelled: false, Rejected: false, Malformed: false, TooLarge: false, Stream.IsResetByPeer: false }))
+            throw new InvalidOperationException("Without flow control a connection takes one WebTransport session at a time (draft §5.1).");
         if (availableProtocols is { Count: > 0 })
         {
             var combined = new List<HeaderField>(headers ?? [])
@@ -480,9 +501,10 @@ public sealed class Http3ClientConnection : IDisposable, IWebTransportHost
             };
             headers = combined;
         }
-        ulong streamId = SendExtendedConnect(authority, path, "webtransport", headers);
+        ulong streamId = SendExtendedConnect(authority, path, WebTransportConstants.UpgradeTokenOf(version), headers);
         _requests[streamId].IsWebTransport = true;
         _requests[streamId].OfferedWtProtocols = availableProtocols is { Count: > 0 } ? [.. availableProtocols] : null;
+        _requests[streamId].RequiresWtProtocol = requireProtocol;
         return streamId;
     }
 
@@ -502,7 +524,7 @@ public sealed class Http3ClientConnection : IDisposable, IWebTransportHost
     }
 
     /// <summary>
-    /// The status of the WebTransport CONNECT response (e.g. 404 when rejected), once received.
+    /// The status of the WebTransport CONNECT response (e.g. 405 when rejected), once received.
     /// </summary>
     public int? WebTransportConnectStatus(ulong streamId)
         => _requests.TryGetValue(streamId, out RequestState? state) ? state.ConnectStatus : null;
@@ -510,24 +532,22 @@ public sealed class Http3ClientConnection : IDisposable, IWebTransportHost
     /// <summary>
     /// Evaluates the <c>WT-Protocol</c> header of the 2xx response (draft §3.3). The field MUST be
     /// ignored when we offered nothing, when it occurs more than once (then it would no longer be a
-    /// single SF item), when it is not an SF string, or when the server pick is not from our offer list.
+    /// single SF item) and when it is not an SF string. <c>false</c> when the server picked something
+    /// we did not offer, or nothing though we insist: the session is to be closed.
     /// </summary>
-    private static string? SelectNegotiatedProtocol(RequestState state, List<HeaderField> headers)
+    private static bool TrySelectNegotiatedProtocol(RequestState state, List<HeaderField> headers, out string? protocol)
     {
+        protocol = null;
         if (state.OfferedWtProtocols is not { Count: > 0 } offered)
-            return null;
-        string? value = null;
-        foreach (HeaderField h in headers)
-        {
-            if (h.Name != WebTransportProtocols.ProtocolHeader)
-                continue;
-            if (value is not null)
-                return null; // multiple ⇒ ignore
-            value = h.Value;
-        }
-        if (value is null || !WebTransportProtocols.TryParseProtocol(value, out string chosen))
-            return null;
-        return offered.Contains(chosen) ? chosen : null; // MUST come from the offer list
+            return !state.RequiresWtProtocol;
+
+        string[] values = [.. headers.Where(h => h.Name == WebTransportProtocols.ProtocolHeader).Select(h => h.Value)];
+        if (values.Length != 1 || !WebTransportProtocols.TryParseProtocol(values[0], out string chosen))
+            return !state.RequiresWtProtocol;
+        if (!offered.Contains(chosen))
+            return false;
+        protocol = chosen;
+        return true;
     }
 
     /// <summary>
@@ -743,7 +763,7 @@ public sealed class Http3ClientConnection : IDisposable, IWebTransportHost
         foreach (RequestState state in _requests.Values)
         {
             state.Tunnel?.EndAbruptly();
-            state.WebTransportSession?.OnConnectStreamClosed();
+            state.WebTransportSession?.OnConnectionEnded();
         }
     }
 
@@ -772,6 +792,7 @@ public sealed class Http3ClientConnection : IDisposable, IWebTransportHost
                 _qpack.GoAwayId is { } goAway && state.Stream.Id.Value >= goAway)
             {
                 state.Rejected = true;
+                state.WebTransportSession?.OnConnectStreamReset(Http3Error.RequestCancelled);
                 state.Stream.Reset(Http3Error.RequestCancelled);
                 state.Stream.AbortRead(Http3Error.RequestCancelled);
                 continue;
@@ -788,7 +809,7 @@ public sealed class Http3ClientConnection : IDisposable, IWebTransportHost
             // A CONNECT stream that ends abruptly ends its session too (draft-ietf-webtrans-http3
             // §6). Until 2026-11-02 the session never learnt of it and stayed open.
             if (state.WebTransportSession is { IsClosed: false } resetSession && state.Stream.IsResetByPeer)
-                resetSession.OnConnectStreamClosed();
+                resetSession.OnConnectStreamReset(state.Stream.PeerResetErrorCode ?? Http3Error.NoError);
             if (state.Cancelled || state.Rejected || state.Malformed || state.TooLarge || state.Stream.IsResetByPeer)
                 continue; // cancelled (§4.1.1), malformed (§4.1.2) or too large (§4.2.2) – do not process further
 
@@ -816,6 +837,12 @@ public sealed class Http3ClientConnection : IDisposable, IWebTransportHost
                 foreach (Http3Frame frame in frames)
                     state.Pending.Enqueue(frame);
                 state.Buffer.Consume(consumed);
+            }
+
+            if (HasMisplacedWebTransportSignal(state))
+            {
+                FatalConnectionError(Http3Error.FrameUnexpected, "WT_STREAM within a stream"); // draft §4.3
+                return;
             }
 
             // Frame state machine of the request stream (RFC 9114 §4.1, §7.2): interim sections (1xx),
@@ -868,7 +895,7 @@ public sealed class Http3ClientConnection : IDisposable, IWebTransportHost
         foreach (RequestState state in _requests.Values)
             state.Tunnel?.PumpOutbound();
 
-        // Server-initiated bidi streams (draft §4.2): WT_STREAM (0x41) ‖ session ID ⇒ WebTransport.
+        // Server-initiated bidi streams (draft §4.3): WT_STREAM (0x41) ‖ session ID ⇒ WebTransport.
         if (_wtMaxSessions > 0)
             RouteServerInitiatedWebTransportBidi();
 
@@ -877,7 +904,7 @@ public sealed class Http3ClientConnection : IDisposable, IWebTransportHost
         DispatchReceivedDatagrams();
 
         ForgetEndedConnects();
-        _webTransport.LetGoOfFinishedStreams();
+        _webTransport.Pump();
     }
 
     /// <summary>
@@ -909,7 +936,7 @@ public sealed class Http3ClientConnection : IDisposable, IWebTransportHost
     private readonly Dictionary<ulong, List<byte>> _serverBidiHeaders = []; // header buffers of server-initiated bidi streams
 
     /// <summary>
-    /// Routes server-initiated bidirectional streams (draft §4.2): their header is WT_STREAM (0x41) ‖
+    /// Routes server-initiated bidirectional streams (draft §4.3): their header is WT_STREAM (0x41) ‖
     /// session ID; the WebTransport manager takes over afterwards.
     /// </summary>
     private void RouteServerInitiatedWebTransportBidi()
@@ -923,20 +950,23 @@ public sealed class Http3ClientConnection : IDisposable, IWebTransportHost
             buffer.AddRange(stream.Read());
 
             var reader = new BufferReader(buffer.ToArray());
-            if (!reader.TryReadVarInt(out ulong signal))
-                continue; // header still incomplete
-            if (signal != WebTransportConstants.BidiStreamSignal || !reader.TryReadVarInt(out ulong sessionId))
+            bool hasSignal = reader.TryReadVarInt(out ulong signal);
+            ulong sessionId = 0;
+            if (!hasSignal || (signal == WebTransportConstants.BidiStreamSignal && !reader.TryReadVarInt(out sessionId)))
             {
-                if (signal != WebTransportConstants.BidiStreamSignal)
-                {
-                    _routedServerBidi.Add(id); // not a WT stream ⇒ no longer consider it
-                    _serverBidiHeaders.Remove(id);
-                }
+                if (!stream.IsReceiveComplete && !stream.IsResetAndRead)
+                    continue; // header still incomplete
+                // It ended within its header: nobody will ever know whose it was.
+                _routedServerBidi.Add(id);
+                _serverBidiHeaders.Remove(id);
+                stream.Reset(Http3Error.StreamCreationError);
+                _quic.ReleaseStream(id);
                 continue;
             }
             _routedServerBidi.Add(id);
             _serverBidiHeaders.Remove(id);
-            _webTransport.ClaimStream(stream, sessionId, buffer.Skip(reader.Position).ToArray(), bidirectional: true);
+            if (signal == WebTransportConstants.BidiStreamSignal)
+                _webTransport.ClaimStream(stream, sessionId, reader.Position, buffer.Skip(reader.Position).ToArray(), bidirectional: true);
         }
 
         // A stream QUIC has closed will not show up again: no need to remember to skip it. Until
@@ -953,28 +983,31 @@ public sealed class Http3ClientConnection : IDisposable, IWebTransportHost
     private readonly List<ulong> _goneServerBidi = [];
 
     /// <summary>
-    /// Processes the WebTransport CONNECT stream (draft §5.6/§6): DATA frames carry capsules; their
-    /// value bytes are accumulated and handed to the session as capsules. FIN ends the session.
+    /// The signal of a WebTransport stream may only ever be the first bytes of one (draft §4.3).
+    /// Asked ahead of the frame reader, for which it is a frame it would wait for the end of.
+    /// </summary>
+    private bool HasMisplacedWebTransportSignal(RequestState state)
+        => _wtMaxSessions > 0 &&
+           new BufferReader(state.Buffer.Span).TryReadVarInt(out ulong type) && type == WebTransportConstants.BidiStreamSignal;
+
+    /// <summary>
+    /// Processes the WebTransport CONNECT stream (draft §5.6/§6): DATA frames carry capsules. A FIN
+    /// ends the session.
     /// </summary>
     private void ProcessWebTransportConnectStream(RequestState state, WebTransportSession session)
     {
-        if (state.Buffer.Count > 0 &&
-            Http3Frames.TryReadAll(state.Buffer.Memory, out List<Http3Frame> frames, out int consumed))
+        // What was read along with the HEADERS that made it a session comes first.
+        while (state.Pending.TryDequeue(out Http3Frame frame))
+            session.OnConnectStreamFrame(frame);
+        session.OnConnectStreamData(state.Buffer);
+
+        if (state.Stream.IsReceiveComplete && !session.IsClosed) // §6: CONNECT stream closed ⇒ session over
         {
-            foreach (Http3Frame frame in frames)
-                if (frame.Type == Http3FrameType.Data)
-                    state.CapsuleBuffer.Append(frame.Payload.Span);
-            state.Buffer.Consume(consumed);
+            if (state.Buffer.Count > 0 || session.IsWithinFrame)
+                FatalConnectionError(Http3Error.FrameError, "truncated frame at end of stream"); // RFC 9114 §7.1
+            else
+                session.OnConnectStreamClosed();
         }
-        if (state.CapsuleBuffer.Count > 0)
-        {
-            List<WebTransportCapsule> capsules = WebTransportCapsule.ReadAll(state.CapsuleBuffer.Memory, out int used);
-            foreach (WebTransportCapsule capsule in capsules)
-                session.HandleCapsule(capsule);
-            state.CapsuleBuffer.Consume(used);
-        }
-        if ((state.Stream.IsReceiveComplete || state.Stream.IsResetByPeer) && !session.IsClosed)
-            session.OnConnectStreamClosed(); // §6: CONNECT stream closed ⇒ session ended
     }
 
     // ---- IWebTransportHost (draft-webtrans-http3) -----------------------------------------
@@ -986,16 +1019,18 @@ public sealed class Http3ClientConnection : IDisposable, IWebTransportHost
     internal ulong LocalInitialMaxStreamsBidi   { get; init; } = 16;
     internal ulong LocalInitialMaxData          { get; init; } = 1_048_576;
 
-    bool  IWebTransportHost.FlowControlEnabled          => _wtMaxSessions > 1 && _qpack.PeerWtMaxSessions > 1; // §5.1
-    ulong IWebTransportHost.LocalInitialMaxStreamsUni   => LocalInitialMaxStreamsUni;
-    ulong IWebTransportHost.LocalInitialMaxStreamsBidi  => LocalInitialMaxStreamsBidi;
-    ulong IWebTransportHost.LocalInitialMaxData         => LocalInitialMaxData;
-    ulong IWebTransportHost.PeerInitialMaxStreamsUni    => _qpack.PeerWtInitialMaxStreamsUni;
-    ulong IWebTransportHost.PeerInitialMaxStreamsBidi   => _qpack.PeerWtInitialMaxStreamsBidi;
-    ulong IWebTransportHost.PeerInitialMaxData          => _qpack.PeerWtInitialMaxData;
+    ulong IWebTransportHost.LocalMaxSessions => _wtMaxSessions;
+    ulong IWebTransportHost.LocalInitialMaxStreamsUni => LocalInitialMaxStreamsUni;
+    ulong IWebTransportHost.LocalInitialMaxStreamsBidi => LocalInitialMaxStreamsBidi;
+    ulong IWebTransportHost.LocalInitialMaxData => LocalInitialMaxData;
+    ulong IWebTransportHost.PeerMaxSessions => _qpack.PeerWtMaxSessions;
+    ulong IWebTransportHost.PeerInitialMaxStreamsUni => _qpack.PeerWtInitialMaxStreamsUni;
+    ulong IWebTransportHost.PeerInitialMaxStreamsBidi => _qpack.PeerWtInitialMaxStreamsBidi;
+    ulong IWebTransportHost.PeerInitialMaxData => _qpack.PeerWtInitialMaxData;
+    bool IWebTransportHost.PeerIsGoingAway => _qpack.GoAwayId is not null;
 
     byte[] IWebTransportHost.ExportKeyingMaterial(string label, ReadOnlySpan<byte> context, int length)
-        => _quic.ExportKeyingMaterial(label, context, length); // RFC 8446 §7.5 / draft §4.7
+        => _quic.ExportKeyingMaterial(label, context, length); // RFC 8446 §7.5 / draft §4.8
 
     /// <summary>
     /// Keying material of this connection's TLS session (RFC 8446 §7.5): the same on both ends for
@@ -1005,22 +1040,11 @@ public sealed class Http3ClientConnection : IDisposable, IWebTransportHost
     public byte[] ExportKeyingMaterial(string label, ReadOnlySpan<byte> context, int length)
         => _quic.ExportKeyingMaterial(label, context, length);
 
-    QuicStream IWebTransportHost.OpenWebTransportUniStream(ulong sessionId)
-    {
-        QuicStream stream = _quic.OpenUnidirectionalStream();
-        stream.Write(WebTransportStreamHeader(WebTransportConstants.UniStreamType, sessionId)); // 0x54 ‖ session ID
-        return stream;
-    }
-
-    QuicStream IWebTransportHost.OpenWebTransportBidiStream(ulong sessionId)
-    {
-        QuicStream stream = _quic.OpenBidirectionalStream();
-        stream.Write(WebTransportStreamHeader(WebTransportConstants.BidiStreamSignal, sessionId)); // 0x41 ‖ session ID
-        return stream;
-    }
+    QuicStream IWebTransportHost.OpenStream(bool bidirectional)
+        => bidirectional ? _quic.OpenBidirectionalStream() : _quic.OpenUnidirectionalStream();
 
     bool IWebTransportHost.SendWebTransportDatagram(ulong sessionId, byte[] payload)
-        => TrySendHttpDatagram(sessionId, payload); // §4.4: quarter stream ID = CONNECT stream
+        => TrySendHttpDatagram(sessionId, payload); // §4.5: quarter stream ID = CONNECT stream
 
     void IWebTransportHost.WriteConnectStreamData(ulong sessionId, byte[] data)
     {
@@ -1034,21 +1058,20 @@ public sealed class Http3ClientConnection : IDisposable, IWebTransportHost
             state.Stream.Finish();
     }
 
+    void IWebTransportHost.ResetConnectStream(ulong sessionId, ulong errorCode)
+    {
+        if (_requests.TryGetValue(sessionId, out RequestState? state))
+        {
+            state.Stream.Reset(errorCode);
+            state.Stream.AbortRead(errorCode);
+        }
+    }
+
+    void IWebTransportHost.CloseConnection(ulong errorCode, string reason) => FatalConnectionError(errorCode, reason);
+
     void IWebTransportHost.ReleaseStream(ulong streamId) => _quic.ReleaseStream(streamId);
 
     bool IWebTransportHost.IsStreamClosed(ulong streamId) => _quic.IsStreamClosed(streamId);
-
-    private static byte[] WebTransportStreamHeader(ulong signal, ulong sessionId)
-    {
-        var writer = new BufferWriter(16);
-        try
-        {
-            writer.WriteVarInt(signal);
-            writer.WriteVarInt(sessionId);
-            return writer.WrittenSpan.ToArray();
-        }
-        finally { writer.Dispose(); }
-    }
 
     /// <summary>
     /// Processes ONE frame of the response stream per RFC 9114 §4.1/§7.2. Returns <c>false</c> when
@@ -1063,9 +1086,8 @@ public sealed class Http3ClientConnection : IDisposable, IWebTransportHost
         // arriving in the same flight as the 2xx section instead of interpreting them as HTTP.
         if (state.WebTransportSession is not null)
         {
-            if (frame.Type == Http3FrameType.Data)
-                state.CapsuleBuffer.Append(frame.Payload.Span);
-            return true;
+            state.WebTransportSession.OnConnectStreamFrame(frame);
+            return !_quic.IsClosing;
         }
 
         // Tunnel mode (Extended CONNECT accepted, RFC 9114 §4.4): only DATA frames allowed from now on.
@@ -1140,11 +1162,14 @@ public sealed class Http3ClientConnection : IDisposable, IWebTransportHost
                     if (status is >= 200 and < 300 && state.IsWebTransport)
                     {
                         // WebTransport session established (draft §3.2): the CONNECT stream carries capsules from now on.
-                        var session = new WebTransportSession(state.Stream.Id.Value, this)
+                        bool agreed = TrySelectNegotiatedProtocol(state, headers, out string? protocol); // draft §3.3
+                        var session = new WebTransportSession(state.Stream.Id.Value, this, _qpack.PeerWtVersion!.Value)
                         {
-                            NegotiatedProtocol = SelectNegotiatedProtocol(state, headers), // draft §3.3
+                            NegotiatedProtocol = protocol,
                         };
                         state.WebTransportSession = session;
+                        if (!agreed)
+                            session.Fail(WebTransportConstants.AlpnError);
                         _webTransport.RegisterSession(session);
                     }
                     else if (status is >= 200 and < 300)
@@ -1206,6 +1231,10 @@ public sealed class Http3ClientConnection : IDisposable, IWebTransportHost
             case Http3FrameType.PriorityUpdatePush:
                 // RFC 9218 §7.2: servers MUST NEVER send PRIORITY_UPDATE (and certainly not here).
                 FatalConnectionError(Http3Error.FrameUnexpected, "PRIORITY_UPDATE sent to client");
+                return false;
+
+            case WebTransportConstants.BidiStreamSignal when _wtMaxSessions > 0:
+                FatalConnectionError(Http3Error.FrameUnexpected, "WT_STREAM within a stream"); // draft §4.3
                 return false;
 
             default:
@@ -1274,19 +1303,8 @@ public sealed class Http3ClientConnection : IDisposable, IWebTransportHost
                 writer.WriteVarInt(Http3Setting.H3Datagram); // RFC 9297 §2.1.1
                 writer.WriteVarInt(1);
             }
-            if (_wtMaxSessions > 0) // draft-webtrans-http3 §3.1: the client announces WT_MAX_SESSIONS > 0
-            {
-                writer.WriteVarInt(WebTransportConstants.SettingMaxSessions);
-                writer.WriteVarInt(_wtMaxSessions);
-                writer.WriteVarInt(WebTransportConstants.SettingMaxSessionsDraft07); // servers built against draft-07
-                writer.WriteVarInt(_wtMaxSessions);
-                writer.WriteVarInt(WebTransportConstants.SettingInitialMaxStreamsUni);
-                writer.WriteVarInt(LocalInitialMaxStreamsUni);
-                writer.WriteVarInt(WebTransportConstants.SettingInitialMaxStreamsBidi);
-                writer.WriteVarInt(LocalInitialMaxStreamsBidi);
-                writer.WriteVarInt(WebTransportConstants.SettingInitialMaxData);
-                writer.WriteVarInt(LocalInitialMaxData);
-            }
+            if (_wtMaxSessions > 0) // draft-webtrans-http3 §3.1/§9.2
+                _webTransport.WriteSettings(ref writer);
             // Grease setting (RFC 9114 §7.2.4.1 SHOULD): 0x1f·N + 0x21 — receivers MUST ignore it.
             writer.WriteVarInt(0x1f * 4 + 0x21);
             writer.WriteVarInt(0);
@@ -1308,10 +1326,10 @@ public sealed class Http3ClientConnection : IDisposable, IWebTransportHost
         public bool IsConnect { get; init; }         // Extended CONNECT (RFC 8441/9220)
         public bool IsWebTransport { get; set; }     // :protocol = webtransport (draft-webtrans-http3)
         public List<string>? OfferedWtProtocols { get; set; } // offered via WT-Available-Protocols (draft §3.3)
+        public bool RequiresWtProtocol { get; set; } // no session without one of them
         public int? ConnectStatus { get; set; }      // status of the CONNECT response, once received
         public Http3Tunnel? Tunnel { get; set; }     // tunnel after 2xx acceptance, otherwise null
         public WebTransportSession? WebTransportSession { get; set; } // WebTransport session (draft-webtrans-http3)
-        public ByteQueue CapsuleBuffer { get; } = new(); // capsule-protocol bytes of the WT CONNECT stream
         public ByteQueue Buffer { get; } = new();
         public Queue<Http3Frame> Pending { get; } = new(); // parsed frames still to be processed
         public List<HeaderField> Headers { get; } = [];
