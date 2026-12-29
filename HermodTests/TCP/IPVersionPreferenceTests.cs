@@ -267,6 +267,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.TCP
         /// without an IPv6 route that was every connection to a server with an
         /// AAAA record - DoH to dns.google and to cloudflare-dns.com failed in a
         /// few milliseconds on every GitHub runner, "Network is unreachable".
+        ///
+        /// The port is held on the address that is to refuse, too. With a listener
+        /// on [::1] alone, Linux may give its port to whoever asks for any free
+        /// port on 127.0.0.1 - another test, say -, and the client is through
+        /// there, as it should be: "none: no listener took the connection".
         /// </remarks>
         [TestCase(null,                            "127.0.0.1")]
         [TestCase(IPVersionPreference.PreferIPv6,  "127.0.0.1")]
@@ -275,7 +280,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.TCP
                                                                           String                Expected)
         {
 
-            using var listeners = Listeners.On(System.Net.IPAddress.Parse(Expected));
+            using var port      = new ClosedPort();
+            using var listeners = Listeners.OnNoOtherThan(System.Net.IPAddress.Parse(Expected), port);
 
             using var client    = new TCPClient(
                                       URL.Parse($"tcp://dual.example:{listeners.Port}"),
@@ -458,6 +464,40 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.TCP
                     }
 
                 }
+
+            }
+
+            /// <summary>
+            /// A listener on the given address, on a port that is closed on every
+            /// other one: handed over, the port is still bound, by a socket that
+            /// does not listen, and so is given to nobody who asks for any free
+            /// port. It stays the caller's, to be let go of after the listener.
+            /// </summary>
+            public static Listeners OnNoOtherThan(System.Net.IPAddress  Address,
+                                                  ClosedPort            Port)
+            {
+
+                if (Address.AddressFamily == AddressFamily.InterNetworkV6 &&
+                    !Socket.OSSupportsIPv6)
+                {
+                    Assert.Ignore("IPv6 is not available on this host.");
+                }
+
+                Port.HandOver();
+
+                var listener = new TcpListener(Address, Port.Number.ToInt32());
+
+                try
+                {
+                    listener.Start();
+                }
+                catch
+                {
+                    listener.Dispose();
+                    throw;
+                }
+
+                return new Listeners([ listener ], Port.Number);
 
             }
 
