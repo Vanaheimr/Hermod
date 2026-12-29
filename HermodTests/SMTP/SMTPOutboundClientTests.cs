@@ -117,6 +117,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
             public readonly ConcurrentQueue<String>   DataLines = new();
             public volatile Boolean                   ClosedByClient;
 
+            /// <summary>
+            /// What follows the 220 to STARTTLS in place of the TLS handshake, once the client
+            /// has begun it. The connection is closed after it.
+            /// </summary>
+            public Func<Stream, Task>?                InsteadOfHandshake    { get; init; }
+
             public IPPort Port
                 => IPPort.Parse((UInt16) ((System.Net.IPEndPoint) listener.LocalEndpoint).Port);
 
@@ -247,6 +253,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
                         if (line.Equals("STARTTLS", StringComparison.OrdinalIgnoreCase) && certificate is not null && !inTls)
                         {
                             await Write("220 2.0.0 Ready to start TLS");
+
+                            if (InsteadOfHandshake is not null)
+                            {
+                                await stream.ReadAtLeastAsync(new Byte[16 * 1024], 1);
+                                await InsteadOfHandshake(stream);
+                                return;
+                            }
+
                             var tls  = new SslStream(stream, false);
                             await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions {
                                       ServerCertificateContext = context

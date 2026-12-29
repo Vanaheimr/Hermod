@@ -640,8 +640,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             // would leave none for the next. An address that answers and refuses the session -
             // greets with no 2yz - is followed by the next one as well; anything later in the
             // session is the host's answer.
-            SendResult? refused     = null;
-            Exception?  unreachable = null;
+            SendResult? refused         = null;
+            Exception?  unreachable     = null;
+
+            // Set by a session whose TLS handshake failed, though no certificate was rejected here.
+            var         handshakeFailed = false;
 
             foreach (var address in addresses)
             {
@@ -650,14 +653,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
                 try
                 {
-
-                    using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                    connectCts.CancelAfter((Int32) _config.ConnectTimeoutMs);
-
-                    _logger.Log(LogLevel.Debug, $"Connecting to {mxHost} ({address}):{port}");
-
-                    await client.ConnectAsync(address, port.ToInt32(), connectCts.Token);
-
+                    await ConnectAsync(client, address);
                 }
                 catch (Exception e) when (!ct.IsCancellationRequested)
                 {
@@ -666,7 +662,40 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                     continue;
                 }
 
-                var result = await SessionAsync(client);
+                handshakeFailed = false;
+                var result      = await SessionAsync(client, WithoutTls: false);
+
+                // Nothing asks for TLS here, and the next hop cannot do what it offers. The message
+                // goes as it does to a next hop that offers no STARTTLS, or refuses it - on a new
+                // connection, as nothing can follow half a handshake. RFC 8689 §4.2.2, for a message
+                // with "TLS-Required: No": the client MUST "Attempt to negotiate STARTTLS if possible
+                // ... but do not fail if this is unsuccessful"; RFC 7435 §4, for any other: "it is
+                // common for a client MTA to fall back to cleartext when the TLS handshake fails ...
+                // This is a reasonable trade-off, since STARTTLS only protects against passive
+                // attacks". Whoever can break the handshake can take STARTTLS out of the reply to
+                // EHLO as well. Not after a certificate that was rejected here: the operator wants
+                // valid ones, and cleartext has none.
+                if (handshakeFailed && !mustEnforceTls)
+                {
+
+                    client.Dispose();
+                    using var again = new TcpClient(address.AddressFamily);
+
+                    try
+                    {
+                        await ConnectAsync(again, address);
+                    }
+                    catch (Exception e) when (!ct.IsCancellationRequested)
+                    {
+                        _logger.Log(LogLevel.Warning, $"{mxHost} ({address}) not reached again after the failed TLS handshake: {e.Message}");
+                        return result;
+                    }
+
+                    _logger.Log(LogLevel.Warning, $"{mxHost} ({address}): {result.ResponseText}; nothing requires TLS, going on in cleartext");
+
+                    result = await SessionAsync(again, WithoutTls: true);
+
+                }
 
                 if (!result.SessionRefused)
                     return result;
@@ -689,8 +718,21 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(unreachable!);
             return null!;
 
-            // One session with the host, at the address the client is connected to.
-            async Task<SendResult> SessionAsync(TcpClient client)
+            async Task ConnectAsync(TcpClient client, System.Net.IPAddress address)
+            {
+
+                using var connectCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                connectCts.CancelAfter((Int32) _config.ConnectTimeoutMs);
+
+                _logger.Log(LogLevel.Debug, $"Connecting to {mxHost} ({address}):{port}");
+
+                await client.ConnectAsync(address, port.ToInt32(), connectCts.Token);
+
+            }
+
+            // One session with the host, at the address the client is connected to. WithoutTls: the
+            // handshake has just failed, and was recorded; STARTTLS is not sent again.
+            async Task<SendResult> SessionAsync(TcpClient client, Boolean WithoutTls)
             {
 
                 // TLS-RPT session context (RFC 8460): remember the peer/local IPs and record the
@@ -805,7 +847,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                     // available" - for a message with "TLS-Required: No", and for a bounce with REQUIRETLS.
                     var wantTls = mustEnforceTls || _config.RequireStartTls || _config.PreferStartTls || stsTesting || tlsOptional || requireTls;
 
-                    if (supportsStartTls && wantTls)
+                    if (supportsStartTls && wantTls && !WithoutTls)
                     {
 
                         await connection.WriteLineAsync("STARTTLS", ct);
@@ -826,39 +868,59 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                             // a certificate-not-trusted and a validation-failure SHOULD have (§4.3.1).
                             String? certificateReason  = null;
 
+                            // Whether it was turned down here. A handshake can fail without that, and
+                            // most of the time before there is a certificate to look at.
+                            var certificateRejected    = false;
+
                             var sslStream = new SslStream(connection.Stream, false,
                                 (_, cert, chain, errors) => {
 
-                                    if (daneActive)
-                                    {
-                                        var matched = ValidateDaneCertificate(mxHost, daneRecords, referenceIdentifiers, cert, chain);
-                                        if (!matched)
-                                            certificateReason = cert is null
-                                                                    ? "no certificate presented"
-                                                                    : $"the certificate matches none of the {daneRecords.Count} usable TLSA record(s)";
-                                        return matched;
-                                    }
-
-                                    // Secure TLSA records, none usable: encrypted, not authenticated (§2.2) -
-                                    // unless the message requires TLS: RFC 8689 §4.2.1, "authenticate the
-                                    // server's certificate as specified in [RFC6125] or [RFC7672]".
-                                    if (daneTls && !tlsRequired)
-                                        return true;
-
-                                    var accepted = ValidateServerCertificate(mxHost, validateStrict, cert, chain, errors);
-
-                                    // A validator of the operator's own decides what is valid.
-                                    certificateFailure = _config.RemoteCertificateValidator is not null
-                                                             ? accepted ? null : CertificateFailure(errors, chain) ?? "certificate-not-trusted"
-                                                             : CertificateFailure(errors, chain);
-
-                                    certificateReason  = certificateFailure is not null
-                                                             ? CertificateFailureReason(errors, chain) ?? "rejected by the certificate validator"
-                                                             : null;
-
-                                    return accepted;
+                                    // Before it is looked at: a validator that throws has not accepted it.
+                                    certificateRejected  = true;
+                                    certificateRejected  = !Accept(cert, chain, errors);
+                                    return !certificateRejected;
 
                                 });
+
+                            Boolean Accept(X509Certificate? cert, X509Chain? chain, SslPolicyErrors errors)
+                            {
+
+                                if (daneActive)
+                                {
+                                    var matched = ValidateDaneCertificate(mxHost, daneRecords, referenceIdentifiers, cert, chain);
+                                    if (!matched)
+                                        certificateReason = cert is null
+                                                                ? "no certificate presented"
+                                                                : $"the certificate matches none of the {daneRecords.Count} usable TLSA record(s)";
+                                    return matched;
+                                }
+
+                                // Secure TLSA records, none usable: encrypted, not authenticated (§2.2) -
+                                // unless the message requires TLS: RFC 8689 §4.2.1, "authenticate the
+                                // server's certificate as specified in [RFC6125] or [RFC7672]".
+                                if (daneTls && !tlsRequired)
+                                    return true;
+
+                                var accepted = ValidateServerCertificate(mxHost, validateStrict, cert, chain, errors);
+
+                                // A validator of the operator's own decides what is valid.
+                                certificateFailure = _config.RemoteCertificateValidator is not null
+                                                         ? accepted ? null : CertificateFailure(errors, chain) ?? "certificate-not-trusted"
+                                                         : CertificateFailure(errors, chain);
+
+                                certificateReason  = certificateFailure is not null
+                                                         ? CertificateFailureReason(errors, chain) ?? "rejected by the certificate validator"
+                                                         : null;
+
+                                return accepted;
+
+                            }
+
+                            // The handshake is what the next hop owes after its 220, and has the timer
+                            // of a reply (RFC 5321 §4.5.3.2) - one for the whole of it. SslStream reads
+                            // beneath SMTPConnection, whose timers do not reach it.
+                            using var handshakeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                            handshakeCts.CancelAfter(TimeSpan.FromMilliseconds(_config.ReadTimeoutMs));
 
                             try
                             {
@@ -886,23 +948,43 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                                                                        RevocationMode               = X509RevocationMode.NoCheck
                                                                    }
                                                                  : null
-                                }, ct);
+                                }, handshakeCts.Token);
                             }
-                            catch (AuthenticationException ex)
+                            // Refused by either side (AuthenticationException), the connection lost, or
+                            // the time up - not when the relay itself is being stopped.
+                            catch (Exception ex) when (!ct.IsCancellationRequested)
                             {
-                                sessionOpen = false;     // half a handshake: neither TLS nor cleartext
+                                sessionOpen     = false;     // half a handshake: neither TLS nor cleartext
+                                handshakeFailed = !certificateRejected;
+
                                 // A rejected/mismatched certificate under enforced TLS (including a DANE
                                 // TLSA mismatch) must not be bypassed: defer instead of downgrading.
-                                var why = daneActive ? "DANE TLSA mismatch" : "certificate validation failed";
+                                var why   = !certificateRejected
+                                                ? "handshake failed"
+                                                : daneActive
+                                                      ? "DANE TLSA mismatch"
+                                                      : "certificate validation failed";
+
                                 // "Authentication failed, see inner exception." names nothing without it.
-                                var cause = ex.InnerException is null
-                                                ? ex.Message
-                                                : $"{ex.Message} ({ex.GetBaseException().Message})";
-                                RecordTls(false, daneActive ? "validation-failure" : certificateFailure ?? "certificate-not-trusted", certificateReason ?? cause);
+                                var cause = ex is OperationCanceledException
+                                                ? $"not completed within {TimeSpan.FromMilliseconds(_config.ReadTimeoutMs).TotalSeconds:0.###} s"
+                                                : ex.InnerException is null
+                                                      ? ex.Message
+                                                      : $"{ex.Message} ({ex.GetBaseException().Message})";
+
+                                // RFC 8460 §4.3.3: "When a negotiation failure cannot be categorized into
+                                // one of the "Negotiation Failures" stated above, the reporter SHOULD use
+                                // the "validation-failure" category" - and certificate-not-trusted is for
+                                // a certificate that was seen.
+                                if (certificateRejected)
+                                    RecordTls(false, daneActive ? "validation-failure" : certificateFailure ?? "certificate-not-trusted", certificateReason ?? cause);
+                                else
+                                    RecordTls(false, "validation-failure", $"TLS handshake failed: {cause}");
 
                                 // RFC 8689 §4.2.1: "Unable to establish TLS-protected SMTP session: 5.7.10
-                                // Encryption needed" - this host; another MX host may do.
-                                if (tlsRequired)
+                                // Encryption needed" - this host; another MX host may do. A connection that
+                                // was lost, or a server too slow, says nothing of the next attempt.
+                                if (tlsRequired && ex is AuthenticationException)
                                     return SendResult.OwnPermFail(550, $"5.7.10 REQUIRETLS: TLS {why} for {mxHost}: {cause}", mxHost) with { UnsuitableHost = true };
 
                                 return SendResult.OwnTempFail(454, $"TLS {why} for {mxHost}: {cause}", mxHost);
@@ -978,8 +1060,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                             mxHost);
                     }
 
-                    // RFC 8461 §5: testing mode goes on in cleartext, and reports it.
-                    else if (stsTesting)
+                    // RFC 8461 §5: testing mode goes on in cleartext, and reports it - a handshake that
+                    // failed has been reported as that.
+                    else if (stsTesting && !WithoutTls)
                         RecordTls(false, "starttls-not-supported");
 
                     // AUTH if smarthost credentials provided - never in cleartext across a network: a
