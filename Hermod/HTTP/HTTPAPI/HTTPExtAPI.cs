@@ -26480,7 +26480,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         /// <param name="EventTrackingId">An optional unique event tracking identification for correlating this request with other events.</param>
         /// <param name="CurrentUserId">An optional organization identification initiating this command/request.</param>
         protected internal async Task<AddOrganizationResult> addOrganizationIfNotExists(IOrganization                             Organization,
-                                                                                        Action<IOrganization, EventTracking_Id>?  OnAdded           = null,
+                                                                                        Func<IOrganization, EventTracking_Id, Task>?  OnAdded       = null,
                                                                                         EventTracking_Id?                         EventTrackingId   = null,
                                                                                         User_Id?                                  CurrentUserId     = null)
         {
@@ -26537,8 +26537,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
             organizations.TryAdd(Organization.Id, Organization);
 
-            OnAdded?.Invoke(Organization,
-                            eventTrackingId);
+            // Awaited: an organization is added when it is linked to its parent, not before.
+            if (OnAdded is not null)
+                await OnAdded(Organization,
+                              eventTrackingId);
 
             var now = Timestamp.Now;
             await LogEvent(
@@ -26716,7 +26718,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         /// <param name="EventTrackingId">An optional unique event tracking identification for correlating this request with other events.</param>
         /// <param name="CurrentUserId">An optional organization identification initiating this command/request.</param>
         protected internal async Task<AddOrUpdateOrganizationResult> addOrUpdateOrganization(IOrganization                             Organization,
-                                                                                              Action<IOrganization, EventTracking_Id>?  OnAdded           = null,
+                                                                                              Func<IOrganization, EventTracking_Id, Task>?  OnAdded       = null,
                                                                                               Action<IOrganization, EventTracking_Id>?  OnUpdated         = null,
                                                                                               EventTracking_Id?                         EventTrackingId   = null,
                                                                                               User_Id?                                  CurrentUserId     = null)
@@ -26777,8 +26779,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
             if (OldOrganization is null)
             {
 
-                OnAdded?.Invoke(Organization,
-                                eventTrackingId);
+                // Awaited: an organization is added when it is linked to its parent, not before.
+                if (OnAdded is not null)
+                    await OnAdded(Organization,
+                                  eventTrackingId);
 
                 await LogEvent(
                           OnOrganizationAdded,
@@ -26862,7 +26866,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                 {
 
                     return await addOrUpdateOrganization(Organization,
-                                                          OnAdded,
+                                                          (_organization, _eventTrackingId) => {
+
+                                                              OnAdded?.Invoke(_organization,
+                                                                              _eventTrackingId);
+
+                                                              return Task.CompletedTask;
+
+                                                          },
                                                           OnUpdated,
                                                           eventTrackingId,
                                                           CurrentUserId);
