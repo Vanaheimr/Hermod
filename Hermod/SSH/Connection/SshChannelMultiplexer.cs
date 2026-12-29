@@ -89,6 +89,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         internal const UInt32 MaxPacket                  = 32 * 1024;
         private  const Int32  MaxQueuedAcceptedChannels  = 256;
 
+        /// <summary>
+        /// How many of the peer's channels may be waiting for their answer at once.
+        /// </summary>
+        internal const Int32  MaxUnansweredChannels      = 256;
+
         #endregion
 
         #region Data
@@ -103,10 +108,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         private readonly Channel<SshMuxChannel>                                   accepted             = System.Threading.Channels.Channel.CreateBounded<SshMuxChannel>(
                                                                                                              new BoundedChannelOptions(MaxQueuedAcceptedChannels) {
                                                                                                                  FullMode     = BoundedChannelFullMode.Wait,
-                                                                                                                 SingleWriter = true
+                                                                                                                 SingleWriter = false
                                                                                                              });
         private readonly LinkedList<TaskCompletionSource<SshGlobalRequestReply>>  pendingGlobalReplies = new ();
         private Int32                                                             nextLocalId;
+        private Int32                                                             unanswered;
         private Task                                                              runTask = Task.CompletedTask;
         private Int64                                                             lastChannelActivity;
 
@@ -177,8 +183,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         /// <summary>
         /// Decides whether to accept an inbound channel-open (default: accept only <c>session</c>). Return
         /// true to confirm the channel (it is then queued for <see cref="AcceptChannelAsync"/>), false to
-        /// refuse it with ADMINISTRATIVELY_PROHIBITED.
+        /// refuse it with ADMINISTRATIVELY_PROHIBITED, or throw an <see cref="SshChannelOpenException"/> to
+        /// refuse it with another reason.
         /// </summary>
+        /// <remarks>
+        /// An answer that takes its time - a name to resolve, a target to connect to - holds up nothing: the
+        /// connection goes on, and further channels are asked about meanwhile. So this may be called again
+        /// before it has answered, and the answers may overtake each other.
+        /// </remarks>
         public Func<SshChannelOpenInfo, ValueTask<Boolean>> ChannelAcceptor { get; set; }
             = info => ValueTask.FromResult(info.ChannelType == "session");
 
@@ -205,7 +217,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         /// falls through to <see cref="ChannelAcceptor"/>. A feature that consumes its own channels (e.g. the
         /// <c>forwarded-tcpip</c> channels of <c>ssh -R</c>) wires itself in here and passes on to the
         /// handler installed before, so features neither steal each other's channels nor clobber each other.
+        /// It refuses a channel, and says why, by throwing an <see cref="SshChannelOpenException"/>.
         /// </summary>
+        /// <remarks>
+        /// Asked as <see cref="ChannelAcceptor"/> is: a slow answer holds up nothing. A handler returned is
+        /// always run, so it may own what was opened for the channel, a socket say: where the connection
+        /// ended before the channel was confirmed, it is run on a channel that has ended.
+        /// </remarks>
         public Func<SshChannelOpenInfo, ValueTask<Func<SshMuxChannel, Task>?>>? ChannelResponder { get; set; }
 
         #endregion
@@ -616,41 +634,132 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
             var info   = new SshChannelOpenInfo(type, sender, window, maxPkt, rest);
 
-            // The handler-capable responder gets first refusal; null means "not mine".
-            var handler = ChannelResponder is not null
-                              ? await ChannelResponder(info).ConfigureAwait(false)
-                              : null;
-
-            if (handler is not null || await ChannelAcceptor(info).ConfigureAwait(false))
+            // Each of them holds memory until it is answered, and a peer may ask for as many as it likes.
+            if (Interlocked.Increment(ref unanswered) > MaxUnansweredChannels)
             {
-                if (handler is null && accepted.Reader.Count >= MaxQueuedAcceptedChannels)
-                {
-                    await SendAsync(SshChannelWire.ChannelOpenFailure(sender, 4, "too many pending channels")).ConfigureAwait(false);
-                    return;
-                }
-
-                UInt32        localId;
-                SshMuxChannel channel;
-                while (true)
-                {
-                    localId = unchecked((UInt32) Interlocked.Increment(ref nextLocalId));
-                    channel = new SshMuxChannel(this, localId, type, rest);
-                    channel.OnOpenConfirmed(sender, window, maxPkt);
-                    if (channels.TryAdd(localId, channel))
-                        break;
-                }
-                await SendAsync(SshChannelWire.ChannelOpenConfirmation(sender, localId, InitialWindow, MaxPacket)).ConfigureAwait(false);
-
-                if (handler is not null)
-                    _ = Task.Run(async () => {
-                            try { await handler(channel).ConfigureAwait(false); }
-                            catch { try { await channel.CloseAsync().ConfigureAwait(false); } catch { } }
-                        });
-                else
-                    accepted.Writer.TryWrite(channel);
+                Interlocked.Decrement(ref unanswered);
+                await SendAsync(SshChannelWire.ChannelOpenFailure(sender, SshChannelOpenException.ResourceShortage, "too many pending channels")).ConfigureAwait(false);
+                return;
             }
+
+            var answer = AnswerChannelOpenAsync(info);
+
+            // Answered at once, as nearly every channel is: in the order they came.
+            if (answer.IsCompleted)
+                await FinishChannelOpenAsync(info, answer).ConfigureAwait(false);
+
+            // Not before a name is resolved or a target connected to, and nothing else on this connection
+            // waits for that.
             else
-                await SendAsync(SshChannelWire.ChannelOpenFailure(sender, 1, "administratively prohibited")).ConfigureAwait(false);
+                _ = Task.Run(async () => {
+                        try
+                        {
+                            await FinishChannelOpenAsync(info, answer).ConfigureAwait(false);
+                        }
+                        catch (Exception exception)
+                        {
+                            // As it would have, had the receive loop waited for it.
+                            Abort(exception);
+                        }
+                    });
+
+        }
+
+        /// <summary>
+        /// What becomes of a channel the peer asked for: its handler, or none for <see cref="AcceptChannelAsync"/>,
+        /// or why it is refused.
+        /// </summary>
+        private readonly record struct ChannelOpenAnswer(Func<SshMuxChannel, Task>? Handler, SshChannelOpenException? Refusal);
+
+        private async ValueTask<ChannelOpenAnswer> AnswerChannelOpenAsync(SshChannelOpenInfo Info)
+        {
+            try
+            {
+
+                // The handler-capable responder gets first refusal; null means "not mine".
+                if (ChannelResponder is not null && await ChannelResponder(Info).ConfigureAwait(false) is Func<SshMuxChannel, Task> handler)
+                    return new (handler, null);
+
+                // Before the acceptor is asked, which counts what it accepts.
+                if (accepted.Reader.Count >= MaxQueuedAcceptedChannels)
+                    return new (null, new SshChannelOpenException(SshChannelOpenException.ResourceShortage, "too many pending channels"));
+
+                if (await ChannelAcceptor(Info).ConfigureAwait(false))
+                    return new (null, null);
+
+            }
+            catch (SshChannelOpenException refusal)
+            {
+                return new (null, refusal);
+            }
+            catch (OperationCanceledException)
+            { }
+
+            return new (null, new SshChannelOpenException(SshChannelOpenException.AdministrativelyProhibited, "administratively prohibited"));
+
+        }
+
+        private async ValueTask FinishChannelOpenAsync(SshChannelOpenInfo Info, ValueTask<ChannelOpenAnswer> Answer)
+        {
+
+            ChannelOpenAnswer answer;
+
+            try
+            {
+                answer = await Answer.ConfigureAwait(false);
+            }
+            finally
+            {
+                Interlocked.Decrement(ref unanswered);
+            }
+
+            if (answer.Refusal is SshChannelOpenException refusal)
+            {
+                await SendAsync(SshChannelWire.ChannelOpenFailure(Info.SenderChannel, refusal.Reason, refusal.Message)).ConfigureAwait(false);
+                return;
+            }
+
+            SshMuxChannel channel;
+
+            do
+            {
+                channel = new SshMuxChannel(this, unchecked((UInt32) Interlocked.Increment(ref nextLocalId)), Info.ChannelType, Info.TypeData);
+                channel.OnOpenConfirmed(Info.SenderChannel, Info.InitialWindow, Info.MaxPacket);
+            }
+            while (!channels.TryAdd(channel.LocalId, channel));
+
+            // The connection may have ended meanwhile, and with it whoever would have failed this channel:
+            // asked after the channel is registered, as in OpenChannelAsync.
+            var gone = ended;
+
+            if (gone is null)
+                try
+                {
+                    await SendAsync(SshChannelWire.ChannelOpenConfirmation(Info.SenderChannel, channel.LocalId, InitialWindow, MaxPacket)).ConfigureAwait(false);
+                }
+                catch (Exception exception)
+                {
+                    gone = exception;
+                }
+
+            if (gone is not null)
+            {
+                channels.TryRemove(channel.LocalId, out _);
+                channel.Fault(gone);
+            }
+
+            // Run in any case: what the handler holds is let go of by nobody else.
+            if (answer.Handler is Func<SshMuxChannel, Task> handler)
+                _ = Task.Run(async () => {
+                        try { await handler(channel).ConfigureAwait(false); }
+                        catch { try { await channel.CloseAsync().ConfigureAwait(false); } catch { } }
+                    });
+
+            else if (gone is null && !accepted.Writer.TryWrite(channel))
+                await channel.CloseAsync().ConfigureAwait(false);
+
+            if (gone is not null)
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(gone).Throw();
 
         }
 

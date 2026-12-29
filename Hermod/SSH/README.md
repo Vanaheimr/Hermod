@@ -198,6 +198,12 @@ ForwardingPolicy.Custom(NetworkAcl.DenyByDefault()
                                   .Allow(Cidr: "10.0.0.0/24", Ports: "5432,6379"))
 ```
 
+A tunnel is confirmed once its target is connected to. One that cannot be reached is refused with
+"connect failed" (RFC 4254 §5.1, reason 2), as sshd refuses it; `OpenTCPStream` then throws an
+`SshChannelOpenException` with that `Reason`. Why it failed is in the server's audit alone. The same
+holds for the channels of `-R`, whose target is on the client's side. A name is resolved once, and the
+addresses the policy allowed are the ones connected to. Nothing else on the connection waits meanwhile.
+
 `ProxyJump` chains connections the way `ssh -J` does: the tunnel opened on the first hop becomes
 the transport of the second.
 
@@ -424,7 +430,8 @@ Three things about them are worth knowing:
 - **A typed audit event stream.** `ISshAuditSink` receives an `SshAuditEvent` per thing that
   happened on the server — `KexCompletedEvent` (with the negotiated algorithms, `PostQuantum` and
   `StrictKex`), `AuthMethodFailedEvent`, `AuthenticationSucceededEvent`, `ExecRequestedEvent`,
-  `ExecFailedEvent` where an exec handler failed, `ChannelOpenedEvent` with where a tunnel goes,
+  `ExecFailedEvent` where an exec handler failed, `TunnelRequestedEvent` with where a tunnel is to
+  go, before anything is connected to, then `ChannelOpenedEvent` or `TunnelFailedEvent` with why not,
   `RemoteForwardOpenedEvent` and `RemoteForwardClosedEvent` for what `ssh -R` listens on and until
   when, `PolicyDeniedEvent` with what was denied and why - a tunnel to a target the policy forbids as
   much as a subsystem -, `LimitExceededEvent`. One record per event, not a format string — meant for
