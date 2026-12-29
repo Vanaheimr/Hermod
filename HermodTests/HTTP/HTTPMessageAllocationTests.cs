@@ -60,9 +60,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
 
         #endregion
 
-        #region (private) Parse()
+        #region (private) Parse(MoreFields = "")
 
-        private static HTTPRequest Parse()
+        private static HTTPRequest Parse(String MoreFields = "")
         {
 
             var socket = IPSocket.LocalhostV4(IPPort.Parse(80));
@@ -72,7 +72,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
                             new HTTPSource(socket),
                             socket,
                             socket,
-                            "GET / HTTP/1.1\r\nHost: localhost",
+                            $"GET / HTTP/1.1\r\nHost: localhost{MoreFields}",
                             out var request,
                             out _
                         ),
@@ -93,6 +93,31 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
             => Assert.That(BytesPerCall(() => Parse()),
                            Is.LessThan(6200),
                            $"bytes per request, on {Environment.ProcessorCount} processors");
+
+        #endregion
+
+        #region AHeaderFieldIsParsedOnce()
+
+        /// <summary>
+        /// What ten more fields cost, for each. The server's parser checked and
+        /// split a header section, and the constructor it handed the result to
+        /// split it twice more and filled a dictionary of its own, which it then
+        /// cleared for the one it had been given: 1338 bytes for each of these in
+        /// a Debug build, and 442 since.
+        /// </summary>
+        [Test]
+        public void AHeaderFieldIsParsedOnce()
+        {
+
+            var fields  = String.Concat(Enumerable.Range(0, 10).Select(i => $"\r\nX-Field-{i}: {new String('v', 40)}"));
+            var few     = BytesPerCall(() => Parse());
+            var many    = BytesPerCall(() => Parse(fields));
+
+            Assert.That((many - few) / 10,
+                        Is.LessThan(800),
+                        "bytes per header field");
+
+        }
 
         #endregion
 

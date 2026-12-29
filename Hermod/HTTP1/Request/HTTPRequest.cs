@@ -1523,6 +1523,73 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
         #endregion
 
+        #region (private)  HTTPRequest(Timestamp, HTTPSource, LocalSocket, RemoteSocket, HTTPHeader, FirstPDULine, ..., RequestTarget, HTTPHeaderFields, ...)
+
+        /// <summary>
+        /// Create a new HTTP request from what TryParse has checked and parsed
+        /// already. Nothing is checked or parsed again, and the header fields
+        /// are kept and not copied, which is why this is private.
+        /// </summary>
+        private HTTPRequest(DateTimeOffset                         Timestamp,
+                            HTTPSource                             HTTPSource,
+                            IPSocket                               LocalSocket,
+                            IPSocket                               RemoteSocket,
+
+                            String                                 HTTPHeader,
+                            String                                 FirstPDULine,
+                            HTTPMethod                             HTTPMethod,
+                            String                                 RequestTarget,
+                            HTTPPath                               Path,
+                            QueryString                            QueryString,
+                            String                                 ProtocolName,
+                            HTTPVersion                            ProtocolVersion,
+                            ConcurrentDictionary<String, Object?>  HTTPHeaderFields,
+
+                            Byte[]?                                HTTPBody,
+                            Stream?                                HTTPBodyStream,
+                            AHTTPServer?                           HTTPServer,
+                            X509Certificate2?                      ServerCertificate,
+                            X509Certificate2?                      ClientCertificate,
+
+                            EventTracking_Id                       EventTrackingId,
+                            CancellationToken                      CancellationToken)
+
+            : base(Timestamp,
+                   HTTPSource,
+                   LocalSocket,
+                   RemoteSocket,
+                   HTTPHeader,
+                   FirstPDULine,
+                   HTTPHeaderFields,
+                   HTTPBody,
+                   HTTPBodyStream,
+                   DefaultHTTPBodyReceiveBufferSize,
+                   true,
+
+                   EventTrackingId,
+                   CancellationToken)
+
+        {
+
+            this.HTTPServer               = HTTPServer;
+            this.ServerCertificate        = ServerCertificate;
+            this.ClientCertificate        = ClientCertificate;
+            this.MaxHTTPBodySize          = HTTPServer?.MaxHTTPBodySize         ?? DefaultMaxHTTPBodySize;
+            this.MaxBufferedHTTPBodySize  = HTTPServer?.MaxBufferedHTTPBodySize ?? DefaultMaxBufferedHTTPBodySize;
+
+            this.HTTPMethod               = HTTPMethod;
+            this.RequestTarget            = RequestTarget;
+            this.Path                     = Path;
+            this.QueryString              = QueryString;
+            this.ProtocolName             = ProtocolName;
+            this.ProtocolVersion          = ProtocolVersion;
+
+            this.Cookies                  = GetHeaderField(HTTPRequestHeaderField.Cookie) ?? new HTTPCookies();
+
+        }
+
+        #endregion
+
 
         #region (internal) HTTPRequest(Timestamp, HTTPSource, LocalSocket, RemoteSocket, HTTPHeader, HTTPBody = null, HTTPBodyStream = null, HTTPServer = null, ...)
 
@@ -2064,16 +2131,29 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                             '!' or '#' or '$' or '%' or '&' or '\'' or '*' or '+' or '-' or '.' or
                             '^' or '_' or '`' or '|' or '~';
 
-        private static Boolean IsValidHeaderFieldName(String FieldName)
-            => FieldName.Length > 0 && FieldName.All(IsTokenCharacter);
+        private static Boolean IsValidHeaderFieldName(ReadOnlySpan<Char> FieldName)
+        {
 
-        private static Boolean IsValidHeaderFieldValue(String FieldValue)
-            => FieldValue.All(character => character == '\t' ||
-                                          character is >= ' ' and <= '~' ||
-                                          character is >= '\u0080' and <= '\u00FF');
+            foreach (var character in FieldName)
+                if (!IsTokenCharacter(character))
+                    return false;
 
-        private static String TrimOptionalWhitespace(String Text)
-            => Text.Trim(' ', '\t');
+            return FieldName.Length > 0;
+
+        }
+
+        private static Boolean IsValidHeaderFieldValue(ReadOnlySpan<Char> FieldValue)
+        {
+
+            foreach (var character in FieldValue)
+                if (character is not ('\t' or
+                                      >= ' '      and <= '~' or
+                                      >= '\u0080' and <= '\u00FF'))
+                    return false;
+
+            return true;
+
+        }
 
         private static Boolean IsValidRequestHostHeader(String HostHeader)
             => HostHeader.IsNotNullOrEmpty() &&
@@ -2526,7 +2606,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
                 #region ...process all other header lines
 
-                var headerFields = new ConcurrentDictionary<String, Object?>(1, 17, StringComparer.OrdinalIgnoreCase);
+                var headerFields = NewHeaderFields();
 
                 foreach (var headerLine in allLines.Skip(1))
                 {
@@ -2534,11 +2614,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                     if (headerLine.IsNullOrEmpty())
                         break;
 
-                    var keyValuePair = headerLine.Split(colonSeparator, 2);
+                    var colon = headerLine.IndexOf(':');
 
-                    if (keyValuePair.Length != 2 ||
-                        !IsValidHeaderFieldName(keyValuePair[0]) ||
-                        !IsValidHeaderFieldValue(keyValuePair[1]))
+                    if (colon < 0 ||
+                        !IsValidHeaderFieldName (headerLine.AsSpan(0, colon)) ||
+                        !IsValidHeaderFieldValue(headerLine.AsSpan(colon + 1)))
                     {
                         throw new FormatException("Invalid HTTP header field line.");
                     }
@@ -2546,8 +2626,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                     else
                     {
 
-                        var key   = keyValuePair[0];
-                        var value = TrimOptionalWhitespace(keyValuePair[1]);
+                        var key   = headerLine[..colon];
+                        var value = headerLine.AsSpan(colon + 1).Trim(" \t").ToString();
 
                         if (key.IsNotNullOrEmpty())
                         {
@@ -3006,13 +3086,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                                   RemoteSocket,
 
                                   HTTPHeader,
+                                  firstPDULine,
                                   httpMethod,
+                                  rawURL,
                                   path,
-                                   protocol[..slashIndex],
+                                  queryString,
+                                  protocol[..slashIndex],
                                   httpProtocolVersion,
                                   headerFields,
 
-                                  queryString,
                                   HTTPBody,
                                   HTTPBodyStream,
                                   HTTPServer,
@@ -3020,17 +3102,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                                   ClientCertificate,
 
                                   //HTTPBodyReceiveBufferSize,
-                                  EventTrackingId:    eventTrackingId,
-                                  CancellationToken:  CancellationToken
+                                  eventTrackingId,
+                                  CancellationToken
 
                               );
 
-                HTTPRequest.RequestTarget     = rawURL;
                 HTTPRequest.TargetScheme      = targetScheme;
                 HTTPRequest.originFormTarget  = originFormTarget;
-
-                HTTPRequest.MaxHTTPBodySize = HTTPServer?.MaxHTTPBodySize ?? DefaultMaxHTTPBodySize;
-                HTTPRequest.MaxBufferedHTTPBodySize = HTTPServer?.MaxBufferedHTTPBodySize ?? DefaultMaxBufferedHTTPBodySize;
 
                 #region Who is on the other side, according to the proxies in between
 

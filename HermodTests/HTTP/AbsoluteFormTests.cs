@@ -315,6 +315,34 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
 
         #endregion
 
+        #region TheTextOfTheRequestIsKeptAsReceived()
+
+        /// <summary>
+        /// The target's authority replaces the Host field, and nothing else: the
+        /// text of the header section and its first line are what was received,
+        /// and no field is there twice or missing.
+        /// </summary>
+        [Test]
+        public void TheTextOfTheRequestIsKeptAsReceived()
+        {
+
+            const String header  = "GET http://example.test/a?x=1 HTTP/1.1\r\nHost: other.test\r\nX-A:  1 \r\nAccept: a/b\r\naccept: c/d";
+            var          socket  = IPSocket.LocalhostV4(IPPort.Parse(80));
+
+            Assert.That(HTTPRequest.TryParse(DateTimeOffset.UtcNow, new HTTPSource(socket), socket, socket, header, out var request, out _),
+                        Is.True);
+
+            Assert.That(request!.FirstPDULine,      Is.EqualTo("GET http://example.test/a?x=1 HTTP/1.1"));
+            Assert.That(request.RawHTTPHeader,      Is.EqualTo(header));
+            Assert.That(request.RequestTarget,      Is.EqualTo("http://example.test/a?x=1"));
+
+            Assert.That(request.Select(field => $"{field.Key}={field.Value}"),
+                        Is.EquivalentTo(new[] { "Host=example.test", "X-A=1", "Accept=a/b, c/d" }));
+
+        }
+
+        #endregion
+
     }
 
 }
