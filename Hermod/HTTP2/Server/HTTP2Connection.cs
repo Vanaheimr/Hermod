@@ -195,13 +195,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP2
         private int         continuationFrameCount;
 
         /// <summary>
-        /// The header block of a HEADERS frame on a stream that was reset, while
-        /// CONTINUATION frames of it are still to come: kept only to be decoded
-        /// once complete, and then dropped, or answered with STREAM_CLOSED if
-        /// <see cref="discardedHeaderBlockAnswered"/>. Null otherwise.
+        /// The header block of a HEADERS frame on a stream that was reset, or that
+        /// is refused, while CONTINUATION frames of it are still to come: kept only
+        /// to be decoded once complete, and then dropped, or answered with
+        /// <see cref="discardedHeaderBlockAnswer"/>. Null otherwise.
         /// </summary>
-        private MemoryStream?  discardedHeaderBlock;
-        private bool           discardedHeaderBlockAnswered;
+        private MemoryStream?          discardedHeaderBlock;
+        private HTTP2StreamException?  discardedHeaderBlockAnswer;
 
         /// <summary>
         /// Control frames that cost us work but make no request progress (non-ACK
@@ -238,6 +238,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP2
         /// "unproductive frames" counter can't catch this, since HEADERS *is*
         /// real request progress each time — the abuse signal is specifically the
         /// ratio of streams opened to streams reset by the peer.
+        ///
+        /// Streams the peer made us reset count as well: a frame that is a stream
+        /// error does for the peer what its own RST_STREAM does ("MadeYouReset",
+        /// CVE-2025-8671).
         /// </summary>
         private int         peerResetStreams;
 
@@ -257,6 +261,25 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP2
         /// it eventually; a production server would want a sliding time window.
         /// </summary>
         private const double MaxPeerResetRatio       = 0.5;
+
+        /// <summary>
+        /// The handlers running now, whatever has become of their streams. A
+        /// stream that was reset no longer counts against MAX_CONCURRENT_STREAMS,
+        /// but its handler runs until it looks at its token, and some never do.
+        /// Changed only through <see cref="Interlocked"/>: raised by the read loop,
+        /// lowered by each handler's task.
+        /// </summary>
+        private int         runningHandlers;
+
+        /// <summary>
+        /// How many handlers may run before a new stream is refused: twice
+        /// MAX_CONCURRENT_STREAMS. Not once, as a client may well cancel all it
+        /// has open and send as much again, before the handlers it cancelled have
+        /// noticed.
+        /// </summary>
+        private Int64 MaxRunningHandlers
+
+            => 2 * (Int64) localSettings.MaxConcurrentStreams;
 
         /// <summary>
         /// True once we've proactively told the peer (via GOAWAY) that this
@@ -872,7 +895,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP2
                     }
 
                 }
-                catch (HTTP2StreamException ex) when (streamManager.DiscardsPeerFrames(ex.StreamId))
+                catch (HTTP2StreamException ex) when (ex.ErrorCode != HTTP2ErrorCode.REFUSED_STREAM &&
+                                                      streamManager.DiscardsPeerFrames(ex.StreamId))
                 {
                     // A stream error in a frame on a stream we reset while the peer
                     // could still send on it: the peer sent the frame before it read
@@ -882,7 +906,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP2
                     // that passed its handler's checks while the stream was still
                     // open, and then met a reset of ours made on another task, a
                     // handler's or the writer loop's: the END_STREAM of a DATA frame,
-                    // or of trailers, found the stream closed.
+                    // or of trailers, found the stream closed. Not for a stream
+                    // refused just now (see RefusalOf): REFUSED_STREAM is its
+                    // answer, and has yet to go out.
                 }
                 catch (HTTP2StreamException ex)
                 {
@@ -893,13 +919,22 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP2
                     // does: a WINDOW_UPDATE for the stream, due on another task,
                     // must find it closed once the RST_STREAM is out (see
                     // SendStreamWindowUpdateAsync).
-                    var stream = streamManager.TryGetStream(ex.StreamId);
+                    var stream     = streamManager.TryGetStream(ex.StreamId);
+                    var wasClosed  = stream is null || stream.State == HTTP2StreamState.Closed;
                     stream?.Reset();
 
                     await SendFrameAsync(HTTP2Frame.CreateRstStream(ex.StreamId, ex.ErrorCode));
 
                     if (stream is not null)
                         await ReturnUnreadWindowAsync(stream);
+
+                    // The peer made us reset a stream that was open: as good as its
+                    // own RST_STREAM ("MadeYouReset", CVE-2025-8671). Not so for
+                    // ENHANCE_YOUR_CALM, which refuses a request body past our own
+                    // limit: a client with large uploads breaks no rule, and no
+                    // handler was started for it.
+                    if (!wasClosed && ex.ErrorCode != HTTP2ErrorCode.ENHANCE_YOUR_CALM)
+                        CheckRapidReset();
 
                 }
 
@@ -1082,19 +1117,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP2
             // side: the peer had nothing left to send there.
             if (streamManager.DiscardsPeerFrames(Frame.StreamId))
             {
-                StartDiscardedHeaderBlock(Frame, AnswerWithStreamClosed: false);
+                StartDiscardedHeaderBlock(Frame, Answer: null);
                 return;
             }
 
             if (existingStream is { WasReset: true } &&
                 existingState  is not (HTTP2StreamState.Open or HTTP2StreamState.HalfClosedLocal))
             {
-                StartDiscardedHeaderBlock(Frame, AnswerWithStreamClosed: true);
+                StartDiscardedHeaderBlock(Frame, Answer: new HTTP2StreamException(HTTP2ErrorCode.STREAM_CLOSED, Frame.StreamId,
+                                                             $"HEADERS received after RST_STREAM on stream {Frame.StreamId}"));
                 return;
             }
-
-            // Real request traffic — reset the control-frame flood counter.
-            unproductiveFrames = 0;
 
             var isTrailers     = existingStream is not null;
 
@@ -1138,17 +1171,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP2
                 // running this one all the way to the hard wall — where the next
                 // stream ID would fail the "must be greater than the last one"
                 // check below anyway, but as an abrupt connection-level
-                // PROTOCOL_ERROR instead of a clean GOAWAY.
-                if (streamManager.IsNearStreamIdExhaustion)
+                // PROTOCOL_ERROR instead of a clean GOAWAY. The stream itself is
+                // refused below (see RefusalOf).
+                if (streamManager.IsNearStreamIdExhaustion && !streamIdExhaustionGoAwaySent)
                 {
-                    if (!streamIdExhaustionGoAwaySent)
-                    {
-                        streamIdExhaustionGoAwaySent = true;
-                        _ = InitiateGracefulShutdownAsync();
-                    }
-
-                    throw new HTTP2StreamException(HTTP2ErrorCode.REFUSED_STREAM, Frame.StreamId,
-                        "Connection is near its stream ID limit; open a new connection");
+                    streamIdExhaustionGoAwaySent = true;
+                    _ = InitiateGracefulShutdownAsync();
                 }
 
                 // Sweep out streams that finished since the last new request, so
@@ -1159,11 +1187,28 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP2
                 // stream's own State/window fields, never the dictionary itself.
                 streamManager.PruneClosedStreams();
 
+                // Refused, but not dropped: the header block is decoded first, as
+                // for a stream that was reset (see above), and what the peer has
+                // sent after it is discarded. The refusal used to be thrown right
+                // here. The next block that referred to a field of this one then
+                // failed the connection with COMPRESSION_ERROR, and a body that
+                // followed was taken for DATA on an idle stream.
+                if (RefusalOf(Frame.StreamId) is { } refusal)
+                {
+                    streamManager.RefuseStream(Frame.StreamId, PeerMaySend: !Frame.EndStream);
+                    StartDiscardedHeaderBlock(Frame, Answer: refusal);
+                    return;
+                }
+
                 stream = streamManager.GetOrCreateStream(Frame.StreamId);
                 stream.Open();
                 streamsOpenedByPeer++;
 
             }
+
+            // Real request traffic — reset the control-frame flood counter. A
+            // refused stream is none.
+            unproductiveFrames = 0;
 
             // Handle padding
             var payload    = Frame.Payload.AsSpan();
@@ -1206,13 +1251,42 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP2
         }
 
         /// <summary>
-        /// Take in the header block of a HEADERS frame on a stream that was reset
-        /// (see HandleHeaders), to be decoded once it is complete, here or with its
-        /// last CONTINUATION frame, and then dropped — or answered with a stream
-        /// error of type STREAM_CLOSED. The block keeps to the limits of any other,
-        /// and is no request progress.
+        /// Why a new stream of the peer's is refused, or null if it is not. Each of
+        /// these is REFUSED_STREAM, which tells the client that the request was not
+        /// processed and may be repeated (RFC 9113, Section 8.7).
         /// </summary>
-        private void StartDiscardedHeaderBlock(HTTP2Frame Frame, bool AnswerWithStreamClosed)
+        private HTTP2StreamException? RefusalOf(UInt32 StreamId)
+        {
+
+            if (streamManager.IsNearStreamIdExhaustion)
+                return new (HTTP2ErrorCode.REFUSED_STREAM, StreamId,
+                            "Connection is near its stream ID limit; open a new connection");
+
+            if (streamManager.ActiveStreamCount >= streamManager.MaxConcurrentStreams)
+                return new (HTTP2ErrorCode.REFUSED_STREAM, StreamId,
+                            $"Maximum concurrent streams ({streamManager.MaxConcurrentStreams}) exceeded");
+
+            // Streams that were reset make room for new ones at once, their
+            // handlers only once they end. The guard on the ratio of resets does
+            // not bound them: it lets a client reset half of what it opens.
+            var running = Volatile.Read(ref runningHandlers);
+
+            if (running >= MaxRunningHandlers)
+                return new (HTTP2ErrorCode.REFUSED_STREAM, StreamId,
+                            $"{running} handlers are still running, those of reset streams included");
+
+            return null;
+
+        }
+
+        /// <summary>
+        /// Take in the header block of a HEADERS frame on a stream that was reset
+        /// or is refused (see HandleHeaders), to be decoded once it is complete,
+        /// here or with its last CONTINUATION frame, and then dropped — or answered
+        /// with <paramref name="Answer"/>. The block keeps to the limits of any
+        /// other, and is no request progress.
+        /// </summary>
+        private void StartDiscardedHeaderBlock(HTTP2Frame Frame, HTTP2StreamException? Answer)
         {
 
             CountUnproductiveFrame();
@@ -1231,13 +1305,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP2
             }
 
             discardedHeaderBlock          = new MemoryStream();
-            discardedHeaderBlockAnswered  = AnswerWithStreamClosed;
+            discardedHeaderBlockAnswer    = Answer;
             continuationFrameCount        = 0;
             discardedHeaderBlock.Write(headerData);
             EnforceHeaderBufferLimit(discardedHeaderBlock);
 
             if (Frame.EndHeaders)
-                EndDiscardedHeaderBlock(Frame.StreamId);
+                EndDiscardedHeaderBlock();
             else
                 continuationStreamId = Frame.StreamId;
 
@@ -1247,21 +1321,20 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP2
         /// Decode the discarded header block, now complete, and drop it — or answer
         /// it, as it was taken in to be.
         /// </summary>
-        private void EndDiscardedHeaderBlock(UInt32 StreamId)
+        private void EndDiscardedHeaderBlock()
         {
 
             var headerBlock  = discardedHeaderBlock!.ToArray();
-            var answered     = discardedHeaderBlockAnswered;
+            var answer       = discardedHeaderBlockAnswer;
 
             discardedHeaderBlock.Dispose();
-            discardedHeaderBlock          = null;
-            discardedHeaderBlockAnswered  = false;
+            discardedHeaderBlock        = null;
+            discardedHeaderBlockAnswer  = null;
 
             hpackDecoder.DecodeHeaderBlock(headerBlock);
 
-            if (answered)
-                throw new HTTP2StreamException(HTTP2ErrorCode.STREAM_CLOSED, StreamId,
-                    $"HEADERS received after RST_STREAM on stream {StreamId}");
+            if (answer is not null)
+                throw answer;
 
         }
 
@@ -1289,7 +1362,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP2
                 throw new HTTP2ConnectionException(HTTP2ErrorCode.ENHANCE_YOUR_CALM,
                     $"Too many CONTINUATION frames ({MaxContinuationFrames} max) for one header block");
 
-            // The rest of a header block on a stream that was reset — see
+            // The rest of a header block on a stream that was reset or refused — see
             // StartDiscardedHeaderBlock. A pruned stream has no buffer of its own.
             if (discardedHeaderBlock is not null)
             {
@@ -1300,7 +1373,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP2
                 if (Frame.EndHeaders)
                 {
                     continuationStreamId = null;
-                    EndDiscardedHeaderBlock(Frame.StreamId);
+                    EndDiscardedHeaderBlock();
                 }
 
                 return;
@@ -2969,6 +3042,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP2
         /// doesn't define a specific counter-measure; this ratio-based check is
         /// the same general shape multiple implementations (nginx, Go, nghttp2)
         /// shipped in their October 2023 patches.
+        ///
+        /// Called for the peer's own RST_STREAM and, since "MadeYouReset"
+        /// (CVE-2025-8671), for one its stream error made us send (see
+        /// FrameLoopAsync). What a peer below the ratio leaves running is bounded
+        /// by <see cref="MaxRunningHandlers"/>.
         /// </summary>
         private void CheckRapidReset()
         {
@@ -2980,7 +3058,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP2
 
             if ((double) peerResetStreams / streamsOpenedByPeer > MaxPeerResetRatio)
                 throw new HTTP2ConnectionException(HTTP2ErrorCode.ENHANCE_YOUR_CALM,
-                    $"Too many streams reset by peer ({peerResetStreams}/{streamsOpenedByPeer})");
+                    $"Too many streams reset by peer, or for its errors ({peerResetStreams}/{streamsOpenedByPeer})");
 
         }
 
@@ -3020,6 +3098,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP2
         private void StartRequestHandler(HTTP2Stream Stream)
         {
 
+            Interlocked.Increment(ref runningHandlers);
+
             _ = Task.Run(async () =>
             {
 
@@ -3045,6 +3125,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP2
                     HTTP2EventSource.Log.HandlerFailed((int) Stream.StreamId, "response", ex.Message);
                     Stream.Reset();
                     try { await SendFrameAsync(HTTP2Frame.CreateRstStream(Stream.StreamId, HTTP2ErrorCode.INTERNAL_ERROR)); } catch { }
+                }
+                finally
+                {
+                    Interlocked.Decrement(ref runningHandlers);
                 }
 
             }, CancellationToken.None);
@@ -3081,6 +3165,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP2
         /// </summary>
         private void StartStreamingHandler(HTTP2Stream Stream)
         {
+
+            Interlocked.Increment(ref runningHandlers);
 
             _ = Task.Run(async () =>
             {
@@ -3161,6 +3247,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP2
                 }
                 finally
                 {
+
+                    Interlocked.Decrement(ref runningHandlers);
+
                     // Failed or cancelled, the handler reads nothing more either. Only
                     // now, once a failure is answered: with a 500, a response like any
                     // other, or with a reset, which asks the client to stop sending in
@@ -3795,6 +3884,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP2
         private void StartConnectHandler(HTTP2Stream Stream)
         {
 
+            Interlocked.Increment(ref runningHandlers);
+
             _ = Task.Run(async () =>
             {
 
@@ -3833,6 +3924,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP2
                 }
                 finally
                 {
+
+                    Interlocked.Decrement(ref runningHandlers);
+
                     // Refused, run to its end, or failed: nothing reads the tunnel any
                     // more. After a failure's reset, which asks the client to stop
                     // sending in its own way; a tunnel that ran to its end has come
