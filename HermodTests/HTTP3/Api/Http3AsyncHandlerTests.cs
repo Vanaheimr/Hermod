@@ -326,6 +326,48 @@ public class Http3AsyncHandlerTests
         gate.TrySetResult(new Http3Response { Status = 200 });
     }
 
+    /// <summary>
+    /// The handler of a reset request that does not heed its token runs on, while its stream makes
+    /// room for the next request. Until 2026-12-29 nothing bounded how many of those there were.
+    /// </summary>
+    [Test]
+    public void HandlersOfResetRequests_AreBounded_AndTheConnectionStaysUsable()
+    {
+        const int streams = 4;
+        var gate = new TaskCompletionSource<Http3Response>();
+        int started = 0;
+        (Http3ClientConnection client, Http3ServerConnection server, ServerCertificate cert) =
+            Pair((_, _) => { started++; return gate.Task; },
+                 new TransportParameters { InitialMaxStreamsBidiValue = streams });
+        using ServerCertificate c0 = cert;
+        using Http3ClientConnection c = client;
+        using Http3ServerConnection s = server;
+
+        ulong last = 0;
+        for (int i = 0; i < 5 * streams; i++)
+        {
+            last = client.SendRequest(Http3Request.Get("localhost", $"/stuck/{i}"));
+            for (int round = 0; round < 3; round++)
+                Pump(client, server);
+            if (i < 5 * streams - 1)
+                client.CancelRequest(last);
+            for (int round = 0; round < 3; round++)
+                Pump(client, server);
+        }
+
+        Assert.That(started, Is.EqualTo(2 * streams));
+        Assert.That(server.RunningHandlersForTest, Is.EqualTo(2 * streams));
+        Assert.That(client.RequestResetErrorCode(last), Is.EqualTo(Http3Error.RequestRejected),
+                    "Refused so that the client may repeat it (RFC 9114 §4.1.1).");
+
+        // Once they end there is room again. A field section refused above was decoded all the
+        // same, or QPACK would fail here.
+        gate.SetResult(new Http3Response { Status = 200 });
+        Assert.That(server.RunningHandlersForTest, Is.Zero);
+        ulong next = client.SendRequest(Http3Request.Get("localhost", "/again"));
+        Assert.That(Run(client, server, next, maxRounds: 200)?.Status, Is.EqualTo(200));
+    }
+
     public enum Closer { Client, Server }
 
     [Test]

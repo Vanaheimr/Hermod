@@ -209,6 +209,8 @@ public sealed class Http3ServerConnection : IDisposable, IWebTransportHost
             transportParameters.MaxDatagramFrameSizeValue = 65535; // RFC 9221 §3 RECOMMENDED
         }
         _quic = new QuicServerConnection(certificate, transportParameters, requireRetry: requireRetry, preferredGroups: preferredGroups, resumptionCache: resumptionCache, maxEarlyDataSize: maxEarlyDataSize, statelessResetTokens: statelessResetTokens, timeProvider: timeProvider, keyLog: keyLog, qlog: qlog, validatedRetry: validatedRetry, clientCertificate: clientCertificate, ech: ech);
+        _maxRunningHandlers = 2 * Math.Max(1, transportParameters?.InitialMaxStreamsBidiValue
+                                                  ?? new TransportParameters().InitialMaxStreamsBidiValue);
         _handler = (request, _) => Task.FromResult(handler(request));
         _qpack = new Http3Qpack(qpackMaxTableCapacity, weAreClient: false, FatalConnectionError)
         {
@@ -849,13 +851,15 @@ public sealed class Http3ServerConnection : IDisposable, IWebTransportHost
                         request = request with { Body = [.. state.Body] };
                     if (state.Trailers.Count > 0)
                         request = request with { Trailers = state.Trailers };
+                    if (RefusedForRunningHandlers(state))
+                        continue;
                     // Dispatch: the handler may run asynchronously — the pump does not wait for it,
                     // it polls the task below in PumpResponses.
                     state.Cancellation = new CancellationTokenSource();
                     state.Responded = true; // no further frames of this stream are processed
                     try
                     {
-                        state.HandlerTask = _handler(request, state.Cancellation.Token);
+                        state.HandlerTask = CountWhileRunning(_handler(request, state.Cancellation.Token));
                     }
                     catch (Exception)
                     {
@@ -888,6 +892,48 @@ public sealed class Http3ServerConnection : IDisposable, IWebTransportHost
 
         ForgetFinishedRequests();
         _webTransport.LetGoOfFinishedStreams();
+    }
+
+    private readonly ulong _maxRunningHandlers;
+    private int _runningHandlers; // also of requests the client has reset; changed on any thread
+
+    /// <summary>
+    /// How many handlers of this connection are at work, those of reset requests included.
+    /// </summary>
+    internal int RunningHandlersForTest => Volatile.Read(ref _runningHandlers);
+
+    /// <summary>
+    /// Counts a handler as running until its task ends, whatever becomes of its request.
+    /// </summary>
+    private Task<T> CountWhileRunning<T>(Task<T> handler)
+    {
+        if (!handler.IsCompleted)
+        {
+            Interlocked.Increment(ref _runningHandlers);
+            handler.ContinueWith(_ => Interlocked.Decrement(ref _runningHandlers),
+                                 CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        }
+        return handler;
+    }
+
+    /// <summary>
+    /// Refuses a request with H3_REQUEST_REJECTED, which the client may repeat (RFC 9114 §4.1.1),
+    /// while twice as many handlers run as the client may have requests open at first.
+    /// </summary>
+    /// <remarks>
+    /// The stream limit bounds the handlers only as long as a request keeps its stream until its
+    /// handler ends. A reset request makes room for the next one at once, but its handler runs on
+    /// until it heeds its cancellation token, if it does. Until 2026-12-29 nothing bounded those;
+    /// HTTP/2 has the same bound. By now the field section is decoded, as QPACK has to see each one.
+    /// </remarks>
+    private bool RefusedForRunningHandlers(RequestState state)
+    {
+        if ((ulong)Volatile.Read(ref _runningHandlers) < _maxRunningHandlers)
+            return false;
+        state.Stream.Reset(Http3Error.RequestRejected);
+        state.Stream.AbortRead(Http3Error.RequestRejected);
+        state.Responded = true;
+        return true;
     }
 
     private readonly List<ulong> _webTransportClaimed = [];
@@ -1204,12 +1250,14 @@ public sealed class Http3ServerConnection : IDisposable, IWebTransportHost
 
         if (ConnectHandlerAsync is { } connectHandlerAsync)
         {
+            if (RefusedForRunningHandlers(state))
+                return true;
             // Answered later: the pump polls the task in PumpResponses, and reads nothing more of
             // the stream until then.
             state.Cancellation = new CancellationTokenSource();
             try
             {
-                state.ConnectTask = connectHandlerAsync(request, state.Cancellation.Token);
+                state.ConnectTask = CountWhileRunning(connectHandlerAsync(request, state.Cancellation.Token));
             }
             catch (Exception)
             {
@@ -1405,6 +1453,8 @@ public sealed class Http3ServerConnection : IDisposable, IWebTransportHost
     /// </summary>
     private void StartStreamingHandler(RequestState state)
     {
+        if (RefusedForRunningHandlers(state))
+            return;
         state.RequestBody = new Http3RequestBody();
         state.Cancellation = new CancellationTokenSource();
         // NOTE: deliberately NOT Responded = true. That flag stops frame processing for the stream —
@@ -1413,7 +1463,7 @@ public sealed class Http3ServerConnection : IDisposable, IWebTransportHost
         RequestsHandled++;
         try
         {
-            state.HandlerTask = _streamingHandler!(state.Request!, state.RequestBody, state.Cancellation.Token);
+            state.HandlerTask = CountWhileRunning(_streamingHandler!(state.Request!, state.RequestBody, state.Cancellation.Token));
         }
         catch (Exception)
         {
