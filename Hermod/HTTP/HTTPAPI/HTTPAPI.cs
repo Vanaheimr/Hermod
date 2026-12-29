@@ -165,7 +165,6 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                                HTTPMethod?                         HttpMethod                 = null,
                                HTTPContentType?                    HTTPContentType            = null,
 
-                               Boolean                             RequireAuthentication      = true,
                                HTTPAuthentication?                 URLAuthentication          = null,
                                HTTPAuthentication?                 HTTPMethodAuthentication   = null,
 
@@ -183,7 +182,6 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                        HttpMethod,
                        HTTPContentType,
 
-                       RequireAuthentication,
                        URLAuthentication,
                        HTTPMethodAuthentication,
 
@@ -1450,6 +1448,9 @@ Error:
         /// full or nginx gives up on the upstream; and the heartbeat, because
         /// nginx gives up on an upstream that has sent nothing for 60 seconds,
         /// which an event source with nothing to say does all the time.
+        ///
+        /// The stream is open to everybody: this API knows no users. A HTTPExtAPI
+        /// does, and its MapEventSource can require authentication.
         /// </remarks>
         public Boolean MapEventSource<T>(IHTTPEventSource              EventSource,
                                          HTTPPath                      URLTemplate,
@@ -1460,7 +1461,6 @@ Error:
                                          HTTPMethod?                   HttpMethod                 = null,
                                          HTTPContentType?              HTTPContentType            = null,
 
-                                         Boolean                       RequireAuthentication      = true,
                                          HTTPAuthentication?           URLAuthentication          = null,
                                          HTTPAuthentication?           HTTPMethodAuthentication   = null,
 
