@@ -127,7 +127,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
                                                         UseTLS:                      TLSUsage.NoTLS,
                                                         RemoteCertificateValidator:  (_, _, _, _, _) => TLSValidationResult.Success(),
                                                         ConnectionTimeout:           TimeSpan.FromSeconds(3),
-                                                        CommandTimeout:              TimeSpan.FromSeconds(5));
+                                                        // For a whole reply, and one of a hundred octets, 15 ms or
+                                                        // more before each, takes seconds.
+                                                        CommandTimeout:              TimeSpan.FromSeconds(30));
 
             return await client.SendWithResult(new EMailEnvelop(EMail.Parse([
                                                    "From: app@client.example",

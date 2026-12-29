@@ -17,6 +17,7 @@
 
 #region Usings
 
+using System.Security.Cryptography;
 using org.GraphDefined.Vanaheimr.Illias;
 using System.Text;
 using System.Text.Json;
@@ -661,10 +662,44 @@ public sealed class FileMailQueue : IMailQueue, IDisposable
 
     #endregion
 
+    // The longest id that names its file as it is. A file name has 255 octets at most (ext4; NTFS:
+    // characters), and the longest one made of an id is that of the temporary file, with 43 of its
+    // own: ".", ".json", ".", the 32 hex digits of a GUID and ".tmp". Every ASCII id - the server's
+    // are - that the queue could write before there was this limit names its file as it did, so a
+    // queue of then is still read.
+    private const int MaxIdOctetsInFileName = 255 - 43;
+
+    /// <summary>
+    /// The file of an entry, named after its id. A longer id - the server's own has the domain of
+    /// the recipients in it, 255 octets at most (RFC 5321 §4.5.3.1.2) - gives its beginning, and
+    /// a hash of the whole of it.
+    /// </summary>
     private static string GetFilePath(string folder, string id)
     {
+
         var safeId = string.Join("_", id.Split(Path.GetInvalidFileNameChars()));
+
+        if (Encoding.UTF8.GetByteCount(safeId) > MaxIdOctetsInFileName)
+        {
+
+            var hash   = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(id)))[..16];
+            var prefix = new StringBuilder();
+            var octets = hash.Length + 1;
+
+            foreach (var rune in safeId.EnumerateRunes())
+            {
+                octets += rune.Utf8SequenceLength;
+                if (octets > MaxIdOctetsInFileName)
+                    break;
+                prefix.Append(rune.ToString());
+            }
+
+            safeId = $"{prefix}_{hash}";
+
+        }
+
         return Path.Combine(folder, $"{safeId}.json");
+
     }
 
     public void Dispose()

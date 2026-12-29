@@ -77,7 +77,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
     /// <summary>
     /// The I/O of one client session: commands written, replies read whole - however many lines
-    /// they have and however TCP cuts them - and every read and write within its timeout.
+    /// they have and however TCP cuts them - and every reply and every write within its timeout.
     /// </summary>
     /// <remarks>
     /// A socket's ReceiveTimeout and SendTimeout do not apply to asynchronous I/O; the timeouts
@@ -118,22 +118,39 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
 
         /// <summary>
-        /// Read one complete reply: lines up to the one without a '-' after its code.
+        /// Read one complete reply: lines up to the one without a '-' after its code. RFC 5321
+        /// §4.5.3.2: "a timer is set for each SMTP command" - one for the whole reply. Begun
+        /// again with every read, it never ended for a server that sends an octet now and then.
         /// </summary>
         /// <param name="CancellationToken">A cancellation token.</param>
-        /// <param name="Timeout">How long each read may take, when not the read timeout - the reply to the end of data has a longer one (RFC 5321 §4.5.3.2.6).</param>
+        /// <param name="Timeout">How long the reply may take, when not the read timeout - the reply to the end of data has a longer one (RFC 5321 §4.5.3.2.6).</param>
         /// <exception cref="TimeoutException">The server did not send it within the read timeout.</exception>
         /// <exception cref="IOException">The connection closed first.</exception>
         public async Task<SMTPReply> ReadReplyAsync(CancellationToken  CancellationToken,
                                                     TimeSpan?          Timeout   = null)
         {
 
-            var lines = new List<String>();
+            var timeout  = Timeout ?? ReadTimeout;
+            var lines    = new List<String>();
+
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(CancellationToken);
+            cts.CancelAfter(timeout);
 
             while (true)
             {
 
-                var line = await ReadLineAsync(Timeout ?? ReadTimeout, CancellationToken).ConfigureAwait(false)
+                String? next;
+
+                try
+                {
+                    next = await ReadLineAsync(cts.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!CancellationToken.IsCancellationRequested)
+                {
+                    throw new TimeoutException($"No reply within {timeout.TotalSeconds:0.#} s.");
+                }
+
+                var line = next
                                ?? throw new IOException(lines.Count == 0
                                                             ? "The connection closed instead of a reply."
                                                             : "The connection closed in the middle of a reply.");
@@ -155,7 +172,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         /// One line, without its CR LF (a bare LF is taken as a line end too: what the server says
         /// is read leniently); null when the connection closed before any octet of it.
         /// </summary>
-        private async Task<String?> ReadLineAsync(TimeSpan Timeout, CancellationToken CancellationToken)
+        private async Task<String?> ReadLineAsync(CancellationToken CancellationToken)
         {
 
             var line = new MemoryStream();
@@ -181,19 +198,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                 if (line.Length > MaxLineLength)
                     throw new IOException($"A reply line longer than {MaxLineLength} octets.");
 
-                using var cts = CancellationTokenSource.CreateLinkedTokenSource(CancellationToken);
-                cts.CancelAfter(Timeout);
-
-                try
-                {
-                    start = 0;
-                    end   = await stream.ReadAsync(buffer, cts.Token).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException) when (!CancellationToken.IsCancellationRequested)
-                {
-                    end = 0;
-                    throw new TimeoutException($"No reply within {Timeout.TotalSeconds:0.#} s.");
-                }
+                // Nothing is left in the buffer, whatever becomes of the read.
+                start = 0;
+                end   = 0;
+                end   = await stream.ReadAsync(buffer, CancellationToken).ConfigureAwait(false);
 
                 if (end == 0)
                     return line.Length == 0
