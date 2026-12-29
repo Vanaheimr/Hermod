@@ -5,11 +5,13 @@ A from-scratch HTTP/2 stack built directly on `SslStream`, focused on the
 state machine, flow control, and TLS + ALPN (`h2`) negotiation. No Kestrel, no
 `System.Net.Http` HTTP/2 stack — everything is hand-rolled.
 
-It's three parts: a shared protocol library (`Core` — direction-neutral
-framing, HPACK, the stream layer, WebSocket framing, HTTP semantics), an HTTP/2
-**server**, and an HTTP/2 **client**, each its own project. Both roles are
-interop-verified against .NET (`HttpClient`/curl for the server; a Kestrel
-HTTP/2 server for the client).
+It has four parts, each a folder here: `Core` (direction-neutral framing,
+HPACK, the stream layer), an HTTP/2 `Server`, an HTTP/2 `Client`, and
+`WebSocket` (the framing over a CONNECT tunnel). What does not depend on the
+HTTP version — the RFC 9110 semantics, authentication, caching, digest fields —
+lives in [`Hermod/HTTP`](../HTTP), and HTTP/1.x uses it too. Both roles are
+interop-verified, against .NET and against others (see [Interop reference
+peers](#interop-reference-peers-test-only)).
 
 📋 This README doubles as the **complete reference** — the [RFC compliance
 matrix](#rfc-compliance-matrix), a [feature-by-feature breakdown](#feature-detail),
@@ -17,7 +19,7 @@ the [security-hardening summary](#security-hardening-summary), and [what's
 explicitly out of scope](#explicitly-out-of-scope) are all below.
 
 > ⚠️ **Reference implementation.** Requests, responses, flow control, real
-> stream multiplexing, CONTINUATION-flood/Rapid-Reset/stream-ID-exhaustion
+> stream multiplexing, CONTINUATION-flood/Rapid-Reset/MadeYouReset/stream-ID-exhaustion
 > and Slowloris/timeout hardening, RFC 9113 §8 request validation,
 > trailers/implicit stream
 > closure, per-stream RST_STREAM cancellation, graceful `GOAWAY` shutdown, a
@@ -30,46 +32,45 @@ explicitly out of scope](#explicitly-out-of-scope) are all below.
 > (`Expect: 100-continue`, 103 Early Hints), an RFC 9110 semantics
 > layer (GET/HEAD/OPTIONS, conditional
 > requests, Range requests, proactive content negotiation with `Vary`,
-> opt-in on-the-fly gzip/brotli/deflate compression), cleartext h2c
+> opt-in on-the-fly brotli/zstd/gzip/deflate compression), cleartext h2c
 > (prior-knowledge, no TLS — server and client),
-> authentication (RFC 9110 §11 framework with Basic/Bearer/Digest/Token, plus mutual TLS on
+> authentication (RFC 9110 §11 framework with Basic/Bearer/Digest/Token/TOTP, plus mutual TLS on
 > server and client), and an RFC 9111 client-side cache (freshness, conditional
 > revalidation, `Vary`, shared/private semantics) all work end-to-end (verified
 > against .NET's strict `HttpClient`/Kestrel and raw frame-level attack
-> clients). See `CLAUDE.md` for the full status. Still built for learning the
-> wire protocol, not for production traffic (single-process demo host, no
-> server push, etc.).
+> clients). Still built for learning the wire protocol, not for production
+> traffic (no server push, etc.).
 
 ## Test
 
-The tests live under [`HermodTests/HTTP2`](../../HermodTests/HTTP2) — 212 NUnit
-tests, including the raw frame-level attack clients and the gRPC interop against
-`Grpc.Net.Client`:
+The tests live under [`HermodTests/HTTP2`](../../HermodTests/HTTP2) — 866 NUnit
+tests as of December 2026, including the raw frame-level attack clients and the
+gRPC interop against `Grpc.Net.Client`:
 
 ```powershell
 dotnet test HermodTests/HermodTests.csproj --filter "FullyQualifiedName~Hermod.Tests.HTTP2"
 ```
 
-Two external conformance results were reached while this stack was still its own
-project: **146/146 on [h2spec](https://github.com/summerwind/h2spec)** (the
-canonical HTTP/2 conformance suite) over *both* the TLS and cleartext-h2c
-listeners, and **517/517** on the
-[Autobahn TestSuite](https://github.com/crossbario/autobahn-testsuite) for the
-WebSocket framing (RFC 6455) — the full suite, including `permessage-deflate`
-(RFC 7692) compression.
+Two external conformance suites run against the stack every night:
 
-The harnesses that produced those two numbers did not come across when the stack
-was vendored into Hermod — they stayed in the project this stack grew up in,
-which is still maintained as the demo host and conformance driver for it:
-[**Vanaheimr/HTTP2ConformanceTests**](https://github.com/Vanaheimr/HTTP2ConformanceTests).
-It pulls Hermod back in as a submodule and adds the runnable demo, the live-host
-raw-frame harnesses, and the conformance drivers, each in a bash and a PowerShell
-variant (`tests/h2spec.sh` / `.ps1`, `tests/autobahn.sh` / `.ps1`,
-`tests/run-tests.sh` / `.ps1`) — so both numbers stay reproducible on Linux and
-Windows alike, just not from inside this repository, which has no demo host to
-point them at.
+- [h2spec](https://github.com/summerwind/h2spec), the canonical HTTP/2
+  conformance suite: **146/146**, over *both* the TLS and the cleartext-h2c
+  listener.
+- The [Autobahn TestSuite](https://github.com/crossbario/autobahn-testsuite) for
+  the WebSocket framing (RFC 6455) and `permessage-deflate` (RFC 7692):
+  **481/517**. The other 36 are declined, not failed: they offer a compression
+  window the server cannot keep to, and RFC 7692 has it decline such an offer.
 
-Ad-hoc `curl` checks against the demo host:
+They run in a repository of their own,
+[**Vanaheimr/HTTP2ConformanceTests**](https://github.com/Vanaheimr/HTTP2ConformanceTests),
+which pulls Hermod in as a submodule. It holds the demo host, the live-host
+raw-frame harnesses, a benchmark, and the drivers of both suites
+(`tests/h2spec.sh`, `tests/autobahn.sh`, `tests/run-tests.sh`), which run on
+Linux and, under Git Bash, on Windows. Its
+[build log](https://github.com/Vanaheimr/HTTP2ConformanceTests/blob/master/docs/BUILD_LOG.md)
+records how this stack came to be, feature by feature.
+
+Ad-hoc `curl` checks against its demo host:
 
 ```bash
 curl --http2 -k https://localhost:8443/
@@ -114,7 +115,10 @@ silently falls back to HTTP/1.1.
 
 ## Where application logic plugs in
 
-The `HTTP2RequestHandler` delegate (see `HTTP2Connection.cs`) receives decoded
+The examples below use the namespaces `org.GraphDefined.Vanaheimr.Hermod`
+(`IPPort`), `….Hermod.HTTP` (`HTTPMethod`, `URIScheme`) and `….Hermod.HTTP2`.
+
+The `HTTP2RequestHandler` delegate (see `Core/HTTP2RequestHandler.cs`) receives decoded
 request headers + body and returns response headers + body. That is the seam
 where an existing HTTP/1.1 handler would attach. The parallel seam for
 tunnels — CONNECT and extended CONNECT (RFC 8441), e.g. to bootstrap a
@@ -133,7 +137,7 @@ sibling returns *several* representations of a resource, and `Wrap` picks
 among them by the client's `Accept` / `Accept-Encoding` / `Accept-Language`
 (proactive content negotiation, emitting the appropriate `Vary`). Passing
 `CompressResponses: true` to `Wrap` additionally compresses a compressible
-identity body on the fly (brotli/gzip/deflate, per the request's
+identity body on the fly (brotli/zstd/gzip/deflate, per the request's
 `Accept-Encoding`), weakening the `ETag` and adding `Vary: accept-encoding`.
 
 For streaming — server-streaming, SSE, large transfers without buffering, or
@@ -148,7 +152,7 @@ then `WriteAsync` body chunks, then `CompleteAsync(trailers)` — e.g. gRPC's
 both directions flow at once. `Expect: 100-continue` is handled automatically by
 the server. This seam is enough to serve real **gRPC**:
 [`GrpcInteropTests`](../../HermodTests/HTTP2/GrpcInteropTests.cs) runs a Greeter
-service (unary + server-streaming, length-prefixed messages, `grpc-status` in
+service (all four call types, length-prefixed messages, `grpc-status` in
 trailers) over the stack and interop-tests it against the real `Grpc.Net.Client`.
 
 For authentication, `HTTPAuthentication.RequireAuthentication` wraps a handler
@@ -156,9 +160,10 @@ with the RFC 9110 §11 challenge/response flow (401 + `WWW-Authenticate` when
 unauthenticated), backed by pluggable schemes — `BasicAuthenticationScheme`
 (RFC 7617), `BearerAuthenticationScheme` (RFC 6750),
 `DigestAuthenticationScheme` (RFC 7616 — challenge-response, SHA-256, the
-password never crosses the wire), and `TokenAuthenticationScheme` (non-standard
-but common — Rails/GitHub-style `Token`), each taking an app-supplied validator
-so no credential store is baked in. Mutual TLS is a
+password never crosses the wire), `TokenAuthenticationScheme` (non-standard
+but common — Rails/GitHub-style `Token`), and `TOTPAuthenticationScheme`
+(non-standard — a time-based one-time password), each taking an app-supplied
+validator so no credential store is baked in. Mutual TLS is a
 separate, transport-layer option on `HTTP2Server` (`RequireClientCertificate`)
 and `HTTP2Client` (`ClientCertificate`).
 
@@ -167,7 +172,7 @@ before any handler runs — by default the identities in its own certificate, or
 an explicitly announced Origin Set:
 
 ```csharp
-var server = new HTTP2Server(IPAddress.Any, 8443, certificate, MyRequestHandler,
+var server = new HTTP2Server(System.Net.IPAddress.Any, IPPort.Parse(8443), certificate, MyRequestHandler,
 
     // RFC 8336: state the origins this connection is authoritative for, instead
     // of leaving the client to infer them from the certificate. Also becomes the
@@ -190,10 +195,10 @@ var server = new HTTP2Server(IPAddress.Any, 8443, certificate, MyRequestHandler,
 connection you can send concurrent requests on:
 
 ```csharp
-var conn = await HTTP2Client.ConnectAsync("localhost", 8443,
+var conn = await HTTP2Client.ConnectAsync("localhost", IPPort.Parse(8443),
     ValidateServerCertificate: (_, _, _, _) => true);   // accept the demo's self-signed cert
 
-var response = await conn.SendRequestAsync("GET", "https", "localhost:8443", "/");
+var response = await conn.SendRequestAsync(HTTPMethod.GET, URIScheme.https, "localhost:8443", "/");
 Console.WriteLine($"{response.Status}: {Encoding.UTF8.GetString(response.Body)}");
 
 await conn.CloseAsync();
@@ -207,7 +212,7 @@ is side-effect-safe), and an opt-in PING keepalive that drops a silently-dead
 connection instead of hanging:
 
 ```csharp
-var conn = await HTTP2Client.ConnectAsync("localhost", 8443,
+var conn = await HTTP2Client.ConnectAsync("localhost", IPPort.Parse(8443),
     ValidateServerCertificate: (_, _, _, _) => true,
     Options: new HTTP2ClientOptions {
         MaxRefusedStreamRetries = 2,
@@ -248,26 +253,26 @@ hand-rolled:
 // plain CONNECT — a raw bidirectional byte tunnel; DisposeAsync gives it up
 // (RST_STREAM CANCEL) unless both sides have ended it
 await using var tunnel = await conn.OpenTunnelAsync("proxy.target:443");
-await tunnel.WriteAsync(bytes);
+await tunnel.WriteAsync(bytes, CancellationToken.None);
 var reply = await tunnel.ReadAsync(CancellationToken.None);
 
 // extended CONNECT — a WebSocket (client masks its frames per RFC 6455)
-var ws = await conn.OpenWebSocketAsync("localhost", "https", "/ws-echo");
+var ws = await conn.OpenWebSocketAsync("localhost", URIScheme.https, "/ws-echo");
 await ws.SendTextAsync("hello", CancellationToken.None);
 var msg = await ws.ReceiveAsync(CancellationToken.None);
 
 // opt into permessage-deflate (RFC 7692) — offered on the CONNECT handshake,
 // only actually used if the server echoes acceptance back
-var wsz = await conn.OpenWebSocketAsync("localhost", "https", "/ws-echo", PerMessageDeflate: true);
+var wsz = await conn.OpenWebSocketAsync("localhost", URIScheme.https, "/ws-echo", PerMessageDeflate: true);
 ```
 Requests can carry an RFC 9218 priority hint, and an in-flight request can be
 reprioritized (both honored by the priority-aware server):
 
 ```csharp
-var r = await conn.SendRequestAsync("GET", "https", "localhost:8443", "/big",
+var r = await conn.SendRequestAsync(HTTPMethod.GET, URIScheme.https, "localhost:8443", "/big",
     Priority: new HTTP2Priority(Urgency: 0, Incremental: false));   // most urgent
 
-var h = await conn.StartRequestAsync("GET", "https", "localhost:8443", "/slow");
+var h = await conn.StartRequestAsync(HTTPMethod.GET, URIScheme.https, "localhost:8443", "/slow");
 await conn.UpdatePriorityAsync(h.StreamId, new HTTP2Priority(0, false));   // PRIORITY_UPDATE
 var slow = await h.Response;
 ```
@@ -280,9 +285,9 @@ with their own, and a message on the urgent one overtakes what the upload still
 has queued, in both directions:
 
 ```csharp
-var ocpp = await conn.OpenWebSocketAsync("csms.example", "https", "/ocpp/CS01",
+var ocpp = await conn.OpenWebSocketAsync("csms.example", URIScheme.https, "/ocpp/CS01",
     Priority: new HTTP2Priority(0, false));                          // real-time
-var logs = await conn.OpenWebSocketAsync("csms.example", "https", "/logs/CS01",
+var logs = await conn.OpenWebSocketAsync("csms.example", URIScheme.https, "/logs/CS01",
     Priority: new HTTP2Priority(6, true));                           // background
 
 _ = logs.SendBinaryAsync(logFile, CancellationToken.None);           // a mebibyte or two
@@ -297,7 +302,7 @@ body is written incrementally while the response is read incrementally, both at
 once:
 
 ```csharp
-await using var s = await conn.StartStreamingRequestAsync("POST", "https", "localhost:8443", "/svc.Greeter/Bidi",
+await using var s = await conn.StartStreamingRequestAsync(HTTPMethod.POST, URIScheme.https, "localhost:8443", "/svc.Greeter/Bidi",
     ExtraHeaders: [("content-type", "application/grpc"), ("te", "trailers")]);
 var head = await s.GetResponseAsync();                 // status + headers
 await s.WriteAsync(frame);                              // send a request-body chunk (DATA)
@@ -316,7 +321,7 @@ requests, keys variants by `Vary`, and honors `Cache-Control` (with private vs.
 shared-cache semantics):
 
 ```csharp
-var cache = new HTTP2CachingClient(conn, "https", "localhost:8443", HTTPCacheMode.Private);
+var cache = new HTTP2CachingClient(conn, URIScheme.https, "localhost:8443", HTTPCacheMode.Private);
 var a = await cache.GetAsync("/files/resource.txt");   // MISS — fetched from origin
 var b = await cache.GetAsync("/files/resource.txt");   // HIT  — served from cache
 ```
@@ -328,8 +333,8 @@ the server provably never processed is transparently retried on another
 connection:
 
 ```csharp
-await using var pool = await HTTP2ClientPool.ConnectAsync("localhost", 8443, acceptAnyCert, MaxConnections: 4);
-var r = await pool.SendRequestAsync("GET", "https", "localhost:8443", "/");   // any live connection serves it
+await using var pool = await HTTP2ClientPool.ConnectAsync("localhost", IPPort.Parse(8443), acceptAnyCert, MaxConnections: 4);
+var r = await pool.SendRequestAsync(HTTPMethod.GET, URIScheme.https, "localhost:8443", "/");   // any live connection serves it
 // pool.ConnectionCount / pool.Reconnects / pool.Failovers are all observable
 ```
 
@@ -344,8 +349,8 @@ var r = await pool.SendRequestAsync("GET", "https", "localhost:8443", "/");   //
 | **9218** | Extensible Prioritization Scheme | ✅ | `priority` header, `PRIORITY_UPDATE`, `SETTINGS_NO_RFC7540_PRIORITIES`; priority-aware writer on both roles. Both roles emit; the server sends its responses by it, the client its own request bodies and tunnel bytes. A `PRIORITY_UPDATE` from the server is a connection error for the client (§7.1). |
 | **8441** | Bootstrapping WebSockets with HTTP/2 | ✅ | Extended CONNECT, `:protocol`, `SETTINGS_ENABLE_CONNECT_PROTOCOL`. |
 | **8336** | The ORIGIN HTTP/2 Frame | ✅ | Server announces its Origin Set; client parses it (ignored on stream ≠ 0 and over h2c). |
-| **7838** | HTTP Alternative Services | ✅ | ALTSVC frame both directions + the `Alt-Svc` field-value grammar; client records alternatives, does not act on them (no HTTP/3 endpoint to act on yet). |
-| **6455** | The WebSocket Protocol | ✅ Complete | Framing, masking, fragmentation, close handshake, UTF-8 validation. Autobahn 517/517. Server **and** client roles. |
+| **7838** | HTTP Alternative Services | ✅ | ALTSVC frame both directions + the `Alt-Svc` field-value grammar; client records alternatives and leaves acting on them to the application. |
+| **6455** | The WebSocket Protocol | ✅ Complete | Framing, masking, fragmentation, close handshake, UTF-8 validation. Autobahn 481/517, the other 36 declined (see [Test](#test)). Server **and** client roles. |
 | **7692** | Compression Extensions for WebSocket (permessage-deflate) | ✅ | No-context-takeover mode, negotiated on both HTTP/1.1-Upgrade and HTTP/2-CONNECT handshakes. |
 | **9110** | HTTP Semantics | ✅ | Methods, conditional requests, Range (single + multi), content negotiation, the §11 auth framework — all mirrored on the client (decode, 401 answering, conditional/Range download resume, redirects). |
 | **9111** | HTTP Caching | ✅ | Client-side cache with shared/private semantics. |
@@ -581,11 +586,11 @@ stream the application does not read, the stream window bounds.
 
 ```csharp
 // Many connections, memory for one stalled channel each: two stream windows.
-var server = new HTTP2Server(IPAddress.Any, 8443, certificate, MyRequestHandler,
+var server = new HTTP2Server(System.Net.IPAddress.Any, IPPort.Parse(8443), certificate, MyRequestHandler,
                              ConnectionWindowSize: 2 * HTTP2FlowControl.StreamWindowSize);
 
 // Several large downloads at a time over a long round trip:
-var conn = await HTTP2Client.ConnectAsync("example.com", 443,
+var conn = await HTTP2Client.ConnectAsync("example.com", IPPort.HTTPS,
                                           Options: new HTTP2ClientOptions { ConnectionWindowSize = 16 * 1024 * 1024 });
 ```
 
@@ -812,7 +817,7 @@ catching up. What it has so far:
   over) and re-issues the request **once**. Nothing is sent preemptively, and
   because the retry re-sends the very same request, credentials cannot leak to
   an origin that did not ask for them. `HTTPClientAuthenticator` is the mirror
-  of the `Auth/` schemes: they validate, it computes — one algorithm, one place,
+  of the schemes in `Hermod/HTTP/Authentication`: they validate, it computes — one algorithm, one place,
   which matters most for Digest, where both ends must agree exactly. It is
   per-connection state because RFC 7616 requires the nonce count to increase
   while a nonce is reused.
@@ -1030,9 +1035,9 @@ down to `StartRequestAsync` to observe the refusal at all.
   `HTTP2ClientConnection.AlternativeServices`. §4's two shapes are enforced on
   receipt — an origin is required on stream 0 and forbidden on a request stream,
   and either mismatch means *ignore the frame*, since the RFC defines no error
-  code for a bad ALTSVC. Recorded but not acted on: acting means connecting over HTTP/3,
-  which is a different transport and a different project (see "Explicitly out of
-  scope"). The grammar, `HTTPAlternativeService`, moved to `Hermod/HTTP/` on
+  code for a bad ALTSVC. Recorded but not acted on: acting means connecting over
+  another transport, usually HTTP/3, which is a client of its own
+  ([`Hermod/HTTP3`](../HTTP3/README.md)). The grammar, `HTTPAlternativeService`, moved to `Hermod/HTTP/` on
   2026-10-28, so that the HTTP/1.x stack can send and read the `Alt-Svc` field
   too. Three fixes came with the move, and they apply here as well: `clear`
   beside alternatives now clears all of them, as RFC 7838 §3 requires; `clear`
@@ -1190,7 +1195,7 @@ that prints, which is roughly what the library used to hardcode.
   `MaxRanges` cap guards against range-amplification.
 - **Proactive content negotiation** (§12): `Accept`, `Accept-Encoding`,
   `Accept-Language` with `q`-values, `Vary`, and the 406-vs-default policy.
-- **On-the-fly content coding**: opt-in gzip / brotli / deflate compression
+- **On-the-fly content coding**: opt-in brotli / zstd / gzip / deflate compression
   (weakens the ETag, updates `Vary`).
 - **QUERY** (RFC 10008): a safe/idempotent/cacheable body-carrying read; runs the
   same representation pipeline as GET (ETag/304, negotiation), with
@@ -1200,19 +1205,20 @@ that prints, which is roughly what the library used to hardcode.
 
 - A scheme-agnostic framework: reads `Authorization`, dispatches to a registered
   scheme, answers 401 with one `WWW-Authenticate` challenge per scheme. Never
-  validates itself — each scheme defers to an app-supplied validator, so `Core`
-  carries no credential store.
+  validates itself — each scheme defers to an app-supplied validator, so the
+  library carries no credential store. The framework and its schemes are in
+  `Hermod/HTTP/Authentication`; `HTTPAuthentication` in `Core` is the HTTP/2 side.
 - **Basic** (RFC 7617), **Bearer** (RFC 6750), **Digest** (RFC 7616 —
   challenge-response, SHA-256 + MD5-interop, stateless HMAC nonce, `qop=auth`,
   constant-time compare), **Token** (non-standard — Rails/GitHub-style, bare +
-  parameterized forms).
+  parameterized forms), **TOTP** (non-standard — a time-based one-time password).
 - **mutual TLS (mTLS)** — a separate transport-layer mechanism: server requires
   + validates a client cert, surfaces the subject to handlers; the client can
   present one.
 
 ### Caching (RFC 9111)
 
-- Direction-neutral caching *logic* in `Core` (Cache-Control grammar, age /
+- Direction-neutral caching *logic* in `Hermod/HTTP/Caching` (Cache-Control grammar, age /
   freshness §4.2, storability §3, revalidation, `Vary` keying §4.1,
   private/shared §3.5) + a client-side cache (`HTTP2CachingClient`) that serves
   fresh hits with no round trip, revalidates stale entries conditionally, serves
@@ -1440,16 +1446,12 @@ they're common in the wild:
   h2c is implemented.
 - **`Accept-Charset`** — deprecated in RFC 9110 §12.5.2.
 - **Multi-origin connection pooling** — the pool is single-origin by design.
-- **HTTP/3** (QPACK + H3 framing) — a different transport sharing only the
-  version-independent HTTP semantics with this stack, which is precisely why
-  `Core` was cut the way it is. It is not a future track here: it lives in the
-  sibling project
-  **[HTTP/3 Conformance Tests](https://github.com/Vanaheimr/HTTP3ConformanceTests)**.
-  Its transport does now live in this repository, though: QUIC and the TLS 1.3
-  handshake it needs (RFC 9000/9001/9002, RFC 8446) sit under `Hermod/QUIC`, with
-  their tests under `HermodTests/QUIC`, and HTTP/3 Conformance Tests consumes them
-  here. So the line is between *transport* and *HTTP mapping*, not between the two
-  repositories — nothing of HTTP/3 itself is implemented here.
+- **HTTP/3** (QPACK + H3 framing) — a different transport, sharing only the
+  version-independent HTTP semantics with this stack. Hermod has it, beside this
+  stack and not in it: [`Hermod/HTTP3`](../HTTP3/README.md) on top of
+  [`Hermod/QUIC`](../QUIC/README.md), with tests under `HermodTests/HTTP3` and
+  `HermodTests/QUIC`, and a conformance repository of its own,
+  [HTTP/3 Conformance Tests](https://github.com/Vanaheimr/HTTP3ConformanceTests).
 
 ---
 
@@ -1460,8 +1462,15 @@ they're common in the wild:
 |---|---|
 | .NET `HttpClient` (strict) | our **server** — semantics, auth, conditional/range, compression, interim, HPACK decode of our encoder |
 | .NET **Kestrel** | our **client** — HPACK decode, flow control, h2c |
-| **curl** (nghttp2, Linux) | our server over both `h2` and `h2c` |
+| **curl** and **h2load** (nghttp2, Linux) | our server over both `h2` and `h2c`; h2load with up to 10 000 streams offered |
 | **`Grpc.Net.Client`** | our server + streaming seam — all four gRPC call types |
+| **Chrome** and **Edge** (headless) | our server — the browser's own verdict that it spoke h2, and multiplexing |
+| nginx, Google, Cloudflare, HAProxy, LiteSpeed, Caddy, Apache, GitHub | our **client**, against eight public sites |
+
+`HttpClient`, Kestrel and `Grpc.Net.Client` are driven by the tests here, the
+others from HTTP2ConformanceTests, whose
+[`INTEROP.md`](https://github.com/Vanaheimr/HTTP2ConformanceTests/blob/master/INTEROP.md)
+has the results.
 
 ---
 
