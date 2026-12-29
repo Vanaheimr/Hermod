@@ -107,6 +107,9 @@ public abstract class QuicEndpoint : IDisposable
     private bool _sendKeyPhase;
     private bool _recvKeyPhase;
     private uint _keyUpdateCount;
+    private ulong? _firstSentInKeyPhase;      // our first packet with the current send keys
+    private ulong  _firstReceivedInKeyPhase;  // the lowest packet number seen with the current read keys
+    private ulong  _failedDecryptions;        // with all keys of the connection (RFC 9001 §6.6)
 
     private ulong _nextLocalBidiIndex;
     private ulong _nextLocalUniIndex;
@@ -1073,6 +1076,8 @@ public abstract class QuicEndpoint : IDisposable
         AppendLevelPackets(EncryptionLevel.Handshake, datagrams, ref amplificationBudget);
         BuildZeroRttPackets(datagrams);     // client: early-queued application data as 0-RTT (before 1-RTT keys)
         BuildApplicationPackets(datagrams); // 1-RTT only after the handshake ⇒ the address is validated by then
+        if (_state != ConnectionState.Active)
+            return datagrams;               // the 1-RTT keys were worn out: the close is among them
         MaybeSendPmtuProbe(datagrams);      // last: an oversized probe must not displace real data
 
         // After the just-built flight, discard the keys no longer needed (RFC 9001 §4.9):
@@ -1356,6 +1361,19 @@ public abstract class QuicEndpoint : IDisposable
             if (frames.Count == 0)
                 break;
 
+            // The keys wear out (RFC 9001 §6.6): new ones in good time, or the connection ends.
+            if (MaybeUpdateWornOutKeys())
+                keys = WriteKeys[i]!;
+            else if (_state != ConnectionState.Active)
+            {
+                if (_closePacketPending && BuildClosePacket() is { } closePacket)
+                {
+                    _closePacketPending = false;
+                    datagrams.Add(closePacket);
+                }
+                return;
+            }
+
             // Everything after the control frames still has to go into the writer.
             for (int k = controlCursor - cursorBefore; k < frames.Count; k++)
                 frames[k].Write(ref writer);
@@ -1370,6 +1388,7 @@ public abstract class QuicEndpoint : IDisposable
             // PN provably implies acknowledgment of a genuine 1-RTT packet – the Handshake key discard
             // after 0-RTT rejection thus stays correct.
             _firstOneRttPacketNumber ??= pn;
+            _firstSentInKeyPhase ??= pn;
             int pnLength = PacketNumber.EncodeLength(pn, Spaces[i].LargestAckedByPeer);
             byte[] packet = ShortHeader.Build(keys, Dcid, pn, pnLength, writer.WrittenSpan, keyPhase: _sendKeyPhase);
             RecordSent(i, pn, packet.Length, frames);
@@ -1422,6 +1441,7 @@ public abstract class QuicEndpoint : IDisposable
             return;
 
         ulong pn = Spaces[i].NextPacketNumber();
+        _firstSentInKeyPhase ??= pn;
         int pnLength = PacketNumber.EncodeLength(pn, Spaces[i].LargestAckedByPeer);
 
         // Short header: type byte + DCID + packet number, plus the AEAD tag the protection appends.
@@ -2073,23 +2093,57 @@ public abstract class QuicEndpoint : IDisposable
 
         if (packetKeyPhase == _recvKeyPhase)
         {
-            // Current phase; on failure possibly a reordered packet of the previous phase (after an update).
-            if (current.Decrypt(pn, header, body, plaintext, out len)) { }
-            else if (_prevAppReadKeys is { } prev && prev.Decrypt(pn, header, body, plaintext, out len)) { }
-            else { TryHandleStatelessReset(packetSpan); return; }
+            if (!current.Decrypt(pn, header, body, plaintext, out len))
+            {
+                OnUndecryptable(packetSpan);
+                return;
+            }
+            _firstReceivedInKeyPhase = Math.Min(_firstReceivedInKeyPhase, pn);
+        }
+        else if (_prevAppReadKeys is { } previous && pn < _firstReceivedInKeyPhase)
+        {
+            // The other phase, but a lower packet number than any of the current one: sent before the
+            // update, and overtaken (§6.5). Until 2026-12-29 the previous keys were tried on packets
+            // of the current phase, where they cannot fit, and never on these, which were lost.
+            if (!previous.Decrypt(pn, header, body, plaintext, out len))
+            {
+                OnUndecryptable(packetSpan);
+                return;
+            }
         }
         else
         {
             // Flipped key-phase bit ⇒ peer key update (RFC 9001 §6). Check with the next read keys.
             if (_nextAppReadKeys is not { } next || !next.Decrypt(pn, header, body, plaintext, out len))
             {
-                TryHandleStatelessReset(packetSpan);
+                OnUndecryptable(packetSpan);
                 return;
             }
             CommitPeerKeyUpdate(packetKeyPhase);
+            _firstReceivedInKeyPhase = pn;
         }
 
         DeliverApplicationFrames(pn, plaintext, len, ecn, packet.Length);
+    }
+
+    /// <summary>
+    /// A short-header packet none of our keys opens: a stateless reset, or one more failure on the
+    /// account of the AEAD.
+    /// </summary>
+    private void OnUndecryptable(ReadOnlySpan<byte> packet)
+    {
+        if (!TryHandleStatelessReset(packet))
+            CountFailedDecryption();
+    }
+
+    /// <summary>
+    /// Counts a received packet that failed authentication. RFC 9001 §6.6: over all keys of the
+    /// connection, and past the integrity limit the connection ends with AEAD_LIMIT_REACHED.
+    /// </summary>
+    private void CountFailedDecryption()
+    {
+        if (++_failedDecryptions > (AeadLimitsForTest ?? AeadLimits.For(_appAead)).Integrity)
+            CloseWithTransportError(TransportError.AeadLimitReached, "too many packets failed authentication");
     }
 
     /// <summary>
@@ -2140,6 +2194,7 @@ public abstract class QuicEndpoint : IDisposable
         if (!keys.UnprotectPacket(packet, pnOffset, Spaces[i].LargestReceived, longHeader, plaintext, out ulong pn, out int len))
         {
             Qlog?.PacketDropped(QlogTimeMs, QlogPacketType(i), packet.Length, "decryption_failure");
+            CountFailedDecryption();
             return;
         }
 
@@ -2451,6 +2506,8 @@ public abstract class QuicEndpoint : IDisposable
         int app = (int)EncryptionLevel.Application;
         if (WriteKeys[app] is { } appKeys && HandshakeIsConfirmed)
         {
+            if (appKeys.PacketsProtected >= ConfidentialityLimit)
+                return null; // worn out: not even this one any more (RFC 9001 §6.6)
             ulong pn = Spaces[app].NextPacketNumber();
             return ShortHeader.Build(appKeys, Dcid, pn, PacketNumber.EncodeLength(pn, Spaces[app].LargestAckedByPeer), payload, keyPhase: _sendKeyPhase);
         }
@@ -2942,17 +2999,54 @@ public abstract class QuicEndpoint : IDisposable
     public bool CurrentKeyPhase => _sendKeyPhase;
 
     /// <summary>
+    /// Whether we may update the keys now (RFC 9001 §6.1): the handshake has to be confirmed, and
+    /// before another update the peer has to have followed the last one, and acknowledged a packet
+    /// of the current phase. It would otherwise not have the keys that open the next one.
+    /// </summary>
+    public bool MayUpdateKeys
+        => _appKeysInstalled && HandshakeIsConfirmed && _recvKeyPhase == _sendKeyPhase &&
+           (_keyUpdateCount == 0 ||
+            (_firstSentInKeyPhase is { } first && Spaces[(int)EncryptionLevel.Application].LargestAckedByPeer >= (long)first));
+
+    /// <summary>
+    /// Other limits than those of the AEAD, which no test reaches.
+    /// </summary>
+    internal AeadLimits? AeadLimitsForTest { get; set; }
+
+    private ulong ConfidentialityLimit => (AeadLimitsForTest ?? AeadLimits.For(_appAead)).Confidentiality;
+
+    /// <summary>
+    /// Updates our send keys once they have protected half of what their AEAD allows (RFC 9001
+    /// §6.6). The other half is for a peer that takes its time to acknowledge the current phase,
+    /// without which no update may follow. If it runs out all the same, the connection ends with
+    /// AEAD_LIMIT_REACHED, while there is still a packet left to say so (and one for a path MTU
+    /// probe, which goes out after everything else).
+    /// </summary>
+    private bool MaybeUpdateWornOutKeys()
+    {
+        ulong used = WriteKeys[(int)EncryptionLevel.Application]!.PacketsProtected;
+        if (used < ConfidentialityLimit / 2)
+            return false;
+        if (InitiateKeyUpdate())
+            return true;
+        if (used + 2 >= ConfidentialityLimit)
+            CloseWithTransportError(TransportError.AeadLimitReached, "the keys are worn out and cannot be updated yet");
+        return false;
+    }
+
+    /// <summary>
     /// Initiates a 1-RTT key update locally (RFC 9001 §6.1): rotates our own send keys to the next
     /// generation and flips the key-phase bit. The read keys follow once the peer answers with the
-    /// new phase. Requires installed application keys.
+    /// new phase. Returns <c>false</c>, and changes nothing, while <see cref="MayUpdateKeys"/> does.
     /// </summary>
     public bool InitiateKeyUpdate()
     {
-        if (!_appKeysInstalled || _appWriteTk is null)
+        if (!MayUpdateKeys || _appWriteTk is null)
             return false;
         _appWriteTk = _appWriteTk.Next(_appHash, _appHashLength);
         WriteKeys[(int)EncryptionLevel.Application]?.Dispose();
         WriteKeys[(int)EncryptionLevel.Application] = new PacketProtection(_appWriteTk, _appAead);
+        _firstSentInKeyPhase = null;
         _sendKeyPhase = !_sendKeyPhase;
         _keyUpdateCount++;
         Qlog?.KeyUpdated(QlogTimeMs, IsServer ? "server_1rtt_secret" : "client_1rtt_secret",
@@ -2983,6 +3077,7 @@ public abstract class QuicEndpoint : IDisposable
             _appWriteTk = _appWriteTk!.Next(_appHash, _appHashLength);
             WriteKeys[i]?.Dispose();
             WriteKeys[i] = new PacketProtection(_appWriteTk, _appAead);
+            _firstSentInKeyPhase = null;
             _sendKeyPhase = newPhase;
         }
         _keyUpdateCount++;

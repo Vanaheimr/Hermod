@@ -21,6 +21,7 @@ using System.Security.Cryptography;
 using org.GraphDefined.Vanaheimr.Hermod.Quic;
 using org.GraphDefined.Vanaheimr.Hermod.Quic.Connection;
 using org.GraphDefined.Vanaheimr.Hermod.Quic.Crypto;
+using org.GraphDefined.Vanaheimr.Hermod.Quic.Frames;
 using org.GraphDefined.Vanaheimr.Hermod.Quic.Streams;
 using org.GraphDefined.Vanaheimr.Hermod.Quic.Tls;
 using org.GraphDefined.Vanaheimr.Hermod.Quic.Tls.Handshake;
@@ -154,5 +155,152 @@ public class KeyUpdateTests
 
         Assert.That(client.CurrentKeyPhase, Is.True, "The client must have detected the server's key update.");
         Assert.That(server.CurrentKeyPhase, Is.True);
+    }
+
+    // ---- Limits on the use of the keys (RFC 9001 §6.6) ----
+
+    [Test]
+    public void AeadLimits_AreThoseOfTheRFC()
+    {
+        Assert.That(AeadLimits.For(AeadAlgorithm.AesGcm),           Is.EqualTo(new AeadLimits(1UL << 23, 1UL << 52)));
+        Assert.That(AeadLimits.For(AeadAlgorithm.ChaCha20Poly1305), Is.EqualTo(new AeadLimits(ulong.MaxValue, 1UL << 36)));
+    }
+
+    [Test]
+    public void KeyUpdate_IsNotInitiated_BeforeTheHandshakeIsConfirmed()
+    {
+        using var cert   = ServerCertificate.CreateSelfSigned("localhost");
+        using var client = new QuicClientConnection("localhost", certificateValidation: new CertificateValidationOptions { CustomTrustRoots = [cert.Certificate] });
+        client.Start();
+
+        Assert.That(client.InitiateKeyUpdate(), Is.False);
+        Assert.That(client.CurrentKeyPhase, Is.False);
+    }
+
+    /// <summary>
+    /// RFC 9001 §6.1: no further update before a packet of the current phase was acknowledged.
+    /// </summary>
+    [Test]
+    public void KeyUpdate_ASecondOne_WaitsForAnAcknowledgmentOfTheFirst()
+    {
+        using var cert = ServerCertificate.CreateSelfSigned("localhost");
+        (QuicClientConnection client, QuicServerConnection server) = Handshaken(cert);
+        using var _ = client;
+        using var __ = server;
+
+        Assert.That(client.InitiateKeyUpdate(), Is.True);
+        Assert.That(client.InitiateKeyUpdate(), Is.False, "Nothing was sent in this phase, so nothing was acknowledged.");
+        Assert.That(client.CurrentKeyPhase, Is.True);
+
+        client.OpenBidirectionalStream().Write([1]);
+        for (int round = 0; round < 10; round++)
+            Pump(client, server);
+        Assert.That(client.InitiateKeyUpdate(), Is.True);
+    }
+
+    /// <summary>
+    /// The limit is a small one here. Data keeps flowing while the keys change by themselves.
+    /// </summary>
+    [Test]
+    public void WornOutKeys_AreUpdatedByThemselves_AndDataStillFlows()
+    {
+        using var cert = ServerCertificate.CreateSelfSigned("localhost");
+        (QuicClientConnection client, QuicServerConnection server) = Handshaken(cert);
+        using var _ = client;
+        using var __ = server;
+        client.AeadLimitsForTest = AeadLimits.AesGcm with { Confidentiality = 40 };
+
+        QuicStream stream = client.OpenBidirectionalStream();
+        var received = new List<byte>();
+        for (int i = 0; i < 200; i++)
+        {
+            stream.Write([(byte)i]);
+            Pump(client, server);
+            Pump(client, server);
+            received.AddRange(server.Streams[stream.Id.Value].Read());
+        }
+
+        Assert.That(client.KeyUpdateCount, Is.GreaterThan(4));
+        Assert.That(received, Is.EqualTo(Enumerable.Range(0, 200).Select(i => (byte)i)));
+        Assert.That(client.LocalCloseErrorCode, Is.Null);
+        Assert.That(server.LocalCloseErrorCode, Is.Null);
+    }
+
+    /// <summary>
+    /// Without an acknowledgment of the current phase no update may follow: the connection has to
+    /// end before the keys have protected more than they may.
+    /// </summary>
+    [Test]
+    public void WornOutKeys_ThatCannotBeUpdated_EndTheConnection()
+    {
+        using var cert = ServerCertificate.CreateSelfSigned("localhost");
+        (QuicClientConnection client, QuicServerConnection server) = Handshaken(cert);
+        using var _ = client;
+        using var __ = server;
+        Assert.That(client.InitiateKeyUpdate(), Is.True);
+        client.AeadLimitsForTest = AeadLimits.AesGcm with { Confidentiality = 10 };
+
+        var last = new List<byte[]>();
+        int sent = 0;
+        for (int i = 0; i < 20 && client.LocalCloseErrorCode is null; i++)
+        {
+            client.SendApplicationFrameForTest(PingFrame.Instance);
+            last = [.. client.GetDatagramsToSend()]; // which the server gets none of but the last
+            sent += last.Count;
+        }
+
+        Assert.That(client.LocalCloseErrorCode, Is.EqualTo((ulong)TransportError.AeadLimitReached));
+        Assert.That(sent, Is.LessThanOrEqualTo(10));
+
+        foreach (byte[] datagram in last)
+            server.ProcessDatagram(datagram);
+        Assert.That(server.IsDraining, Is.True, "The peer has to learn why.");
+    }
+
+    [Test]
+    public void TooManyPacketsThatFailAuthentication_EndTheConnection()
+    {
+        using var cert = ServerCertificate.CreateSelfSigned("localhost");
+        (QuicClientConnection client, QuicServerConnection server) = Handshaken(cert);
+        using var _ = client;
+        using var __ = server;
+        server.AeadLimitsForTest = AeadLimits.AesGcm with { Integrity = 3 };
+
+        client.SendApplicationFrameForTest(PingFrame.Instance);
+        byte[] forged = client.GetDatagramsToSend()[0];
+        forged[^1] ^= 1;
+        for (int i = 0; i < 4; i++)
+        {
+            Assert.That(server.LocalCloseErrorCode, Is.Null, $"after {i}");
+            server.ProcessDatagram(forged);
+        }
+        Assert.That(server.LocalCloseErrorCode, Is.EqualTo((ulong)TransportError.AeadLimitReached));
+    }
+
+    /// <summary>
+    /// A packet the key update overtook is still opened, with the previous keys (RFC 9001 §6.5).
+    /// Until 2026-12-29 it was lost, and had to be sent again.
+    /// </summary>
+    [Test]
+    public void APacketOvertakenByAKeyUpdate_IsStillRead()
+    {
+        using var cert = ServerCertificate.CreateSelfSigned("localhost");
+        (QuicClientConnection client, QuicServerConnection server) = Handshaken(cert);
+        using var _ = client;
+        using var __ = server;
+
+        QuicStream stream = client.OpenBidirectionalStream();
+        stream.Write([1, 2, 3]);
+        IReadOnlyList<byte[]> before = client.GetDatagramsToSend();
+
+        client.InitiateKeyUpdate();
+        stream.Write([4, 5, 6]);
+        foreach (byte[] datagram in client.GetDatagramsToSend())
+            server.ProcessDatagram(datagram);
+        Assert.That(server.CurrentKeyPhase, Is.True);
+
+        foreach (byte[] datagram in before)
+            server.ProcessDatagram(datagram);
+        Assert.That(server.Streams[stream.Id.Value].Read(), Is.EqualTo(new byte[] { 1, 2, 3, 4, 5, 6 }));
     }
 }
