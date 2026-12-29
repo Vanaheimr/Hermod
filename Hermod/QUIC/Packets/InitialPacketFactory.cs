@@ -24,75 +24,78 @@ using org.GraphDefined.Vanaheimr.Hermod.Quic.Frames;
 
 #endregion
 
-namespace org.GraphDefined.Vanaheimr.Hermod.Quic.Packets;
-
-/// <summary>
-/// Assembles client Initial packets (CRYPTO frame + PADDING + packet/header protection).
-/// </summary>
-public static class InitialPacketFactory
+namespace org.GraphDefined.Vanaheimr.Hermod.Quic.Packets
 {
-    /// <summary>
-    /// A client Initial datagram MUST be at least 1200 bytes (RFC 9000 §14.1) so the server has
-    /// sufficient amplification budget. If the ClientHello carries less, PADDING fills the rest.
-    /// </summary>
-    public const int MinimumClientInitialSize = 1200;
 
     /// <summary>
-    /// Creates a protected client Initial that carries <paramref name="cryptoData"/> (typically the
-    /// ClientHello) in a CRYPTO frame starting at offset 0, padded to ≥ 1200 bytes.
+    /// Assembles client Initial packets (CRYPTO frame + PADDING + packet/header protection).
     /// </summary>
-    public static byte[] BuildClientInitial(
-        PacketProtection clientProtection,
-        uint version,
-        ConnectionId destinationConnectionId,
-        ConnectionId sourceConnectionId,
-        ReadOnlySpan<byte> token,
-        ulong packetNumber,
-        int packetNumberLength,
-        ReadOnlySpan<byte> cryptoData)
+    public static class InitialPacketFactory
     {
-        byte[] payload = FrameParser.Serialize([new CryptoFrame(0, cryptoData.ToArray())]);
-        return BuildPadded(clientProtection, version, destinationConnectionId, sourceConnectionId,
-            token, packetNumber, packetNumberLength, payload);
+        /// <summary>
+        /// A client Initial datagram MUST be at least 1200 bytes (RFC 9000 §14.1) so the server has
+        /// sufficient amplification budget. If the ClientHello carries less, PADDING fills the rest.
+        /// </summary>
+        public const int MinimumClientInitialSize = 1200;
+
+        /// <summary>
+        /// Creates a protected client Initial that carries <paramref name="cryptoData"/> (typically the
+        /// ClientHello) in a CRYPTO frame starting at offset 0, padded to ≥ 1200 bytes.
+        /// </summary>
+        public static byte[] BuildClientInitial(
+            PacketProtection clientProtection,
+            uint version,
+            ConnectionId destinationConnectionId,
+            ConnectionId sourceConnectionId,
+            ReadOnlySpan<byte> token,
+            ulong packetNumber,
+            int packetNumberLength,
+            ReadOnlySpan<byte> cryptoData)
+        {
+            byte[] payload = FrameParser.Serialize([new CryptoFrame(0, cryptoData.ToArray())]);
+            return BuildPadded(clientProtection, version, destinationConnectionId, sourceConnectionId,
+                token, packetNumber, packetNumberLength, payload);
+        }
+
+        /// <summary>
+        /// Builds an Initial packet from arbitrary already-serialised frames and pads it with PADDING to
+        /// ≥ 1200 bytes. Usable for the first Initial (CRYPTO) as well as later Initials (e.g. just an
+        /// ACK) – every datagram containing a client Initial must satisfy the minimum size.
+        /// </summary>
+        public static byte[] BuildPadded(
+            PacketProtection clientProtection,
+            uint version,
+            ConnectionId destinationConnectionId,
+            ConnectionId sourceConnectionId,
+            ReadOnlySpan<byte> token,
+            ulong packetNumber,
+            int packetNumberLength,
+            ReadOnlySpan<byte> frames)
+        {
+            // Pre-compute the header overhead to determine the needed amount of PADDING.
+            // The length field is 2 bytes for ~1200-byte packets (value < 16384).
+            int headerOverhead =
+                1                                     // first byte
+                + 4                                   // version
+                + 1 + destinationConnectionId.Length  // DCID length + DCID
+                + 1 + sourceConnectionId.Length       // SCID length + SCID
+                + VarInt.GetLength((ulong)token.Length) + token.Length
+                + 2                                   // length varint (assumption: 2 bytes)
+                + packetNumberLength;
+            const int authTag = 16;
+
+            int payloadForMinimum = MinimumClientInitialSize - headerOverhead - authTag;
+            int payloadLength = Math.Max(frames.Length, payloadForMinimum);
+
+            byte[] payload = new byte[payloadLength];
+            frames.CopyTo(payload);
+            // The remainder stays 0 => PADDING frames.
+
+            return LongHeader.Build(
+                clientProtection, LongPacketType.Initial, version,
+                destinationConnectionId, sourceConnectionId, token,
+                packetNumber, packetNumberLength, payload);
+        }
     }
 
-    /// <summary>
-    /// Builds an Initial packet from arbitrary already-serialised frames and pads it with PADDING to
-    /// ≥ 1200 bytes. Usable for the first Initial (CRYPTO) as well as later Initials (e.g. just an
-    /// ACK) – every datagram containing a client Initial must satisfy the minimum size.
-    /// </summary>
-    public static byte[] BuildPadded(
-        PacketProtection clientProtection,
-        uint version,
-        ConnectionId destinationConnectionId,
-        ConnectionId sourceConnectionId,
-        ReadOnlySpan<byte> token,
-        ulong packetNumber,
-        int packetNumberLength,
-        ReadOnlySpan<byte> frames)
-    {
-        // Pre-compute the header overhead to determine the needed amount of PADDING.
-        // The length field is 2 bytes for ~1200-byte packets (value < 16384).
-        int headerOverhead =
-            1                                     // first byte
-            + 4                                   // version
-            + 1 + destinationConnectionId.Length  // DCID length + DCID
-            + 1 + sourceConnectionId.Length       // SCID length + SCID
-            + VarInt.GetLength((ulong)token.Length) + token.Length
-            + 2                                   // length varint (assumption: 2 bytes)
-            + packetNumberLength;
-        const int authTag = 16;
-
-        int payloadForMinimum = MinimumClientInitialSize - headerOverhead - authTag;
-        int payloadLength = Math.Max(frames.Length, payloadForMinimum);
-
-        byte[] payload = new byte[payloadLength];
-        frames.CopyTo(payload);
-        // The remainder stays 0 => PADDING frames.
-
-        return LongHeader.Build(
-            clientProtection, LongPacketType.Initial, version,
-            destinationConnectionId, sourceConnectionId, token,
-            packetNumber, packetNumberLength, payload);
-    }
 }

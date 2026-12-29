@@ -15,23 +15,26 @@
  * limitations under the License.
  */
 
-namespace org.GraphDefined.Vanaheimr.Hermod.Quic.Packets;
-
-/// <summary>
-/// Ensures that packet number and payload together are long enough for the header-protection sample
-/// (RFC 9001 §5.4.2). The 16-byte sample starts 4 bytes past the beginning of the packet-number
-/// field; for it to lie inside the packet (together with the 16-byte AEAD tag),
-/// <c>packet-number length + payload ≥ 4</c> must hold. Missing bytes are filled with PADDING (0x00).
-/// </summary>
-public static class PacketPadding
+namespace org.GraphDefined.Vanaheimr.Hermod.Quic.Packets
 {
-    public static byte[] ForSampling(ReadOnlySpan<byte> payload, int packetNumberLength)
+
+    /// <summary>
+    /// Ensures that packet number and payload together are long enough for the header-protection sample
+    /// (RFC 9001 §5.4.2). The 16-byte sample starts 4 bytes past the beginning of the packet-number
+    /// field; for it to lie inside the packet (together with the 16-byte AEAD tag),
+    /// <c>packet-number length + payload ≥ 4</c> must hold. Missing bytes are filled with PADDING (0x00).
+    /// </summary>
+    public static class PacketPadding
     {
-        int minPayload = 4 - packetNumberLength;
-        int length = Math.Max(payload.Length, minPayload);
-        byte[] result = new byte[length];
-        payload.CopyTo(result);
-        // The remainder stays 0 ⇒ PADDING frames.
-        return result;
+        public static byte[] ForSampling(ReadOnlySpan<byte> payload, int packetNumberLength)
+        {
+            int minPayload = 4 - packetNumberLength;
+            int length = Math.Max(payload.Length, minPayload);
+            byte[] result = new byte[length];
+            payload.CopyTo(result);
+            // The remainder stays 0 ⇒ PADDING frames.
+            return result;
+        }
     }
+
 }

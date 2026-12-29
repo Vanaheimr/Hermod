@@ -15,21 +15,24 @@
  * limitations under the License.
  */
 
-namespace org.GraphDefined.Vanaheimr.Hermod.SunSpecModbusTLS.Common;
-
-/// <summary>
-/// Factory for per-connection backend instances. A connection-scoped backend
-/// (e.g. the proxy) gets a fresh instance per inbound TLS connection; a singleton
-/// backend (e.g. the in-memory meter) returns the same shared object.
-/// </summary>
-public interface IModbusBackendFactory
+namespace org.GraphDefined.Vanaheimr.Hermod.SunSpecModbusTLS.Common
 {
 
     /// <summary>
-    /// Create a backend for the given inbound connection. <paramref name="role"/>
-    /// is provided for diagnostics/logging only - authorization decisions are
-    /// already made by the frontend.
+    /// Factory for per-connection backend instances. A connection-scoped backend
+    /// (e.g. the proxy) gets a fresh instance per inbound TLS connection; a singleton
+    /// backend (e.g. the in-memory meter) returns the same shared object.
     /// </summary>
-    Task<IModbusBackend> CreateAsync(long connectionId, string? role, CancellationToken ct);
+    public interface IModbusBackendFactory
+    {
+
+        /// <summary>
+        /// Create a backend for the given inbound connection. <paramref name="role"/>
+        /// is provided for diagnostics/logging only - authorization decisions are
+        /// already made by the frontend.
+        /// </summary>
+        Task<IModbusBackend> CreateAsync(long connectionId, string? role, CancellationToken ct);
+
+    }
 
 }

@@ -22,13 +22,16 @@ using System.Text;
 
 #endregion
 
-namespace org.GraphDefined.Vanaheimr.Hermod.SMTP;
-
-/// <summary>
-/// RET parameter values (RFC 3461)
-/// </summary>
-public enum DsnRet
+namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 {
-    Full,   // Return full message
-    Hdrs    // Return headers only
+
+    /// <summary>
+    /// RET parameter values (RFC 3461)
+    /// </summary>
+    public enum DsnRet
+    {
+        Full,   // Return full message
+        Hdrs    // Return headers only
+    }
+
 }

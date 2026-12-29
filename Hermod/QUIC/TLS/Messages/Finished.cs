@@ -15,26 +15,29 @@
  * limitations under the License.
  */
 
-namespace org.GraphDefined.Vanaheimr.Hermod.Quic.Tls.Messages;
-
-/// <summary>
-/// The Finished handshake message (RFC 8446 §4.4.4): type 0x14 + 3-byte length + verify_data.
-/// verify_data is an HMAC over the transcript (see <c>KeySchedule.FinishedVerifyData</c>).
-/// </summary>
-public static class Finished
+namespace org.GraphDefined.Vanaheimr.Hermod.Quic.Tls.Messages
 {
+
     /// <summary>
-    /// Builds the complete Finished message from the verify_data.
+    /// The Finished handshake message (RFC 8446 §4.4.4): type 0x14 + 3-byte length + verify_data.
+    /// verify_data is an HMAC over the transcript (see <c>KeySchedule.FinishedVerifyData</c>).
     /// </summary>
-    public static byte[] BuildMessage(ReadOnlySpan<byte> verifyData)
+    public static class Finished
     {
-        byte[] message = new byte[4 + verifyData.Length];
-        message[0] = (byte)HandshakeType.Finished;
-        // 3-byte length (verify_data is 32 or 48 bytes, fits into one byte).
-        message[1] = 0;
-        message[2] = 0;
-        message[3] = (byte)verifyData.Length;
-        verifyData.CopyTo(message.AsSpan(4));
-        return message;
+        /// <summary>
+        /// Builds the complete Finished message from the verify_data.
+        /// </summary>
+        public static byte[] BuildMessage(ReadOnlySpan<byte> verifyData)
+        {
+            byte[] message = new byte[4 + verifyData.Length];
+            message[0] = (byte)HandshakeType.Finished;
+            // 3-byte length (verify_data is 32 or 48 bytes, fits into one byte).
+            message[1] = 0;
+            message[2] = 0;
+            message[3] = (byte)verifyData.Length;
+            verifyData.CopyTo(message.AsSpan(4));
+            return message;
+        }
     }
+
 }

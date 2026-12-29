@@ -21,60 +21,63 @@ using org.GraphDefined.Vanaheimr.Hermod.Quic.Tls.Crypto;
 
 #endregion
 
-namespace org.GraphDefined.Vanaheimr.Hermod.Quic.Tls.Handshake;
-
-/// <summary>
-/// Shared interface of the TLS 1.3 handshake engine for both roles. The QUIC layer feeds in
-/// received CRYPTO bytes per encryption level and pulls out those to send; derived keys appear as
-/// <see cref="HandshakeSecrets"/> / <see cref="ApplicationSecrets"/>.
-/// </summary>
-public interface ITlsHandshake : IDisposable
+namespace org.GraphDefined.Vanaheimr.Hermod.Quic.Tls.Handshake
 {
-    /// <summary>
-    /// Hands (ordered) received CRYPTO bytes of a level to the handshake machine.
-    /// </summary>
-    void ProvideCrypto(EncryptionLevel level, ReadOnlySpan<byte> data);
 
     /// <summary>
-    /// Fetches the next CRYPTO message to send (with its target level), if any.
+    /// Shared interface of the TLS 1.3 handshake engine for both roles. The QUIC layer feeds in
+    /// received CRYPTO bytes per encryption level and pulls out those to send; derived keys appear as
+    /// <see cref="HandshakeSecrets"/> / <see cref="ApplicationSecrets"/>.
     /// </summary>
-    bool TryGetOutgoingCrypto(out EncryptionLevel level, out byte[] data);
+    public interface ITlsHandshake : IDisposable
+    {
+        /// <summary>
+        /// Hands (ordered) received CRYPTO bytes of a level to the handshake machine.
+        /// </summary>
+        void ProvideCrypto(EncryptionLevel level, ReadOnlySpan<byte> data);
 
-    CipherSuite? NegotiatedCipherSuite { get; }
-    HandshakeTrafficSecrets? HandshakeSecrets { get; }
-    ApplicationTrafficSecrets? ApplicationSecrets { get; }
+        /// <summary>
+        /// Fetches the next CRYPTO message to send (with its target level), if any.
+        /// </summary>
+        bool TryGetOutgoingCrypto(out EncryptionLevel level, out byte[] data);
 
-    /// <summary>
-    /// <c>true</c> once the handshake is complete from this side's point of view.
-    /// </summary>
-    bool IsComplete { get; }
+        CipherSuite? NegotiatedCipherSuite { get; }
+        HandshakeTrafficSecrets? HandshakeSecrets { get; }
+        ApplicationTrafficSecrets? ApplicationSecrets { get; }
 
-    /// <summary>
-    /// The peer's raw quic_transport_parameters (opaque to TLS).
-    /// </summary>
-    byte[]? PeerQuicTransportParameters { get; }
+        /// <summary>
+        /// <c>true</c> once the handshake is complete from this side's point of view.
+        /// </summary>
+        bool IsComplete { get; }
 
-    /// <summary>
-    /// The <c>client_early_traffic_secret</c> for 0-RTT (RFC 8446 §7.1), once available: on the client
-    /// when offering early_data, on the server when accepting. <c>null</c> when no 0-RTT is involved.
-    /// </summary>
-    byte[]? EarlyTrafficSecret { get; }
+        /// <summary>
+        /// The peer's raw quic_transport_parameters (opaque to TLS).
+        /// </summary>
+        byte[]? PeerQuicTransportParameters { get; }
 
-    /// <summary>
-    /// The cipher suite of the 0-RTT keys (that of the ticket); needed because it is fixed before the ServerHello.
-    /// </summary>
-    CipherSuite? EarlyDataCipherSuite { get; }
+        /// <summary>
+        /// The <c>client_early_traffic_secret</c> for 0-RTT (RFC 8446 §7.1), once available: on the client
+        /// when offering early_data, on the server when accepting. <c>null</c> when no 0-RTT is involved.
+        /// </summary>
+        byte[]? EarlyTrafficSecret { get; }
 
-    /// <summary>
-    /// <c>true</c> when 0-RTT (early_data) was actually accepted (client: per EncryptedExtensions).
-    /// </summary>
-    bool EarlyDataAccepted { get; }
+        /// <summary>
+        /// The cipher suite of the 0-RTT keys (that of the ticket); needed because it is fixed before the ServerHello.
+        /// </summary>
+        CipherSuite? EarlyDataCipherSuite { get; }
 
-    /// <summary>
-    /// TLS keying-material exporter (RFC 8446 §7.5): provides both sides with identical keying
-    /// material for the same label and context (e.g. for channel binding or the WebTransport
-    /// exporter, draft-webtrans-http3 §4.7). Only available after the application secrets have been
-    /// derived — before that, <see cref="InvalidOperationException"/>.
-    /// </summary>
-    byte[] ExportKeyingMaterial(string label, ReadOnlySpan<byte> context, int length);
+        /// <summary>
+        /// <c>true</c> when 0-RTT (early_data) was actually accepted (client: per EncryptedExtensions).
+        /// </summary>
+        bool EarlyDataAccepted { get; }
+
+        /// <summary>
+        /// TLS keying-material exporter (RFC 8446 §7.5): provides both sides with identical keying
+        /// material for the same label and context (e.g. for channel binding or the WebTransport
+        /// exporter, draft-webtrans-http3 §4.7). Only available after the application secrets have been
+        /// derived — before that, <see cref="InvalidOperationException"/>.
+        /// </summary>
+        byte[] ExportKeyingMaterial(string label, ReadOnlySpan<byte> context, int length);
+    }
+
 }

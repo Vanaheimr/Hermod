@@ -24,38 +24,41 @@ using org.GraphDefined.Vanaheimr.Hermod.DNS;
 
 #endregion
 
-namespace org.GraphDefined.Vanaheimr.Hermod.SMTP;
-
-/// <summary>
-/// The usability of a DANE (RFC 7672) TLSA lookup for a given MX host.
-/// </summary>
-public enum DaneStatus
+namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 {
 
     /// <summary>
-    /// No TLSA records are published (or their absence is DNSSEC-authenticated). DANE does not apply; delivery may proceed opportunistically.
+    /// The usability of a DANE (RFC 7672) TLSA lookup for a given MX host.
     /// </summary>
-    NoRecord,
+    public enum DaneStatus
+    {
 
-    /// <summary>
-    /// Usable TLSA records were returned and DNSSEC-validated. TLS MUST be enforced and the server certificate MUST match a TLSA record.
-    /// </summary>
-    Secure,
+        /// <summary>
+        /// No TLSA records are published (or their absence is DNSSEC-authenticated). DANE does not apply; delivery may proceed opportunistically.
+        /// </summary>
+        NoRecord,
 
-    /// <summary>
-    /// TLSA records were returned but DNSSEC validation failed (bogus / indeterminate). The destination MUST be treated as broken and delivery deferred.
-    /// </summary>
-    Bogus,
+        /// <summary>
+        /// Usable TLSA records were returned and DNSSEC-validated. TLS MUST be enforced and the server certificate MUST match a TLSA record.
+        /// </summary>
+        Secure,
 
-    /// <summary>
-    /// TLSA records were returned but the zone is not DNSSEC-signed, so they are not authenticated and (per RFC 7672 §2.2) not usable for DANE.
-    /// </summary>
-    Insecure,
+        /// <summary>
+        /// TLSA records were returned but DNSSEC validation failed (bogus / indeterminate). The destination MUST be treated as broken and delivery deferred.
+        /// </summary>
+        Bogus,
 
-    /// <summary>
-    /// A lookup failed - an error code, a timeout, no answer (RFC 7672 §2.1.2): whether DANE applies cannot be known, so the
-    /// server MUST be treated as unreachable and delivery deferred.
-    /// </summary>
-    LookupFailed
+        /// <summary>
+        /// TLSA records were returned but the zone is not DNSSEC-signed, so they are not authenticated and (per RFC 7672 §2.2) not usable for DANE.
+        /// </summary>
+        Insecure,
+
+        /// <summary>
+        /// A lookup failed - an error code, a timeout, no answer (RFC 7672 §2.1.2): whether DANE applies cannot be known, so the
+        /// server MUST be treated as unreachable and delivery deferred.
+        /// </summary>
+        LookupFailed
+
+    }
 
 }

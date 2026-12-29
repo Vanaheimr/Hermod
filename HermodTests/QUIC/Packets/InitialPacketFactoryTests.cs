@@ -25,43 +25,46 @@ using org.GraphDefined.Vanaheimr.Hermod.Quic.Packets;
 
 #endregion
 
-namespace org.GraphDefined.Vanaheimr.Hermod.Tests.QUIC.Packets;
-
-[TestFixture]
-public class InitialPacketFactoryTests
+namespace org.GraphDefined.Vanaheimr.Hermod.Tests.QUIC.Packets
 {
-    [Test]
-    public void BuildClientInitial_PadsToMinimumSize_AndRoundTrips()
+
+    [TestFixture]
+    public class InitialPacketFactoryTests
     {
-        var dcid = ConnectionId.Parse("0102030405060708");
-        var scid = ConnectionId.Parse("aabbccdd");
-        var secrets = InitialSecrets.DeriveV1(dcid.Span);
-        using var clientProt = new PacketProtection(secrets.Client);
+        [Test]
+        public void BuildClientInitial_PadsToMinimumSize_AndRoundTrips()
+        {
+            var dcid = ConnectionId.Parse("0102030405060708");
+            var scid = ConnectionId.Parse("aabbccdd");
+            var secrets = InitialSecrets.DeriveV1(dcid.Span);
+            using var clientProt = new PacketProtection(secrets.Client);
 
-        // Small "ClientHello" placeholder -> must be padded to >= 1200.
-        byte[] cryptoData = new byte[80];
-        new Random(7).NextBytes(cryptoData);
+            // Small "ClientHello" placeholder -> must be padded to >= 1200.
+            byte[] cryptoData = new byte[80];
+            new Random(7).NextBytes(cryptoData);
 
-        byte[] packet = InitialPacketFactory.BuildClientInitial(
-            clientProt, 0x0000_0001, dcid, scid, token: default,
-            packetNumber: 0, packetNumberLength: 4, cryptoData);
+            byte[] packet = InitialPacketFactory.BuildClientInitial(
+                clientProt, 0x0000_0001, dcid, scid, token: default,
+                packetNumber: 0, packetNumberLength: 4, cryptoData);
 
-        Assert.That(packet.Length >= InitialPacketFactory.MinimumClientInitialSize, Is.True, $"Packet was only {packet.Length} bytes.");
+            Assert.That(packet.Length >= InitialPacketFactory.MinimumClientInitialSize, Is.True, $"Packet was only {packet.Length} bytes.");
 
-        // Receiver side: parse -> unprotect -> frames -> recover the CRYPTO data.
-        Assert.That(LongHeader.TryParse(packet, out LongHeaderPrefix? prefix), Is.True);
-        Assert.That(prefix!.DestinationConnectionId, Is.EqualTo(dcid));
-        Assert.That(prefix.SourceConnectionId, Is.EqualTo(scid));
+            // Receiver side: parse -> unprotect -> frames -> recover the CRYPTO data.
+            Assert.That(LongHeader.TryParse(packet, out LongHeaderPrefix? prefix), Is.True);
+            Assert.That(prefix!.DestinationConnectionId, Is.EqualTo(dcid));
+            Assert.That(prefix.SourceConnectionId, Is.EqualTo(scid));
 
-        using var serverView = new PacketProtection(secrets.Client); // same direction (self-test)
-        byte[] plaintext = new byte[packet.Length];
-        Assert.That(serverView.UnprotectPacket(packet, prefix.PacketNumberOffset, -1, longHeader: true,
-            plaintext, out ulong pn, out int len), Is.True);
-        Assert.That(pn, Is.EqualTo(0UL));
+            using var serverView = new PacketProtection(secrets.Client); // same direction (self-test)
+            byte[] plaintext = new byte[packet.Length];
+            Assert.That(serverView.UnprotectPacket(packet, prefix.PacketNumberOffset, -1, longHeader: true,
+                plaintext, out ulong pn, out int len), Is.True);
+            Assert.That(pn, Is.EqualTo(0UL));
 
-        Assert.That(FrameParser.TryParseAll(plaintext.AsSpan(0, len), out List<Frame> frames), Is.EqualTo(FrameParseResult.Ok));
-        var crypto = Expect.Type<CryptoFrame>(frames[0]);
-        Assert.That(crypto.Data.ToArray(), Is.EqualTo(cryptoData));
-        Expect.Type<PaddingFrame>(frames[1]); // the rest is PADDING
+            Assert.That(FrameParser.TryParseAll(plaintext.AsSpan(0, len), out List<Frame> frames), Is.EqualTo(FrameParseResult.Ok));
+            var crypto = Expect.Type<CryptoFrame>(frames[0]);
+            Assert.That(crypto.Data.ToArray(), Is.EqualTo(cryptoData));
+            Expect.Type<PaddingFrame>(frames[1]); // the rest is PADDING
+        }
     }
+
 }

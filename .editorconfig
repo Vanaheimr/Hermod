@@ -1,6 +1,13 @@
 # Analyzer settings for this repository.
 root = true
 
+# Namespaces are block-scoped here, as in Styx, COSE.NET, MetrologicalCBOR.NET
+# and the rest of the family. This repository held both shapes for a while -
+# 341 files file-scoped beside 1911 block-scoped - because nothing said which
+# one, and a convention no tool knows drifts back.
+[*.cs]
+csharp_style_namespace_declarations = block_scoped:suggestion
+
 # CA2007 - every await in the DNS library says which context it resumes on.
 #
 # Library code that resumes on the caller's synchronization context can

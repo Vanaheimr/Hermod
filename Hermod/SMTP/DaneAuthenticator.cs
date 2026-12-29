@@ -24,177 +24,180 @@ using org.GraphDefined.Vanaheimr.Hermod.DNS;
 
 #endregion
 
-namespace org.GraphDefined.Vanaheimr.Hermod.SMTP;
-
-/// <summary>
-/// Matches a TLS server certificate against DANE TLSA records (RFC 6698 §2.1, RFC 7672 §3.1).
-/// </summary>
-public static class DaneAuthenticator
+namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 {
 
     /// <summary>
-    /// Whether the presented server certificate (and chain) satisfies at least one
-    /// of the given TLSA records under SMTP DANE rules.
+    /// Matches a TLS server certificate against DANE TLSA records (RFC 6698 §2.1, RFC 7672 §3.1).
     /// </summary>
-    /// <param name="Records">The DNSSEC-validated TLSA records.</param>
-    /// <param name="Leaf">The server's end-entity certificate.</param>
-    /// <param name="Chain">The certificate chain presented by the server (may be null/incomplete).</param>
-    /// <param name="ReferenceIdentifiers">
-    /// The names the certificate must carry when a DANE-TA(2) record authenticates it (RFC 7672
-    /// §3.2.2, §3.2.3): the TLSA base domain - the MX host or the relay - and, for an MX host, the
-    /// next-hop domain.
-    /// </param>
-    /// <param name="Logger">A logger.</param>
-    public static Boolean Matches(IReadOnlyList<TLSA>          Records,
-                                  X509Certificate2             Leaf,
-                                  X509Chain?                   Chain,
-                                  IReadOnlyCollection<String>  ReferenceIdentifiers,
-                                  ILogger                      Logger)
+    public static class DaneAuthenticator
     {
 
-        foreach (var record in Records)
+        /// <summary>
+        /// Whether the presented server certificate (and chain) satisfies at least one
+        /// of the given TLSA records under SMTP DANE rules.
+        /// </summary>
+        /// <param name="Records">The DNSSEC-validated TLSA records.</param>
+        /// <param name="Leaf">The server's end-entity certificate.</param>
+        /// <param name="Chain">The certificate chain presented by the server (may be null/incomplete).</param>
+        /// <param name="ReferenceIdentifiers">
+        /// The names the certificate must carry when a DANE-TA(2) record authenticates it (RFC 7672
+        /// §3.2.2, §3.2.3): the TLSA base domain - the MX host or the relay - and, for an MX host, the
+        /// next-hop domain.
+        /// </param>
+        /// <param name="Logger">A logger.</param>
+        public static Boolean Matches(IReadOnlyList<TLSA>          Records,
+                                      X509Certificate2             Leaf,
+                                      X509Chain?                   Chain,
+                                      IReadOnlyCollection<String>  ReferenceIdentifiers,
+                                      ILogger                      Logger)
         {
 
-            switch ((TLSA_CertificateUsage) record.CertificateUsage)
+            foreach (var record in Records)
             {
 
-                // DANE-EE(3): the TLSA record directly authenticates the end-entity
-                // certificate. No PKIX path or name check is required (RFC 7672 §3.1.1).
-                case TLSA_CertificateUsage.DANE_EE:
-                    if (SelectedDataMatches(record, Leaf))
-                        return true;
-                    break;
+                switch ((TLSA_CertificateUsage) record.CertificateUsage)
+                {
 
-                // DANE-TA(2): the TLSA record names a trust anchor, and RFC 6698 §2.1.1: "The
-                // target certificate MUST pass PKIX certification path validation, with any
-                // certificate matching the TLSA record considered to be a trust anchor for this
-                // certification path validation" - every signature from the anchor down, every
-                // issuer an authority, every certificate within its validity period (RFC 7672 §3.1.1
-                // sets the expiration date aside for DANE-EE(3) alone). That the anchor turns up
-                // somewhere in the chain the platform built is not enough: the anchor is what the
-                // server sends along (§3.1.2), and a certificate that merely names it as issuer
-                // has it in its chain all the same. And the server certificate must carry one of
-                // the reference identifiers (§3.2.2): "With DANE-TA(2), the server certificate MUST
-                // contain a name that matches one of the reference identifiers". Else any
-                // certificate the trust anchor issued would do - with a public CA's intermediate as
-                // the anchor, any certificate of that CA.
-                case TLSA_CertificateUsage.DANE_TA:
-                    var anchored = Certified(record, Leaf, Chain, Logger);
-                    if (anchored && NameMatches(Leaf, ReferenceIdentifiers))
-                        return true;
-                    if (anchored)
-                        Logger.Log(LogLevel.Warning,
-                                   $"DANE: the certificate '{Leaf.Subject}' chains to the DANE-TA trust anchor but names none of {String.Join(", ", ReferenceIdentifiers)}");
-                    break;
+                    // DANE-EE(3): the TLSA record directly authenticates the end-entity
+                    // certificate. No PKIX path or name check is required (RFC 7672 §3.1.1).
+                    case TLSA_CertificateUsage.DANE_EE:
+                        if (SelectedDataMatches(record, Leaf))
+                            return true;
+                        break;
 
-                // PKIX-TA(0) / PKIX-EE(1) additionally require WebPKI validation, which is
-                // unreliable for SMTP MX certificates; RFC 7672 §3.1.3 says these SHOULD NOT
-                // be published and receivers commonly ignore them. We do not honour them.
-                default:
-                    Logger.Log(LogLevel.Debug,
-                               $"DANE: ignoring unusable TLSA usage {record.CertificateUsage} (SMTP uses only DANE-EE/DANE-TA)");
-                    break;
+                    // DANE-TA(2): the TLSA record names a trust anchor, and RFC 6698 §2.1.1: "The
+                    // target certificate MUST pass PKIX certification path validation, with any
+                    // certificate matching the TLSA record considered to be a trust anchor for this
+                    // certification path validation" - every signature from the anchor down, every
+                    // issuer an authority, every certificate within its validity period (RFC 7672 §3.1.1
+                    // sets the expiration date aside for DANE-EE(3) alone). That the anchor turns up
+                    // somewhere in the chain the platform built is not enough: the anchor is what the
+                    // server sends along (§3.1.2), and a certificate that merely names it as issuer
+                    // has it in its chain all the same. And the server certificate must carry one of
+                    // the reference identifiers (§3.2.2): "With DANE-TA(2), the server certificate MUST
+                    // contain a name that matches one of the reference identifiers". Else any
+                    // certificate the trust anchor issued would do - with a public CA's intermediate as
+                    // the anchor, any certificate of that CA.
+                    case TLSA_CertificateUsage.DANE_TA:
+                        var anchored = Certified(record, Leaf, Chain, Logger);
+                        if (anchored && NameMatches(Leaf, ReferenceIdentifiers))
+                            return true;
+                        if (anchored)
+                            Logger.Log(LogLevel.Warning,
+                                       $"DANE: the certificate '{Leaf.Subject}' chains to the DANE-TA trust anchor but names none of {String.Join(", ", ReferenceIdentifiers)}");
+                        break;
+
+                    // PKIX-TA(0) / PKIX-EE(1) additionally require WebPKI validation, which is
+                    // unreliable for SMTP MX certificates; RFC 7672 §3.1.3 says these SHOULD NOT
+                    // be published and receivers commonly ignore them. We do not honour them.
+                    default:
+                        Logger.Log(LogLevel.Debug,
+                                   $"DANE: ignoring unusable TLSA usage {record.CertificateUsage} (SMTP uses only DANE-EE/DANE-TA)");
+                        break;
+
+                }
 
             }
 
-        }
-
-        return false;
-
-    }
-
-
-    /// <summary>
-    /// Whether a certificate matching the DANE-TA(2) record certifies the server certificate:
-    /// RFC 6698 §2.1.1, a PKIX certification path from that certificate as the trust anchor down
-    /// to the server certificate.
-    /// </summary>
-    /// <remarks>
-    /// The path is built anew from what the platform found for the server - the certificates of
-    /// its chain, those the server sent along - with no other trust: no root store, no downloads,
-    /// no revocation (DANE has none). A trust anchor that is not self-signed - an intermediate, as
-    /// RFC 7672 §3.1.2 allows - is no root to the platform, which reports the chain as partial
-    /// or as ending at a root nobody trusts; so the path is judged element by element, every
-    /// certificate below the anchor free of errors. What is above the anchor, and the anchor
-    /// itself, is no part of the path (RFC 5280 §6.1: the trust anchor is an input to path
-    /// validation, not a certificate of the path).
-    /// </remarks>
-    private static Boolean Certified(TLSA record, X509Certificate2 Leaf, X509Chain? Chain, ILogger Logger)
-    {
-
-        if (Chain is null)
             return false;
 
-        var known   = Chain.ChainElements.Select(element => element.Certificate).
-                            Concat(Chain.ChainPolicy.ExtraStore).
-                            ToList();
+        }
 
-        foreach (var anchor in known.Where(certificate => SelectedDataMatches(record, certificate)).
-                                     DistinctBy(certificate => certificate.Thumbprint))
+
+        /// <summary>
+        /// Whether a certificate matching the DANE-TA(2) record certifies the server certificate:
+        /// RFC 6698 §2.1.1, a PKIX certification path from that certificate as the trust anchor down
+        /// to the server certificate.
+        /// </summary>
+        /// <remarks>
+        /// The path is built anew from what the platform found for the server - the certificates of
+        /// its chain, those the server sent along - with no other trust: no root store, no downloads,
+        /// no revocation (DANE has none). A trust anchor that is not self-signed - an intermediate, as
+        /// RFC 7672 §3.1.2 allows - is no root to the platform, which reports the chain as partial
+        /// or as ending at a root nobody trusts; so the path is judged element by element, every
+        /// certificate below the anchor free of errors. What is above the anchor, and the anchor
+        /// itself, is no part of the path (RFC 5280 §6.1: the trust anchor is an input to path
+        /// validation, not a certificate of the path).
+        /// </remarks>
+        private static Boolean Certified(TLSA record, X509Certificate2 Leaf, X509Chain? Chain, ILogger Logger)
         {
 
-            using var path = new X509Chain();
-            path.ChainPolicy.TrustMode                    = X509ChainTrustMode.CustomRootTrust;
-            path.ChainPolicy.RevocationMode               = X509RevocationMode.NoCheck;
-            path.ChainPolicy.DisableCertificateDownloads  = true;
-            path.ChainPolicy.CustomTrustStore.Add(anchor);
-            path.ChainPolicy.ExtraStore.AddRange(known.ToArray());
-            path.Build(Leaf);
+            if (Chain is null)
+                return false;
 
-            var elements = path.ChainElements.ToList();
-            var top      = elements.FindIndex(element => element.Certificate.Thumbprint == anchor.Thumbprint);
+            var known   = Chain.ChainElements.Select(element => element.Certificate).
+                                Concat(Chain.ChainPolicy.ExtraStore).
+                                ToList();
 
-            if (top < 0)
-                continue;
+            foreach (var anchor in known.Where(certificate => SelectedDataMatches(record, certificate)).
+                                         DistinctBy(certificate => certificate.Thumbprint))
+            {
 
-            var errors   = elements.Take(top).
-                                    SelectMany(element => element.ChainElementStatus.
-                                                                  Where (status => status.Status != X509ChainStatusFlags.NoError).
-                                                                  Select(status => $"{element.Certificate.Subject}: {status.Status}")).
-                                    ToList();
+                using var path = new X509Chain();
+                path.ChainPolicy.TrustMode                    = X509ChainTrustMode.CustomRootTrust;
+                path.ChainPolicy.RevocationMode               = X509RevocationMode.NoCheck;
+                path.ChainPolicy.DisableCertificateDownloads  = true;
+                path.ChainPolicy.CustomTrustStore.Add(anchor);
+                path.ChainPolicy.ExtraStore.AddRange(known.ToArray());
+                path.Build(Leaf);
 
-            if (errors.Count == 0)
-                return true;
+                var elements = path.ChainElements.ToList();
+                var top      = elements.FindIndex(element => element.Certificate.Thumbprint == anchor.Thumbprint);
 
-            Logger.Log(LogLevel.Warning,
-                       $"DANE: the DANE-TA trust anchor '{anchor.Subject}' does not certify '{Leaf.Subject}': {String.Join("; ", errors)}");
+                if (top < 0)
+                    continue;
+
+                var errors   = elements.Take(top).
+                                        SelectMany(element => element.ChainElementStatus.
+                                                                      Where (status => status.Status != X509ChainStatusFlags.NoError).
+                                                                      Select(status => $"{element.Certificate.Subject}: {status.Status}")).
+                                        ToList();
+
+                if (errors.Count == 0)
+                    return true;
+
+                Logger.Log(LogLevel.Warning,
+                           $"DANE: the DANE-TA trust anchor '{anchor.Subject}' does not certify '{Leaf.Subject}': {String.Join("; ", errors)}");
+
+            }
+
+            return false;
 
         }
 
-        return false;
+        // RFC 7672 §3.2.3: the subject alternative names, or the common name when there are none; a
+        // wildcard stands for the left-most label only.
+        private static Boolean NameMatches(X509Certificate2 Certificate, IReadOnlyCollection<String> ReferenceIdentifiers)
+            => ReferenceIdentifiers.Any(name => Certificate.MatchesHostname(name.TrimEnd('.'), allowWildcards: true, allowCommonName: true));
 
-    }
+        // Compare the selected certificate data (per Selector + MatchingType) against the
+        // record's association data in constant time.
+        private static Boolean SelectedDataMatches(TLSA record, X509Certificate2 certificate)
+        {
 
-    // RFC 7672 §3.2.3: the subject alternative names, or the common name when there are none; a
-    // wildcard stands for the left-most label only.
-    private static Boolean NameMatches(X509Certificate2 Certificate, IReadOnlyCollection<String> ReferenceIdentifiers)
-        => ReferenceIdentifiers.Any(name => Certificate.MatchesHostname(name.TrimEnd('.'), allowWildcards: true, allowCommonName: true));
+            Byte[]? selected = (TLSA_Selector) record.Selector switch {
+                TLSA_Selector.FullCertificate       => certificate.RawData,
+                TLSA_Selector.SubjectPublicKeyInfo  => certificate.PublicKey.ExportSubjectPublicKeyInfo(),
+                _                                   => null
+            };
 
-    // Compare the selected certificate data (per Selector + MatchingType) against the
-    // record's association data in constant time.
-    private static Boolean SelectedDataMatches(TLSA record, X509Certificate2 certificate)
-    {
+            if (selected is null)
+                return false;
 
-        Byte[]? selected = (TLSA_Selector) record.Selector switch {
-            TLSA_Selector.FullCertificate       => certificate.RawData,
-            TLSA_Selector.SubjectPublicKeyInfo  => certificate.PublicKey.ExportSubjectPublicKeyInfo(),
-            _                                   => null
-        };
+            Byte[]? computed = (TLSA_MatchingType) record.MatchingType switch {
+                TLSA_MatchingType.Full    => selected,
+                TLSA_MatchingType.SHA256  => SHA256.HashData(selected),
+                TLSA_MatchingType.SHA512  => SHA512.HashData(selected),
+                _                        => null
+            };
 
-        if (selected is null)
-            return false;
+            if (computed is null)
+                return false;
 
-        Byte[]? computed = (TLSA_MatchingType) record.MatchingType switch {
-            TLSA_MatchingType.Full    => selected,
-            TLSA_MatchingType.SHA256  => SHA256.HashData(selected),
-            TLSA_MatchingType.SHA512  => SHA512.HashData(selected),
-            _                        => null
-        };
+            return CryptographicOperations.FixedTimeEquals(computed, record.CertificateAssociationData);
 
-        if (computed is null)
-            return false;
-
-        return CryptographicOperations.FixedTimeEquals(computed, record.CertificateAssociationData);
+        }
 
     }
 

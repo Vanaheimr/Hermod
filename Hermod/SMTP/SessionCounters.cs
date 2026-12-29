@@ -23,24 +23,27 @@ using org.GraphDefined.Vanaheimr.Illias;
 
 #endregion
 
-namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server;
-
-/// <summary>
-/// Per-session counters for rate limiting
-/// </summary>
-public sealed class SessionCounters
+namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
 {
 
-    public Int32  InvalidCommands    { get; set; }
-    public Int32  Messages           { get; set; }
-    public Int32  Recipients         { get; set; }
-    public Int32  AuthAttempts       { get; set; }
-
-    public void Reset()
+    /// <summary>
+    /// Per-session counters for rate limiting
+    /// </summary>
+    public sealed class SessionCounters
     {
-        // Keep InvalidCommands and AuthAttempts across transactions
-        Messages   = 0;
-        Recipients = 0;
+
+        public Int32  InvalidCommands    { get; set; }
+        public Int32  Messages           { get; set; }
+        public Int32  Recipients         { get; set; }
+        public Int32  AuthAttempts       { get; set; }
+
+        public void Reset()
+        {
+            // Keep InvalidCommands and AuthAttempts across transactions
+            Messages   = 0;
+            Recipients = 0;
+        }
+
     }
 
 }

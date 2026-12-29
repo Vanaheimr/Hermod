@@ -15,13 +15,16 @@
  * limitations under the License.
  */
 
-namespace org.GraphDefined.Vanaheimr.Hermod.Quic.Connection;
+namespace org.GraphDefined.Vanaheimr.Hermod.Quic.Connection
+{
 
-/// <summary>
-/// What the application protocol of a server has to say about 0-RTT (RFC 9001 §4.6.3): 0-RTT data
-/// goes by the configuration a client remembers from the connection its ticket comes from, and only
-/// the application knows whether that still fits.
-/// </summary>
-/// <param name="State">What to note down with a ticket, as HTTP/3 its SETTINGS.</param>
-/// <param name="Accepts">Whether 0-RTT with a ticket of this noted state can be accepted now.</param>
-public sealed record EarlyDataApplication(Func<byte[]> State, Func<byte[], bool> Accepts);
+    /// <summary>
+    /// What the application protocol of a server has to say about 0-RTT (RFC 9001 §4.6.3): 0-RTT data
+    /// goes by the configuration a client remembers from the connection its ticket comes from, and only
+    /// the application knows whether that still fits.
+    /// </summary>
+    /// <param name="State">What to note down with a ticket, as HTTP/3 its SETTINGS.</param>
+    /// <param name="Accepts">Whether 0-RTT with a ticket of this noted state can be accepted now.</param>
+    public sealed record EarlyDataApplication(Func<byte[]> State, Func<byte[], bool> Accepts);
+
+}

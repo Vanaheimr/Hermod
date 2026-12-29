@@ -25,83 +25,86 @@ using org.GraphDefined.Vanaheimr.Illias;
 
 #endregion
 
-namespace org.GraphDefined.Vanaheimr.Hermod.SMTP;
-
-public sealed partial record MtaStsPolicy
+namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 {
-    public MtaStsMode      Mode        { get; init; } = MtaStsMode.None;
-    public List<String>    MxPatterns  { get; init; } = [];
-    public TimeSpan        MaxAge      { get; init; } = TimeSpan.Zero;
-    public DateTimeOffset  FetchedAt   { get; init; } = Timestamp.Now;
-    public String?         PolicyId    { get; init; }
 
-    /// <summary>
-    /// The policy as its Policy Host served it, one entry per non-empty line: the
-    /// "policy-string" of a TLS-RPT report (RFC 8460 §4.5).
-    /// </summary>
-    public IReadOnlyList<String> Lines { get; init; } = [];
-
-    /// <summary>
-    /// Why the policy a TXT record announced could not be had, as a result type of RFC 8460
-    /// §4.3.2.2 - "sts-policy-fetch-error", "sts-policy-invalid", "sts-webpki-invalid" - or null
-    /// for a policy that was had, and for none announced. A policy that could not be had applies
-    /// as none (RFC 8461 §3.3) - or the cached one applies, which then says why its successor, or
-    /// its refresh, could not be had (§6).
-    /// </summary>
-    public String?         FailureType    { get; init; }
-
-    /// <summary>
-    /// What went wrong, in a few words: the "failure-reason-code" of a TLS report (RFC 8460 §4.4).
-    /// </summary>
-    public String?         FailureReason  { get; init; }
-
-    public Boolean         IsValid
-        => Mode != MtaStsMode.None && IsFresh;
-
-    /// <summary>
-    /// Whether the policy is younger than its max_age (RFC 8461 §3.2): it may be used from the cache.
-    /// </summary>
-    public Boolean         IsFresh
-        => Timestamp.Now - FetchedAt < MaxAge;
-
-    /// <summary>
-    /// Whether an MX host is one the policy allows (RFC 8461 §4.1): a pattern names it exactly, or
-    /// "*." stands for exactly its left-most label - "*.example.com" matches "mail.example.com",
-    /// but not "example.com" nor "foo.bar.example.com". Case does not matter, nor a trailing dot.
-    /// </summary>
-    public bool MatchesMx(string mxHost)
+    public sealed partial record MtaStsPolicy
     {
+        public MtaStsMode      Mode        { get; init; } = MtaStsMode.None;
+        public List<String>    MxPatterns  { get; init; } = [];
+        public TimeSpan        MaxAge      { get; init; } = TimeSpan.Zero;
+        public DateTimeOffset  FetchedAt   { get; init; } = Timestamp.Now;
+        public String?         PolicyId    { get; init; }
 
-        var host = mxHost.TrimEnd('.');
+        /// <summary>
+        /// The policy as its Policy Host served it, one entry per non-empty line: the
+        /// "policy-string" of a TLS-RPT report (RFC 8460 §4.5).
+        /// </summary>
+        public IReadOnlyList<String> Lines { get; init; } = [];
 
-        foreach (var rawPattern in MxPatterns)
+        /// <summary>
+        /// Why the policy a TXT record announced could not be had, as a result type of RFC 8460
+        /// §4.3.2.2 - "sts-policy-fetch-error", "sts-policy-invalid", "sts-webpki-invalid" - or null
+        /// for a policy that was had, and for none announced. A policy that could not be had applies
+        /// as none (RFC 8461 §3.3) - or the cached one applies, which then says why its successor, or
+        /// its refresh, could not be had (§6).
+        /// </summary>
+        public String?         FailureType    { get; init; }
+
+        /// <summary>
+        /// What went wrong, in a few words: the "failure-reason-code" of a TLS report (RFC 8460 §4.4).
+        /// </summary>
+        public String?         FailureReason  { get; init; }
+
+        public Boolean         IsValid
+            => Mode != MtaStsMode.None && IsFresh;
+
+        /// <summary>
+        /// Whether the policy is younger than its max_age (RFC 8461 §3.2): it may be used from the cache.
+        /// </summary>
+        public Boolean         IsFresh
+            => Timestamp.Now - FetchedAt < MaxAge;
+
+        /// <summary>
+        /// Whether an MX host is one the policy allows (RFC 8461 §4.1): a pattern names it exactly, or
+        /// "*." stands for exactly its left-most label - "*.example.com" matches "mail.example.com",
+        /// but not "example.com" nor "foo.bar.example.com". Case does not matter, nor a trailing dot.
+        /// </summary>
+        public bool MatchesMx(string mxHost)
         {
 
-            var pattern = rawPattern.TrimEnd('.');
+            var host = mxHost.TrimEnd('.');
 
-            if (pattern.StartsWith("*.", StringComparison.Ordinal))
+            foreach (var rawPattern in MxPatterns)
             {
-                var suffix = pattern[1..];          // ".example.com"
-                if (host.Length > suffix.Length &&
-                    host.EndsWith(suffix, StringComparison.OrdinalIgnoreCase) &&
-                    !host[..^suffix.Length].Contains('.'))
+
+                var pattern = rawPattern.TrimEnd('.');
+
+                if (pattern.StartsWith("*.", StringComparison.Ordinal))
+                {
+                    var suffix = pattern[1..];          // ".example.com"
+                    if (host.Length > suffix.Length &&
+                        host.EndsWith(suffix, StringComparison.OrdinalIgnoreCase) &&
+                        !host[..^suffix.Length].Contains('.'))
+                        return true;
+                }
+
+                else if (host.Equals(pattern, StringComparison.OrdinalIgnoreCase))
                     return true;
+
             }
 
-            else if (host.Equals(pattern, StringComparison.OrdinalIgnoreCase))
-                return true;
+            return false;
 
         }
 
-        return false;
+        public static MtaStsPolicy None => new() { Mode = MtaStsMode.None };
 
+        /// <summary>
+        /// The policy of the given id that could not be had: none, and why.
+        /// </summary>
+        public static MtaStsPolicy Unavailable(String PolicyId, String FailureType, String FailureReason)
+            => new() { Mode = MtaStsMode.None, PolicyId = PolicyId, FailureType = FailureType, FailureReason = FailureReason };
     }
 
-    public static MtaStsPolicy None => new() { Mode = MtaStsMode.None };
-
-    /// <summary>
-    /// The policy of the given id that could not be had: none, and why.
-    /// </summary>
-    public static MtaStsPolicy Unavailable(String PolicyId, String FailureType, String FailureReason)
-        => new() { Mode = MtaStsMode.None, PolicyId = PolicyId, FailureType = FailureType, FailureReason = FailureReason };
 }

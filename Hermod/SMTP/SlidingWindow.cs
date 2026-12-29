@@ -23,52 +23,55 @@ using org.GraphDefined.Vanaheimr.Illias;
 
 #endregion
 
-namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server;
-
-/// <summary>
-/// Simple sliding window counter for rate limiting
-/// </summary>
-public sealed class SlidingWindow
+namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
 {
 
-    private readonly TimeSpan                         _windowSize;
-    private readonly ConcurrentQueue<DateTimeOffset>  _timestamps   = new();
-    private          DateTimeOffset                   _lastAccess   = Timestamp.Now;
-
-    public SlidingWindow(TimeSpan windowSize)
+    /// <summary>
+    /// Simple sliding window counter for rate limiting
+    /// </summary>
+    public sealed class SlidingWindow
     {
-        _windowSize = windowSize;
-    }
 
-    public int Count
-    {
-        get
+        private readonly TimeSpan                         _windowSize;
+        private readonly ConcurrentQueue<DateTimeOffset>  _timestamps   = new();
+        private          DateTimeOffset                   _lastAccess   = Timestamp.Now;
+
+        public SlidingWindow(TimeSpan windowSize)
+        {
+            _windowSize = windowSize;
+        }
+
+        public int Count
+        {
+            get
+            {
+                Prune();
+                return _timestamps.Count;
+            }
+        }
+
+        public void Increment()
         {
             Prune();
-            return _timestamps.Count;
+            _timestamps.Enqueue(Timestamp.Now);
+            _lastAccess = Timestamp.Now;
         }
-    }
 
-    public void Increment()
-    {
-        Prune();
-        _timestamps.Enqueue(Timestamp.Now);
-        _lastAccess = Timestamp.Now;
-    }
-
-    public Boolean IsExpired(DateTimeOffset now)
-    {
-        return now - _lastAccess > _windowSize * 2;
-    }
-
-    private void Prune()
-    {
-
-        var cutoff = Timestamp.Now - _windowSize;
-
-        while (_timestamps.TryPeek(out var timestamp) && timestamp < cutoff)
+        public Boolean IsExpired(DateTimeOffset now)
         {
-            _timestamps.TryDequeue(out _);
+            return now - _lastAccess > _windowSize * 2;
+        }
+
+        private void Prune()
+        {
+
+            var cutoff = Timestamp.Now - _windowSize;
+
+            while (_timestamps.TryPeek(out var timestamp) && timestamp < cutoff)
+            {
+                _timestamps.TryDequeue(out _);
+            }
+
         }
 
     }

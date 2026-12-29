@@ -25,11 +25,14 @@ using org.GraphDefined.Vanaheimr.Illias;
 
 #endregion
 
-namespace org.GraphDefined.Vanaheimr.Hermod.SMTP;
-
-public enum MtaStsMode
+namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 {
-    None,       // No policy or failed to fetch
-    Testing,    // Report failures but don't enforce
-    Enforce     // Require valid TLS
+
+    public enum MtaStsMode
+    {
+        None,       // No policy or failed to fetch
+        Testing,    // Report failures but don't enforce
+        Enforce     // Require valid TLS
+    }
+
 }

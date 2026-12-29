@@ -27,14 +27,17 @@ using org.GraphDefined.Vanaheimr.Illias;
 
 #endregion
 
-namespace org.GraphDefined.Vanaheimr.Hermod.SMTP;
-
-/// <summary>
-/// The parsed TLS-RPT reporting policy of a domain (RFC 8460 §3).
-/// </summary>
-public sealed record TlsRptPolicy(IReadOnlyList<String> RuaMailto,
-                                  IReadOnlyList<String> RuaHttps)
+namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 {
-    public Boolean HasDestination => RuaMailto.Count > 0 || RuaHttps.Count > 0;
-    public static readonly TlsRptPolicy None = new([], []);
+
+    /// <summary>
+    /// The parsed TLS-RPT reporting policy of a domain (RFC 8460 §3).
+    /// </summary>
+    public sealed record TlsRptPolicy(IReadOnlyList<String> RuaMailto,
+                                      IReadOnlyList<String> RuaHttps)
+    {
+        public Boolean HasDestination => RuaMailto.Count > 0 || RuaHttps.Count > 0;
+        public static readonly TlsRptPolicy None = new([], []);
+    }
+
 }

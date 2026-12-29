@@ -15,14 +15,17 @@
  * limitations under the License.
  */
 
-namespace org.GraphDefined.Vanaheimr.Hermod.SunSpecModbusTLS.Common;
-
-public readonly record struct AuthorizationDecision(Boolean Allowed, String? Reason)
+namespace org.GraphDefined.Vanaheimr.Hermod.SunSpecModbusTLS.Common
 {
-    public static AuthorizationDecision Allow()
-        => new (true, null);
 
-    public static AuthorizationDecision Deny(String reason)
-        => new (false, reason);
+    public readonly record struct AuthorizationDecision(Boolean Allowed, String? Reason)
+    {
+        public static AuthorizationDecision Allow()
+            => new (true, null);
+
+        public static AuthorizationDecision Deny(String reason)
+            => new (false, reason);
+
+    }
 
 }

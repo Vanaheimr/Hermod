@@ -25,59 +25,62 @@ using org.GraphDefined.Vanaheimr.Hermod.Quic.Tls.Handshake;
 
 #endregion
 
-namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP3.Api;
-
-/// <summary>
-/// The :authority of the requests <see cref="Http3Client"/> builds itself: the name the server is
-/// asked for, not the address it is found at. A client given an address and a server name sent
-/// the address, and a server that is not reached by its address - Cloudflare: 403 - refused it.
-/// </summary>
-[TestFixture]
-public class Http3ClientAuthorityTests
+namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP3.Api
 {
 
-    private const string ServerName = "app.example";
-
-    [Test]
-    public async Task AClientReachingTheServerByItsAddress_AsksForTheServerName()
+    /// <summary>
+    /// The :authority of the requests <see cref="Http3Client"/> builds itself: the name the server is
+    /// asked for, not the address it is found at. A client given an address and a server name sent
+    /// the address, and a server that is not reached by its address - Cloudflare: 403 - refused it.
+    /// </summary>
+    [TestFixture]
+    public class Http3ClientAuthorityTests
     {
-        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-        var request = new CertificateRequest($"CN={ServerName}", key, HashAlgorithmName.SHA256);
-        var san = new SubjectAlternativeNameBuilder();
-        san.AddDnsName(ServerName);
-        request.CertificateExtensions.Add(san.Build());
-        DateTimeOffset now = DateTimeOffset.UtcNow;
-        using ServerCertificate certificate = ServerCertificate.From(request.CreateSelfSigned(now.AddDays(-1), now.AddDays(30)));
 
-        var authorities = new List<string>();
-        await using var server = new Http3Server(certificate, received =>
+        private const string ServerName = "app.example";
+
+        [Test]
+        public async Task AClientReachingTheServerByItsAddress_AsksForTheServerName()
         {
+            using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            var request = new CertificateRequest($"CN={ServerName}", key, HashAlgorithmName.SHA256);
+            var san = new SubjectAlternativeNameBuilder();
+            san.AddDnsName(ServerName);
+            request.CertificateExtensions.Add(san.Build());
+            DateTimeOffset now = DateTimeOffset.UtcNow;
+            using ServerCertificate certificate = ServerCertificate.From(request.CreateSelfSigned(now.AddDays(-1), now.AddDays(30)));
+
+            var authorities = new List<string>();
+            await using var server = new Http3Server(certificate, received =>
+            {
+                lock (authorities)
+                    authorities.Add(received.Authority);
+                return new Http3Response { Status = 200 };
+            }, port: IPPort.Zero);
+            server.Start();
+
+            await using var client = new Http3Client("127.0.0.1", server.Port,
+                                                     new CertificateValidationOptions { CustomTrustRoots = [certificate.Certificate] },
+                                                     serverName: ServerName);
+            await client.ConnectAsync(TimeSpan.FromSeconds(10));
+            Http3Response get  = await client.GetAsync("/").WaitAsync(TimeSpan.FromSeconds(10));
+            Http3Response post = await client.PostAsync("/", [1, 2, 3]).WaitAsync(TimeSpan.FromSeconds(10));
+
+            Assert.That(get.Status,  Is.EqualTo(200));
+            Assert.That(post.Status, Is.EqualTo(200));
             lock (authorities)
-                authorities.Add(received.Authority);
-            return new Http3Response { Status = 200 };
-        }, port: IPPort.Zero);
-        server.Start();
+                Assert.That(authorities, Is.EqualTo(new[] { $"{ServerName}:{server.Port.ToInt32()}", $"{ServerName}:{server.Port.ToInt32()}" }));
+        }
 
-        await using var client = new Http3Client("127.0.0.1", server.Port,
-                                                 new CertificateValidationOptions { CustomTrustRoots = [certificate.Certificate] },
-                                                 serverName: ServerName);
-        await client.ConnectAsync(TimeSpan.FromSeconds(10));
-        Http3Response get  = await client.GetAsync("/").WaitAsync(TimeSpan.FromSeconds(10));
-        Http3Response post = await client.PostAsync("/", [1, 2, 3]).WaitAsync(TimeSpan.FromSeconds(10));
+        [TestCase("example.org",  443,  "example.org")]
+        [TestCase("example.org",  8443, "example.org:8443")]
+        [TestCase("192.0.2.1",    443,  "192.0.2.1")]
+        [TestCase("2001:db8::1",  443,  "[2001:db8::1]")]
+        [TestCase("2001:db8::1",  8443, "[2001:db8::1]:8443")]
+        [TestCase("[2001:db8::1]", 443, "[2001:db8::1]")]
+        public void TheAuthority_CarriesThePortOnlyWhereItIsNotTheDefault(string name, int port, string expected)
+            => Assert.That(Http3Client.Authority(name, IPPort.Parse((ushort)port)), Is.EqualTo(expected));
 
-        Assert.That(get.Status,  Is.EqualTo(200));
-        Assert.That(post.Status, Is.EqualTo(200));
-        lock (authorities)
-            Assert.That(authorities, Is.EqualTo(new[] { $"{ServerName}:{server.Port.ToInt32()}", $"{ServerName}:{server.Port.ToInt32()}" }));
     }
-
-    [TestCase("example.org",  443,  "example.org")]
-    [TestCase("example.org",  8443, "example.org:8443")]
-    [TestCase("192.0.2.1",    443,  "192.0.2.1")]
-    [TestCase("2001:db8::1",  443,  "[2001:db8::1]")]
-    [TestCase("2001:db8::1",  8443, "[2001:db8::1]:8443")]
-    [TestCase("[2001:db8::1]", 443, "[2001:db8::1]")]
-    public void TheAuthority_CarriesThePortOnlyWhereItIsNotTheDefault(string name, int port, string expected)
-        => Assert.That(Http3Client.Authority(name, IPPort.Parse((ushort)port)), Is.EqualTo(expected));
 
 }

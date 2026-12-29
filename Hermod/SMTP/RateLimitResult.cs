@@ -23,15 +23,18 @@ using org.GraphDefined.Vanaheimr.Illias;
 
 #endregion
 
-namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server;
-
-public enum RateLimitResult
+namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
 {
-    Allowed,
-    TooManyConnections,
-    TooManyConnectionsPerIp,
-    ConnectionRateExceeded,
-    AuthRateExceeded,
-    MessageRateExceeded,
-    Blacklisted
+
+    public enum RateLimitResult
+    {
+        Allowed,
+        TooManyConnections,
+        TooManyConnectionsPerIp,
+        ConnectionRateExceeded,
+        AuthRateExceeded,
+        MessageRateExceeded,
+        Blacklisted
+    }
+
 }

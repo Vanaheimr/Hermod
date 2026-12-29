@@ -22,67 +22,70 @@ using org.GraphDefined.Vanaheimr.Hermod.Quic.Tls.Crypto;
 
 #endregion
 
-namespace org.GraphDefined.Vanaheimr.Hermod.Quic.Crypto;
-
-/// <summary>
-/// Derivation of the Initial keys from the destination connection ID of the first client packet
-/// (RFC 9001, §5.2). Both sides know the DCID and can thus form the same keys – the Initial level
-/// is therefore only protected against off-path attackers, not confidential.
-/// </summary>
-public sealed class InitialSecrets
+namespace org.GraphDefined.Vanaheimr.Hermod.Quic.Crypto
 {
-    /// <summary>
-    /// Version-specific salt for QUIC v1 (RFC 9001, §5.2).
-    /// </summary>
-    public static ReadOnlySpan<byte> InitialSaltV1 =>
-    [
-        0x38, 0x76, 0x2c, 0xf7, 0xf5, 0x59, 0x34, 0xb3, 0x4d, 0x17,
-        0x9a, 0xe6, 0xa4, 0xc8, 0x0c, 0xad, 0xcc, 0xbb, 0x7f, 0x0a
-    ];
 
     /// <summary>
-    /// Initial uses fixed AEAD_AES_128_GCM with SHA-256 (RFC 9001, §5.2).
+    /// Derivation of the Initial keys from the destination connection ID of the first client packet
+    /// (RFC 9001, §5.2). Both sides know the DCID and can thus form the same keys – the Initial level
+    /// is therefore only protected against off-path attackers, not confidential.
     /// </summary>
-    private const int InitialKeyLength = 16;
-
-    /// <summary>
-    /// The shared <c>initial_secret</c> (HKDF-Extract).
-    /// </summary>
-    public byte[] InitialSecret { get; }
-
-    /// <summary>
-    /// Keys protecting the client packets.
-    /// </summary>
-    public TrafficKeys Client { get; }
-
-    /// <summary>
-    /// Keys protecting the server packets.
-    /// </summary>
-    public TrafficKeys Server { get; }
-
-    private InitialSecrets(byte[] initialSecret, TrafficKeys client, TrafficKeys server)
+    public sealed class InitialSecrets
     {
-        InitialSecret = initialSecret;
-        Client = client;
-        Server = server;
+        /// <summary>
+        /// Version-specific salt for QUIC v1 (RFC 9001, §5.2).
+        /// </summary>
+        public static ReadOnlySpan<byte> InitialSaltV1 =>
+        [
+            0x38, 0x76, 0x2c, 0xf7, 0xf5, 0x59, 0x34, 0xb3, 0x4d, 0x17,
+            0x9a, 0xe6, 0xa4, 0xc8, 0x0c, 0xad, 0xcc, 0xbb, 0x7f, 0x0a
+        ];
+
+        /// <summary>
+        /// Initial uses fixed AEAD_AES_128_GCM with SHA-256 (RFC 9001, §5.2).
+        /// </summary>
+        private const int InitialKeyLength = 16;
+
+        /// <summary>
+        /// The shared <c>initial_secret</c> (HKDF-Extract).
+        /// </summary>
+        public byte[] InitialSecret { get; }
+
+        /// <summary>
+        /// Keys protecting the client packets.
+        /// </summary>
+        public TrafficKeys Client { get; }
+
+        /// <summary>
+        /// Keys protecting the server packets.
+        /// </summary>
+        public TrafficKeys Server { get; }
+
+        private InitialSecrets(byte[] initialSecret, TrafficKeys client, TrafficKeys server)
+        {
+            InitialSecret = initialSecret;
+            Client = client;
+            Server = server;
+        }
+
+        /// <summary>
+        /// Derives the Initial keys for QUIC v1 from the <paramref name="destinationConnectionId"/>.
+        /// </summary>
+        public static InitialSecrets DeriveV1(ReadOnlySpan<byte> destinationConnectionId)
+        {
+            HashAlgorithmName hash = HashAlgorithmName.SHA256;
+
+            // initial_secret = HKDF-Extract(initial_salt, client_dst_connection_id)
+            byte[] initialSecret = TlsHkdf.Extract(hash, InitialSaltV1, destinationConnectionId);
+
+            byte[] clientSecret = TlsHkdf.ExpandLabel(hash, initialSecret, "client in", 32);
+            byte[] serverSecret = TlsHkdf.ExpandLabel(hash, initialSecret, "server in", 32);
+
+            TrafficKeys client = TrafficKeys.FromSecret(hash, clientSecret, InitialKeyLength);
+            TrafficKeys server = TrafficKeys.FromSecret(hash, serverSecret, InitialKeyLength);
+
+            return new InitialSecrets(initialSecret, client, server);
+        }
     }
 
-    /// <summary>
-    /// Derives the Initial keys for QUIC v1 from the <paramref name="destinationConnectionId"/>.
-    /// </summary>
-    public static InitialSecrets DeriveV1(ReadOnlySpan<byte> destinationConnectionId)
-    {
-        HashAlgorithmName hash = HashAlgorithmName.SHA256;
-
-        // initial_secret = HKDF-Extract(initial_salt, client_dst_connection_id)
-        byte[] initialSecret = TlsHkdf.Extract(hash, InitialSaltV1, destinationConnectionId);
-
-        byte[] clientSecret = TlsHkdf.ExpandLabel(hash, initialSecret, "client in", 32);
-        byte[] serverSecret = TlsHkdf.ExpandLabel(hash, initialSecret, "server in", 32);
-
-        TrafficKeys client = TrafficKeys.FromSecret(hash, clientSecret, InitialKeyLength);
-        TrafficKeys server = TrafficKeys.FromSecret(hash, serverSecret, InitialKeyLength);
-
-        return new InitialSecrets(initialSecret, client, server);
-    }
 }

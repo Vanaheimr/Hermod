@@ -21,103 +21,106 @@ using org.GraphDefined.Vanaheimr.Hermod.Quic.Core.Buffers;
 
 #endregion
 
-namespace org.GraphDefined.Vanaheimr.Hermod.HTTP3.Qpack;
-
-/// <summary>
-/// Huffman encoding/decoding per the static HPACK/QPACK table (RFC 7541, appendix B).
-/// Codes are prefix-free; the encoding pads at the end with 1 bits (the EOS prefix) to the byte boundary.
-/// </summary>
-internal static partial class Huffman
+namespace org.GraphDefined.Vanaheimr.Hermod.HTTP3.Qpack
 {
-    // (bit length << 32) | code  ->  symbol. Prefix-freeness guarantees at most one match per step.
-    // Lazy, since the field initialisation order across partial-class files (Table) is not guaranteed.
-    private static Dictionary<long, int>? _decodeMap;
-    private static Dictionary<long, int> DecodeMap => _decodeMap ??= BuildDecodeMap();
-
-    private static Dictionary<long, int> BuildDecodeMap()
-    {
-        var map = new Dictionary<long, int>(Table.Length);
-        for (int sym = 0; sym < Table.Length; sym++)
-            map[Key(Table[sym].Bits, Table[sym].Code)] = sym;
-        return map;
-    }
-
-    private static long Key(int bits, uint code) => ((long)bits << 32) | code;
 
     /// <summary>
-    /// Length of the Huffman-encoded form of <paramref name="data"/> in bytes.
+    /// Huffman encoding/decoding per the static HPACK/QPACK table (RFC 7541, appendix B).
+    /// Codes are prefix-free; the encoding pads at the end with 1 bits (the EOS prefix) to the byte boundary.
     /// </summary>
-    public static int EncodedLength(ReadOnlySpan<byte> data)
+    internal static partial class Huffman
     {
-        long bits = 0;
-        foreach (byte b in data)
-            bits += Table[b].Bits;
-        return (int)((bits + 7) / 8);
-    }
+        // (bit length << 32) | code  ->  symbol. Prefix-freeness guarantees at most one match per step.
+        // Lazy, since the field initialisation order across partial-class files (Table) is not guaranteed.
+        private static Dictionary<long, int>? _decodeMap;
+        private static Dictionary<long, int> DecodeMap => _decodeMap ??= BuildDecodeMap();
 
-    /// <summary>
-    /// Huffman-encodes <paramref name="data"/> and writes the result into <paramref name="writer"/>.
-    /// </summary>
-    public static void Encode(ref BufferWriter writer, ReadOnlySpan<byte> data)
-    {
-        ulong buffer = 0;
-        int bitCount = 0;
-        foreach (byte b in data)
+        private static Dictionary<long, int> BuildDecodeMap()
         {
-            (uint code, byte bits) = Table[b];
-            buffer = (buffer << bits) | code;
-            bitCount += bits;
-            while (bitCount >= 8)
-            {
-                bitCount -= 8;
-                writer.WriteByte((byte)(buffer >> bitCount));
-            }
+            var map = new Dictionary<long, int>(Table.Length);
+            for (int sym = 0; sym < Table.Length; sym++)
+                map[Key(Table[sym].Bits, Table[sym].Code)] = sym;
+            return map;
         }
-        if (bitCount > 0)
+
+        private static long Key(int bits, uint code) => ((long)bits << 32) | code;
+
+        /// <summary>
+        /// Length of the Huffman-encoded form of <paramref name="data"/> in bytes.
+        /// </summary>
+        public static int EncodedLength(ReadOnlySpan<byte> data)
         {
-            // Pad with 1 bits (the EOS prefix).
-            int pad = 8 - bitCount;
-            byte last = (byte)((buffer << pad) | ((1u << pad) - 1));
-            writer.WriteByte(last);
+            long bits = 0;
+            foreach (byte b in data)
+                bits += Table[b].Bits;
+            return (int)((bits + 7) / 8);
         }
-    }
 
-    /// <summary>
-    /// Decodes a Huffman-encoded byte sequence. Returns <c>false</c> for an invalid encoding.
-    /// </summary>
-    public static bool TryDecode(ReadOnlySpan<byte> data, out byte[] result)
-    {
-        result = [];
-        var output = new List<byte>(data.Length * 2);
-        uint code = 0;
-        int len = 0;
-
-        foreach (byte b in data)
+        /// <summary>
+        /// Huffman-encodes <paramref name="data"/> and writes the result into <paramref name="writer"/>.
+        /// </summary>
+        public static void Encode(ref BufferWriter writer, ReadOnlySpan<byte> data)
         {
-            for (int i = 7; i >= 0; i--)
+            ulong buffer = 0;
+            int bitCount = 0;
+            foreach (byte b in data)
             {
-                code = (code << 1) | (uint)((b >> i) & 1);
-                len++;
-                if (len > 30)
-                    return false; // no code longer than 30 bits
-                if (DecodeMap.TryGetValue(Key(len, code), out int sym))
+                (uint code, byte bits) = Table[b];
+                buffer = (buffer << bits) | code;
+                bitCount += bits;
+                while (bitCount >= 8)
                 {
-                    if (sym == 256)
-                        return false; // EOS must not occur inside a string
-                    output.Add((byte)sym);
-                    code = 0;
-                    len = 0;
+                    bitCount -= 8;
+                    writer.WriteByte((byte)(buffer >> bitCount));
                 }
             }
+            if (bitCount > 0)
+            {
+                // Pad with 1 bits (the EOS prefix).
+                int pad = 8 - bitCount;
+                byte last = (byte)((buffer << pad) | ((1u << pad) - 1));
+                writer.WriteByte(last);
+            }
         }
 
-        // The remainder must be valid padding: fewer than 8 bits, all 1 (a prefix of EOS).
-        if (len >= 8)
-            return false;
-        if (len > 0 && code != (1u << len) - 1)
-            return false;
+        /// <summary>
+        /// Decodes a Huffman-encoded byte sequence. Returns <c>false</c> for an invalid encoding.
+        /// </summary>
+        public static bool TryDecode(ReadOnlySpan<byte> data, out byte[] result)
+        {
+            result = [];
+            var output = new List<byte>(data.Length * 2);
+            uint code = 0;
+            int len = 0;
 
-        result = [.. output];
-        return true;
+            foreach (byte b in data)
+            {
+                for (int i = 7; i >= 0; i--)
+                {
+                    code = (code << 1) | (uint)((b >> i) & 1);
+                    len++;
+                    if (len > 30)
+                        return false; // no code longer than 30 bits
+                    if (DecodeMap.TryGetValue(Key(len, code), out int sym))
+                    {
+                        if (sym == 256)
+                            return false; // EOS must not occur inside a string
+                        output.Add((byte)sym);
+                        code = 0;
+                        len = 0;
+                    }
+                }
+            }
+
+            // The remainder must be valid padding: fewer than 8 bits, all 1 (a prefix of EOS).
+            if (len >= 8)
+                return false;
+            if (len > 0 && code != (1u << len) - 1)
+                return false;
+
+            result = [.. output];
+            return true;
+        }
     }
+
 }

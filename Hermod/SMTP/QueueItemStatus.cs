@@ -24,13 +24,16 @@ using System.Threading.Channels;
 
 #endregion
 
-namespace org.GraphDefined.Vanaheimr.Hermod.SMTP;
-
-public enum QueueItemStatus
+namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 {
-    Pending,
-    Processing,
-    Deferred,
-    Failed,
-    Delivered
+
+    public enum QueueItemStatus
+    {
+        Pending,
+        Processing,
+        Deferred,
+        Failed,
+        Delivered
+    }
+
 }
