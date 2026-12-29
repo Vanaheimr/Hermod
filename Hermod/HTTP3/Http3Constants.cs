@@ -111,6 +111,12 @@ public static class Http3Error
     public const ulong QpackEncoderStreamError = 0x0201;
 
     /// <summary>
+    /// QPACK_DECODER_STREAM_ERROR (RFC 9204 §6, 0x0202): a decoder instruction could not be processed
+    /// - or a server that accepted 0-RTT changed its table capacity (§3.2.3).
+    /// </summary>
+    public const ulong QpackDecoderStreamError = 0x0202;
+
+    /// <summary>
     /// H3_DATAGRAM_ERROR (RFC 9297, value 0x33): violations of the HTTP datagram format
     /// (connection error) or datagrams for requests without datagram semantics (stream error).
     /// </summary>

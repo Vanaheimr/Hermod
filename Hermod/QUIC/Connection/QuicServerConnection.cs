@@ -96,7 +96,8 @@ public sealed class QuicServerConnection : QuicEndpoint
         ClientCertificateOptions? clientCertificate = null,
         int maxDatagramSizeCeiling = PathMtuDiscovery.DefaultSearchCeiling,
         PreferredAddress? preferredAddress = null,
-        Tls.Ech.EchServerOptions? ech = null)
+        Tls.Ech.EchServerOptions? ech = null,
+        EarlyDataApplication? earlyDataApplication = null)
         : base(transportParameters, version, timeProvider, qlog,
                sourceConnectionId: validatedRetry?.RetrySourceConnectionId,
                maxDatagramSizeCeiling: maxDatagramSizeCeiling)
@@ -131,7 +132,22 @@ public sealed class QuicServerConnection : QuicEndpoint
         _maxEarlyDataSize = maxEarlyDataSize;
         _clientCertificate = clientCertificate;
         _ech = ech;
+        _earlyDataApplication = earlyDataApplication;
     }
+
+    private readonly EarlyDataApplication? _earlyDataApplication;
+
+    /// <summary>
+    /// Whether 0-RTT can be accepted with a ticket: only where no limit a client may have remembered
+    /// with it is above the one of today (RFC 9000 §7.4.1), and the application agrees. Rejected, the
+    /// client sends the data again after the handshake, by the limits of today.
+    /// </summary>
+    private bool AcceptsEarlyData(ResumptionLookup ticket)
+        => TransportParameters.TryDecode(ticket.TransportParameters, out TransportParameters? remembered) &&
+           TransportParameters.TryDecode(LocalParams.Encode(), out TransportParameters? current) &&
+           current!.ShortOf(remembered!) is null &&
+           (_earlyDataApplication is null ||
+            ticket.ApplicationState is { } state && _earlyDataApplication.Accepts(state));
 
     /// <summary>
     /// The outcome of client authentication (mutual TLS, RFC 8446 §4.3.2): whether one was asked
@@ -270,7 +286,8 @@ public sealed class QuicServerConnection : QuicEndpoint
         _serverTls = new TlsServerHandshake(_certificate, LocalParams.Encode(),
             preferredCipherSuites: _preferredCipherSuites, preferredGroups: _preferredGroups,
             resumptionCache: _resumptionCache, maxEarlyDataSize: _maxEarlyDataSize, keyLog: _keyLog,
-            clientCertificate: _clientCertificate, ech: _ech);
+            clientCertificate: _clientCertificate, ech: _ech,
+            acceptEarlyData: AcceptsEarlyData, applicationState: _earlyDataApplication?.State);
         TlsHandshake = _serverTls;
 
         InstallInitialKeys(initialKeyDcid);

@@ -78,6 +78,32 @@ internal sealed class Http3Qpack
     public ulong? PeerMaxFieldSectionSize { get; private set; }
 
     /// <summary>
+    /// The payload of the peer's SETTINGS frame, once it is in: what a client notes down with its
+    /// tickets, for 0-RTT (RFC 9114 §7.2.4.2).
+    /// </summary>
+    public byte[]? PeerSettings { get; private set; }
+
+    /// <summary>
+    /// Client: the SETTINGS remembered with the ticket this connection resumes with. A limit in them
+    /// holds until the server's new SETTINGS are in (RFC 9114 §7.2.4.2). What they permit is not made
+    /// use of ahead of those.
+    /// </summary>
+    public Http3RememberedSettings? RememberedSettings
+    {
+        get;
+        init
+        {
+            field = value;
+            PeerMaxFieldSectionSize = value?.MaxFieldSectionSize;
+        }
+    }
+
+    /// <summary>
+    /// Client: whether the server accepted 0-RTT. Its SETTINGS then have to live up to the remembered ones.
+    /// </summary>
+    public Func<bool>? EarlyDataAccepted { get; init; }
+
+    /// <summary>
     /// The peer (server) permits Extended CONNECT (SETTINGS_ENABLE_CONNECT_PROTOCOL = 1,
     /// RFC 8441 §3 / RFC 9220 §3). Without this setting the client MUST NOT send :protocol.
     /// </summary>
@@ -536,6 +562,7 @@ internal sealed class Http3Qpack
     /// </summary>
     private bool ParseSettings(ReadOnlySpan<byte> payload)
     {
+        PeerMaxFieldSectionSize = null; // a remembered one holds no longer
         var reader = new BufferReader(payload);
         var seen = new HashSet<ulong>();
         while (reader.Remaining > 0)
@@ -610,6 +637,13 @@ internal sealed class Http3Qpack
             else if (id == WebTransport.WebTransportConstants.SettingInitialMaxData)
                 PeerWtInitialMaxData = value;
         }
+        if (RememberedSettings is { } remembered && EarlyDataAccepted?.Invoke() == true &&
+            Http3RememberedSettings.Parse(payload) is { } current && remembered.BrokenBy(current) is { } broken)
+        {
+            _fatal(broken.ErrorCode, broken.Reason);
+            return false;
+        }
+        PeerSettings = payload.ToArray();
         _peerSettingsSeen = true;
         return true;
     }

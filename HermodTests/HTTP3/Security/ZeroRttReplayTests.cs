@@ -162,7 +162,9 @@ public class ZeroRttReplayTests
             return Handler(request);
         }
 
-        using var server = new Http3ServerConnection(cert, CountingHandler, resumptionCache: cache, maxEarlyDataSize: MaxEarly);
+        // The server handles requests out of 0-RTT data at once: the worst case for a replay.
+        using var server = new Http3ServerConnection(cert, CountingHandler, resumptionCache: cache, maxEarlyDataSize: MaxEarly,
+                                                     acceptEarlyData: _ => true);
         using var client = new Http3ClientConnection("localhost", certificateValidation: validation, resumptionTicket: ticket);
         client.Start();
         client.InitializeHttp3();
@@ -190,11 +192,12 @@ public class ZeroRttReplayTests
         Assert.That(server.EarlyDataAccepted, Is.True, "The genuine connection must get 0-RTT.");
         Assert.That(response!.Status, Is.EqualTo(200));
         Assert.That(handlerCalls, Is.EqualTo(1));
-        Assert.That(capturedFlight, Is.Not.Empty, "The attacker has something to replay.");
+        // Until 2026-12-29 no 0-RTT packet ever left, and the attacker replayed a bare ClientHello.
+        Assert.That(capturedFlight.Any(dg => (dg[0] & 0xf0) == 0xd0), Is.True, "The attacker has the request to replay.");
 
         // --- The attacker replays the recorded flight against a fresh connection of the same server ---
         using var replayTarget = new Http3ServerConnection(cert, CountingHandler, resumptionCache: cache,
-                                                           maxEarlyDataSize: MaxEarly);
+                                                           maxEarlyDataSize: MaxEarly, acceptEarlyData: _ => true);
         foreach (byte[] dg in capturedFlight)
             replayTarget.ProcessDatagram(dg);
         for (int round = 0; round < 10; round++)

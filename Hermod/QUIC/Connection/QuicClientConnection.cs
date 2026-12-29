@@ -90,8 +90,11 @@ public sealed class QuicClientConnection : QuicEndpoint
             resumptionTicket: resumptionTicket, timeProvider: TimeProvider, keyLog: keyLog,
             clientCertificate: clientCertificate, echConfigs: echConfigs, greaseEch: greaseEch);
         TlsHandshake = _tls;
+        _resumptionTicket = resumptionTicket;
         InstallInitialKeys(_originalDcid);
     }
+
+    private readonly ResumptionTicket? _resumptionTicket;
 
     /// <summary>
     /// <c>true</c> once the client has produced its Finished.
@@ -292,7 +295,15 @@ public sealed class QuicClientConnection : QuicEndpoint
     /// <summary>
     /// Starts the handshake (builds the ClientHello).
     /// </summary>
-    public void Start() => _tls.Start();
+    public void Start()
+    {
+        _tls.Start();
+        if (_tls.OffersEarlyData && _resumptionTicket is { } ticket &&
+            TransportParameters.TryDecode(ticket.PeerTransportParameters, out TransportParameters? remembered) && remembered is not null)
+            RememberPeerParameters(remembered);
+    }
+
+    protected override bool MaySendEarlyData => _tls.OffersEarlyData;
 
     /// <summary>
     /// Opens a client-initiated bidirectional stream (e.g. an HTTP/3 request).
@@ -362,6 +373,7 @@ public sealed class QuicClientConnection : QuicEndpoint
         _retryScid = retrySource;            // for the §7.3 check of retry_source_connection_id
         _dcidLearned = true;                 // change the DCID only once (RFC 9000 §7.2): now = Retry SCID
         ApplyRetry(retrySource, token);      // new Initial keys + token + CRYPTO offset 0
+        TakeBackEarlyData();                 // the server has dropped it (RFC 9000 §17.2.3)
         _tls.ResendClientHello();
     }
 

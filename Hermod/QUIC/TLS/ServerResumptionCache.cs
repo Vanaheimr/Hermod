@@ -39,6 +39,18 @@ public sealed record ResumptionLookup(byte[] Psk, CipherSuite CipherSuite, bool 
     /// against key pins; else <c>null</c>.
     /// </summary>
     public TLSPeerKey? ClientKey { get; init; }
+
+    /// <summary>
+    /// The transport parameters the server sent in the handshake the ticket was issued in: what a
+    /// client keeps to in its 0-RTT packets (RFC 9000 §7.4.1).
+    /// </summary>
+    public byte[] TransportParameters { get; init; } = [];
+
+    /// <summary>
+    /// What the application protocol noted down when the ticket was issued, as HTTP/3 its SETTINGS
+    /// (RFC 9114 §7.2.4.2), or <c>null</c>.
+    /// </summary>
+    public byte[]? ApplicationState { get; init; }
 }
 
 /// <summary>
@@ -81,7 +93,8 @@ public sealed class ServerResumptionCache
         uint AgeAdd,
         DateTimeOffset IssuedAt,
         uint LifetimeSeconds,
-        TLSPeerKey? ClientKey);
+        TLSPeerKey? ClientKey,
+        byte[]? ApplicationState);
 
     // Insertion-ordered ⇒ the oldest entry is the first one, which makes eviction O(1) amortised.
     private readonly Dictionary<string, Entry> _entries = [];
@@ -122,12 +135,13 @@ public sealed class ServerResumptionCache
     /// resumption shows no key, and the server takes the ticket only while this key's pin is
     /// still among its pins.
     /// </param>
+    /// <param name="applicationState">What the application protocol needs to decide about 0-RTT with this ticket.</param>
     public byte[] Issue(byte[] psk, CipherSuite cipherSuite, uint maxEarlyDataSize, byte[] transportParameters,
-                        uint ageAdd, uint lifetimeSeconds, TLSPeerKey? clientKey = null)
+                        uint ageAdd, uint lifetimeSeconds, TLSPeerKey? clientKey = null, byte[]? applicationState = null)
     {
         byte[] identity = RandomNumberGenerator.GetBytes(32);
         var entry = new Entry(psk, cipherSuite, maxEarlyDataSize, transportParameters,
-                              ageAdd, _timeProvider.GetUtcNow(), lifetimeSeconds, clientKey);
+                              ageAdd, _timeProvider.GetUtcNow(), lifetimeSeconds, clientKey, applicationState);
 
         lock (_lock)
         {
@@ -168,7 +182,11 @@ public sealed class ServerResumptionCache
 
             lookup = new ResumptionLookup(entry.Psk, entry.CipherSuite,
                                           IsFresh(entry, obfuscatedTicketAge, now))
-                     { ClientKey = entry.ClientKey };
+                     {
+                         ClientKey = entry.ClientKey,
+                         TransportParameters = entry.TransportParameters,
+                         ApplicationState = entry.ApplicationState,
+                     };
             return true;
         }
     }

@@ -139,9 +139,8 @@ public class EncryptedClientHelloTests
 
     /// <summary>
     /// A request made before the handshake, with the ticket and the ECH configuration given: what
-    /// the server got to read, and the response. 0-RTT is negotiated here, but the request does not
-    /// leave as early data yet, with ECH or without: the client knows no flow control limits
-    /// before the handshake, as it does not take them from the ticket (RFC 9000 §7.4.1).
+    /// the server got to read, and the response. With a ticket it leaves as early data, and the
+    /// server handles it at once.
     /// </summary>
     private static (Http3ClientConnection Client, Http3ServerConnection Server, Http3Response? Response) Request(
         ServerCertificate certificate, ServerResumptionCache cache, EchServerKey serverKey, EchConfig config,
@@ -150,6 +149,7 @@ public class EncryptedClientHelloTests
         var server = new Http3ServerConnection(certificate,
                                                request => { requested.Add(request.Path); return new Http3Response { Status = 200 }; },
                                                resumptionCache: cache, maxEarlyDataSize: 0xffffffff,
+                                               acceptEarlyData: _ => true,
                                                ech: new EchServerOptions { Keys = [serverKey] });
         var client = new Http3ClientConnection(SecretName,
                                                certificateValidation: new CertificateValidationOptions { CustomTrustRoots = [certificate.Certificate] },
@@ -161,7 +161,12 @@ public class EncryptedClientHelloTests
         Http3Response? response = null;
         for (int round = 0; round < 40 && (response is null || client.NewSessionTickets.Count == 0); round++)
         {
-            foreach (byte[] datagram in client.GetDatagramsToSend().ToArray()) server.ProcessDatagram(datagram);
+            byte[][] flight = [.. client.GetDatagramsToSend()];
+            if (round == 0)
+                Assert.That(flight.Any(datagram => (datagram[0] & 0xf0) == 0xd0), Is.EqualTo(ticket is not null), "0-RTT packets");
+            foreach (byte[] datagram in flight) server.ProcessDatagram(datagram);
+            if (round == 0)
+                Assert.That(requested, Has.Count.EqualTo(server.EarlyDataAccepted ? 1 : 0), "Read from the first flight, or not at all.");
             foreach (byte[] datagram in server.GetDatagramsToSend().ToArray()) client.ProcessDatagram(datagram);
             client.TryGetResponse(stream, out response);
         }
