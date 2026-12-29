@@ -252,16 +252,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Clients
         private static String[] AddressesOf(DNSInfo Answer)
             => [.. Answer.Answers.OfType<A>().Select(a => a.IPv4Address.ToString())];
 
-        private static async Task Eventually(Func<Boolean> Holds, String What)
+        private static async Task Eventually(Func<Boolean> Holds, String What, TimeSpan? Within = null)
         {
 
-            var since = Stopwatch.GetTimestamp();
+            var since  = Stopwatch.GetTimestamp();
+            var within = Within ?? TimeSpan.FromSeconds(10);
 
             while (!Holds())
             {
 
-                if (Stopwatch.GetElapsedTime(since) > TimeSpan.FromSeconds(10))
-                    Assert.Fail($"{What} did not happen within 10 s.");
+                if (Stopwatch.GetElapsedTime(since) > within)
+                    Assert.Fail($"{What} did not happen within {within.TotalSeconds} s.");
 
                 await Task.Delay(20);
 
@@ -593,10 +594,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Clients
 
         /// <summary>
         /// Section 3.4 of the white paper: the timeout of edns-tcp-keepalive (RFC 7828) "applies to the
-        /// channel". The server advertises two seconds; the client closes its channel before they are over
+        /// channel". The server advertises ten seconds; the client closes its channel before they are over
         /// - the server reads the end of it - and keeps the SSH connection, on which the next query
         /// opens a new channel.
         /// </summary>
+        /// <remarks>
+        /// The client closes after nine tenths of the timeout, so ten seconds leave a busy machine one
+        /// second to get to it. Two seconds left 200 ms, and a CI run missed them by 57 ms.
+        /// </remarks>
         [Test]
         [CancelAfter(30000)]
         public async Task AKeepaliveTimeout_ClosesTheChannelBeforeItExpires_AndNotTheConnection(CancellationToken CancellationToken)
@@ -613,7 +618,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Clients
                     while (await ReadQueryAsync(channel, token) is Byte[] query)
                     {
                         // TIMEOUT is in units of 100 ms.
-                        await WriteAnswerAsync(channel, ScriptedDNSTCPServer.Answer(query, 20), token);
+                        await WriteAnswerAsync(channel, ScriptedDNSTCPServer.Answer(query, 100), token);
                         answered = Stopwatch.GetTimestamp();
                     }
                 }
@@ -631,13 +636,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Clients
             var connection = client.Connection;
 
             Assert.That(AddressesOf(first),             Is.EqualTo(new[] { "192.0.2.1" }));
-            Assert.That(client.ServerKeepaliveTimeout,  Is.EqualTo(TimeSpan.FromSeconds(2)));
+            Assert.That(client.ServerKeepaliveTimeout,  Is.EqualTo(TimeSpan.FromSeconds(10)));
 
-            await Eventually(() => !ended.IsEmpty, "The client closing its channel");
+            await Eventually(() => !ended.IsEmpty, "The client closing its channel", TimeSpan.FromSeconds(20));
 
             Assert.Multiple(() => {
                 Assert.That(ended.Single().Channel,          Is.EqualTo(1));
-                Assert.That(ended.Single().AfterTheAnswer,   Is.InRange(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2)), "the client did not close its channel shortly before the timeout the server advertised");
+                Assert.That(ended.Single().AfterTheAnswer,   Is.InRange(TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(10)), "the client did not close its channel shortly before the timeout the server advertised");
                 Assert.That(client.Connection,               Is.SameAs(connection),                       "the SSH connection went with the channel");
             });
 
