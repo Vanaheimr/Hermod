@@ -62,16 +62,31 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                    _                                => SendStatus.TempFail
                };
 
+        /// <summary>
+        /// Whether the next hop did not refuse the recipient, but one more recipient in this
+        /// transaction: "452 4.5.3 Too many recipients", 452 or 552 without an enhanced status code
+        /// (RFC 5321 §4.5.3.1.10), any 4yz with X.5.3 (RFC 3463 §3.6). The next transaction has room
+        /// again.
+        /// </summary>
+        public Boolean IsOverTheLimit
+            => Status == SendStatus.TempFail &&
+               (Code is 452 or 552
+                    ? IsTooManyRecipients()
+                    : Code is >= 400 and < 500 && EnhancedStatus() is [ _, "5", "3" ]);
+
         // The enhanced status code of the text, if it has one: "X.5.3", too many recipients
         // (RFC 3463 §3.6), or none at all.
         private Boolean IsTooManyRecipients()
+            => EnhancedStatus() is null or [ _, "5", "3" ];
+
+        private String[]? EnhancedStatus()
         {
 
-            var first = Text.TrimStart().Split(' ', 2)[0];
-            var parts = first.Split('.');
+            var parts = Text.TrimStart().Split(' ', 2)[0].Split('.');
 
-            return parts.Length != 3 || !parts.All(part => part.Length > 0 && part.All(Char.IsAsciiDigit))
-                       || (parts[1] == "5" && parts[2] == "3");
+            return parts.Length == 3 && parts.All(part => part.Length > 0 && part.All(Char.IsAsciiDigit))
+                       ? parts
+                       : null;
 
         }
 

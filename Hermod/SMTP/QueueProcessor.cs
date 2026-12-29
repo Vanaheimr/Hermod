@@ -17,8 +17,11 @@
 
 #region Usings
 
+using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading.Channels;
 using System.Collections.Concurrent;
+using System.Security.Cryptography;
 using org.GraphDefined.Vanaheimr.Illias;
 
 #endregion
@@ -30,7 +33,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
     /// Event-based queue processor using Channel&lt;T&gt; for zero-latency delivery.
     /// No polling - reacts immediately when new mail is queued.
     /// </summary>
-    public sealed class QueueProcessor : IAsyncDisposable
+    public sealed partial class QueueProcessor : IAsyncDisposable
     {
 
         private readonly IMailQueue                                    mailQueue;
@@ -181,6 +184,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             {
                 await foreach (var mail in mailQueue.NewMailReader.ReadAllAsync(ct))
                 {
+
+                    // New in the queue, but not to be tried yet: a retry for some recipients of
+                    // another message (HandleMixedOutcomeAsync). The retry check finds it when it
+                    // is due.
+                    if (mail.Status == QueueItemStatus.Deferred && mail.NextRetry > Timestamp.Now)
+                        continue;
+
                     // Skip if already being processed (deduplication)
                     if (!_processingIds.TryAdd(mail.Id, true))
                     {
@@ -551,18 +561,28 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         /// The next hop answered the recipients differently. RFC 5321 §6.1: a server that accepted a
         /// message "MUST NOT lose" it - those accepted have it, each recipient refused gets a
         /// bounce to the sender, and those refused for now go back into the queue on their own,
-        /// with the retry count and schedule the message had. The message is done when all of that
-        /// is in the queue, not before (HandleDeliveryResultAsync).
+        /// with the retry count and schedule the message had - or are given up on, and bounced, as
+        /// a message refused for now is. The message is done when all of that is in the queue, not
+        /// before (HandleDeliveryResultAsync).
         /// </summary>
+        /// <remarks>
+        /// Recipients over the number the next hop takes in a transaction were not refused: RFC 5321
+        /// §4.5.3.1.8 has a client "be prepared to transmit in 100-recipient "chunks"". They go at
+        /// once, in a transaction of their own, and it does not count as a retry. That ends: only
+        /// after a transaction that took some of them, and when none is taken they are refused for
+        /// now like any other.
+        /// </remarks>
         private async Task HandleMixedOutcomeAsync(QueuedMail mail, SendResult result)
         {
 
             var accepted   = result.Recipients.Where(outcome => outcome.Status == SendStatus.Success). Select(outcome => outcome.Recipient).ToArray();
             var refused    = result.Recipients.Where(outcome => outcome.Status == SendStatus.PermFail).ToArray();
             var refusedNow = result.Recipients.Where(outcome => outcome.Status == SendStatus.TempFail).ToArray();
+            var overLimit  = accepted.Length > 0 ? refusedNow.Where(outcome =>  outcome.IsOverTheLimit).ToArray() : [];
+            var waiting    = accepted.Length > 0 ? refusedNow.Where(outcome => !outcome.IsOverTheLimit).ToArray() : refusedNow;
 
             logger.Log(LogLevel.Info,
-                $"Partly delivered {mail.Id} via {result.RemoteMx}: {accepted.Length} accepted, {refused.Length} refused, {refusedNow.Length} to retry");
+                $"Partly delivered {mail.Id} via {result.RemoteMx}: {accepted.Length} accepted, {refused.Length} refused, {waiting.Length} to retry, {overLimit.Length} for the next transaction");
 
             mail.RemoteMx        = result.RemoteMx;
             mail.RemoteResponse  = result.ResponseText;
@@ -574,18 +594,48 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                 await bounceHandler.SendBounceAsync(CopyFor(mail, [ outcome.Recipient ], "refused"),
                                                     SendResult.PermFail(outcome.Code, outcome.Reply ?? outcome.Text, result.RemoteMx));
 
-            if (refusedNow.Length > 0)
+            if (overLimit.Length > 0)
             {
 
-                var retry        = CopyFor(mail, [.. refusedNow.Select(outcome => outcome.Recipient)], $"retry-{mail.RetryCount + 1}");
-                retry.RetryCount = (UInt16) (mail.RetryCount + 1);
-                retry.LastError  = $"{refusedNow[0].Code} {refusedNow[0].Text}";
-                retry.RemoteMx   = result.RemoteMx;
-                retry.NextRetry  = RetryCalculator.GetNextRetryTime(retry.RetryCount, queueProcessorConfig.RetryIntervals);
-                retry.Status     = QueueItemStatus.Deferred;
+                var next         = CopyFor(mail, [.. overLimit.Select(outcome => outcome.Recipient)], $"next-{mail.RetryCount + 1}");
+                next.RetryCount  = mail.RetryCount;
+                next.LastError   = $"{overLimit[0].Code} {overLimit[0].Text}";
 
-                await mailQueue.EnqueueAsync(retry);
-                Changed(retry);
+                await mailQueue.EnqueueAsync(next);
+                Changed(next);
+
+            }
+
+            if (waiting.Length > 0)
+            {
+
+                var retry        = CopyFor(mail, [.. waiting.Select(outcome => outcome.Recipient)], $"retry-{mail.RetryCount + 1}");
+                retry.RetryCount = (UInt16) (mail.RetryCount + 1);
+                retry.LastError  = $"{waiting[0].Code} {waiting[0].Text}";
+
+                if (RetryCalculator.ShouldGiveUp(retry, queueProcessorConfig.MaxRetries, queueProcessorConfig.GiveUpAfter))
+                {
+
+                    logger.Log(LogLevel.Warning,
+                        $"✗ Giving up on {String.Join(", ", retry.EnvelopeTo)} of {mail.Id} after {retry.RetryCount} attempts: {retry.LastError}");
+
+                    foreach (var outcome in waiting)
+                        await bounceHandler.SendBounceAsync(CopyFor(mail, [ outcome.Recipient ], "given-up"),
+                                                            SendResult.TempFail(outcome.Code, outcome.Reply ?? outcome.Text, result.RemoteMx));
+
+                }
+
+                else
+                {
+
+                    // Deferred: ConsumeNewMailsAsync leaves it until it is due.
+                    retry.NextRetry  = RetryCalculator.GetNextRetryTime(retry.RetryCount, queueProcessorConfig.RetryIntervals);
+                    retry.Status     = QueueItemStatus.Deferred;
+
+                    await mailQueue.EnqueueAsync(retry);
+                    Changed(retry);
+
+                }
 
             }
 
@@ -633,7 +683,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         private static QueuedMail CopyFor(QueuedMail mail, String[] recipients, String suffix)
 
             => new () {
-                   Id              = $"{mail.Id}.{suffix}",
+                   Id              = CopyId(mail.Id, suffix),
                    EnvelopeFrom    = mail.EnvelopeFrom,
                    EnvelopeTo      = recipients,
                    MessageContent  = mail.MessageContent,
@@ -651,6 +701,26 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                    RemoteMx        = mail.RemoteMx,
                    RemoteResponse  = mail.RemoteResponse
                };
+
+        [GeneratedRegex(@"\.(retry|next)-[0-9]+(-[0-9a-f]{16})?$", RegexOptions.CultureInvariant)]
+        private static partial Regex CopySuffix();
+
+        /// <summary>
+        /// The id of a copy: that of the message and the suffix. A copy of a copy has a hash of the
+        /// id it was made from instead of that id's own suffix. The id is a file name in the queue
+        /// (FileMailQueue), and must not grow with every transaction; and it is the same when the
+        /// copy is made again after a crash, so that it replaces the first one.
+        /// </summary>
+        private static String CopyId(String id, String suffix)
+        {
+
+            var copyOf = CopySuffix().Match(id);
+
+            return copyOf.Success
+                       ? $"{id[..copyOf.Index]}.{suffix}-{Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(id)))[..16]}"
+                       : $"{id}.{suffix}";
+
+        }
 
         #region Failed destinations
 
