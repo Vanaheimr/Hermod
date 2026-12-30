@@ -73,6 +73,21 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
             public Action<Int32>?  OnWrite  { get; set; }
 
             /// <summary>
+            /// Whether this write fails, as one to a full disk does: the entry stays as it was.
+            /// </summary>
+            public volatile Func<QueuedMail, Boolean>?  FailWhen;
+
+            /// <summary>
+            /// How many of the next looks for messages that are due fail.
+            /// </summary>
+            public Int32  LooksThatFail;
+
+            /// <summary>
+            /// How often somebody looked for messages that are due.
+            /// </summary>
+            public volatile Int32  Looks;
+
+            /// <summary>
             /// What the queue held after each write.
             /// </summary>
             public Entry[][] States
@@ -93,6 +108,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
                 ct.ThrowIfCancellationRequested();
 
+                if (FailWhen?.Invoke(Mail) == true)
+                    throw new IOException("The test's disk is full");
+
                 Int32 number;
 
                 lock (sync)
@@ -107,15 +125,20 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
             }
 
+            private Task<IReadOnlyList<QueuedMail>> Look()
+                => ++Looks <= LooksThatFail
+                       ? Task.FromException<IReadOnlyList<QueuedMail>>(new IOException("The test's disk cannot be read"))
+                       : Task.FromResult<IReadOnlyList<QueuedMail>>([]);
+
             public Task EnqueueAsync(QueuedMail mail, CancellationToken ct = default)                                   => Write(mail, ct);
             public Task UpdateAsync (QueuedMail mail, CancellationToken ct = default)                                   => Write(mail, ct);
-            public Task<IReadOnlyList<QueuedMail>> GetPendingAsync(Int32 maxItems = 50, CancellationToken ct = default) => Task.FromResult<IReadOnlyList<QueuedMail>>([]);
+            public Task<IReadOnlyList<QueuedMail>> GetPendingAsync(Int32 maxItems = 50, CancellationToken ct = default) => Look();
             public Task<QueuedMail?> GetByIdAsync(String id, CancellationToken ct = default)                            => Task.FromResult<QueuedMail?>(null);
             public Task RemoveAsync(String id, CancellationToken ct = default)                                          => Task.CompletedTask;
             public Task<Int32> GetQueueLengthAsync(CancellationToken ct = default)                                      => Task.FromResult(0);
             public Task<IReadOnlyList<QueuedMail>> GetFailedAsync(Int32 maxItems = 100, CancellationToken ct = default) => Task.FromResult<IReadOnlyList<QueuedMail>>([]);
             public ChannelReader<QueuedMail> NewMailReader    => offered.Reader;
-            public void SignalRetryCheck()                    { }
+            public void SignalRetryCheck()                    => retries.Writer.TryWrite(true);
             public ChannelReader<Boolean>    RetryCheckReader => retries.Reader;
 
         }

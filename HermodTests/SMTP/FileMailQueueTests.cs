@@ -80,6 +80,116 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
                };
 
 
+        #region An entry that is read meanwhile
+
+        /// <summary>
+        /// Windows does not rename a file over one that is open, however it was opened.
+        /// </summary>
+        [Test]
+        public async Task An_entry_can_be_changed_while_the_queue_is_asked_after_it([Values] Boolean All)
+        {
+
+            using var queue = new FileMailQueue(dir, new RecordingLogger());
+            var       mail  = Mail(Body: new String('x', 200_000));
+            var       done  = 0;
+
+            await queue.EnqueueAsync(mail);
+
+            var reader = Task.Run(async () => {
+
+                var reads = 0;
+
+                while (Volatile.Read(ref done) == 0)
+                {
+
+                    var found = All
+                                    ? (await queue.GetWaitingAsync()).SingleOrDefault()
+                                    : await queue.GetByIdAsync(mail.Id);
+
+                    Assert.That(found?.Id, Is.EqualTo(mail.Id));
+                    reads++;
+
+                }
+
+                return reads;
+
+            });
+
+            try
+            {
+                for (var i = 1; i <= 50; i++)
+                {
+                    mail.RetryCount  = (UInt16) i;
+                    mail.Status      = QueueItemStatus.Deferred;
+                    await queue.UpdateAsync(mail);
+                }
+            }
+            finally
+            {
+                Volatile.Write(ref done, 1);
+            }
+
+            Assert.That(await reader,                                      Is.GreaterThan(0));
+            Assert.That((await queue.GetByIdAsync(mail.Id))?.RetryCount,   Is.EqualTo(50));
+
+        }
+
+        [Test(Description = "A virus scanner, a backup, an administrator: they have the file open for a moment")]
+        public async Task An_entry_can_be_changed_and_delivered_when_somebody_else_has_it_open_for_a_moment([Values(FileShare.Read, FileShare.ReadWrite | FileShare.Delete)] FileShare Share)
+        {
+
+            using var queue = new FileMailQueue(dir, new RecordingLogger());
+            var       mail  = Mail();
+
+            await queue.EnqueueAsync(mail);
+
+            foreach (var status in new[] { QueueItemStatus.Processing, QueueItemStatus.Delivered })
+            {
+
+                var somebody = new FileStream(Path.Combine(pending, "m1.json"), FileMode.Open, FileAccess.Read, Share);
+
+                mail.Status  = status;
+                var update   = queue.UpdateAsync(mail);
+
+                await Task.Delay(50);
+                await somebody.DisposeAsync();
+                await update;
+
+                Assert.That((await queue.GetByIdAsync("m1"))?.Status, Is.EqualTo(status));
+
+            }
+
+            Assert.That(Directory.GetFiles(pending),            Is.Empty);
+            Assert.That(Directory.GetFiles(delivered).Length,   Is.EqualTo(1));
+
+        }
+
+        [Test(Description = "Its entry says it is being delivered, and no retry check looks at one of those")]
+        [Platform("Win", Reason = "Elsewhere a file that is open can be replaced")]
+        public async Task A_mail_that_was_being_delivered_is_tried_again_when_that_cannot_be_written()
+        {
+
+            using (var queue = new FileMailQueue(dir, new RecordingLogger()))
+            {
+                var mail    = Mail();
+                await queue.EnqueueAsync(mail);
+                mail.Status = QueueItemStatus.Processing;
+                await queue.UpdateAsync(mail);
+            }
+
+            var       logger    = new RecordingLogger();
+            using var somebody  = new FileStream(Path.Combine(pending, "m1.json"), FileMode.Open, FileAccess.Read, FileShare.Read);
+            using var reopened  = new FileMailQueue(dir, logger);
+
+            Assert.That(reopened.NewMailReader.TryRead(out var again), Is.True);
+            Assert.That(again!.Id,       Is.EqualTo("m1"));
+            Assert.That(again!.Status,   Is.EqualTo(QueueItemStatus.Pending));
+            Assert.That(logger.Lines.Any(line => line.Level == LogLevel.Error && line.Message.Contains("m1.json")), Is.True);
+
+        }
+
+        #endregion
+
         #region Long ids
 
         // The file name of an id of up to 212 octets, and that of the temporary file, fit into 255.

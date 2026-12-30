@@ -201,7 +201,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                         _logger.Log(LogLevel.Warning, $"Queued mail {mail.Id} was being delivered when the queue was last closed - it is tried again.");
                         mail.Status = QueueItemStatus.Pending;
                         mail.NextRetry = now;
-                        WriteFile(file, Serialize(mail));
+
+                        try
+                        {
+                            WriteFile(file, Serialize(mail));
+                        }
+                        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                        {
+                            // The disk is full, say. It is tried all the same: no retry check would look
+                            // at an entry that says it is being delivered.
+                            _logger.Log(LogLevel.Error, $"Queue file {file} could not be written, the mail in it is tried again: {e.Message}");
+                        }
                     }
 
                     if (mail.Status is QueueItemStatus.Pending or QueueItemStatus.Deferred &&
@@ -314,7 +324,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             // Pending, failed - or delivered: whoever asks how a message fared asks after that too.
             foreach (var path in new[] { _queuePath, _failedPath, _deliveredPath })
             {
-                if (await ReadAsync(GetFilePath(path, id), ct) is { } mail)
+                if (await ReadAloneAsync(GetFilePath(path, id), ct) is { } mail)
                     return mail;
             }
 
@@ -352,7 +362,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                 // Move file if status changed
                 if (targetPath != sourcePath && File.Exists(sourcePath))
                 {
-                    File.Delete(sourcePath);
+                    await PersistentlyAsync(() => File.Delete(sourcePath), ct);
                 }
             }
             finally
@@ -368,7 +378,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             {
                 var filePath = GetFilePath(_queuePath, id);
                 if (File.Exists(filePath))
-                    File.Delete(filePath);
+                    await PersistentlyAsync(() => File.Delete(filePath), ct);
             }
             finally
             {
@@ -387,7 +397,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
             foreach (var file in Directory.GetFiles(_queuePath, "*.json"))
             {
-                if (await ReadAsync(file, ct) is { } mail)
+                if (await ReadAloneAsync(file, ct) is { } mail)
                     result.Add(mail);
             }
 
@@ -409,7 +419,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
             foreach (var file in files)
             {
-                if (await ReadAsync(file, ct) is { } mail)
+                if (await ReadAloneAsync(file, ct) is { } mail)
                     result.Add(mail);
             }
 
@@ -513,6 +523,24 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             json.Remove(nameof(QueuedMail.MessageOctets));
 
             return JsonSerializer.SerializeToUtf8Bytes(json, JsonOptions);
+        }
+
+        /// <summary>
+        /// The entry in the given file, read while no entry is changed: Windows does not rename a
+        /// file over one that is open, however it was opened, and who only wants to know how a
+        /// message fares must not keep it from being noted as delivered.
+        /// </summary>
+        private async Task<QueuedMail?> ReadAloneAsync(string file, CancellationToken ct)
+        {
+            await _lock.WaitAsync(ct);
+            try
+            {
+                return await ReadAsync(file, ct);
+            }
+            finally
+            {
+                _lock.Release();
+            }
         }
 
         /// <summary>
@@ -627,12 +655,36 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                     stream.Flush(flushToDisk: true);
                 }
 
-                File.Move(temporary, path, overwrite: true);
+                await PersistentlyAsync(() => File.Move(temporary, path, overwrite: true), ct);
             }
             catch
             {
                 try { File.Delete(temporary); } catch { }
                 throw;
+            }
+        }
+
+        /// <summary>
+        /// Change a file that somebody outside the queue may have open: a virus scanner, a backup,
+        /// an administrator who looks at it. Windows refuses that for as long as it is open, which
+        /// is mostly some milliseconds - so it is tried again for about half a second. Elsewhere a
+        /// file that is open can be replaced and deleted, and a refusal means what it says.
+        /// </summary>
+        private static async Task PersistentlyAsync(Action change, CancellationToken ct)
+        {
+            for (var pause = 5; ; pause *= 2)
+            {
+                try
+                {
+                    change();
+                    return;
+                }
+                catch (Exception e) when (OperatingSystem.IsWindows() && pause <= 320 &&
+                                          (e is UnauthorizedAccessException || (e is IOException && (e.HResult & 0xFFFF) is 32 or 33)))
+                {
+                    // ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION
+                    await Task.Delay(pause, ct);
+                }
             }
         }
 
