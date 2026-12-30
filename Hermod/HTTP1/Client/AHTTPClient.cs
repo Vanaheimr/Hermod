@@ -169,6 +169,27 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         public UInt64         MaxDecodedBodySize        { get; set; } = AHTTPPDU.DefaultMaxDecodedBodySize;
 
         /// <summary>
+        /// The ceiling on a response body held in memory, in octets as they
+        /// arrive, before any decoding: 64 MByte by default. Without one a server
+        /// could make the client hold as much as it cares to send, chunked, up to
+        /// the end of the connection, or with any Content-Length. The counterpart
+        /// of the server's MaxBufferedHTTPBodySize, and what the HTTP/2 client's
+        /// option of the same name is.
+        ///
+        /// A response that declares more in its Content-Length is refused before
+        /// its body is read, any other once it brings more. The caller gets a
+        /// ClientError that says so, the connection is closed, as the rest of the
+        /// body would still be on it, and the request is not sent again: it would
+        /// bring the same.
+        ///
+        /// What <see cref="DownloadAsync"/> writes to its destination and an event
+        /// stream are not held in memory, and not bound by this. Neither is a body
+        /// that <see cref="AutomaticDecompression"/> decodes while it arrives:
+        /// only what comes out is held, and MaxDecodedBodySize bounds that.
+        /// </summary>
+        public UInt64         MaxResponseBodySize       { get; set; } = AHTTPPDU.DefaultMaxResponseBodySize;
+
+        /// <summary>
         /// Ask for an RFC 9530 Content-Digest on requests that do not already
         /// carry a Want-Content-Digest, and check the one a response brings, in
         /// its header or its trailer section, against the octets as they arrived:
@@ -2099,18 +2120,20 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                                         if (response.ConsumeChunkedTransferEncodingImmediately == true && !isEventStream)
                                         {
 
-                                            var chunks         = new MemoryStream();
-
-                                            var trailers       = await chunkedStream.ReadAllChunks(
-                                                                           async (timestamp, elapsed, counter, data) => await chunks.WriteAsync(data),
+                                            // Read as a stream and not chunk by chunk: a
+                                            // single chunk may be larger than all that
+                                            // is to be held.
+                                            var content        = await ReadHTTPBodyStream(
+                                                                           chunkedStream,
+                                                                           MaxResponseBodySize,
                                                                            CancellationToken
-                                             );
+                                                                       ).ConfigureAwait(false);
 
-                                            response.SetTrailingHeaders(trailers);
+                                            response.SetTrailingHeaders(chunkedStream.TrailerHeaders);
                                             response.ChunkExtensions = chunkedStream.ChunkExtensions;
                                             response.HTTPBody  = transferCodings.Length > 0
-                                                                     ? HTTPTransferCoding.Decode(chunks.ToArray(), transferCodings, MaxDecodedBodySize)
-                                                                     : chunks.ToArray();
+                                                                     ? HTTPTransferCoding.Decode(content, transferCodings, MaxDecodedBodySize)
+                                                                     : content;
                                             bodyAlreadyConsumed = true;
 
                                          }
@@ -2255,7 +2278,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                                             // the body is read as it came and decoded
                                             // in place afterwards — the order the
                                             // chunked case below has anyway.
-                                            var decodeInPlace = bodyAlreadyConsumed || VerifyDigests;
+                                            var decodeInPlace   = bodyAlreadyConsumed || VerifyDigests;
+
+                                            // Decoded while it arrives, a body is never
+                                            // held as it came, and the decoder bounds
+                                            // what it makes of it.
+                                            var maxBodySize     = MaxResponseBodySize;
 
                                             if (AutomaticDecompression && !decodeInPlace)
                                             {
@@ -2263,7 +2291,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                                                 if (response.TryDecodeBodyStream(out var decodeError,
                                                                                  MaxDecodedBodySize,
                                                                                  LeaveBodyStreamOpen: false))
-                                                    bodyStream = response.HTTPBodyStream ?? bodyStream;
+                                                {
+
+                                                    if (response.HTTPBodyStream is Stream decodedStream &&
+                                                        !ReferenceEquals(decodedStream, bodyStream))
+                                                    {
+                                                        bodyStream   = decodedStream;
+                                                        maxBodySize  = UInt64.MaxValue;
+                                                    }
+
+                                                }
 
                                                 else
                                                     // A body we cannot decode is still a
@@ -2275,10 +2312,21 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                                             }
 
                                             if (!bodyAlreadyConsumed)
+                                            {
+
+                                                if (response.ContentLength is UInt64 declaredLength &&
+                                                    declaredLength > maxBodySize)
+                                                {
+                                                    throw new HTTPBodyTooLargeException(declaredLength, maxBodySize);
+                                                }
+
                                                 response.HTTPBody = await ReadHTTPBodyStream(
                                                                         bodyStream,
+                                                                        maxBodySize,
                                                                         linkedCancellationToken.Token
                                                                     ).ConfigureAwait(false);
+
+                                            }
 
                                             response.HTTPBodyStream = null;
 
@@ -2429,6 +2477,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
                             await CloseHTTPConnectionAfterFailure().ConfigureAwait(false);
                             attempt++;
+
+                            // Nothing broke: the answer is larger than what is to be
+                            // held, and asked for again it would be as large.
+                            if (ex is HTTPBodyTooLargeException)
+                            {
+                                gaveUpBecause = $"see {nameof(MaxResponseBodySize)} and {nameof(MaxDecodedBodySize)}, or use {nameof(DownloadAsync)}";
+                                break;
+                            }
 
                         }
                         finally
@@ -2702,20 +2758,41 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         #endregion
 
 
-        #region (private)   ReadHTTPBodyStream(BodyStream, CancellationToken)
+        #region (private)   ReadHTTPBodyStream(BodyStream, MaxBodySize, CancellationToken)
 
+        /// <summary>
+        /// Read a body into memory, and no more of it than allowed.
+        /// </summary>
+        /// <param name="BodyStream">The body.</param>
+        /// <param name="MaxBodySize">The maximum number of octets, at most what an array can hold.</param>
+        /// <param name="CancellationToken">A cancellation token.</param>
+        /// <exception cref="HTTPBodyTooLargeException">The body has more octets than allowed.</exception>
         private static async Task<Byte[]> ReadHTTPBodyStream(Stream             BodyStream,
+                                                             UInt64             MaxBodySize,
                                                              CancellationToken  CancellationToken)
         {
 
-            using var memoryStream = new MemoryStream();
+            var maxBodySize   = Math.Min(MaxBodySize, AHTTPPDU.LargestBufferedHTTPBodySize);
 
-            await BodyStream.CopyToAsync(
-                      memoryStream,
-                      CancellationToken
-                  ).ConfigureAwait(false);
+            using var buffer  = new PooledBodyBuffer();
 
-            return memoryStream.ToArray();
+            while (true)
+            {
+
+                var read = await BodyStream.ReadAsync(
+                                     buffer.GetMemory(),
+                                     CancellationToken
+                                 ).ConfigureAwait(false);
+
+                if (read == 0)
+                    return buffer.ToArray();
+
+                if ((UInt64) buffer.Length + (UInt64) read > maxBodySize)
+                    throw new HTTPBodyTooLargeException((UInt64) buffer.Length + (UInt64) read, maxBodySize);
+
+                buffer.Advance(read);
+
+            }
 
         }
 

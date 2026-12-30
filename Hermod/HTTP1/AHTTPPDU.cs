@@ -102,6 +102,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         public const UInt64 DefaultMaxBufferedHTTPBodySize     = 8UL * 1024 * 1024;
 
         /// <summary>
+        /// The default maximum size of a response body that a client holds in
+        /// memory (==64 MByte), as it arrived, before any decoding: the same as
+        /// <see cref="DefaultMaxDecodedBodySize"/>, which bounds what decoding
+        /// makes of it.
+        /// </summary>
+        public const UInt64 DefaultMaxResponseBodySize         = 64UL * 1024 * 1024;
+
+        /// <summary>
         /// The default maximum of a request body left unread by its handler that
         /// the server reads and throws away to keep the connection (==1 MByte):
         /// beyond it the response says "Connection: close" and the connection
