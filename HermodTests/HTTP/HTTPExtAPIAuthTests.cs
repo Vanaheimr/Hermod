@@ -600,6 +600,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
         {
 
             var (server, api, client, directory) = await StartAsync();
+            HoldTheRationsStill(api);
 
             try
             {
@@ -682,6 +683,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
         {
 
             var (server, api, client, directory) = await StartAsync();
+            HoldTheRationsStill(api);
 
             try
             {
