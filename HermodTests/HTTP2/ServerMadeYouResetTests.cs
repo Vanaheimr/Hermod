@@ -304,45 +304,68 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP2
             try
             {
 
+                // As many answered requests as may be reset later, all of them first.
+                // The handler of an answered request counts until its task has ended,
+                // a little after its response. With one before each "/stuck", as it
+                // was here, that handler could hold the last place under load, and the
+                // request was refused with 199 stuck.
                 var streamId = 1U;
+                var answered = 0;
+                var accepted = 0;
                 var refused  = 0;
+                var bounded  = false;
 
-                for (var i = 0; i < 3 * MaxConcurrentStreams && refused == 0; i++)
+                while (answered < 3 * MaxConcurrentStreams && refused < 250)
                 {
 
                     await peer.RequestAsync(streamId, "/other");
 
-                    if (await peer.TryResponseAsync(streamId, PipedH2ServerConnection.StepTimeout) is null)
-                    {
-
-                        // A handler is counted before its task runs, and until its task
-                        // has ended, a little after its response went out: the one of
-                        // "/other" before this may have been the 200th, beside 199 that
-                        // are stuck. Refused for that one, a later request is not.
-                        if (await H2.EventuallyAsync(() => handlers.Started >= 2 * MaxConcurrentStreams, 1000))
-                            refused++;
-
-                    }
+                    if (await peer.TryResponseAsync(streamId, PipedH2ServerConnection.StepTimeout) is not null)
+                        answered++;
 
                     else
                     {
-
-                        // Close to the bound the handler of "/other" is given the time
-                        // to end, for the same reason: counted still, it would have the
-                        // stuck one refused, unseen, as that one is reset at once.
-                        if (i >= 2 * MaxConcurrentStreams - 1)
-                            await Task.Delay(100);
-
-                        await peer.RequestAsync(streamId + 2, "/stuck");
-                        await peer.SendAsync   (HTTP2Frame.CreateRstStream(streamId + 2, HTTP2ErrorCode.CANCEL));
+                        refused++;
+                        await Task.Delay(20);
                     }
 
-                    streamId += 4;
+                    streamId += 2;
+
+                }
+
+                while (accepted < 3 * MaxConcurrentStreams && refused < 250 && !bounded)
+                {
+
+                    await peer.RequestAsync(streamId, "/stuck");
+                    await peer.PingAsync();
+
+                    if (!peer.FramesOn(streamId).Any(frame => frame.Frame.Type == HTTP2FrameType.RST_STREAM))
+                    {
+                        await peer.SendAsync(HTTP2Frame.CreateRstStream(streamId, HTTP2ErrorCode.CANCEL));
+                        accepted++;
+                    }
+
+                    // The bound, unless a handler of the requests above has not quite
+                    // ended, or the last one stuck has not begun: the server counts a
+                    // handler before its task runs. Then the request is repeated, as a
+                    // client may after REFUSED_STREAM.
+                    else
+                    {
+
+                        refused++;
+                        bounded = handlers.Started >= 2 * MaxConcurrentStreams;
+
+                        if (!bounded)
+                            await Task.Delay(20);
+
+                    }
+
+                    streamId += 2;
 
                 }
 
                 var goAway  = await GoAwayAsync(peer);
-                var reset   = peer.FramesOn(streamId - 4).FirstOrDefault(frame => frame.Frame.Type == HTTP2FrameType.RST_STREAM)?.ToString();
+                var reset   = peer.FramesOn(streamId - 2).FirstOrDefault(frame => frame.Frame.Type == HTTP2FrameType.RST_STREAM)?.ToString();
 
                 Assert.Multiple(() =>
                 {
