@@ -7460,7 +7460,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                                 }.AsImmutable;
 
 
-                    #region Refuse to leave an organization without an administrator
+                    #region Refuse to leave an organization or the root group without anybody
 
                     // AddOrUpdateUser refuses this too, and would answer 400 like
                     // every other refusal it makes. 400 says the request was
@@ -7477,7 +7477,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                         TryGetUser(user.Id, out var storedUser) &&
                         storedUser is not null &&
                        !storedUser.IsDisabled &&
-                        LastEnabledAdminOf(storedUser, out var orphanedOrganization))
+                        MustStayEnabled(storedUser, out var whyEnabled))
                         return new HTTPResponse.Builder(request) {
                                     HTTPStatusCode              = HTTPStatusCode.Conflict,
                                     Server                      = HTTPServer?.HTTPServerName,
@@ -7487,7 +7487,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                                     AccessControlAllowHeaders   = [ "Content-Type", "Accept", "Authorization" ],
                                     ContentType                 = HTTPContentType.Application.JSON_UTF8,
                                     Content                     = JSONObject.Create(
-                                                                      new JProperty("description",  $"'{user.Id}' is the last enabled administrator of organization '{orphanedOrganization.Id}' and can not be disabled!")
+                                                                      new JProperty("description",  whyEnabled)
                                                                   ).ToUTF8Bytes(),
                                     Connection                  = ConnectionType.KeepAlive
                                 }.AsImmutable;
@@ -16988,6 +16988,31 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
         #endregion
 
+        #region (private) MustStayEnabled (User, out Reason)
+
+        /// <summary>
+        /// Whether the given account can not be disabled, and why: it is the last
+        /// enabled administrator of an organization, or the last one of the root
+        /// group, and nobody would be left who could enable it again.
+        /// </summary>
+        /// <param name="User">The account about to be disabled, as this API has it.</param>
+        /// <param name="Reason">Why it has to stay enabled.</param>
+        private Boolean MustStayEnabled(IUser                            User,
+                                        [NotNullWhen(true)] out String?  Reason)
+        {
+
+            Reason = LastEnabledAdminOf(User, out var organization)
+                         ? $"'{User.Id}' is the last enabled administrator of organization '{organization.Id}' and can not be disabled!"
+                         : IsTheLastOfTheRootGroup(User)
+                               ? $"'{User.Id}' is the last enabled user in the root group and can not be disabled!"
+                               : null;
+
+            return Reason is not null;
+
+        }
+
+        #endregion
+
         #region (protected internal) addOrUpdateUser(User,                            SkipDefaultNotifications = false, OnAdded = null, OnUpdated = null, ...)
 
         /// <summary>
@@ -17061,10 +17086,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                 TryGetUser(User.Id, out var storedUser) &&
                 storedUser is not null &&
                !storedUser.IsDisabled &&
-                LastEnabledAdminOf(storedUser, out var orphaned))
+                MustStayEnabled(storedUser, out var whyEnabled))
                 return AddOrUpdateUserResult.ArgumentError(
                            User,
-                           $"'{User.Id}' is the last enabled administrator of organization '{orphaned.Id}' and can not be disabled!".ToI18NString(),
+                           whyEnabled.ToI18NString(),
                            eventTrackingId,
                            SystemId,
                            this
@@ -17514,10 +17539,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
             if (NewUser.IsDisabled &&
                !OldUser.IsDisabled &&
-                LastEnabledAdminOf(OldUser, out var orphanedOrganization))
+                MustStayEnabled(OldUser, out var whyEnabled))
                 return UpdateUserResult.ArgumentError(
                            NewUser,
-                           $"'{NewUser.Id}' is the last enabled administrator of organization '{orphanedOrganization.Id}' and can not be disabled!".ToI18NString(),
+                           whyEnabled.ToI18NString(),
                            eventTrackingId,
                            SystemId,
                            this
@@ -17715,10 +17740,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
             // no organizations at all and would answer that it administers none.
             if (updatedUser.IsDisabled &&
                !User.IsDisabled &&
-                LastEnabledAdminOf(User, out var orphanedOrganization))
+                MustStayEnabled(User, out var whyEnabled))
                 return UpdateUserResult.ArgumentError(
                            User,
-                           $"'{User.Id}' is the last enabled administrator of organization '{orphanedOrganization.Id}' and can not be disabled!".ToI18NString(),
+                           whyEnabled.ToI18NString(),
                            eventTrackingId,
                            SystemId,
                            this
@@ -17910,8 +17935,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         /// Not a part of canDeleteUser(...): an API that overrides it to let the members
         /// of an organization be deleted does not mean its last administrator.
         ///
-        /// To be asked while holding the UsersSemaphore, as every deletion does. Two of
-        /// the root group deleted at once would otherwise each find the other one left.
+        /// To be asked while holding the UsersSemaphore, as every deletion and every update
+        /// does. Two of the root group deleted or disabled at once would otherwise each find
+        /// the other one left.
         /// </remarks>
         /// <param name="User">A user.</param>
         private Boolean IsTheLastOfTheRootGroup(IUser User)

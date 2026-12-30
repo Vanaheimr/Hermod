@@ -3366,6 +3366,66 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
 
         #endregion
 
+        #region Disabling_The_Last_Of_The_Root_Group_Answers_409()
+
+        /// <summary>
+        /// As for the last administrator of an organization, see
+        /// Disabling_The_Last_Administrator_Answers_409().
+        /// </summary>
+        [Test]
+        public async Task Disabling_The_Last_Of_The_Root_Group_Answers_409()
+        {
+
+            var (server, api, client, directory) = await StartAsync(WithTemplates: true);
+
+            try
+            {
+
+                var browser = new Browser(client);
+
+                Assert.That((await SignUp(browser,             "alice")).Status,  Is.EqualTo(HttpStatusCode.Created));
+                Assert.That((await SignUp(new Browser(client), "bernd")).Status,  Is.EqualTo(HttpStatusCode.Created));
+
+                // Two administrators, so that the organization is not what it is refused for.
+                var acme = new Organization(Organization_Id.Parse("acme"), I18NString.Create("ACME"));
+
+                Assert.That((await api.AddOrganization(acme)).Result,  Is.EqualTo(CommandResult.Success));
+
+                foreach (var name in new[] { "alice", "bernd" })
+                    Assert.That((await api.AddUserToOrganization(UserOf(api, User_Id.Parse(name)), User2OrganizationEdgeLabel.IsAdmin, acme)).IsSuccess,  Is.True);
+
+                Assert.That((await api.AddUserGroup(new UserGroup(HTTPExtAPI.rootGroupId, I18NString.Create("Root")))).Result,  Is.EqualTo(CommandResult.Success));
+                Assert.That(api.TryGetUserGroup(HTTPExtAPI.rootGroupId, out var root),  Is.True);
+                Assert.That((await api.AddUserToUserGroup((User) UserOf(api, User_Id.Parse("alice")), User2UserGroupEdgeLabel.IsMember, (UserGroup) root!)).IsSuccess,  Is.True);
+
+                var body = new JObject(
+                               new JProperty("@id",         "alice"),
+                               new JProperty("@context",    "https://opendata.social/contexts/UsersAPI/user"),
+                               new JProperty("name",        new JObject(new JProperty("en", "alice"))),
+                               new JProperty("email",       "alice@example.test"),
+                               new JProperty("isDisabled",  true)
+                           );
+
+                var (status, json) = await browser.Call(new HttpMethod("SET"), "accounts/users/alice", body);
+
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(status,                                                          Is.EqualTo(HttpStatusCode.Conflict),  browser.LastBody);
+                    Assert.That(json?["description"]?.ToString(),                                Does.Contain("root group"));
+                    Assert.That(UserOf(api, User_Id.Parse("alice")).IsDisabled,                  Is.False);
+                    Assert.That((await browser.Call(HttpMethod.Get, "accounts/auth/me")).Status, Is.EqualTo(HttpStatusCode.OK));
+                }
+
+            }
+            finally
+            {
+                await StopAsync(server, client, directory);
+            }
+
+        }
+
+        #endregion
+
         #region Disabling_The_Last_Administrator_Answers_409()
 
         /// <summary>
