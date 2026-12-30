@@ -715,6 +715,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         public TimeSpan?                                  QueryTimeout           { get; set; }
 
         /// <summary>
+        /// How long the connection to a push server that was looked for may take, and then
+        /// the TLS handshake on it. A server that takes longer is left alone for
+        /// <see cref="RetryDelay"/>, and the records are asked for meanwhile. The TLS
+        /// client's default, five seconds, by default.
+        /// </summary>
+        public TimeSpan?                                  ConnectTimeout         { get; set; }
+
+        /// <summary>
         /// Whether the DNS client's queries for a pushed name are answered with the pushed
         /// records. True, by default.
         /// </summary>
@@ -1883,6 +1891,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                                                    RemoteCertificateValidator:  (sender, certificate, chain, client, policyErrors) => TLSA is not null
                                                                                                                                            ? JudgeByDANE(TLSA, Server, certificate, chain)
                                                                                                                                            : Judge(asKnown, certificate, chain, policyErrors),
+                                                   ConnectTimeout:              ConnectTimeout,
                                                    LoggerFactory:               loggerFactory);
 
                     session     = new Session(key, tls, new DNSPushClient(tls, LoggerFactory: loggerFactory));

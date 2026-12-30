@@ -59,6 +59,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
 
         internal static readonly TimeSpan       Wait = TimeSpan.FromSeconds(10);
 
+        /// <summary>
+        /// What a query, a connection and a TLS handshake may take where a test does not ask how
+        /// long. Where one of them ran out of its five seconds, the watch asked for its records
+        /// instead, until their TTL of 300 s was over, and the test waited for a push that did not
+        /// come. With the many tests that start together, they took 3.6 s between them.
+        /// </summary>
+        internal static readonly TimeSpan       Patience = TimeSpan.FromSeconds(30);
+
         internal static InMemoryDNSZone NewZone(Int32 ApiTTL = 300)
 
             => new InMemoryDNSZone().
@@ -171,7 +179,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
         internal static DNSClient Resolver(DNSServer NameServer)
 
             => new (ManualDNSServers:  [ new DNSServerConfig(IPv4Address.Localhost, NameServer.ActiveTCPUnicastSocket!.Value.Port, DNSTransport.TCP) ],
-                    QueryTimeout:      TimeSpan.FromSeconds(5),
+                    QueryTimeout:      Patience,
                     UseQueryCache:     true);
 
         /// <summary>
@@ -367,7 +375,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
         {
 
             await using var setup   = await Start();
-            await using var watcher = new DNSPushWatcher(setup.Resolver) { CertificateValidator = NameOnly };
+            await using var watcher = new DNSPushWatcher(setup.Resolver) { CertificateValidator = NameOnly, ConnectTimeout = Patience };
 
             var told  = new Told();
             var watch = await watcher.WatchAsync(Api, DNSResourceRecordTypes.A, OnChanges: told.Handler);
@@ -392,12 +400,60 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
 
         }
 
+        /// <summary>
+        /// A push server whose TLS handshake takes longer than the five seconds the TLS client
+        /// gives it by default: with a <see cref="DNSPushWatcher.ConnectTimeout"/> it is waited for.
+        /// </summary>
+        [Test]
+        public async Task ASlowPushServer_IsWaitedFor_AsLongAsTheConnectTimeoutSays()
+        {
+
+            await using var setup    = await Start(PublishSRV: false);
+
+            using var ending         = new CancellationTokenSource();
+            using var slow           = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+
+            slow.Start();
+            setup.NameZone.Add(AnSRV(DNSPushServices.TLS, 0, IPPort.Parse(((System.Net.IPEndPoint) slow.LocalEndpoint).Port), "push.example.test."));
+
+            // Accepts at once, and hands the connection on to the push server six seconds later.
+            var relay = Task.Run(async () => {
+
+                using var client = await slow.AcceptTcpClientAsync(ending.Token);
+                await Task.Delay(TimeSpan.FromSeconds(6), ending.Token);
+
+                using var server = new System.Net.Sockets.TcpClient();
+                await server.ConnectAsync(System.Net.IPAddress.Loopback, TLSPort(setup.Push).ToInt32(), ending.Token);
+
+                await Task.WhenAny(client.GetStream().CopyToAsync(server.GetStream(), ending.Token),
+                                   server.GetStream().CopyToAsync(client.GetStream(), ending.Token));
+
+            });
+
+            try
+            {
+
+                await using var watcher = new DNSPushWatcher(setup.Resolver) { CertificateValidator = NameOnly, ConnectTimeout = Patience };
+
+                var watch = await watcher.WatchAsync(Api, DNSResourceRecordTypes.A);
+
+                Assert.That(watch.Mode, Is.EqualTo(DNSPushWatchModes.Pushed));
+
+            }
+            finally
+            {
+                await ending.CancelAsync();
+                await relay.ContinueWith(_ => { }, TaskScheduler.Default);
+            }
+
+        }
+
         [Test]
         public async Task ThePushedRecords_AnswerTheDNSClient()
         {
 
             await using var setup   = await Start();
-            await using var watcher = new DNSPushWatcher(setup.Resolver) { CertificateValidator = NameOnly };
+            await using var watcher = new DNSPushWatcher(setup.Resolver) { CertificateValidator = NameOnly, ConnectTimeout = Patience };
 
             var told  = new Told();
             var watch = await watcher.WatchAsync(Api, DNSResourceRecordTypes.A, OnChanges: told.Handler);
@@ -445,7 +501,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
             setup.NameZone.Add(cname);
             setup.PushZone.Add(cname);
 
-            await using var watcher = new DNSPushWatcher(setup.Resolver) { CertificateValidator = NameOnly };
+            await using var watcher = new DNSPushWatcher(setup.Resolver) { CertificateValidator = NameOnly, ConnectTimeout = Patience };
 
             var told  = new Told();
             var watch = await watcher.WatchAsync(alias, DNSResourceRecordTypes.A, OnChanges: told.Handler);
@@ -465,7 +521,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
         {
 
             await using var setup   = await Start();
-            await using var watcher = new DNSPushWatcher(setup.Resolver) { CertificateValidator = NameOnly };
+            await using var watcher = new DNSPushWatcher(setup.Resolver) { CertificateValidator = NameOnly, ConnectTimeout = Patience };
 
             setup.PushZone.Add(AnA("www.example.test.", "127.0.0.80"));
 
@@ -489,7 +545,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
         {
 
             await using var setup   = await Start();
-            await using var watcher = new DNSPushWatcher(setup.Resolver) { CertificateValidator = NameOnly };
+            await using var watcher = new DNSPushWatcher(setup.Resolver) { CertificateValidator = NameOnly, ConnectTimeout = Patience };
 
             await watcher.WatchAsync(Api, DNSResourceRecordTypes.A);
 
@@ -507,7 +563,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
         {
 
             await using var setup   = await Start(CertificateName: "other.example.test");
-            await using var watcher = new DNSPushWatcher(setup.Resolver) { CertificateValidator = NameOnly };
+            await using var watcher = new DNSPushWatcher(setup.Resolver) { CertificateValidator = NameOnly, ConnectTimeout = Patience };
 
             var watch = await watcher.WatchAsync(Api, DNSResourceRecordTypes.A);
 
@@ -526,7 +582,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
 
             setup.NameZone.Set(AnA(Api, "127.0.0.42", TTLSeconds: 1));
 
-            await using var watcher = new DNSPushWatcher(setup.Resolver) { CertificateValidator = NameOnly };
+            await using var watcher = new DNSPushWatcher(setup.Resolver) { CertificateValidator = NameOnly, ConnectTimeout = Patience };
 
             var told  = new Told();
             var watch = await watcher.WatchAsync(Api, DNSResourceRecordTypes.A, OnChanges: told.Handler);
@@ -553,7 +609,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
 
             setup.NameZone.Set(AnA(Api, "127.0.0.42", TTLSeconds: 1));
 
-            await using var watcher = new DNSPushWatcher(setup.Resolver) { CertificateValidator = NameOnly };
+            await using var watcher = new DNSPushWatcher(setup.Resolver) { CertificateValidator = NameOnly, ConnectTimeout = Patience };
 
             var told  = new Told();
             var watch = await watcher.WatchAsync(Api, DNSResourceRecordTypes.A, OnChanges: told.Handler);
@@ -596,6 +652,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
             var loaded = TimeSpan.FromSeconds(30);
 
             await using var watcher = new DNSPushWatcher(setup.Resolver, LoggerFactory: log) {
+                                          ConnectTimeout        = Patience,
                                           CertificateValidator  = NameOnly,
                                           QueryTimeout          = TimeSpan.FromSeconds(3),
                                           RetryDelay            = TimeSpan.FromMilliseconds(300)
@@ -642,7 +699,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
 
             setup.NameZone.Add(new CNAME(DomainName.Parse("alias.example.test."), DNSQueryClasses.IN, TimeSpan.FromMinutes(5), DomainName.Parse("api.example.test.")));
 
-            await using var watcher = new DNSPushWatcher(setup.Resolver) { CertificateValidator = NameOnly };
+            await using var watcher = new DNSPushWatcher(setup.Resolver) { CertificateValidator = NameOnly, ConnectTimeout = Patience };
 
             var watch = await watcher.WatchAsync(alias, DNSResourceRecordTypes.A);
 
@@ -657,6 +714,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
 
             await using var setup   = await Start(PublishSRV: false);
             await using var watcher = new DNSPushWatcher(setup.Resolver) {
+                                          ConnectTimeout        = Patience,
                                           CertificateValidator  = NameOnly,
                                           MaximumPollInterval   = TimeSpan.FromSeconds(1)
                                       };
@@ -688,7 +746,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
                 setup.NameZone.Add(AnSRV(DNSPushServices.TLS,  0, TLSPort(refusing),   "first.example.test."));
                 setup.NameZone.Add(AnSRV(DNSPushServices.TLS, 10, TLSPort(setup.Push), "push.example.test."));
 
-                await using var watcher = new DNSPushWatcher(setup.Resolver) { CertificateValidator = NameOnly };
+                await using var watcher = new DNSPushWatcher(setup.Resolver) { CertificateValidator = NameOnly, ConnectTimeout = Patience };
 
                 var watch = await watcher.WatchAsync(Api, DNSResourceRecordTypes.A);
 
@@ -723,7 +781,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
                 setup.NameZone.Add(AnA("first.example.test.", "127.0.0.1"));
                 setup.NameZone.Add(AnSRV(DNSPushServices.TLS, 0, proxy.Port, "first.example.test."));
 
-                await using var watcher = new DNSPushWatcher(setup.Resolver) { CertificateValidator = NameOnly };
+                await using var watcher = new DNSPushWatcher(setup.Resolver) { CertificateValidator = NameOnly, ConnectTimeout = Patience };
 
                 var told  = new Told();
                 var watch = await watcher.WatchAsync(Api, DNSResourceRecordTypes.A, OnChanges: told.Handler);
@@ -751,7 +809,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
         {
 
             await using var setup   = await Start();
-            await using var watcher = new DNSPushWatcher(setup.Resolver) { CertificateValidator = NameOnly };
+            await using var watcher = new DNSPushWatcher(setup.Resolver) { CertificateValidator = NameOnly, ConnectTimeout = Patience };
 
             var told  = new Told();
             var watch = await watcher.WatchAsync(Api, DNSResourceRecordTypes.A, OnChanges: told.Handler);
@@ -787,6 +845,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
 
             await using var resolver = Resolver(names);
             await using var watcher  = new DNSPushWatcher(resolver) {
+                                           ConnectTimeout        = Patience,
                                            CertificateValidator  = NameOnly,
                                            RetryDelay            = TimeSpan.FromMilliseconds(300)
                                        };
@@ -854,6 +913,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
             resolver.ServeStale      = TimeSpan.FromMinutes(1);
 
             await using var watcher  = new DNSPushWatcher(resolver) {
+                                           ConnectTimeout        = Patience,
                                            CertificateValidator  = NameOnly,
                                            RetryDelay            = TimeSpan.FromMilliseconds(300)
                                        };
@@ -933,6 +993,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
             Assert.That(Addresses(before.Answers), Is.EqualTo(new[] { "127.0.0.42" }));
 
             await using var watcher  = new DNSPushWatcher(resolver) {
+                                           ConnectTimeout        = Patience,
                                            CertificateValidator  = NameOnly,
                                            RetryDelay            = TimeSpan.FromMilliseconds(300)
                                        };
@@ -989,7 +1050,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
             nameZone.Add(AnSRV(DNSPushServices.TLS, 0, proxy.Port, "push.example.test."));
 
             await using var resolver = Resolver(names);
-            await using var watcher  = new DNSPushWatcher(resolver) { CertificateValidator = NameOnly };
+            await using var watcher  = new DNSPushWatcher(resolver) { CertificateValidator = NameOnly, ConnectTimeout = Patience };
 
             try
             {
@@ -1038,7 +1099,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
             nameZone.Add(AnSRV(DNSPushServices.TLS, 0, proxy.Port, "push.example.test."));
 
             await using var resolver = Resolver(names);
-            await using var watcher  = new DNSPushWatcher(resolver) { CertificateValidator = NameOnly };
+            await using var watcher  = new DNSPushWatcher(resolver) { CertificateValidator = NameOnly, ConnectTimeout = Patience };
 
             try
             {
@@ -1265,7 +1326,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
             var (resolver, _) = OverTLS(TLSPort(names));
 
             await using var __       = resolver;
-            await using var watcher  = new DNSPushWatcher(resolver) { CertificateValidator = NameOnly };
+            await using var watcher  = new DNSPushWatcher(resolver) { CertificateValidator = NameOnly, ConnectTimeout = Patience };
 
             try
             {
@@ -1358,6 +1419,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
 
             await using var setup   = await Start();
             await using var watcher = new DNSPushWatcher(setup.Resolver) {
+                                          ConnectTimeout        = Patience,
                                           CertificateValidator  = NameOnly,
                                           Services              = []
                                       };
@@ -1490,6 +1552,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
             // name servers.
             await using var _        = resolver;
             await using var watcher  = new DNSPushWatcher(resolver) {
+                                           ConnectTimeout        = Patience,
                                            CertificateValidator  = NameOnly
                                        };
 
@@ -1781,6 +1844,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
             }
 
             await using (var tlsFirst = new DNSPushWatcher(setup.Resolver) {
+                                            ConnectTimeout        = Patience,
                                             CertificateValidator  = NameOnly,
                                             Services              = [ DNSPushServices.TLS, DNSPushServices.SSH ],
                                             SSHOptions            = Login
@@ -1792,6 +1856,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
             }
 
             await using (var sshFirst = new DNSPushWatcher(setup.Resolver) {
+                                            ConnectTimeout        = Patience,
                                             CertificateValidator  = NameOnly,
                                             Services              = [ DNSPushServices.SSH, DNSPushServices.TLS ],
                                             SSHOptions            = Login
@@ -1813,6 +1878,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
             }
 
             await using (var noLogin = new DNSPushWatcher(setup.Resolver) {
+                                           ConnectTimeout        = Patience,
                                            CertificateValidator  = NameOnly,
                                            Services              = [ DNSPushServices.SSH, DNSPushServices.TLS ]
                                        })
@@ -1826,6 +1892,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
             targets.Clear();
 
             await using (var lookedUp = new DNSPushWatcher(setup.Resolver) {
+                                            ConnectTimeout        = Patience,
                                             CertificateValidator  = NameOnly,
                                             Services              = [ DNSPushServices.SSH, DNSPushServices.TLS ],
                                             SSHOptions            = _ => throw new InvalidOperationException("SSHOptions is asked where SSHOptionsAsync is given"),
@@ -1842,6 +1909,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
 
             // What fails to be looked up leaves the server out, as no login does.
             await using (var failed = new DNSPushWatcher(setup.Resolver) {
+                                          ConnectTimeout        = Patience,
                                           CertificateValidator  = NameOnly,
                                           Services              = [ DNSPushServices.SSH, DNSPushServices.TLS ],
                                           SSHOptionsAsync       = (_, _) => throw new InvalidOperationException("no SSHFP records")

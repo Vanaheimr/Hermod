@@ -151,6 +151,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
 
             await using var setup   = await Start((push, certificate) => [ PinOf(push, certificate) ]);
             await using var watcher = new DNSPushWatcher(setup.Resolver) {
+                                          ConnectTimeout        = Patience,
                                           CertificateValidator  = Reject,
                                           DANE                  = setup.DANE()
                                       };
@@ -170,6 +171,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
 
             await using var setup   = await Start((push, certificate) => [ PinOf(push, other) ]);
             await using var watcher = new DNSPushWatcher(setup.Resolver) {
+                                          ConnectTimeout        = Patience,
                                           CertificateValidator  = Accept,
                                           DANE                  = setup.DANE()
                                       };
@@ -191,6 +193,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
 
             await using var setup   = await Start();
             await using var watcher = new DNSPushWatcher(setup.Resolver) {
+                                          ConnectTimeout        = Patience,
                                           CertificateValidator  = NameOnly,
                                           DANE                  = setup.DANE()
                                       };
@@ -213,6 +216,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
             var elsewhere = setup.Key.DelegationSigner();
 
             await using var watcher = new DNSPushWatcher(setup.Resolver) {
+                                          ConnectTimeout        = Patience,
                                           CertificateValidator  = NameOnly,
                                           DANE                  = setup.DANE(new DS(DomainName.Parse("elsewhere.test."),
                                                                                     DNSQueryClasses.IN,
@@ -242,6 +246,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
             using var stranger      = DNSSECSigningKey.Generate(Zone, 13, KeySigningKey: true);
 
             await using var watcher = new DNSPushWatcher(setup.Resolver) {
+                                          ConnectTimeout        = Patience,
                                           CertificateValidator  = Accept,
                                           DANE                  = setup.DANE(stranger.DelegationSigner())
                                       };
@@ -263,6 +268,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
             setup.NameZone.Add(PinOf(setup.Push, setup.Certificate));
 
             await using var watcher = new DNSPushWatcher(setup.Resolver) {
+                                          ConnectTimeout        = Patience,
                                           CertificateValidator  = Accept,
                                           DANE                  = setup.DANE()
                                       };
@@ -301,6 +307,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
             await using var resolver    = Resolver(toldServer);
             await using var daneClient  = Resolver(signedServer);
             await using var watcher     = new DNSPushWatcher(resolver) {
+                                              ConnectTimeout        = Patience,
                                               CertificateValidator  = Accept,
                                               DANE                  = new DaneResolver(daneClient, new Quiet(), new DNSSECValidator(daneClient, [ key.DelegationSigner() ]))
                                           };

@@ -101,7 +101,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
         {
 
             var zone     = OwnZone();
-            var watcher  = new DNSPushWatcher(Upstream) { CertificateValidator = NameOnly };
+            var watcher  = new DNSPushWatcher(Upstream) { CertificateValidator = NameOnly, ConnectTimeout = Patience };
             var proxy    = new DNSPushProxy(watcher, Linger);
 
             var server   = new DNSServer(
@@ -307,7 +307,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
             await using var setup  = await Start();
 
             var certificate  = CertificateFor("lc.test");
-            var lcWatcher    = new DNSPushWatcher(setup.Resolver) { CertificateValidator = NameOnly };
+            var lcWatcher    = new DNSPushWatcher(setup.Resolver) { CertificateValidator = NameOnly, ConnectTimeout = Patience };
             var proxy        = new DNSPushProxy(lcWatcher);
 
             var lc           = new DNSServer(

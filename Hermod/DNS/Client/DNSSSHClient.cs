@@ -433,18 +433,21 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// <param name="RecursionDesired">Whether DNS recursion is desired. Default is true.</param>
         /// <param name="QueryTimeout">The optional DNS query timeout. Default is 23.5 seconds.</param>
         /// <param name="LoggerFactory">An optional logger factory.</param>
+        /// <param name="KeepaliveClock">The clock the idle timeout of edns-tcp-keepalive (RFC 7828) runs on; the system's by default.</param>
         public DNSSSHClient(String            Host,
                             SSHClientOptions  SSHOptions,
                             IPPort?           Port               = null,
                             String?           Subsystem          = null,
                             Boolean?          RecursionDesired   = null,
                             TimeSpan?         QueryTimeout       = null,
-                            ILoggerFactory?   LoggerFactory      = null)
+                            ILoggerFactory?   LoggerFactory      = null,
+                            TimeProvider?     KeepaliveClock     = null)
 
             : this(Subsystem,
                    RecursionDesired,
                    QueryTimeout,
-                   LoggerFactory)
+                   LoggerFactory,
+                   KeepaliveClock)
 
         {
 
@@ -475,16 +478,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// <param name="RecursionDesired">Whether DNS recursion is desired. Default is true.</param>
         /// <param name="QueryTimeout">The optional DNS query timeout. Default is 23.5 seconds.</param>
         /// <param name="LoggerFactory">An optional logger factory.</param>
+        /// <param name="KeepaliveClock">The clock the idle timeout of edns-tcp-keepalive (RFC 7828) runs on; the system's by default.</param>
         public DNSSSHClient(Func<CancellationToken, ValueTask<SSHClient>>  Connection,
                             String?                                        Subsystem          = null,
                             Boolean?                                       RecursionDesired   = null,
                             TimeSpan?                                      QueryTimeout       = null,
-                            ILoggerFactory?                                LoggerFactory      = null)
+                            ILoggerFactory?                                LoggerFactory      = null,
+                            TimeProvider?                                  KeepaliveClock     = null)
 
             : this(Subsystem,
                    RecursionDesired,
                    QueryTimeout,
-                   LoggerFactory)
+                   LoggerFactory,
+                   KeepaliveClock)
 
         {
 
@@ -501,7 +507,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         private DNSSSHClient(String?          Subsystem,
                              Boolean?         RecursionDesired,
                              TimeSpan?        QueryTimeout,
-                             ILoggerFactory?  LoggerFactory)
+                             ILoggerFactory?  LoggerFactory,
+                             TimeProvider?    KeepaliveClock)
         {
 
             this.Subsystem         = Subsystem        ?? DefaultSubsystem;
@@ -510,7 +517,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             this.logger            = (LoggerFactory ?? NullLoggerFactory.Instance).CreateLogger<DNSSSHClient>();
             this.dso               = NewDSO();
             this.pipeline          = dso.Pipeline;
-            this.keepalive         = new DNSKeepalivePolicy(streamLock, CloseConnectionOf, () => pipeline.Outstanding == 0);
+            this.keepalive         = new DNSKeepalivePolicy(streamLock, CloseConnectionOf, () => pipeline.Outstanding == 0, KeepaliveClock);
 
         }
 

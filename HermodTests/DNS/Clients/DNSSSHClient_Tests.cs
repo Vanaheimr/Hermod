@@ -240,13 +240,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Clients
         /// <summary>
         /// A client with an SSH connection of its own.
         /// </summary>
-        private DNSSSHClient Client(Running Running, String Username = "cs001", TimeSpan? QueryTimeout = null)
+        private DNSSSHClient Client(Running Running, String Username = "cs001", TimeSpan? QueryTimeout = null, TimeProvider? KeepaliveClock = null)
 
             => new (
                    "127.0.0.1",
                    Login(Username),
                    Running.Port,
-                   QueryTimeout: QueryTimeout ?? Timeout
+                   QueryTimeout:    QueryTimeout ?? Timeout,
+                   KeepaliveClock:  KeepaliveClock
                );
 
         private static String[] AddressesOf(DNSInfo Answer)
@@ -597,44 +598,85 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Clients
         #region AKeepaliveTimeout_ClosesTheChannelBeforeItExpires_AndNotTheConnection(...)
 
         /// <summary>
+        /// A clock with one timer, which tells what it was set to and fires when the test says so.
+        /// </summary>
+        private sealed class HeldClock : TimeProvider, ITimer
+        {
+
+            private readonly Lock     sync      = new();
+            private          Action?  callback;
+            private          TimeSpan dueTime   = global::System.Threading.Timeout.InfiniteTimeSpan;
+
+            public TimeSpan DueTime
+            {
+                get
+                {
+                    lock (sync)
+                        return dueTime;
+                }
+            }
+
+            public override ITimer CreateTimer(TimerCallback Callback, Object? State, TimeSpan DueTime, TimeSpan Period)
+            {
+                callback = () => Callback(State);
+                Change(DueTime, Period);
+                return this;
+            }
+
+            public Boolean Change(TimeSpan DueTime, TimeSpan Period)
+            {
+                lock (sync)
+                    dueTime = DueTime;
+                return true;
+            }
+
+            public void Fire()
+                => callback!();
+
+            public void Dispose()
+            { }
+
+            public ValueTask DisposeAsync()
+                => ValueTask.CompletedTask;
+
+        }
+
+        /// <summary>
         /// Section 3.4 of the white paper: the timeout of edns-tcp-keepalive (RFC 7828) "applies to the
         /// channel". The server advertises ten seconds; the client closes its channel before they are over
         /// - the server reads the end of it - and keeps the SSH connection, on which the next query
         /// opens a new channel.
         /// </summary>
         /// <remarks>
-        /// The client closes after nine tenths of the timeout, so ten seconds leave a busy machine one
-        /// second to get to it. Two seconds left 200 ms, and a CI run missed them by 57 ms.
+        /// The client closes after nine tenths of the timeout. That it means to is read from the timer
+        /// it sets, and the test has the timer fire: by the system's clock a busy machine had one second
+        /// to get to it, and took up to three and a half.
         /// </remarks>
         [Test]
         [CancelAfter(30000)]
         public async Task AKeepaliveTimeout_ClosesTheChannelBeforeItExpires_AndNotTheConnection(CancellationToken CancellationToken)
         {
 
-            var ended = new ConcurrentQueue<(Int32 Channel, TimeSpan AfterTheAnswer)>();
+            var ended = new ConcurrentQueue<Int32>();
+            var clock = new HeldClock();
 
             await using var running = await StartAsync(CancellationToken, Script: async (number, channel, token) => {
 
-                var answered = 0L;
-
                 try
                 {
+                    // TIMEOUT is in units of 100 ms.
                     while (await ReadQueryAsync(channel, token) is Byte[] query)
-                    {
-                        // TIMEOUT is in units of 100 ms.
                         await WriteAnswerAsync(channel, ScriptedDNSTCPServer.Answer(query, 100), token);
-                        answered = Stopwatch.GetTimestamp();
-                    }
                 }
                 finally
                 {
                     // The client's EOF, or its CLOSE right behind it - whichever the server saw first.
-                    ended.Enqueue((number, Stopwatch.GetElapsedTime(answered)));
+                    ended.Enqueue(number);
                 }
 
             });
 
-            await using var client  = Client(running);
+            await using var client  = Client(running, KeepaliveClock: clock);
 
             var first      = await client.Query(DomainName.Parse("one.example."), [ DNSResourceRecordTypes.A ], CancellationToken: CancellationToken);
             var connection = client.Connection;
@@ -642,12 +684,18 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Clients
             Assert.That(AddressesOf(first),             Is.EqualTo(new[] { "192.0.2.1" }));
             Assert.That(client.ServerKeepaliveTimeout,  Is.EqualTo(TimeSpan.FromSeconds(10)));
 
-            await Eventually(() => !ended.IsEmpty, "The client closing its channel", TimeSpan.FromSeconds(20));
+            Assert.Multiple(() => {
+                Assert.That(clock.DueTime,  Is.InRange(TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(9.5)), "the client is not to close its channel shortly before the timeout the server advertised");
+                Assert.That(ended,          Is.Empty,                                                       "the channel was closed before its time");
+            });
+
+            clock.Fire();
+
+            await Eventually(() => !ended.IsEmpty, "The client closing its channel");
 
             Assert.Multiple(() => {
-                Assert.That(ended.Single().Channel,          Is.EqualTo(1));
-                Assert.That(ended.Single().AfterTheAnswer,   Is.InRange(TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(10)), "the client did not close its channel shortly before the timeout the server advertised");
-                Assert.That(client.Connection,               Is.SameAs(connection),                       "the SSH connection went with the channel");
+                Assert.That(ended.Single(),     Is.EqualTo(1));
+                Assert.That(client.Connection,  Is.SameAs(connection), "the SSH connection went with the channel");
             });
 
             var second     = await client.Query(DomainName.Parse("two.example."), [ DNSResourceRecordTypes.A ], CancellationToken: CancellationToken);

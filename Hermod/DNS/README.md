@@ -658,6 +658,10 @@ TTL where none does. A DNS client has one watcher at a time.
   with `AnswerQueries = false`.
 - **Changes** come per watch as `DNSPushChanges`, from push or from polling
   alike; records are compared without their TTL.
+- **A slow push server** is waited for as long as `ConnectTimeout` says, five
+  seconds by default, for the connection and again for the TLS handshake. After
+  that the records are polled, and the server is tried again before the next
+  query, that is at the end of their TTL.
 
 ```csharp
 var resolver = new DNSClient(...);

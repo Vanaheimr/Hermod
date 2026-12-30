@@ -89,7 +89,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         private readonly SemaphoreSlim      streamLock;
         private readonly Func<Int32, Task>  closeConnection;
         private readonly Func<Boolean>      isIdle;
-        private readonly Timer              idleTimer;
+        private readonly ITimer             idleTimer;
         private readonly Lock               sync = new();
 
         /// <summary>
@@ -130,15 +130,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// <param name="StreamLock">The lock the client connects and writes its queries under. The policy closes a connection only while it holds the lock, and only if it gets it without waiting: a query that holds it is writing to the connection or opening the next one, and neither may be cut off.</param>
         /// <param name="CloseConnection">How this client drops the given connection, if it is still the client's, without cancelling what a caller has in flight.</param>
         /// <param name="IsIdle">Whether no query is outstanding on the connection: with queries pipelined, the lock being free no longer says so.</param>
+        /// <param name="TimeProvider">The clock the idle timeout runs on; the system's by default.</param>
         public DNSKeepalivePolicy(SemaphoreSlim      StreamLock,
                                   Func<Int32, Task>  CloseConnection,
-                                  Func<Boolean>?     IsIdle = null)
+                                  Func<Boolean>?     IsIdle         = null,
+                                  TimeProvider?      TimeProvider   = null)
         {
 
             this.streamLock       = StreamLock;
             this.closeConnection  = CloseConnection;
             this.isIdle           = IsIdle ?? (() => true);
-            this.idleTimer        = new Timer(OnIdleDeadline, null, Never, Never);
+            this.idleTimer        = (TimeProvider ?? System.TimeProvider.System).CreateTimer(OnIdleDeadline, null, Never, Never);
 
         }
 
