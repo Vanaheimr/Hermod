@@ -160,6 +160,40 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.Channels
             await Eventually(() => Channel.Completion.IsCompleted || Clock.Waiting > 0, "the session looked at the clock");
         }
 
+        /// <summary>
+        /// A session stopped as it announces the given attempt, before it waits for it.
+        /// </summary>
+        /// <param name="Announced">Completes once the attempt is announced.</param>
+        /// <param name="GoOn">Lets the session wait for the attempt, and make it.</param>
+        private sealed record Held(Task Announced, Action GoOn);
+
+        /// <summary>
+        /// Stop the session as it announces the given attempt at opening a channel again. The session
+        /// waits for its handlers before its back-off begins, so what a test does until it calls GoOn
+        /// is done before the back-off is over, however slow the machine is. Looking for the
+        /// announcement every few milliseconds instead was too late now and then: the attempt was made,
+        /// and the next one announced as well.
+        /// </summary>
+        private static Held HoldAt(Watched Watched, UInt32 Attempt)
+        {
+
+            var announced  = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var goOn       = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            Watched.Session.OnChannelReopening += (timestamp, session, channel, attempt, delay, why) => {
+
+                if (attempt != Attempt)
+                    return Task.CompletedTask;
+
+                announced.TrySetResult();
+                return goOn.Task;
+
+            };
+
+            return new Held(announced.Task, () => goOn.TrySetResult());
+
+        }
+
         private static Int32 OpeningsOf(FakeChannelBinding Binding, String Name)
             => Binding.Openings.Count(opening => opening.Options.Name == Name);
 
@@ -410,6 +444,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.Channels
             var binding = new FakeChannelBinding();
             await using var watched = Watch(binding, RealtimeAtOnce(Quick(InitialDelay: TimeSpan.FromMilliseconds(400))));
             var session = watched.Session;
+            var second  = HoldAt(watched, 2);
 
             await session.StartAsync(CancellationToken);
             await session.OpenChannelAsync(Realtime("live"), CancellationToken);
@@ -419,10 +454,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.Channels
 
             binding.Latest("live").LoseByPeer(1006);
 
-            // Forgotten while the session waits for its second attempt.
-            await Eventually(() => watched.Reopenings.Count == 2, "a failed attempt, and the next one announced");
+            // Forgotten once the first attempt failed and the second is announced.
+            await second.Announced.WaitAsync(CancellationToken);
 
             Assert.That(await session.Forget("live"), Is.True);
+            second.GoOn();
 
             await Task.Delay(700, CancellationToken);
 
@@ -430,6 +466,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.Channels
 
             // Lost again, and this time the application opens it itself, before the back-off is over.
             await using var slow = Watch(binding, RealtimeAtOnce(Quick(InitialDelay: TimeSpan.FromMilliseconds(400))));
+            var secondOfSlow = HoldAt(slow, 2);
 
             await slow.Session.StartAsync(CancellationToken);
             refuse = false;
@@ -438,10 +475,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.Channels
 
             binding.Latest("live").LoseByPeer(1006);
 
-            await Eventually(() => slow.Reopenings.Count == 2, "a failed attempt, and the next one announced");
+            // A failed attempt, and the next one announced.
+            await secondOfSlow.Announced.WaitAsync(CancellationToken);
 
             refuse = false;
             await slow.Session.OpenChannelAsync(Realtime("live"), CancellationToken);
+            secondOfSlow.GoOn();
 
             var opened = binding.OpenedCount("live");
             await Task.Delay(700, CancellationToken);
@@ -478,6 +517,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.Channels
             binding.Latest("admin").   LoseByPeer(1006);
 
             await Eventually(() => binding.OpenedCount("firmware") == 2, "the firmware transfer resumed");
+            await Eventually(() => session.LostChannels.Order().SequenceEqual([ "admin", "logs" ]), "the session learned that the other two are lost");
+
+            // Long enough for an opening nobody asked for.
             await Task.Delay(300, CancellationToken);
 
             Assert.Multiple(() => {
@@ -506,6 +548,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.Channels
                                             options => ChannelReopenPolicy.ForClass(options) with { Backoff = Quick(InitialDelay: TimeSpan.FromMilliseconds(200)) },
                                             options => pending);
             var session = watched.Session;
+            var second  = HoldAt(watched, 2);
 
             await session.StartAsync(CancellationToken);
             await session.OpenChannelAsync(Bulk(), CancellationToken);
@@ -513,9 +556,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.Channels
             binding.Refuse = opening => opening.Options.Name == "logs" ? new ChannelRefusedException("busy") : null;
             binding.Latest("logs").LoseByPeer(1006);
 
-            await Eventually(() => watched.Reopenings.Count == 2, "a failed attempt, and the next one announced");
+            // A failed attempt, and the next one announced.
+            await second.Announced.WaitAsync(CancellationToken);
 
             pending = false;
+            second.GoOn();
+
             await Task.Delay(500, CancellationToken);
 
             Assert.Multiple(() => {
