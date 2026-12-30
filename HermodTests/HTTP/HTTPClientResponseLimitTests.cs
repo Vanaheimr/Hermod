@@ -40,6 +40,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
     /// MaxDecodedBodySize did not bound it either: it bounds what decoding makes
     /// of a body.
     ///
+    /// Nor may a body take longer than the RequestTimeout, which a chunked one
+    /// did: a server that stopped in the middle of it held the client for ever.
+    ///
     /// The server is a raw listener, because the point is what a server sends
     /// that means no good.
     /// </summary>
@@ -415,6 +418,33 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
                                 };
 
             AssertRefused(await client.GET(HTTPPath.Root, RequestTimeout: StepTimeout), server, 10);
+
+        }
+
+        #endregion
+
+        #region ABodyThatStopsEndsWithTheRequestTimeout(Framing)
+
+        /// <summary>
+        /// Half of the body arrives, and then nothing more, while the connection
+        /// stays open.
+        /// </summary>
+        [TestCase(Framing.Chunked)]
+        [TestCase(Framing.ContentLength)]
+        [TestCase(Framing.EndOfConnection)]
+        public async Task ABodyThatStopsEndsWithTheRequestTimeout(Framing Framing)
+        {
+
+            using var server  = new RawServer(Framing switch {
+                                                  Framing.Chunked        => "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\na\r\nHello"u8.ToArray(),
+                                                  Framing.ContentLength  => "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nHello"u8.ToArray(),
+                                                  _                      => "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nHello"u8.ToArray()
+                                              });
+            using var client  = new HTTPClient(server.URL);
+
+            var response      = await client.GET(HTTPPath.Root, RequestTimeout: TimeSpan.FromSeconds(1)).WaitAsync(StepTimeout);
+
+            Assert.That(response.HTTPStatusCode, Is.EqualTo(HTTPStatusCode.ClientError), "half a body is not a response");
 
         }
 

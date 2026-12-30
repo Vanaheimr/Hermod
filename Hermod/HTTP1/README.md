@@ -1398,6 +1398,10 @@ and the request is not sent again, as it would bring the same.
 that `AutomaticDecompression` decodes while it arrives, as only what comes out
 of that is held.
 
+Its request timeout is that of each attempt, once the connection is up, and ends
+with the last octet of the response, however the body is framed. A body that
+takes longer is a `ClientError`. An event stream only has to begin within it.
+
 ## Interoperability test matrix
 
 The HTTP tests intentionally cover three integration directions:
@@ -1527,7 +1531,8 @@ section once added one to `AbsoluteFormTests`: **1475**. Taking memory for the
 chunk that arrives and not for the one announced added six to
 `ChunkedFramingTests`: **1481**. `HTTPClientResponseLimitTests` came with the
 client's limit on a response body, and joined with it, which makes fifty-five:
-**1497**.
+**1497**. The request timeout ending the wait for a chunked body as well added
+three to it: **1500**.
 
 Run it with:
 

@@ -105,6 +105,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         public IHTTPAuthentication?           HTTPAuthentication                     { get; set; }
         public TOTPConfig?                    TOTPConfig                             { get; set; }
         public ConnectionType?                Connection                             { get;}
+
+        /// <summary>
+        /// How long each attempt of a request may take once the connection is up,
+        /// until the last octet of its response is in, however that is framed. An
+        /// event stream only has to begin within it.
+        /// </summary>
         public TimeSpan                       RequestTimeout                         { get; set; }         = TimeSpan.FromSeconds(120);
 
         /// <summary>
@@ -2126,7 +2132,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                                             var content        = await ReadHTTPBodyStream(
                                                                            chunkedStream,
                                                                            MaxResponseBodySize,
-                                                                           CancellationToken
+                                                                           linkedCancellationToken.Token
                                                                        ).ConfigureAwait(false);
 
                                             response.SetTrailingHeaders(chunkedStream.TrailerHeaders);
