@@ -97,6 +97,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
         /// one, so that nobody takes the port to be free before it is.
         /// </summary>
         private          Task                                                       http3Stopped       = Task.CompletedTask;
+
+        /// <summary>
+        /// Whether HTTP/3 is to be started once http3Stopped is done: it was
+        /// asked for while the servers stopped last still held their UDP ports.
+        /// </summary>
+        private          Boolean                                                    http3StartsOnceStopped;
         private          Int32                                                     disposed;
 
         /// <summary>
@@ -361,6 +367,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
         /// accepts over HTTP/1.1 and HTTP/2: <c>Alt-Svc: h3=":port"</c>
         /// (RFC 7838), which is what a client that leaves the version of HTTP
         /// to the server goes by.
+        ///
+        /// It may be switched while the server runs. Switched off and on again
+        /// at once, HTTP/3 is taken as soon as the UDP port is let go of, a
+        /// moment later: until then <see cref="HTTP3Port"/> and
+        /// <see cref="WhyNoHTTP3"/> are both null. <see cref="RestartHTTP3Async"/>
+        /// waits for it.
         /// </remarks>
         public Boolean                                                  AcceptHTTP3
         {
@@ -398,8 +410,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
 
         /// <summary>
         /// Why this server takes no WebSockets over HTTP/3 although it was to
-        /// (<see cref="AcceptHTTP3"/>), or null: while it takes them, and while
-        /// it was not asked to or is not running.
+        /// (<see cref="AcceptHTTP3"/>), or null: while it takes them, while it
+        /// was not asked to or is not running, and while it waits for the UDP
+        /// port it held until it was switched off.
         /// </summary>
         public String?                                                  WhyNoHTTP3                    { get; private set; }
 
@@ -799,9 +812,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
         /// well, which then are shown it at once.
         ///
         /// The new QUIC listener binds the UDP port only after the old one has
-        /// let go of it. Switching <see cref="AcceptHTTP3"/> off and on does
-        /// not wait for that, as a property cannot, and the start right after
-        /// it may find the port still taken.
+        /// let go of it, and this waits for both. Switching
+        /// <see cref="AcceptHTTP3"/> off and on ends the same way, but a
+        /// property cannot wait: it returns before HTTP/3 is taken again.
         ///
         /// The connections over HTTP/3 are dropped, and their clients connect
         /// again; the connections over TCP are not touched. Nothing is started
@@ -1076,6 +1089,21 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
             if (http3Server is not null || !acceptHTTP3)
                 return;
 
+            // The servers stopped last still hold the UDP port: it was found
+            // taken - by this server itself - and HTTP/3 stayed off for good.
+            if (!http3Stopped.IsCompleted)
+            {
+
+                if (!http3StartsOnceStopped)
+                {
+                    http3StartsOnceStopped = true;
+                    _ = StartHTTP3OnceStopped(http3Stopped);
+                }
+
+                return;
+
+            }
+
             // WhyNoHTTP3 keeps what it said until HTTP/3 is taken. It was set
             // to null here: the listener tells of its start in its own time
             // and starts HTTP/3 again, and a caller that read it meanwhile was
@@ -1269,16 +1297,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
             if (takenOn is not null || started.Count == 0)
             {
 
-                foreach (var server in started)
-                    _ = server.DisposeAsync();
-
                 WhyNoHTTP3 = takenOn is not null
                                  ? $"The UDP port {port} cannot be listened on at {takenOn}: {failure?.Message}"
                                  : $"The UDP port {port} cannot be listened on: {failure?.Message}";
 
                 Logger.LogWarning(failure, "The WebSocket server on {IPSocket} takes no WebSockets over HTTP/3: its UDP port {Port} cannot be listened on.", IPSocket, port);
-                cancellation.Dispose();
-                certificates.Dispose();
+
+                // What was started on the other address is let go of before the
+                // next start - and not under the lock: see LetGoOfHTTP3.
+                http3Stopped = Task.Run(() => StopHTTP3Servers(started, cancellation, certificates));
                 return;
 
             }
@@ -1288,6 +1315,43 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
             http3MoreServers   = started[1..];
             http3Server        = started[0];
             WhyNoHTTP3         = null;
+
+        }
+
+        #endregion
+
+        #region (private) StartHTTP3OnceStopped(Stopped)
+
+        /// <summary>
+        /// Start HTTP/3 once the servers stopped last have let go of their UDP
+        /// ports - unless it was switched off again, or this server stopped,
+        /// meanwhile: both take http3StartsOnceStopped back (StopHTTP3).
+        /// </summary>
+        private async Task StartHTTP3OnceStopped(Task Stopped)
+        {
+
+            await Stopped.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+
+            lock (http3Lock)
+            {
+
+                if (!http3StartsOnceStopped)
+                    return;
+
+                http3StartsOnceStopped = false;
+
+                try
+                {
+                    StartHTTP3Locked();
+                }
+                catch (Exception e)
+                {
+                    // Nobody waits for this task and would hear of it.
+                    WhyNoHTTP3 = $"HTTP/3 could not be started: {e.Message}";
+                    Logger.LogWarning(e, "The WebSocket server on {IPSocket} takes no WebSockets over HTTP/3: it could not be started.", IPSocket);
+                }
+
+            }
 
         }
 
@@ -1321,6 +1385,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
                 http3MoreServers   = [];
                 WhyNoHTTP3         = null;
 
+                http3StartsOnceStopped = false;
+
                 if (server is null)
                     return http3Stopped;
 
@@ -1346,7 +1412,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
 
             try
             {
-                await StopHTTP3Servers(server, more, cancellation, certificates).ConfigureAwait(false);
+                await StopHTTP3Servers([ server, .. more ], cancellation, certificates).ConfigureAwait(false);
             }
             finally
             {
@@ -1355,8 +1421,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
 
         }
 
-        private async Task StopHTTP3Servers(Http3Server               server,
-                                            List<Http3Server>         more,
+        private async Task StopHTTP3Servers(List<Http3Server>         servers,
                                             CancellationTokenSource?  cancellation,
                                             QUICCertificates?         certificates)
         {
@@ -1368,7 +1433,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
             catch
             { }
 
-            foreach (var one in (Http3Server[]) [ server, .. more ])
+            foreach (var one in servers)
             {
                 try
                 {

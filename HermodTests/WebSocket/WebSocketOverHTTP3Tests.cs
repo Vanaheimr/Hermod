@@ -1510,6 +1510,144 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.WebSockets
         #endregion
 
 
+        #region SwitchedOffAndOnAtOnceHTTP3IsTakenOnceThePortIsLetGoOf(...)
+
+        /// <summary>
+        /// The UDP port is held until the receive loop of the old HTTP/3 server
+        /// has ended. Switched on again before that, the server found its own
+        /// port taken, and stayed without HTTP/3. The loop is held here where it
+        /// asks for the certificate to show a new client, so that the port is
+        /// still taken for certain when HTTP/3 is switched on again.
+        /// </summary>
+        /// <param name="Then">What happens before the port is let go of: nothing, "off" again, "off and on" again, or the server is stopped ("stop").</param>
+        /// <param name="TakesHTTP3">Whether the server takes HTTP/3 in the end.</param>
+        [TestCase("",            true)]
+        [TestCase("off",         false)]
+        [TestCase("off and on",  true)]
+        [TestCase("stop",        false)]
+        public async Task SwitchedOffAndOnAtOnceHTTP3IsTakenOnceThePortIsLetGoOf(String Then, Boolean TakesHTTP3)
+        {
+
+            using var asked   = new ManualResetEventSlim();
+            using var goOn    = new ManualResetEventSlim();
+            var       hold    = 0;
+
+            await using var server = new WebSocketMirrorServer(
+                                         HTTPPort:                    APortFreeForBoth(),
+                                         RequireAuthentication:       false,
+                                         ServerCertificateSelector:   (tcpServer, tcpClient) => {
+
+                                                                          if (Interlocked.Exchange(ref hold, 0) == 1)
+                                                                          {
+                                                                              asked.Set();
+                                                                              goOn. Wait(TimeSpan.FromSeconds(60));
+                                                                          }
+
+                                                                          return serverCertificate!;
+
+                                                                      },
+                                         SecWebSocketProtocols:       [ "ocpp2.1" ],
+                                         AutoStart:                   true
+                                     ) {
+                                         AcceptHTTP3 = true
+                                     };
+
+            WebSocketClient AClient()
+            {
+
+                var client = new WebSocketClient(
+                                 URL.Parse($"wss://127.0.0.1:{server.IPPort}/"),
+                                 RemoteCertificateValidator:  (sender, certificate, chain, webSocketClient, policyErrors) => TLSValidationResult.Success(),
+                                 SecWebSocketProtocols:       [ "ocpp2.1" ],
+                                 ConnectTimeout:              TimeSpan.FromSeconds(30)
+                             ) {
+                                 WebSocketOver = WebSocketHTTPVersion.HTTP3
+                             };
+
+                toDispose.Add(client);
+
+                return client;
+
+            }
+
+            Task? stopping = null;
+
+            try
+            {
+
+                Assert.That(server.HTTP3Port, Is.EqualTo(server.IPPort), server.WhyNoHTTP3);
+
+                Interlocked.Exchange(ref hold, 1);
+                _ = AClient().Connect();
+
+                Assert.That(asked.Wait(TimeSpan.FromSeconds(30)), Is.True, "no client came over HTTP/3");
+
+                server.AcceptHTTP3 = false;
+                server.AcceptHTTP3 = true;
+
+                Assert.Multiple(() => {
+                    Assert.That(server.HTTP3Port,   Is.Null,  "the port is still the old server's");
+                    Assert.That(server.WhyNoHTTP3,  Is.Null,  "nothing is in the way of it but this server itself");
+                });
+
+                switch (Then)
+                {
+
+                    case "off":
+                        server.AcceptHTTP3 = false;
+                        break;
+
+                    case "off and on":
+                        server.AcceptHTTP3 = false;
+                        server.AcceptHTTP3 = true;
+                        break;
+
+                    case "stop":
+                        stopping = server.Stop();
+                        break;
+
+                }
+
+            }
+            finally
+            {
+                goOn.Set();
+            }
+
+            if (stopping is not null)
+                await stopping.WaitAsync(TimeSpan.FromSeconds(60));
+
+            if (!TakesHTTP3)
+            {
+
+                // It is not taken a moment later either.
+                await Task.Delay(500);
+
+                Assert.Multiple(() => {
+                    Assert.That(server.HTTP3Port,   Is.Null);
+                    Assert.That(server.WhyNoHTTP3,  Is.Null);
+                });
+
+                return;
+
+            }
+
+            Assert.That(SpinWait.SpinUntil(() => server.HTTP3Port is not null, TimeSpan.FromSeconds(30)), Is.True,
+                        "HTTP/3 was not taken again: " + server.WhyNoHTTP3);
+
+            var again          = AClient();
+            var (_, response)  = await again.Connect();
+
+            Assert.Multiple(() => {
+                Assert.That(server.HTTP3Port,         Is.EqualTo(server.IPPort));
+                Assert.That(response.HTTPStatusCode,  Is.EqualTo(HTTPStatusCode.SwitchingProtocols));
+                Assert.That(again.HTTPVersionInUse,   Is.EqualTo(HTTPVersion.HTTP_3_0));
+            });
+
+        }
+
+        #endregion
+
         #region AUDPPortTakenOnOneLoopbackAddressIsATakenPort()
 
         /// <summary>
@@ -1547,12 +1685,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.WebSockets
 
                 Assert.Multiple(() => {
                     Assert.That(webSocketServer.HTTP3Port,   Is.Null,  $"HTTP/3 was said to be taken on a port whose {TakenOn} is another socket's");
-                    // Either address may be named: the listener tells of its
-                    // start in its own time and HTTP/3 is tried again, which may
-                    // find 127.0.0.1 still held by the try before. That a reason
-                    // is there at all is what the second try took away before:
-                    // it set WhyNoHTTP3 to null while it ran.
-                    Assert.That(webSocketServer.WhyNoHTTP3,  Does.Contain($"The UDP port {port} cannot be listened on at "));
+                    // The listener tells of its start in its own time and HTTP/3
+                    // is tried again. That try set WhyNoHTTP3 to null while it
+                    // ran, and later could name 127.0.0.1, still held by the try
+                    // before: it waits until that one has let go of it.
+                    Assert.That(webSocketServer.WhyNoHTTP3,  Does.Contain($"The UDP port {port} cannot be listened on at {TakenOn}:"));
                 });
 
             }

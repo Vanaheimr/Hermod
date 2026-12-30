@@ -457,7 +457,9 @@ What TLS over TCP has and this has not:
   loopback addresses or on neither, as over TCP: a port taken on one of them
   is taken, since a client that tries 127.0.0.1 first would send its handshake
   to whoever has it there. `server.HTTP3Port` says whether it does, and
-  `server.WhyNoHTTP3` why not, which is logged as well.
+  `server.WhyNoHTTP3` why not, which is logged as well. Both are null for a
+  moment where `AcceptHTTP3` is switched off and on again at once: HTTP/3 is
+  taken again as soon as the UDP port is let go of.
 - Where a client certificate is asked for and not required, a client whose
   certificate is refused is a client without one. Over TCP its handshake
   fails.
