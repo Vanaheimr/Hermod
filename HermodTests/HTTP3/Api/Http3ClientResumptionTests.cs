@@ -23,6 +23,7 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 
 using org.GraphDefined.Vanaheimr.Hermod.HTTP3;
+using org.GraphDefined.Vanaheimr.Hermod.Quic.Packets;
 using org.GraphDefined.Vanaheimr.Hermod.Quic.Tls;
 using org.GraphDefined.Vanaheimr.Hermod.Quic.Tls.Ech;
 using org.GraphDefined.Vanaheimr.Hermod.Quic.Tls.Handshake;
@@ -119,7 +120,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP3.Api
 
         /// <summary>
         /// A UDP relay between one client and the server, that counts the client's 0-RTT packets and can
-        /// stop listening to the client once the server has answered.
+        /// keep the client's Finished from the server.
         /// </summary>
         private sealed class Relay : IAsyncDisposable
         {
@@ -128,30 +129,45 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP3.Api
             private readonly CancellationTokenSource _stop = new();
             private readonly Task _pumps;
             private volatile IPEndPoint? _client;
-            private volatile bool _answered;
             private int _zeroRttPackets;
 
             public IPPort Port => IPPort.Parse(((IPEndPoint) _toClient.Client.LocalEndPoint!).Port);
             public int ZeroRttPackets => Volatile.Read(ref _zeroRttPackets);
 
-            public Relay(IPPort server, bool deafOnceAnswered = false)
+            public Relay(IPPort server, bool withholdFinished = false)
             {
                 _toServer.Connect(new IPEndPoint(System.Net.IPAddress.Loopback, server.ToInt32()));
                 _pumps = Task.WhenAll(
                     PumpAsync(_toClient, async result =>
                     {
                         _client = result.RemoteEndPoint;
-                        if (deafOnceAnswered && _answered)
+                        if (withholdFinished && HasFinishedOrLater(result.Buffer))
                             return;
                         if ((result.Buffer[0] & 0xf0) == 0xd0) // QUIC v1, RFC 9000 §17.2: never first in a datagram with another packet
                             Interlocked.Increment(ref _zeroRttPackets);
                         await _toServer.SendAsync(result.Buffer, _stop.Token);
                     }),
-                    PumpAsync(_toServer, async result =>
-                    {
-                        _answered = true;
-                        await _toClient.SendAsync(result.Buffer, _client!, _stop.Token);
-                    }));
+                    PumpAsync(_toServer, async result => await _toClient.SendAsync(result.Buffer, _client!, _stop.Token)));
+            }
+
+            /// <summary>
+            /// Whether a datagram of the client has a Handshake or a 1-RTT packet. By the packet, not by the
+            /// time: the server may answer the first datagram of a ClientHello that takes several, and what
+            /// follows, the early request too, has to reach it.
+            /// </summary>
+            private static bool HasFinishedOrLater(ReadOnlySpan<byte> datagram)
+            {
+                while (!datagram.IsEmpty)
+                {
+                    if (PacketFormat.IsShortHeader(datagram[0]))
+                        return true;
+                    if (!LongHeader.TryParse(datagram, out LongHeaderPrefix? header))
+                        return false;
+                    if (header!.Type == LongPacketType.Handshake)
+                        return true;
+                    datagram = datagram[header.PacketEndOffset..]; // coalesced, RFC 9000 §12.2
+                }
+                return false;
             }
 
             private async Task PumpAsync(UdpClient socket, Func<UdpReceiveResult, Task> pass)
@@ -284,7 +300,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP3.Api
             // The server never hears of the client's Finished here, so nothing confirms the handshake.
             await using Http3Server server = Server();
             ResumptionTicket ticket = await TicketAsync(server.Port);
-            await using var relay = new Relay(server.Port, deafOnceAnswered: true);
+            await using var relay = new Relay(server.Port, withholdFinished: true);
 
             await using Http3Client client = Client(relay.Port, ticket);
             Http3Response response = await client.ConnectAndSendAsync(Get("/early"), Patience);
