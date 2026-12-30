@@ -61,10 +61,13 @@ directly and keep your own loop.
 ### Client
 
 ```csharp
+using org.GraphDefined.Vanaheimr.Hermod.DNS;                  // DNSClient
 using org.GraphDefined.Vanaheimr.Hermod.HTTP3;
 using org.GraphDefined.Vanaheimr.Hermod.Quic.Tls.Handshake;   // CertificateValidationOptions
 
-await using var client = new Http3Client("cloudflare-quic.com");
+var dns = new DNSClient();         // asks the name servers of the network configuration
+
+await using var client = new Http3Client("cloudflare-quic.com", dnsClient: dns);
 await client.ConnectAsync();
 
 Http3Response response = await client.GetAsync("/");
@@ -73,12 +76,20 @@ Console.WriteLine($"{response.Status}, {response.Body.Length} bytes");
 await client.CloseAsync();          // GOAWAY + CONNECTION_CLOSE, not just a dropped socket
 ```
 
+A host name needs the `dnsClient`: without one `ConnectAsync` throws a
+`NameResolutionException`, as the resolver of the operating system is not asked. An IP address
+does without it, and `serverName` then gives the name for the certificate.
+
 A rejected request throws `Http3RequestException`; `IsRetryable` is `true` when the
 server rejected it under GOAWAY, i.e. when replaying it on a new connection is safe.
 
 ### Server
 
 ```csharp
+using System.Text;
+
+using org.GraphDefined.Vanaheimr.Hermod;                      // IPPort
+using org.GraphDefined.Vanaheimr.Hermod.HTTP3;
 using org.GraphDefined.Vanaheimr.Hermod.HTTP3.Qpack;          // HeaderField
 using org.GraphDefined.Vanaheimr.Hermod.Quic.Tls;             // ServerCertificate
 
@@ -93,7 +104,7 @@ await using var server = new Http3Server(certificate, async (request, cancellati
         Headers = [new HeaderField("content-type", "text/plain")],
         Body    = Encoding.UTF8.GetBytes($"you asked for {request.Path}"),
     };
-}, port: 4433);
+}, port: IPPort.Parse(4433));
 
 server.Start();
 ```
@@ -261,7 +272,7 @@ With `Http3Client` it takes a call of its own, as such a request can be replayed
 ```csharp
 ResumptionTicket? ticket = await first.TakeResumptionTicketAsync();   // each ticket once
 ...
-await using var client = new Http3Client("example.org", resumptionTicket: ticket);
+await using var client = new Http3Client("example.org", dnsClient: dns, resumptionTicket: ticket);
 Http3Response response = await client.ConnectAndSendAsync(Http3Request.Get("example.org", "/"));
 ```
 
