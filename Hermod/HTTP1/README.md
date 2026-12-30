@@ -1358,6 +1358,7 @@ Defaults are:
 | TCP receive timeout | 30 seconds |
 | TCP send timeout | 30 seconds |
 | Hermod client request timeout | 120 seconds |
+| Hermod client, response body held in memory (`MaxResponseBodySize`) | 64 MiB |
 
 Body, header, request-target, header-count, chunk-line, trailer, and chunk
 metadata limits are configurable.
@@ -1384,6 +1385,18 @@ Section 9.6, has it for a server that does not read the rest of a body: a
 limit of gigabytes is no reason to read gigabytes for nothing. Incomplete request bodies time out with
 `408 Request Timeout`; malformed or truncated messages are rejected and the
 connection is not reused.
+
+The client has a limit of its own. A response body it holds in memory, which is
+every one but an event stream and what `DownloadAsync` writes to its
+destination, may have `MaxResponseBodySize` octets as they arrive, 64 MiB unless
+the client or the `HTTPClientPool` says otherwise. One that declares more in its
+`Content-Length` is refused before its body is read, a chunked or a
+close-delimited one once it brings more, in the middle of a chunk if need be.
+The caller gets a `ClientError` that names the limit, the connection is closed,
+and the request is not sent again, as it would bring the same.
+`MaxDecodedBodySize` bounds what decoding makes of a body, and alone bounds one
+that `AutomaticDecompression` decodes while it arrives, as only what comes out
+of that is held.
 
 ## Interoperability test matrix
 
@@ -1414,7 +1427,7 @@ and `DotNetHTTPClientTests_MinimalAPI`.
   `TransferCodingDecodingTests`,
   `BodilessResponseTests`, `HTTPLineEndingTests`, `HTTPClientPoolTests`,
   `NagleTests`, `HTTPClientDownloadTests`, `AbsoluteFormTests`,
-  `ResponseBodyStreamDisposalTests`
+  `ResponseBodyStreamDisposalTests`, `HTTPClientResponseLimitTests`
 - **Caching, the client's (RFC 9111):** `HTTPCacheTests`, `HTTPClientCacheTests`
 - **Methods and status codes, interim responses included:**
   `HTTPStatusCodeTests`, `HTTPHeadDerivedFromGetTests`,
@@ -1512,12 +1525,14 @@ server's token ending the wait for a request added two cases to
 added two to `HTTPStatusCodeTests`: **1474**. The server parsing a header
 section once added one to `AbsoluteFormTests`: **1475**. Taking memory for the
 chunk that arrives and not for the one announced added six to
-`ChunkedFramingTests`: **1481**.
+`ChunkedFramingTests`: **1481**. `HTTPClientResponseLimitTests` came with the
+client's limit on a response body, and joined with it, which makes fifty-five:
+**1497**.
 
 Run it with:
 
 ```powershell
-dotnet test HermodTests\HermodTests.csproj --filter "FullyQualifiedName~HTTPClientTests|FullyQualifiedName~HTTPServerSocketRegressionTests|FullyQualifiedName~HTTPClientProtocolRegressionTests|FullyQualifiedName~HTTP11AuditRegressionTests|FullyQualifiedName~HTTP_TCPClientTests|FullyQualifiedName~ChunkedFramingTests|FullyQualifiedName~TransferCodingTests|FullyQualifiedName~BodilessResponseTests|FullyQualifiedName~HTTPLineEndingTests|FullyQualifiedName~HTTPClientPoolTests|FullyQualifiedName~NagleTests|FullyQualifiedName~HTTPStatusCodeTests|FullyQualifiedName~HTTPHeadDerivedFromGetTests|FullyQualifiedName~HTTPServerTraceTests|FullyQualifiedName~HTTPCORSPreflightTests|FullyQualifiedName~EarlyHintsTests|FullyQualifiedName~ProblemDetailsTests|FullyQualifiedName~HTTPServerListenerMatrixTests|FullyQualifiedName~HTTPServerALPNTests|FullyQualifiedName~HTTPServerAllowedTLSProtocolsTests|FullyQualifiedName~HTTPSClientTLSByDefaultTests|FullyQualifiedName~HTTPSClientHandshakeTimeoutTests|FullyQualifiedName~AcceptedConnectionTests|FullyQualifiedName~MisdirectedRequestTests|FullyQualifiedName~ContentEncodingHeaderTests|FullyQualifiedName~ContentCodingStreamTests|FullyQualifiedName~ClientContentDecodingTests|FullyQualifiedName~ServerContentCompressionTests|FullyQualifiedName~ResponseHeaderFieldTests|FullyQualifiedName~StructuredFieldsTests|FullyQualifiedName~HTTPDateTests|FullyQualifiedName~HTTPCookiesTests|FullyQualifiedName~ForwardedFieldTests|FullyQualifiedName~ClientCertificateFieldsTests|FullyQualifiedName~ContentTypeFieldTests|FullyQualifiedName~AlternativeServicesTests|FullyQualifiedName~DigestFieldsTests|FullyQualifiedName~LinkFieldTests|FullyQualifiedName~ContentDispositionTests|FullyQualifiedName~StrictTransportSecurityTests|FullyQualifiedName~HTTPDigestAuthenticationTests|FullyQualifiedName~HTTPClientRedirectTests|FullyQualifiedName~HTTPClientChallengeTests|FullyQualifiedName~HTTPClientDownloadTests|FullyQualifiedName~HTTPResourceSemanticsTests|FullyQualifiedName~AbsoluteFormTests|FullyQualifiedName~StaticFileValidatorsTests|FullyQualifiedName~HTTPCacheTests|FullyQualifiedName~HTTPClientCacheTests|FullyQualifiedName~MultipartFormDataTests|FullyQualifiedName~RepeatedFieldLinesTests|FullyQualifiedName~TransferCodingDecodingTests|FullyQualifiedName~MessageSignatureTests|FullyQualifiedName~ResponseBodyStreamDisposalTests"
+dotnet test HermodTests\HermodTests.csproj --filter "FullyQualifiedName~HTTPClientTests|FullyQualifiedName~HTTPServerSocketRegressionTests|FullyQualifiedName~HTTPClientProtocolRegressionTests|FullyQualifiedName~HTTP11AuditRegressionTests|FullyQualifiedName~HTTP_TCPClientTests|FullyQualifiedName~ChunkedFramingTests|FullyQualifiedName~TransferCodingTests|FullyQualifiedName~BodilessResponseTests|FullyQualifiedName~HTTPLineEndingTests|FullyQualifiedName~HTTPClientPoolTests|FullyQualifiedName~NagleTests|FullyQualifiedName~HTTPStatusCodeTests|FullyQualifiedName~HTTPHeadDerivedFromGetTests|FullyQualifiedName~HTTPServerTraceTests|FullyQualifiedName~HTTPCORSPreflightTests|FullyQualifiedName~EarlyHintsTests|FullyQualifiedName~ProblemDetailsTests|FullyQualifiedName~HTTPServerListenerMatrixTests|FullyQualifiedName~HTTPServerALPNTests|FullyQualifiedName~HTTPServerAllowedTLSProtocolsTests|FullyQualifiedName~HTTPSClientTLSByDefaultTests|FullyQualifiedName~HTTPSClientHandshakeTimeoutTests|FullyQualifiedName~AcceptedConnectionTests|FullyQualifiedName~MisdirectedRequestTests|FullyQualifiedName~ContentEncodingHeaderTests|FullyQualifiedName~ContentCodingStreamTests|FullyQualifiedName~ClientContentDecodingTests|FullyQualifiedName~ServerContentCompressionTests|FullyQualifiedName~ResponseHeaderFieldTests|FullyQualifiedName~StructuredFieldsTests|FullyQualifiedName~HTTPDateTests|FullyQualifiedName~HTTPCookiesTests|FullyQualifiedName~ForwardedFieldTests|FullyQualifiedName~ClientCertificateFieldsTests|FullyQualifiedName~ContentTypeFieldTests|FullyQualifiedName~AlternativeServicesTests|FullyQualifiedName~DigestFieldsTests|FullyQualifiedName~LinkFieldTests|FullyQualifiedName~ContentDispositionTests|FullyQualifiedName~StrictTransportSecurityTests|FullyQualifiedName~HTTPDigestAuthenticationTests|FullyQualifiedName~HTTPClientRedirectTests|FullyQualifiedName~HTTPClientChallengeTests|FullyQualifiedName~HTTPClientDownloadTests|FullyQualifiedName~HTTPResourceSemanticsTests|FullyQualifiedName~AbsoluteFormTests|FullyQualifiedName~StaticFileValidatorsTests|FullyQualifiedName~HTTPCacheTests|FullyQualifiedName~HTTPClientCacheTests|FullyQualifiedName~MultipartFormDataTests|FullyQualifiedName~RepeatedFieldLinesTests|FullyQualifiedName~TransferCodingDecodingTests|FullyQualifiedName~MessageSignatureTests|FullyQualifiedName~ResponseBodyStreamDisposalTests|FullyQualifiedName~HTTPClientResponseLimitTests"
 ```
 
 ## Deliberate exclusions and qualification

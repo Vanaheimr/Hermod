@@ -831,6 +831,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         public TimeSpan?                                                  MaxConnectionLifetime         { get; set; }
 
         /// <summary>
+        /// The ceiling on a response body held in memory: <see cref="AHTTPClient.MaxResponseBodySize"/>
+        /// of every client in this pool, from its next request on.
+        /// </summary>
+        public UInt64                                                     MaxResponseBodySize           { get; set; } = AHTTPPDU.DefaultMaxResponseBodySize;
+
+        /// <summary>
         /// The delay between transmission retries.
         /// </summary>
         public TransmissionRetryDelayDelegate                             TransmissionRetryDelay        { get; }
@@ -1287,11 +1293,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
                 ObjectDisposedException.ThrowIf(Volatile.Read(ref isDisposed) != 0, this);
 
-                if (idleHTTPClients.Reader.TryRead(out var httpClient))
-                    return httpClient;
+                if (!idleHTTPClients.Reader.TryRead(out var httpClient))
+                    httpClient = httpClientFactory($" #{Interlocked.Increment(ref clientCounter)}");
 
-                var clientId = Interlocked.Increment(ref clientCounter);
-                return httpClientFactory($" #{clientId}");
+                httpClient.MaxResponseBodySize = MaxResponseBodySize;
+
+                return httpClient;
 
             }
             catch
