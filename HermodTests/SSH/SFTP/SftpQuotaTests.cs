@@ -49,7 +49,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
             Assert.Multiple(() => {
                 Assert.That(quota.FilesCreated, Is.EqualTo(2));
                 Assert.That(ex!.Code,           Is.EqualTo(SftpStatusCode.Failure));
-                Assert.That(ex.PathToCleanup,   Is.EqualTo("/c"));
+                Assert.That(ex.PathToCleanup,   Is.Null, "nothing was created, so nothing is cleaned up");
             });
 
         }

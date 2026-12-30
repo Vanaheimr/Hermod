@@ -24,6 +24,8 @@ using NUnit.Framework;
 
 using org.GraphDefined.Vanaheimr.Illias;
 using org.GraphDefined.Vanaheimr.Hermod.SSH;
+using org.GraphDefined.Vanaheimr.Hermod.SSH.Client;
+using org.GraphDefined.Vanaheimr.Hermod.SSH.Server;
 using org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP;
 
 #endregion
@@ -98,6 +100,55 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
             {
                 try { Directory.Delete(root, recursive: true); } catch { }
             }
+
+        }
+
+        #endregion
+
+        #region TheFileCountQuota_LeavesTheFileThatWasThere
+
+        /// <summary>
+        /// A file or a link that may not be created any more is refused before anything is created - and
+        /// what is at its path already stays. It was removed as if it were the partial upload, which let a
+        /// session that may upload, and not delete, delete whatever it could name.
+        /// </summary>
+        [Test]
+        [CancelAfter(20000)]
+        public async Task TheFileCountQuota_LeavesTheFileThatWasThere(CancellationToken CancellationToken)
+        {
+
+            var userKey     = SshHostKey.GenerateEd25519();
+            var fileSystem  = new InMemorySftpFileSystem();
+            var kept        = Encoding.UTF8.GetBytes("was there before");
+
+            fileSystem.AddFile("/kept.txt", kept);
+
+            await using var server = new SshServer(new SshServerOptions {
+                                         HostKeys        = [ SshHostKey.GenerateEd25519() ],
+                                         Authenticator   = SshUserAuthenticator.ForAuthorizedKeys(userKey.PublicKeyBlob),
+                                         SftpFileSystem  = fileSystem,
+                                         SftpLimits      = new SftpLimits { MaxFileCount = 1 }
+                                     });
+
+            await server.StartAsync(new IPSocket(IPv4Address.Localhost, IPPort.Auto), CancellationToken);
+
+            await using var client = await SSHClient.Connect("127.0.0.1", server.LocalEndPoint.Port, new SSHClientOptions {
+                                                                 Username       = User_Id.Parse("achim"),
+                                                                 VerifyHostKey  = SshHostKeyVerification.AcceptAnyUnsafe,
+                                                                 Credentials    = [ userKey ]
+                                                             }, CancellationToken);
+
+            await using var sftp   = await client.OpenSFTPClient(CancellationToken);
+
+            await sftp.UploadAsync("/first.txt", [ 1, 2, 3 ], CancellationToken);
+
+            var upload = await Assert.CatchAsync<SftpException>(async () => await sftp.UploadAsync            ("/kept.txt", new Byte[] { 4 }, CancellationToken));
+            var link   = await Assert.CatchAsync<SftpException>(async () => await sftp.CreateSymbolicLinkAsync("/kept.txt", "/first.txt",     CancellationToken));
+
+            Assert.That(upload!.Message, Does.Contain("File-count quota"));
+            Assert.That(link!.  Message, Does.Contain("File-count quota"));
+
+            Assert.That(await sftp.DownloadAsync("/kept.txt", CancellationToken), Is.EqualTo(kept));
 
         }
 

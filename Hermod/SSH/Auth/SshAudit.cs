@@ -24,8 +24,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
     /// </summary>
     /// <remarks>
     /// This makes the choice between accountability and availability the sink's. One that throws says
-    /// that nothing is to happen unrecorded: nobody signs in, and no command, shell, subsystem or
-    /// forwarding starts, while it does. One that must never be in the way does not throw -
+    /// that nothing is to happen unrecorded: nobody signs in, no command, shell, subsystem or forwarding
+    /// starts, and no file is opened or changed over SFTP, while it does. One that must never be in the way does not throw -
     /// <see cref="BoundedAuditSink"/> does not, and counts what it lost.
     /// </remarks>
     internal static class SshAudit

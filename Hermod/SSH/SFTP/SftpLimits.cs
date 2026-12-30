@@ -156,13 +156,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
         #region CheckCanCreate(Path)
 
         /// <summary>
-        /// Verify a new file may be created (file-count quota) — throws before anything is created.
+        /// Verify a new file may be created (file-count quota) — throws before anything is created, and so
+        /// names nothing to clean up: what is at the path was there before.
         /// </summary>
         public void CheckCanCreate(String Path)
         {
             lock (gate)
                 if (limits.MaxFileCount is { } max && filesCreated + 1 > max)
-                    throw new SftpQuotaExceededException($"File-count quota ({max}) exceeded.", Path);
+                    throw new SftpQuotaExceededException($"File-count quota ({max}) exceeded.");
         }
 
         #endregion

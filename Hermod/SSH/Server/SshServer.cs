@@ -193,8 +193,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Server
         /// its peer.
         /// </summary>
         /// <remarks>
-        /// Nothing is granted that it failed to record: where it throws, nobody signs in, and no command,
-        /// shell, subsystem or forwarding starts - see <see cref="ISshAuditSink.WriteAsync"/>. With a
+        /// Nothing is granted that it failed to record: where it throws, nobody signs in, no command,
+        /// shell, subsystem or forwarding starts, and no file is opened or changed over SFTP - see
+        /// <see cref="ISshAuditSink.WriteAsync"/>. A client decides how much it does over SFTP, and so how
+        /// much is recorded: two events an operation, and a third for every file it closes. With a
         /// <see cref="BoundedAuditSink"/> in front of it, the server goes on and the losses are counted.
         /// </remarks>
         public ISshAuditSink?                       AuditSink         { get; init; }
@@ -293,6 +295,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Server
             /// The tunnels asked for and not yet answered: a name is resolved, a target connected to.
             /// </summary>
             public readonly ConcurrentDictionary<Task, Boolean> Answering = new ();
+
+            /// <summary>
+            /// The SFTP sessions being served, which say what became of the files left open when they end.
+            /// </summary>
+            public readonly ConcurrentDictionary<Task, Boolean> ServingSftp = new ();
             public Int32                    Authenticated;
 
             public void Dispose()
@@ -910,10 +917,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Server
                 catch
                 { }
 
-                // The tunnels under way end with that, and say so in the audit before the connection does.
+                // The tunnels under way and the SFTP sessions end with that, and say so in the audit before
+                // the connection does.
                 try
                 {
-                    await Task.WhenAll(Connection.Answering.Keys).WaitAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(false);
+                    await Task.WhenAll([ .. Connection.Answering.Keys, .. Connection.ServingSftp.Keys ]).WaitAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(false);
                 }
                 catch
                 { }
@@ -990,7 +998,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Server
                     // The channel alone gives nothing: what is asked for on it is recorded before it is given.
                     await EmitAsync(Connection.Audit, new ChannelOpenedEvent(DateTimeOffset.UtcNow, channel.ChannelType)).ConfigureAwait(false);
 
-                    var served = ServeSessionAsync(channel, Session, Connection.Audit, token);
+                    var served = ServeSessionAsync(channel, Session, Connection, token);
 
                     Serving[channel] = served;
 
@@ -1298,11 +1306,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Server
 
         #endregion
 
-        #region (private) ServeSessionAsync(Channel, Session, Audit, CancellationToken)
+        #region (private) ServeSessionAsync(Channel, Session, Connection, CancellationToken)
 
         private async Task ServeSessionAsync(SshMuxChannel      Channel,
                                              SshSessionInfo     Session,
-                                             SshAuditContext?   Audit,
+                                             Connection         Connection,
                                              CancellationToken  CancellationToken)
         {
 
@@ -1326,14 +1334,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Server
 
                     return (channel, token) => {
                         Interlocked.Exchange(ref started, 1);
-                        return ServeSftpAsync(channel, sftp, Session.ClientIdentification, token);
+                        return UntilItEndsAsync(ServeSftpAsync(channel, sftp, Session.ClientIdentification, Connection.Audit, token));
                     };
 
                 };
 
             else if (options.SftpFileSystem is not null)
                 subsystems = new () {
-                    ["sftp"] = (ch, ct) => ServeSftpAsync(ch, options.SftpFileSystem, options.SftpProfile, options.SftpLimits, Session.ClientIdentification, ct)
+                    ["sftp"] = (ch, ct) => UntilItEndsAsync(ServeSftpAsync(ch, options.SftpFileSystem, options.SftpProfile, options.SftpLimits, Session.ClientIdentification, Connection.Audit, ct))
                 };
 
             // Every other subsystem, where the server serves any: asked after SFTP, and never for "sftp",
@@ -1366,7 +1374,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Server
                                                    options.ExecHandler,
                                                    options.ShellHandler,
                                                    subsystems,
-                                                   Audit,
+                                                   Connection.Audit,
                                                    stopping.Token,
                                                    CancellationToken,
                                                    options.AcceptEnv,
@@ -1387,6 +1395,24 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Server
             {
                 if (answered is not null && Volatile.Read(ref started) == 0)
                     await DisposeFileSystemAsync(answered.FileSystem).ConfigureAwait(false);
+            }
+
+            async ValueTask UntilItEndsAsync(ValueTask Served)
+            {
+
+                var served = Served.AsTask();
+
+                Connection.ServingSftp.TryAdd(served, true);
+
+                try
+                {
+                    await served.ConfigureAwait(false);
+                }
+                finally
+                {
+                    Connection.ServingSftp.TryRemove(served, out _);
+                }
+
             }
 
         }
@@ -1452,7 +1478,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Server
 
         #endregion
 
-        #region (private static) ServeSftpAsync(Channel, Sftp, ClientIdentification, CancellationToken)
+        #region (private static) ServeSftpAsync(Channel, Sftp, ClientIdentification, AuditSink, CancellationToken)
 
         /// <summary>
         /// Serve one session's SFTP over what its factory answered: until the client closes it, the
@@ -1463,6 +1489,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Server
         private static async ValueTask ServeSftpAsync(SshMuxChannel             Channel,
                                                       SftpSessionOptions        Sftp,
                                                       SshIdentificationString?  ClientIdentification,
+                                                      ISshAuditSink?            AuditSink,
                                                       CancellationToken         CancellationToken)
         {
 
@@ -1475,6 +1502,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Server
                                      Sftp.Profile,
                                      Sftp.Limits,
                                      ClientIdentification,
+                                     AuditSink,
                                      serving.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (Sftp.Ends.IsCancellationRequested && !CancellationToken.IsCancellationRequested)
@@ -1488,7 +1516,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Server
 
         #endregion
 
-        #region (private static) ServeSftpAsync(Channel, FileSystem, Profile, Limits, ClientIdentification, CancellationToken)
+        #region (private static) ServeSftpAsync(Channel, FileSystem, Profile, Limits, ClientIdentification, AuditSink, CancellationToken)
 
         /// <summary>
         /// Serve SFTP on a channel, tell the client how it ended, and close the channel.
@@ -1505,6 +1533,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Server
                                                       SshAccessProfile?         Profile,
                                                       SftpLimits?               Limits,
                                                       SshIdentificationString?  ClientIdentification,
+                                                      ISshAuditSink?            AuditSink,
                                                       CancellationToken         CancellationToken)
         {
 
@@ -1512,7 +1541,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Server
 
             try
             {
-                await SftpServer.ServeAsync(new SftpChannel(Channel), FileSystem, Profile, Limits, CancellationToken, ClientIdentification).ConfigureAwait(false);
+                await SftpServer.ServeAsync(new SftpChannel(Channel), FileSystem, Profile, Limits, CancellationToken, ClientIdentification, AuditSink).ConfigureAwait(false);
                 exitStatus = 0U;
             }
             finally

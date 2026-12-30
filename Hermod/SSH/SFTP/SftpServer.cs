@@ -41,6 +41,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
         /// </summary>
         public const Int32 DefaultMaxOpenHandles = 256;
 
+        /// <summary>
+        /// The longest path served, in characters: 4096, as PATH_MAX has it on Linux, where OpenSSH's
+        /// sftp-server gets no further either. A packet could carry one of 256 KiB, and the audit keeps
+        /// what a client asked for.
+        /// </summary>
+        public const Int32 MaxPathLength = 4096;
+
         #region ServeAsync(Channel, FileSystem, CancellationToken)
 
         /// <summary>
@@ -62,20 +69,31 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
         /// <see cref="SendsSymlinkInDraftOrder"/>. Last, after the cancellation token, so that every
         /// caller that passed that token by position still compiles.
         /// </param>
+        /// <param name="AuditSink">
+        /// Where what the session does is recorded: an <see cref="SftpRequestedEvent"/> before anything is
+        /// opened or changed, which is refused where the sink fails to record it, an
+        /// <see cref="SftpOperationEvent"/> with how it ended, and a <see cref="PolicyDeniedEvent"/> for
+        /// what the profile or a quota refused. Null records nothing.
+        /// </param>
         public static async ValueTask ServeAsync(ISftpDuplex               Channel,
                                                  ISftpFileSystem           FileSystem,
                                                  SshAccessProfile?         Profile               = null,
                                                  SftpLimits?               Limits                = null,
                                                  CancellationToken         CancellationToken     = default,
-                                                 SshIdentificationString?  ClientIdentification  = null)
+                                                 SshIdentificationString?  ClientIdentification  = null,
+                                                 ISshAuditSink?            AuditSink             = null)
         {
+
+            var audit = new SftpAudit(AuditSink);
 
             try
             {
-                await ServeRequestsAsync(Channel, FileSystem, Profile, Limits, SendsSymlinkInDraftOrder(ClientIdentification), CancellationToken).ConfigureAwait(false);
+                await ServeRequestsAsync(Channel, FileSystem, Profile, Limits, audit, SendsSymlinkInDraftOrder(ClientIdentification), CancellationToken).ConfigureAwait(false);
             }
-            catch (SshWireException)
+            catch (SshWireException exception)
             {
+
+                await audit.UnreadableAsync(exception.Message).ConfigureAwait(false);
 
                 try
                 {
@@ -120,6 +138,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
                                                           ISftpFileSystem    FileSystem,
                                                           SshAccessProfile?  Profile,
                                                           SftpLimits?        Limits,
+                                                          SftpAudit          Audit,
                                                           Boolean            SymlinkInDraftOrder,
                                                           CancellationToken  CancellationToken)
         {
@@ -154,35 +173,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
                         return;
                     }
 
-                    var request = ParseRequest(packet, SymlinkInDraftOrder);
-                    Byte[] response;
-
-                    try
-                    {
-                        if (Profile is not null && !Profile.AllowsSftp(RequiredPermission(request)))
-                            response = BuildStatus(request.RequestId, SftpStatusCode.PermissionDenied, "Operation not permitted by the access profile.");
-                        else
-                            response = await DispatchAsync(FileSystem, session, request, CancellationToken).ConfigureAwait(false);
-                    }
-                    catch (SftpQuotaExceededException e)
-                    {
-                        // Mid-write overrun: discard the partial upload and keep the session healthy.
-                        if (request.WriteHandle.Length > 0)
-                        {
-                            session.Quota?.OnClose(request.WriteHandle);
-                            session.HandlePaths.Remove(request.WriteHandle);
-                        }
-                        await CleanupPartialAsync(FileSystem, request.WriteHandle, e.PathToCleanup, CancellationToken).ConfigureAwait(false);
-                        response = BuildStatus(request.RequestId, e.Code, e.Message);
-                    }
-                    catch (SftpException e)
-                    {
-                        response = BuildStatus(request.RequestId, e.Code, e.Message);
-                    }
-                    catch (Exception e)
-                    {
-                        response = BuildStatus(request.RequestId, SftpStatusCode.Failure, e.Message);
-                    }
+                    var request   = ParseRequest(packet, SymlinkInDraftOrder);
+                    var response  = await AnswerAsync(FileSystem, session, Profile, Audit, request, CancellationToken).ConfigureAwait(false);
 
                     await SendAsync(Channel, response, CancellationToken).ConfigureAwait(false);
 
@@ -190,14 +182,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
             }
             finally
             {
-                if (session.HandlePaths.Count > 0)
+                foreach (var (handle, open) in session.Handles.ToArray())
                 {
-                    foreach (var handle in session.HandlePaths.Keys.ToArray())
-                    {
-                        session.Quota?.OnClose(handle);
-                        session.HandlePaths.Remove(handle);
-                        try { await FileSystem.AbandonAsync(handle, CancellationToken.None).ConfigureAwait(false); } catch { }
-                    }
+                    session.Quota?.OnClose(handle);
+                    session.Handles.Remove(handle);
+                    try { await FileSystem.AbandonAsync(handle, CancellationToken.None).ConfigureAwait(false); } catch { }
+                    await Audit.ClosedAsync(open, Abandoned: true).ConfigureAwait(false);
                 }
             }
 
@@ -205,17 +195,216 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
 
         private sealed record SftpSession(SftpQuotaTracker? Quota, TokenBucketRateLimiter? Upload, TokenBucketRateLimiter? Download, SftpLimits? Limits)
         {
-            // Maps open handles → their path, so handle-based requests (FSTAT) can resolve a path.
-            public Dictionary<String, String> HandlePaths { get; } = [];
+            // The open handles: their path, so that handle-based requests (FSTAT) can resolve it, and what
+            // came of them so far.
+            public Dictionary<String, SftpOpenHandle> Handles { get; } = [];
         }
 
-        private static async ValueTask CleanupPartialAsync(ISftpFileSystem FileSystem, String Handle, String? Path, CancellationToken CancellationToken)
+        /// <returns>Whether the partial upload was removed.</returns>
+        private static async ValueTask<Boolean> CleanupPartialAsync(ISftpFileSystem FileSystem, String Handle, String? Path, CancellationToken CancellationToken)
         {
+
             if (Handle.Length > 0)
                 try { await FileSystem.AbandonAsync(Handle, CancellationToken).ConfigureAwait(false); } catch { }
-            if (Path is not null)
-                try { await FileSystem.RemoveAsync(Path, CancellationToken).ConfigureAwait(false); } catch { }
+
+            if (Path is null)
+                return false;
+
+            try
+            {
+                await FileSystem.RemoveAsync(Path, CancellationToken).ConfigureAwait(false);
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+
         }
+
+        #endregion
+
+
+        #region (private) AnswerAsync(FileSystem, Session, Profile, Audit, Request, CancellationToken)
+
+        /// <summary>
+        /// Answer one request: refuse what the profile does not allow, and what cannot be recorded; carry
+        /// out the rest, and record how it ended before the client is told.
+        /// </summary>
+        private static async ValueTask<Byte[]> AnswerAsync(ISftpFileSystem    FileSystem,
+                                                           SftpSession        Session,
+                                                           SshAccessProfile?  Profile,
+                                                           SftpAudit          Audit,
+                                                           SftpRequest        Request,
+                                                           CancellationToken  CancellationToken)
+        {
+
+            var name        = SftpAudit.NameOf(Request.Type, Request.ExtendedName);
+            var pathLength  = Math.Max(Request.Path.Length, Request.TargetPath.Length);
+
+            if (pathLength > MaxPathLength)
+            {
+                await Audit.PathTooLongAsync(name, pathLength).ConfigureAwait(false);
+                return BuildStatus(Request.RequestId, SftpStatusCode.Failure, $"The path is longer than {MaxPathLength} characters.");
+            }
+
+            var open        = Session.Handles.GetValueOrDefault(Request.Handle);
+            var writingTo   = Session.Handles.GetValueOrDefault(Request.WriteHandle);
+
+            #region What the profile does not allow
+
+            if (Profile is not null && !Profile.AllowsSftp(RequiredPermission(Request)))
+            {
+
+                // One read or write refused is many: a client sends dozens before it sees the first answer.
+                var perHandle = Request.Type is SftpPacketType.Read or SftpPacketType.Write or SftpPacketType.ReadDir;
+
+                if (!perHandle || open?.DenialRecorded != true)
+                    await Audit.DeniedAsync("sftp", open?.Path ?? Request.Path, $"{name} is not permitted by the access profile").ConfigureAwait(false);
+
+                if (perHandle && open is not null)
+                    open.DenialRecorded = true;
+
+                return BuildStatus(Request.RequestId, SftpStatusCode.PermissionDenied, "Operation not permitted by the access profile.");
+
+            }
+
+            #endregion
+
+            var operation = RecordedOperation(Request, name, open, writingTo);
+
+            if (operation is not null &&
+                !await Audit.GrantAsync(operation,
+                                        Request.Type == SftpPacketType.Open ? Request.OpenFlags : null,
+                                        Request.Attributes,
+                                        CancellationToken).ConfigureAwait(false))
+            {
+                return BuildStatus(Request.RequestId, SftpStatusCode.PermissionDenied, "Operation not permitted.");
+            }
+
+            var writtenBefore = writingTo?.BytesWritten ?? 0;
+            (SftpStatusCode Code, String Reason)? failure = null;
+            Byte[] response;
+
+            try
+            {
+                response = await DispatchAsync(FileSystem, Session, Request, CancellationToken).ConfigureAwait(false);
+            }
+            catch (SftpQuotaExceededException e)
+            {
+
+                // Mid-write overrun: discard the partial upload and keep the session healthy.
+                if (Request.WriteHandle.Length > 0)
+                {
+                    Session.Quota?.OnClose(Request.WriteHandle);
+                    Session.Handles.Remove(Request.WriteHandle);
+                }
+
+                var removed = await CleanupPartialAsync(FileSystem, Request.WriteHandle, e.PathToCleanup, CancellationToken).ConfigureAwait(false);
+
+                failure     = (e.Code, e.Message);
+                response    = BuildStatus(Request.RequestId, e.Code, e.Message);
+
+                // Once a file: the writes the client had sent already find it closed, and are not recorded.
+                if (operation is not null || writingTo is not null)
+                    await Audit.DeniedAsync("sftp-quota", writingTo?.Path ?? Request.Path, e.Message).ConfigureAwait(false);
+
+                if (writingTo is not null)
+                {
+                    writingTo.Failure ??= (e.Code, removed ? $"{e.Message} The file was removed." : e.Message);
+                    await Audit.ClosedAsync(writingTo).ConfigureAwait(false);
+                }
+
+            }
+            catch (Exception e)
+            {
+
+                var code  = (e as SftpException)?.Code ?? SftpStatusCode.Failure;
+
+                failure   = (code, e is OperationCanceledException && CancellationToken.IsCancellationRequested
+                                       ? "the session ended meanwhile"
+                                       : e.Message);
+                response  = BuildStatus(Request.RequestId, code, e.Message);
+
+            }
+
+            if (operation is not null)
+            {
+
+                var copied = Request.ExtendedName == "copy-data"
+                                 ? writingTo!.BytesWritten - writtenBefore
+                                 : 0;
+
+                await Audit.EndedAsync(operation, failure?.Code ?? SftpStatusCode.Ok, failure?.Reason, copied, copied).ConfigureAwait(false);
+
+            }
+
+            // Closed, whatever the file system said to it: the handle is gone.
+            else if (Request.Type == SftpPacketType.Close)
+            {
+                if (open is not null)
+                    await Audit.ClosedAsync(open, failure).ConfigureAwait(false);
+            }
+
+            else if (failure is not null)
+            {
+
+                // A transfer that goes wrong is recorded with the file's end.
+                if (open is { IsDirectory: false } && name is ("read" or "write" or "fsync"))
+                    open.Failure ??= failure;
+
+                // Merely looking is not recorded, but being refused a look is.
+                else if (failure.Value.Code == SftpStatusCode.PermissionDenied)
+                    await Audit.EndedAsync(new SftpAudit.Operation(name, open?.Path ?? Request.Path, null), failure.Value.Code, failure.Value.Reason).ConfigureAwait(false);
+
+            }
+
+            return response;
+
+        }
+
+        #endregion
+
+        #region (private) RecordedOperation(Request, Name, Open, WritingTo)
+
+        /// <summary>
+        /// The operation a request asks for, where it is one that opens or changes something - and null
+        /// where it is not, or where it names a handle that is not open, and so does nothing. OpenSSH's
+        /// sftp-server logs the same ones.
+        /// </summary>
+        private static SftpAudit.Operation? RecordedOperation(SftpRequest      Request,
+                                                              String           Name,
+                                                              SftpOpenHandle?  Open,
+                                                              SftpOpenHandle?  WritingTo)
+
+            => Request.Type switch {
+
+                   SftpPacketType.Open      or
+                   SftpPacketType.OpenDir   or
+                   SftpPacketType.MkDir     or
+                   SftpPacketType.RmDir     or
+                   SftpPacketType.Remove    or
+                   SftpPacketType.SetStat   => new (Name, Request.Path, null),
+
+                   SftpPacketType.Rename    or
+                   SftpPacketType.Symlink   => new (Name, Request.Path, Request.TargetPath),
+
+                   SftpPacketType.FSetStat  => Open is not null
+                                                   ? new (Name, Open.Path, null)
+                                                   : null,
+
+                   SftpPacketType.Extended  => Request.ExtendedName switch {
+                                                   "posix-rename@openssh.com"  => new (Name, Request.Path, Request.TargetPath),
+                                                   "lsetstat@openssh.com"      => new (Name, Request.Path, null),
+                                                   "copy-data"                 => Open is not null && WritingTo is not null
+                                                                                      ? new (Name, Open.Path, WritingTo.Path)
+                                                                                      : null,
+                                                   _                           => null
+                                               },
+
+                   _                        => null
+
+               };
 
         #endregion
 
@@ -234,7 +423,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
                 case SftpPacketType.Open:
                 {
                     var maxOpenHandles = Session.Limits?.MaxOpenHandles ?? DefaultMaxOpenHandles;
-                    if (maxOpenHandles > 0 && Session.HandlePaths.Count >= maxOpenHandles)
+                    if (maxOpenHandles > 0 && Session.Handles.Count >= maxOpenHandles)
                         throw new SftpException(SftpStatusCode.Failure, $"Maximum number of open handles ({maxOpenHandles}) reached.");
 
                     var writable = (Request.OpenFlags & (SftpOpenFlags.Write | SftpOpenFlags.Append | SftpOpenFlags.Create | SftpOpenFlags.Truncate)) != 0;
@@ -248,7 +437,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
 
                     if (writable)
                         Session.Quota?.RegisterWritable(handle, Request.Path, creating);
-                    Session.HandlePaths[handle] = Request.Path;
+                    Session.Handles[handle] = new SftpOpenHandle(Request.Path, IsDirectory: false);
 
                     return BuildHandle(Request.RequestId, handle);
                 }
@@ -256,17 +445,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
                 case SftpPacketType.OpenDir:
                 {
                     var maxOpenHandles = Session.Limits?.MaxOpenHandles ?? DefaultMaxOpenHandles;
-                    if (maxOpenHandles > 0 && Session.HandlePaths.Count >= maxOpenHandles)
+                    if (maxOpenHandles > 0 && Session.Handles.Count >= maxOpenHandles)
                         throw new SftpException(SftpStatusCode.Failure, $"Maximum number of open handles ({maxOpenHandles}) reached.");
 
                     var handle = await FileSystem.OpenDirectoryAsync(Request.Path, CancellationToken).ConfigureAwait(false);
-                    Session.HandlePaths[handle] = Request.Path;
+                    Session.Handles[handle] = new SftpOpenHandle(Request.Path, IsDirectory: true);
                     return BuildHandle(Request.RequestId, handle);
                 }
 
                 case SftpPacketType.Close:
                     Session.Quota?.OnClose(Request.Handle);
-                    Session.HandlePaths.Remove(Request.Handle);
+                    Session.Handles.Remove(Request.Handle);
                     await FileSystem.CloseAsync(Request.Handle, CancellationToken).ConfigureAwait(false);
                     return BuildStatus(Request.RequestId, SftpStatusCode.Ok, "OK");
 
@@ -275,6 +464,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
                     var data = await FileSystem.ReadAsync(Request.Handle, Request.Offset, (Int32) Request.Length, CancellationToken).ConfigureAwait(false);
                     if (data.Length == 0)
                         return BuildStatus(Request.RequestId, SftpStatusCode.Eof, "EOF");
+                    if (Session.Handles.TryGetValue(Request.Handle, out var readFrom))
+                        readFrom.BytesRead += data.Length;
                     if (Session.Download is not null)
                         await Session.Download.ThrottleAsync(data.Length, CancellationToken).ConfigureAwait(false);
                     return BuildData(Request.RequestId, data);
@@ -284,6 +475,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
                     // Meter first (throws on overrun → the partial file is discarded upstream), then write.
                     Session.Quota?.OnWrite(Request.Handle, Request.Offset, Request.Data.Length);
                     await FileSystem.WriteAsync(Request.Handle, Request.Offset, Request.Data, CancellationToken).ConfigureAwait(false);
+                    if (Session.Handles.TryGetValue(Request.Handle, out var writtenTo))
+                        writtenTo.BytesWritten += Request.Data.Length;
                     if (Session.Upload is not null)
                         await Session.Upload.ThrottleAsync(Request.Data.Length, CancellationToken).ConfigureAwait(false);
                     return BuildStatus(Request.RequestId, SftpStatusCode.Ok, "OK");
@@ -314,9 +507,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
 
                 case SftpPacketType.FStat:
                 {
-                    if (!Session.HandlePaths.TryGetValue(Request.Handle, out var fstatPath))
+                    if (!Session.Handles.TryGetValue(Request.Handle, out var fstat))
                         return BuildStatus(Request.RequestId, SftpStatusCode.Failure, "Invalid handle.");
-                    return BuildAttrs(Request.RequestId, await FileSystem.StatAsync(fstatPath, CancellationToken).ConfigureAwait(false));
+                    return BuildAttrs(Request.RequestId, await FileSystem.StatAsync(fstat.Path, CancellationToken).ConfigureAwait(false));
                 }
 
                 // Applied, or refused with a status that says why — never acknowledged and dropped, which is
@@ -327,9 +520,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
 
                 case SftpPacketType.FSetStat:
                 {
-                    if (!Session.HandlePaths.TryGetValue(Request.Handle, out var fsetstatPath))
+                    if (!Session.Handles.TryGetValue(Request.Handle, out var fsetstat))
                         return BuildStatus(Request.RequestId, SftpStatusCode.Failure, "Invalid handle.");
-                    await FileSystem.SetAttributesAsync(fsetstatPath, Request.Attributes ?? new (), CancellationToken).ConfigureAwait(false);
+                    await FileSystem.SetAttributesAsync(fsetstat.Path, Request.Attributes ?? new (), CancellationToken).ConfigureAwait(false);
                     return BuildStatus(Request.RequestId, SftpStatusCode.Ok, "OK");
                 }
 
@@ -435,20 +628,20 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
         private static async ValueTask CopyDataAsync(ISftpFileSystem FileSystem, SftpSession Session, SftpRequest Request, CancellationToken CancellationToken)
         {
 
-            if (!Session.HandlePaths.TryGetValue(Request.Handle,       out var sourcePath) ||
-                !Session.HandlePaths.TryGetValue(Request.TargetHandle, out var targetPath))
+            if (!Session.Handles.TryGetValue(Request.Handle,       out var source) ||
+                !Session.Handles.TryGetValue(Request.TargetHandle, out var target))
                 throw new SftpException(SftpStatusCode.Failure, "Invalid handle.");
 
             // One file on both ends, through one handle or two: ranges that do not overlap could be copied,
             // but nothing in a file *copy* needs it, and a refusal is clearer than a best guess.
             if (Request.Handle == Request.TargetHandle ||
-                sourcePath     == targetPath           ||
+                source.Path    == target.Path          ||
                 await FileSystem.IsSameFileAsync(Request.Handle, Request.TargetHandle, CancellationToken).ConfigureAwait(false))
                 throw new SftpException(SftpStatusCode.OpUnsupported,
                                         "copy-data within the same file is not supported.");
 
             var length      = await FileSystem.LengthAsync(Request.Handle, CancellationToken).ConfigureAwait(false)
-                                  ?? (await FileSystem.StatAsync(sourcePath, CancellationToken).ConfigureAwait(false)).Size
+                                  ?? (await FileSystem.StatAsync(source.Path, CancellationToken).ConfigureAwait(false)).Size
                                   ?? throw new SftpException(SftpStatusCode.OpUnsupported,
                                                              "copy-data needs the length of the source, which this file system does not tell.");
 
@@ -481,6 +674,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
                 // anything lands, so the partial-file cleanup upstream has something consistent to undo.
                 Session.Quota?.OnWrite(Request.TargetHandle, writeAt, data.Length);
                 await FileSystem.WriteAsync(Request.TargetHandle, writeAt, data, CancellationToken).ConfigureAwait(false);
+
+                // Of both files, as OpenSSH counts it, though nothing of it went over the network.
+                source.BytesRead    += data.Length;
+                target.BytesWritten += data.Length;
+
                 if (Session.Upload is not null)
                     await Session.Upload.ThrottleAsync(data.Length, CancellationToken).ConfigureAwait(false);
 

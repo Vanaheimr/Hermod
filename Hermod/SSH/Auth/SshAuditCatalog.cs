@@ -18,6 +18,7 @@
 #region Usings
 
 using org.GraphDefined.Vanaheimr.Illias;
+using org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP;
 using System.Threading.Channels;
 
 #endregion
@@ -146,10 +147,76 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
     public sealed record SubsystemRequestedEvent(DateTimeOffset Timestamp, String Subsystem) : SshAuditEvent(Timestamp);
 
     /// <summary>
-    /// An SFTP operation was handled.
+    /// The client asked for an SFTP operation that opens or changes something, and may have it. Recorded
+    /// before anything is touched; an <see cref="SftpOperationEvent"/> of the same operation and path says
+    /// how it ended. One it may not have is a <see cref="PolicyDeniedEvent"/>.
     /// </summary>
-    /// <remarks>Not raised by this library so far.</remarks>
-    public sealed record SftpOperationEvent(DateTimeOffset Timestamp, String Operation, String Path, Int64 Bytes, String Result) : SshAuditEvent(Timestamp);
+    /// <param name="Operation">
+    /// <c>open</c>, <c>opendir</c>, <c>mkdir</c>, <c>rmdir</c>, <c>remove</c>, <c>rename</c>, <c>posix-rename</c>,
+    /// <c>symlink</c>, <c>setstat</c>, <c>fsetstat</c>, <c>lsetstat</c> or <c>copy-data</c>.
+    /// </param>
+    /// <param name="Path">The path, as the client asked for it; for an operation on a handle, as it was opened.</param>
+    public sealed record SftpRequestedEvent(DateTimeOffset Timestamp, String Operation, String Path) : SshAuditEvent(Timestamp)
+    {
+
+        /// <summary>
+        /// The second path: where <c>rename</c>, <c>posix-rename</c> and <c>copy-data</c> go, and what a
+        /// <c>symlink</c> points to.
+        /// </summary>
+        public String?              TargetPath  { get; init; }
+
+        /// <summary>
+        /// What an <c>open</c> is for: reading, writing, creating, truncating.
+        /// </summary>
+        public SftpOpenFlags?       OpenFlags   { get; init; }
+
+        /// <summary>
+        /// What <c>setstat</c>, <c>fsetstat</c> and <c>lsetstat</c> are to set.
+        /// </summary>
+        public SftpFileAttributes?  Attributes  { get; init; }
+
+    }
+
+    /// <summary>
+    /// How an SFTP operation ended: each one a <see cref="SftpRequestedEvent"/> announced, and the
+    /// <c>close</c> of every file, which says how much was read and written. Single reads and writes are
+    /// not recorded, nor is looking at attributes, links and canonical paths - unless the file system
+    /// answered that with "permission denied", as it does a path that leads out of its root.
+    /// </summary>
+    /// <param name="Operation">
+    /// As in <see cref="SftpRequestedEvent"/>, or <c>close</c>, or <c>session</c> for a client whose SFTP
+    /// could not be read, which ends its session.
+    /// </param>
+    /// <param name="Path">The path, as the client asked for it; for an operation on a handle, as it was opened.</param>
+    /// <param name="Result">
+    /// The name of the <see cref="SftpStatusCode"/>; for the <c>close</c> of a file, <c>Ok</c> means that
+    /// every read and write on it went well, and <c>Abandoned</c> that the session ended with it open.
+    /// </param>
+    public sealed record SftpOperationEvent(DateTimeOffset Timestamp, String Operation, String Path, String Result) : SshAuditEvent(Timestamp)
+    {
+
+        /// <summary>
+        /// The second path, as in <see cref="SftpRequestedEvent.TargetPath"/>.
+        /// </summary>
+        public String?  TargetPath    { get; init; }
+
+        /// <summary>
+        /// How many bytes were read from the file, for <c>close</c> and <c>copy-data</c>.
+        /// </summary>
+        public Int64    BytesRead     { get; init; }
+
+        /// <summary>
+        /// How many bytes were written to the file, for <c>close</c> and - to the second file -
+        /// <c>copy-data</c>.
+        /// </summary>
+        public Int64    BytesWritten  { get; init; }
+
+        /// <summary>
+        /// Why it did not end well; null where it did.
+        /// </summary>
+        public String?  Reason        { get; init; }
+
+    }
 
     /// <summary>
     /// A request was denied by an ACL, access profile or quota — what and why.
