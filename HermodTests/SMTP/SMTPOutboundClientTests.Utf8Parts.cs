@@ -68,7 +68,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
             await processor.StartAsync();
             await Enqueue(queue);
 
-            var mail      = queue.Mails.Values.First(queued => queued.EnvelopeFrom.Length > 0);
+            var mail      = queue.First!;
             var stopwatch = Stopwatch.StartNew();
 
             while (stopwatch.Elapsed < TimeSpan.FromSeconds(10) && mail.Status is QueueItemStatus.Pending or QueueItemStatus.Processing)

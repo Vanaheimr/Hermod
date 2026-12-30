@@ -84,11 +84,18 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
             public readonly ConcurrentDictionary<String, QueuedMail> Mails = new();
 
+            /// <summary>
+            /// The message queued first, and not a copy or a bounce the QueueProcessor made of it:
+            /// Mails has no order, and may hold one of those before anybody has looked.
+            /// </summary>
+            public QueuedMail? First;
+
             private readonly Channel<QueuedMail> newMail = Channel.CreateUnbounded<QueuedMail>();
             private readonly Channel<Boolean>    retry   = Channel.CreateUnbounded<Boolean>();
 
             public Task EnqueueAsync(QueuedMail mail, CancellationToken ct = default)
             {
+                Interlocked.CompareExchange(ref First, mail, null);
                 Mails[mail.Id] = mail;
                 newMail.Writer.TryWrite(mail);
                 return Task.CompletedTask;
