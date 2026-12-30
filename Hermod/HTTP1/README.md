@@ -771,9 +771,11 @@ curl 8.23, and Python's requests 2.32 and urllib3 2.3.
 
 `HTTPCookie` is one cookie and `HTTPCookies` the cookies of one header field.
 Since 2026-11-27 they are read the way a user agent reads them. 6265bis is in
-the RFC Editor's queue, and its draft -22 is the text followed here. Hermod
-keeps no cookie store: its client sends the cookies it is given, and its
-server reads the cookies it is sent.
+the RFC Editor's queue, and its draft -22 is the text followed here. The
+HTTP/1.x client sends the cookies it is given, and the server reads the cookies
+it is sent. `HTTPCookieJar`, in `Hermod/HTTP/`, stores the cookies of
+responses and says which of them a request carries. The HTTP/2 client uses it
+([its README](../HTTP2/README.md)); this client does not yet.
 
 | | |
 |---|---|
@@ -1337,7 +1339,8 @@ The presence of a typed field does not imply an automatic policy engine:
   does not decorate ordinary responses: that is per-resource, and the handler
   already sets it.
 - Cookies are read and written as RFC 6265 and its successor have them, but
-  there is no cookie store: application code owns sessions and what to keep.
+  the client does not store them. An application can with `HTTPCookieJar`: hand
+  it a response's `Set-Cookie` values, and ask it for a request's `Cookie`.
 - `Accept-Query` can be emitted as an extension field, but RFC 10008 content
   negotiation is not automatically enforced.
 

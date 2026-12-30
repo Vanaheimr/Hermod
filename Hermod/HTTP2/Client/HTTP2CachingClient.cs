@@ -34,6 +34,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP2
     /// The <see cref="HTTPCacheMode"/> selects private vs. shared semantics
     /// (s-maxage, the <c>private</c> directive, the authenticated-request rule).
     /// Bound to one origin (scheme + authority) because it wraps one connection.
+    ///
+    /// The connection adds the cookies of its <see cref="HTTP2ClientOptions.CookieJar"/>
+    /// below this cache. A stored response is looked for with the cookies the
+    /// request would carry, and stored under those it did carry, which the
+    /// response says: another request may have changed the jar in between.
     /// </summary>
     public sealed class HTTP2CachingClient
     {
@@ -131,8 +136,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP2
                 var headResponse  = await connection.SendRequestAsync(Method, scheme, authority, Path, extraHeaders, Body, CancellationToken: CancellationToken);
                 var responseTime  = timeProvider.GetUtcNow();
 
-                if (headResponse.Status == 200)
-                    UpdateFromHEAD(Path, extraHeaders, requestCC, hasAuth, headResponse, requestTime, responseTime);
+                if (headResponse.Status == 200 && IsDirect(headResponse))
+                    UpdateFromHEAD(Path, WithJarCookies(extraHeaders, headResponse.JarCookies), requestCC, hasAuth, headResponse, requestTime, responseTime);
 
                 return headResponse;
 
@@ -146,7 +151,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP2
             if (requestCC.NoStore)
                 return await OriginAndMaybeStore(Method, Path, extraHeaders, Body, requestCC, hasAuth, store: false, CancellationToken);
 
-            var stored = Lookup(Path, extraHeaders);
+            var stored = Lookup(Path, WithJarCookies(extraHeaders, connection.JarCookiesFor(scheme, authority, Path)));
 
             if (stored is not null)
             {
@@ -237,8 +242,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP2
 
             Misses++;
 
-            if (store)
-                TryStore(Path, ExtraHeaders, RequestCC, HasAuth, Method, response, requestTime, responseTime);
+            if (store && IsDirect(response))
+                TryStore(Path, WithJarCookies(ExtraHeaders, response.JarCookies), RequestCC, HasAuth, Method, response, requestTime, responseTime);
 
             return response;
 
@@ -260,7 +265,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP2
 
             // Section 4.3.4: a 304 that names another representation updates
             // nothing, and the request is sent again without conditions.
-            if (response.Status == 304 && !HTTPCache.Selects(Stored, response.Headers))
+            // So does one from another resource, which a redirect led to.
+            if (response.Status == 304 && (!IsDirect(response) || !HTTPCache.Selects(Stored, response.Headers)))
                 return await OriginAndMaybeStore(Method, Path, ExtraHeaders, null, RequestCC, HasAuth, store: true, CancellationToken);
 
             if (response.Status == 304)
@@ -273,11 +279,40 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP2
 
             // Changed — replace the stored entry with the new response, and drop
             // it even where the new one may not be stored.
-            Remove(Path, ExtraHeaders);
-            TryStore(Path, ExtraHeaders, RequestCC, HasAuth, Method, response, requestTime, responseTime);
+            Remove(Path, Stored);
+
+            if (IsDirect(response))
+                TryStore(Path, WithJarCookies(ExtraHeaders, response.JarCookies), RequestCC, HasAuth, Method, response, requestTime, responseTime);
+
             return response;
 
         }
+
+        #endregion
+
+
+        #region What a response belongs to
+
+        /// <summary>
+        /// The header fields of a request as the origin saw them: with the cookies
+        /// of the jar, which the connection adds where the caller sends none.
+        /// </summary>
+        private static List<(string Name, string Value)> WithJarCookies(List<(string Name, string Value)> RequestHeaders, string? JarCookies)
+
+            => JarCookies is null || RequestHeaders.Any(h => h.Name == "cookie")
+                   ? RequestHeaders
+                   : [.. RequestHeaders, ("cookie", JarCookies)];
+
+        /// <summary>
+        /// Whether a response is that of the path asked for, and not of the one
+        /// a redirect led to. Only the redirect itself is an answer for the first
+        /// one (RFC 9111, Section 2), and whether it may be stored is not said by
+        /// the response at its end: a page that redirects to a login would be that
+        /// login page from then on, whoever had logged in since.
+        /// </summary>
+        private static bool IsDirect(HTTP2Response Response)
+
+            => Response.RedirectChain.Count == 0;
 
         #endregion
 
@@ -358,11 +393,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP2
 
         }
 
-        private void Remove(string Path, List<(string Name, string Value)> RequestHeaders)
+        private void Remove(string Path, HTTPStoredResponse Stored)
         {
             lock (storeLock)
                 if (store.TryGetValue(Path, out var variants))
-                    variants.RemoveAll(v => HTTPCache.SelectionMatches(v, RequestHeaders));
+                    variants.Remove(Stored);
         }
 
         /// <summary>

@@ -77,6 +77,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP2
         /// </summary>
         public          IReadOnlyList<string>             RedirectChain { get; internal set; } = [];
 
+        /// <summary>
+        /// The cookies <see cref="HTTP2ClientOptions.CookieJar"/> gave the request
+        /// this response answers, or null: what the caller did not send itself, and
+        /// a cache has to know (see <see cref="HTTP2CachingClient"/>).
+        /// </summary>
+        internal        String?                           JarCookies { get; init; }
+
         public string? HeaderValue(string Name)
             => Headers.FirstOrDefault(h => h.Name == Name).Value;
     }
