@@ -20,6 +20,7 @@
 using System.Collections.Concurrent;
 using System.Net.Sockets;
 using System.Text;
+using System.Text.RegularExpressions;
 
 using NUnit.Framework;
 
@@ -45,11 +46,23 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.TLS.KeyPins
 
         private static readonly TimeSpan Guard = TimeSpan.FromSeconds(30);
 
-        private static IPPort FreePort()
+        /// <summary>
+        /// Wait until an "openssl s_server -accept 127.0.0.1:0" listens, and
+        /// on which port: it takes a free one, and says which.
+        /// </summary>
+        /// <remarks>
+        /// A port looked for first and given to it can be taken by another test
+        /// before OpenSSL binds it. It ends then, and the statistics it ends
+        /// with speak of "server accepts", which is not "ACCEPT".
+        /// </remarks>
+        private static async Task<IPPort> PortOf(OpenSSLForTests.Running Server)
         {
-            using var listener = new TcpListener(System.Net.IPAddress.Loopback, 0);
-            listener.Start();
-            return IPPort.Parse(((System.Net.IPEndPoint) listener.LocalEndpoint).Port);
+
+            Assert.That(await Server.Says("ACCEPT 127.0.0.1:", Guard), Is.True, Server.Output);
+
+            // A line is collected as a whole, so the port is there with it.
+            return IPPort.Parse(Regex.Match(Server.Output, @"ACCEPT 127\.0\.0\.1:(\d+)").Groups[1].Value);
+
         }
 
         private static async Task<TcpClient> ConnectTo(IPPort Port)
@@ -93,15 +106,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.TLS.KeyPins
             using var serverFiles = new RawPublicKeyOpenSSLTests.KeyFiles();
             using var stationKey  = BouncyCastleTLSTests.Carrier("CN=station.invalid");
 
-            var port = FreePort();
-
             using var server = new OpenSSLForTests.Running(openssl,
-                                                           [ "s_server", "-accept", $"127.0.0.1:{port}",
+                                                           [ "s_server", "-accept", "127.0.0.1:0",
                                                              "-key", serverFiles.KeyFile, "-cert", serverFiles.CertificateFile,
                                                              "-tls1_3", "-www", "-verify", "1",
                                                              "-enable_server_rpk", "-enable_client_rpk" ]);
 
-            Assert.That(await server.Says("ACCEPT", Guard), Is.True, server.Output);
+            var port = await PortOf(server);
 
             var told = new ConcurrentQueue<KeyPinValidation>();
 
@@ -156,14 +167,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.TLS.KeyPins
             using var serverFiles = new RawPublicKeyOpenSSLTests.KeyFiles();
             using var otherKey    = BouncyCastleTLSTests.Carrier();
 
-            var port = FreePort();
-
             using var server = new OpenSSLForTests.Running(openssl,
-                                                           [ "s_server", "-accept", $"127.0.0.1:{port}",
+                                                           [ "s_server", "-accept", "127.0.0.1:0",
                                                              "-key", serverFiles.KeyFile, "-cert", serverFiles.CertificateFile,
                                                              "-tls1_3", "-www", "-enable_server_rpk" ]);
 
-            Assert.That(await server.Says("ACCEPT", Guard), Is.True, server.Output);
+            var port = await PortOf(server);
 
             var told = new ConcurrentQueue<KeyPinValidation>();
 
@@ -196,15 +205,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.TLS.KeyPins
 
             using var serverFiles = new RawPublicKeyOpenSSLTests.KeyFiles();
 
-            var port = FreePort();
-
             // No -enable_server_rpk: this server shows its certificate, whatever it is offered.
             using var server = new OpenSSLForTests.Running(openssl,
-                                                           [ "s_server", "-accept", $"127.0.0.1:{port}",
+                                                           [ "s_server", "-accept", "127.0.0.1:0",
                                                              "-key", serverFiles.KeyFile, "-cert", serverFiles.CertificateFile,
                                                              "-tls1_3", "-www" ]);
 
-            Assert.That(await server.Says("ACCEPT", Guard), Is.True, server.Output);
+            var port = await PortOf(server);
 
             // Prefer: the certificate, by the pin of its key.
             using (var tcpClient = await ConnectTo(port))
