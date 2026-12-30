@@ -283,6 +283,25 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP2
 
         #endregion
 
+        #region OctetsBeyondASCII_RoundTrip()
+
+        /// <summary>
+        /// Every octet a field value may have (RFC 9110, Section 5.5), obs-text
+        /// included, comes back as itself, Huffman-coded or not.
+        /// </summary>
+        [Test]
+        public void OctetsBeyondASCII_RoundTrip()
+        {
+
+            var every  = new String([.. Enumerable.Range(0x20, 0x7F - 0x20).Concat(Enumerable.Range(0x80, 0x80)).Select(octet => (Char) octet)]);
+            var fields = new List<(String, String)> { ("x-every", every), ("cookie", "name=J\u00F6rg"), ("x-name", "name=J\u00F6rg") };
+
+            Assert.That(SameHeaders(new HPACKDecoder().DecodeHeaderBlock(new HPACKEncoder().EncodeHeaderBlock(fields)), fields), Is.True);
+
+        }
+
+        #endregion
+
         #region RealisticRequestSet_RoundTrips()
 
         /// <summary>

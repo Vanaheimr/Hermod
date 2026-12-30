@@ -271,7 +271,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP2
         private static void EncodeString(Stream Output, string Value)
         {
 
-            var raw     = Encoding.ASCII.GetBytes(Value);
+            // An octet beyond US-ASCII is one character here, as the decoder reads
+            // it: what came in as obs-text (RFC 9110, Section 5.5), a cookie say,
+            // goes out as the same octets. ASCII made a "?" of each.
+            var raw     = Encoding.Latin1.GetBytes(Value);
             var huffLen = HuffmanEncoder.EncodedByteLength(raw);
 
             if (huffLen < raw.Length)
