@@ -22,16 +22,19 @@ using System.Text;
 
 #endregion
 
-namespace org.GraphDefined.Vanaheimr.Hermod.SMTP;
-
-/// <summary>
-/// DSN Action values (RFC 3464)
-/// </summary>
-public enum DsnAction
+namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 {
-    Failed,
-    Delayed,
-    Delivered,
-    Relayed,
-    Expanded
+
+    /// <summary>
+    /// DSN Action values (RFC 3464)
+    /// </summary>
+    public enum DsnAction
+    {
+        Failed,
+        Delayed,
+        Delivered,
+        Relayed,
+        Expanded
+    }
+
 }

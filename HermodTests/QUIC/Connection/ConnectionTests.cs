@@ -27,91 +27,94 @@ using org.GraphDefined.Vanaheimr.Hermod.Quic.Tls.Handshake;
 
 #endregion
 
-namespace org.GraphDefined.Vanaheimr.Hermod.Tests.QUIC.Connection;
-
-[TestFixture]
-public class PacketNumberSpaceTests
+namespace org.GraphDefined.Vanaheimr.Hermod.Tests.QUIC.Connection
 {
-    [Test]
-    public void NextPacketNumber_IncrementsFromZero()
+
+    [TestFixture]
+    public class PacketNumberSpaceTests
     {
-        var space = new PacketNumberSpace();
-        Assert.That(space.NextPacketNumber(), Is.EqualTo(0UL));
-        Assert.That(space.NextPacketNumber(), Is.EqualTo(1UL));
-        Assert.That(space.NextPacketNumber(), Is.EqualTo(2UL));
+        [Test]
+        public void NextPacketNumber_IncrementsFromZero()
+        {
+            var space = new PacketNumberSpace();
+            Assert.That(space.NextPacketNumber(), Is.EqualTo(0UL));
+            Assert.That(space.NextPacketNumber(), Is.EqualTo(1UL));
+            Assert.That(space.NextPacketNumber(), Is.EqualTo(2UL));
+        }
+
+        [Test]
+        public void ReceivedPackets_DriveAckPendingAndBuildAck()
+        {
+            var space = new PacketNumberSpace();
+            Assert.That(space.AckPending, Is.False);
+            Assert.That(space.BuildAck(), Is.Null);
+
+            space.RecordReceived(0);
+            space.RecordReceived(1);
+            Assert.That(space.AckPending, Is.True);
+
+            AckFrame? ack = space.BuildAck();
+            Assert.That(ack, Is.Not.Null);
+            Assert.That(ack!.LargestAcknowledged, Is.EqualTo(1UL));
+            Assert.That(space.AckPending, Is.False); // acknowledged after building
+            Assert.That(space.LargestReceived, Is.EqualTo(1));
+        }
+
+        [Test]
+        public void OnAckReceived_TracksLargestAckedByPeer()
+        {
+            var space = new PacketNumberSpace();
+            Assert.That(space.LargestAckedByPeer, Is.EqualTo(-1));
+
+            space.OnAckReceived(5);
+            Assert.That(space.LargestAckedByPeer, Is.EqualTo(5));
+            space.OnAckReceived(3); // a smaller value changes nothing
+            Assert.That(space.LargestAckedByPeer, Is.EqualTo(5));
+        }
     }
 
-    [Test]
-    public void ReceivedPackets_DriveAckPendingAndBuildAck()
+    public class TlsClientHandshakeTests
     {
-        var space = new PacketNumberSpace();
-        Assert.That(space.AckPending, Is.False);
-        Assert.That(space.BuildAck(), Is.Null);
+        [Test]
+        public void Start_ProducesClientHelloAtInitialLevel()
+        {
+            using var tls = new TlsClientHandshake("example.com", new byte[] { 0x01, 0x01, 0x00 });
+            tls.Start();
 
-        space.RecordReceived(0);
-        space.RecordReceived(1);
-        Assert.That(space.AckPending, Is.True);
+            Assert.That(tls.TryGetOutgoingCrypto(out EncryptionLevel level, out byte[] data), Is.True);
+            Assert.That(level, Is.EqualTo(EncryptionLevel.Initial));
+            Assert.That(data[0], Is.EqualTo(0x01)); // handshake type ClientHello
+            Assert.That(tls.TryGetOutgoingCrypto(out _, out _), Is.False); // only one message
+        }
 
-        AckFrame? ack = space.BuildAck();
-        Assert.That(ack, Is.Not.Null);
-        Assert.That(ack!.LargestAcknowledged, Is.EqualTo(1UL));
-        Assert.That(space.AckPending, Is.False); // acknowledged after building
-        Assert.That(space.LargestReceived, Is.EqualTo(1));
+        [Test]
+        public void ProvideServerHello_DerivesHandshakeSecrets()
+        {
+            // Server key share from a real P-256 key pair.
+            using var serverKex = EcdheKeyExchange.Create(NamedGroup.Secp256r1);
+            byte[] serverHello = BuildServerHello((ushort)CipherSuite.Aes128GcmSha256,
+                (ushort)NamedGroup.Secp256r1, serverKex.PublicKey);
+
+            using var tls = new TlsClientHandshake("example.com", new byte[] { 0x01, 0x01, 0x00 });
+            tls.Start();
+            tls.TryGetOutgoingCrypto(out _, out _); // fetch the ClientHello
+
+            tls.ProvideCrypto(EncryptionLevel.Initial, serverHello);
+
+            Assert.That(tls.NegotiatedCipherSuite, Is.EqualTo(CipherSuite.Aes128GcmSha256));
+            Assert.That(tls.HandshakeSecrets, Is.Not.Null);
+            Assert.That(tls.HandshakeSecrets!.ServerHandshakeTrafficSecret.Length, Is.EqualTo(32));
+        }
+
+        private static byte[] BuildServerHello(ushort cipher, ushort group, byte[] keyShare)
+        {
+            string keyShareExt = "0033" + (4 + keyShare.Length).ToString("x4") + group.ToString("x4")
+                                 + keyShare.Length.ToString("x4") + Convert.ToHexString(keyShare);
+            string extensions = "002b00020304" + keyShareExt;
+            string body = "0303" + new string('0', 64) + "00" + cipher.ToString("x4") + "00"
+                          + (extensions.Length / 2).ToString("x4") + extensions;
+            return Hex.Parse("02" + (body.Length / 2).ToString("x6") + body);
+        }
     }
 
-    [Test]
-    public void OnAckReceived_TracksLargestAckedByPeer()
-    {
-        var space = new PacketNumberSpace();
-        Assert.That(space.LargestAckedByPeer, Is.EqualTo(-1));
-
-        space.OnAckReceived(5);
-        Assert.That(space.LargestAckedByPeer, Is.EqualTo(5));
-        space.OnAckReceived(3); // a smaller value changes nothing
-        Assert.That(space.LargestAckedByPeer, Is.EqualTo(5));
-    }
-}
-
-public class TlsClientHandshakeTests
-{
-    [Test]
-    public void Start_ProducesClientHelloAtInitialLevel()
-    {
-        using var tls = new TlsClientHandshake("example.com", new byte[] { 0x01, 0x01, 0x00 });
-        tls.Start();
-
-        Assert.That(tls.TryGetOutgoingCrypto(out EncryptionLevel level, out byte[] data), Is.True);
-        Assert.That(level, Is.EqualTo(EncryptionLevel.Initial));
-        Assert.That(data[0], Is.EqualTo(0x01)); // handshake type ClientHello
-        Assert.That(tls.TryGetOutgoingCrypto(out _, out _), Is.False); // only one message
-    }
-
-    [Test]
-    public void ProvideServerHello_DerivesHandshakeSecrets()
-    {
-        // Server key share from a real P-256 key pair.
-        using var serverKex = EcdheKeyExchange.Create(NamedGroup.Secp256r1);
-        byte[] serverHello = BuildServerHello((ushort)CipherSuite.Aes128GcmSha256,
-            (ushort)NamedGroup.Secp256r1, serverKex.PublicKey);
-
-        using var tls = new TlsClientHandshake("example.com", new byte[] { 0x01, 0x01, 0x00 });
-        tls.Start();
-        tls.TryGetOutgoingCrypto(out _, out _); // fetch the ClientHello
-
-        tls.ProvideCrypto(EncryptionLevel.Initial, serverHello);
-
-        Assert.That(tls.NegotiatedCipherSuite, Is.EqualTo(CipherSuite.Aes128GcmSha256));
-        Assert.That(tls.HandshakeSecrets, Is.Not.Null);
-        Assert.That(tls.HandshakeSecrets!.ServerHandshakeTrafficSecret.Length, Is.EqualTo(32));
-    }
-
-    private static byte[] BuildServerHello(ushort cipher, ushort group, byte[] keyShare)
-    {
-        string keyShareExt = "0033" + (4 + keyShare.Length).ToString("x4") + group.ToString("x4")
-                             + keyShare.Length.ToString("x4") + Convert.ToHexString(keyShare);
-        string extensions = "002b00020304" + keyShareExt;
-        string body = "0303" + new string('0', 64) + "00" + cipher.ToString("x4") + "00"
-                      + (extensions.Length / 2).ToString("x4") + extensions;
-        return Hex.Parse("02" + (body.Length / 2).ToString("x6") + body);
-    }
 }

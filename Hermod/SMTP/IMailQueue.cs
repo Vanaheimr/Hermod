@@ -24,57 +24,60 @@ using System.Threading.Channels;
 
 #endregion
 
-namespace org.GraphDefined.Vanaheimr.Hermod.SMTP;
-
-public interface IMailQueue
+namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 {
-    /// <summary>
-    /// Enqueue a new mail for delivery
-    /// </summary>
-    Task EnqueueAsync(QueuedMail mail, CancellationToken ct = default);
-    
-    /// <summary>
-    /// Get pending mails ready for delivery (NextRetry <= now)
-    /// </summary>
-    Task<IReadOnlyList<QueuedMail>> GetPendingAsync(int maxItems = 50, CancellationToken ct = default);
-    
-    /// <summary>
-    /// Get a specific mail by ID
-    /// </summary>
-    Task<QueuedMail?> GetByIdAsync(string id, CancellationToken ct = default);
-    
-    /// <summary>
-    /// Update mail status
-    /// </summary>
-    Task UpdateAsync(QueuedMail mail, CancellationToken ct = default);
-    
-    /// <summary>
-    /// Remove mail from queue
-    /// </summary>
-    Task RemoveAsync(string id, CancellationToken ct = default);
-    
-    /// <summary>
-    /// Get queue length
-    /// </summary>
-    Task<int> GetQueueLengthAsync(CancellationToken ct = default);
-    
-    /// <summary>
-    /// Get failed mails
-    /// </summary>
-    Task<IReadOnlyList<QueuedMail>> GetFailedAsync(int maxItems = 100, CancellationToken ct = default);
-    
-    /// <summary>
-    /// Channel reader for new mail notifications (event-based)
-    /// </summary>
-    ChannelReader<QueuedMail> NewMailReader { get; }
-    
-    /// <summary>
-    /// Signal that deferred mails should be rechecked
-    /// </summary>
-    void SignalRetryCheck();
-    
-    /// <summary>
-    /// Channel reader for retry check signals
-    /// </summary>
-    ChannelReader<bool> RetryCheckReader { get; }
+
+    public interface IMailQueue
+    {
+        /// <summary>
+        /// Enqueue a new mail for delivery
+        /// </summary>
+        Task EnqueueAsync(QueuedMail mail, CancellationToken ct = default);
+
+        /// <summary>
+        /// Get pending mails ready for delivery (NextRetry <= now)
+        /// </summary>
+        Task<IReadOnlyList<QueuedMail>> GetPendingAsync(int maxItems = 50, CancellationToken ct = default);
+
+        /// <summary>
+        /// Get a specific mail by ID
+        /// </summary>
+        Task<QueuedMail?> GetByIdAsync(string id, CancellationToken ct = default);
+
+        /// <summary>
+        /// Update mail status
+        /// </summary>
+        Task UpdateAsync(QueuedMail mail, CancellationToken ct = default);
+
+        /// <summary>
+        /// Remove mail from queue
+        /// </summary>
+        Task RemoveAsync(string id, CancellationToken ct = default);
+
+        /// <summary>
+        /// Get queue length
+        /// </summary>
+        Task<int> GetQueueLengthAsync(CancellationToken ct = default);
+
+        /// <summary>
+        /// Get failed mails
+        /// </summary>
+        Task<IReadOnlyList<QueuedMail>> GetFailedAsync(int maxItems = 100, CancellationToken ct = default);
+
+        /// <summary>
+        /// Channel reader for new mail notifications (event-based)
+        /// </summary>
+        ChannelReader<QueuedMail> NewMailReader { get; }
+
+        /// <summary>
+        /// Signal that deferred mails should be rechecked
+        /// </summary>
+        void SignalRetryCheck();
+
+        /// <summary>
+        /// Channel reader for retry check signals
+        /// </summary>
+        ChannelReader<bool> RetryCheckReader { get; }
+    }
+
 }

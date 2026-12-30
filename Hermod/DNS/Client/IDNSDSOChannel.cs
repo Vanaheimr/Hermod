@@ -64,6 +64,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// <summary>
         /// Send a DSO request on the established session and wait for its response; null
         /// where there is no session, the request did not go out, or no response came.
+        /// A SUBSCRIBE given up on while its response is still to come is unsubscribed
+        /// (RFC 8765 §6.4.1), before the cancellation is thrown.
         /// </summary>
         Task<(Int32 Connection, DSOMessage Response)?> RequestAsync(DSOTLV             PrimaryTLV,
                                                                    Boolean            StartsLongLived,

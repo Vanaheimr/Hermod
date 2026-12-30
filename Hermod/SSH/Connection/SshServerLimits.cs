@@ -43,6 +43,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
         /// <summary>
         /// The maximum number of concurrent <c>direct-tcpip</c> forwarding channels a connection may open (default 64).
+        /// One whose target is still being connected to counts.
         /// </summary>
         public Int32      MaxDirectTcpIp       { get; init; } = 64;
 

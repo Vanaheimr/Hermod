@@ -219,6 +219,42 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
 
         }
 
+        /// <summary>
+        /// The zone, whose first lookup waits until it is let go: a SUBSCRIBE the
+        /// server has and has not answered.
+        /// </summary>
+        internal sealed class HoldingZone(InMemoryDNSZone Zone) : IDNSZoneStore, IDNSZoneChangeNotifier
+        {
+
+            private readonly TaskCompletionSource asked  = new (TaskCreationOptions.RunContinuationsAsynchronously);
+            private readonly TaskCompletionSource held   = new (TaskCreationOptions.RunContinuationsAsynchronously);
+            private          Int32                lookups;
+
+            public Task   Asked    => asked.Task;
+
+            public Int64  Revision => Zone.Revision;
+
+            public void LetGo()
+                => held.TrySetResult();
+
+            public async Task<DNSZoneLookupResult> Lookup(DNSQuestion Question, Boolean DNSSECOK = false, CancellationToken CancellationToken = default)
+            {
+
+                if (Interlocked.Increment(ref lookups) == 1)
+                {
+                    asked.TrySetResult();
+                    await held.Task.WaitAsync(CancellationToken);
+                }
+
+                return await Zone.Lookup(Question, DNSSECOK, CancellationToken);
+
+            }
+
+            public DNSZoneSubscription Subscribe(Action<DNSZoneChangeSet> OnChange, Func<IDNSResourceRecord, Boolean>? Filter = null)
+                => Zone.Subscribe(OnChange, Filter);
+
+        }
+
         #endregion
 
         #region Scripted server
@@ -1074,6 +1110,159 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
 
             Assert.That(unsubscribe.PrimaryTLV,                                         Is.TypeOf<DSOUnsubscribeTLV>(), "§6.4");
             Assert.That(((DSOUnsubscribeTLV) unsubscribe.PrimaryTLV!).SubscribeMessageId, Is.EqualTo(subscribe.MessageId));
+
+        }
+
+        /// <summary>
+        /// "The client is NOT required to wait for the SUBSCRIBE response before
+        /// issuing the UNSUBSCRIBE message" (RFC 8765 §6.4.1): it goes out at once,
+        /// so that a SUBSCRIBE for the same name comes after it - and only once,
+        /// whatever the server answers to the first.
+        /// </summary>
+        [Test]
+        public async Task ASubscription_EndedBeforeItsAnswer_IsUnsubscribedAtOnce_AndTheNameMayFollow()
+        {
+
+            using var server = new ScriptedServer();
+
+            await using var client = TCPClient(server);
+            await using var push   = new DNSPushClient(client);
+
+            using var cancel  = new CancellationTokenSource();
+            var subscribing   = push.SubscribeAsync(Api, DNSResourceRecordTypes.A, CancellationToken: cancel.Token);
+
+            using var peer    = await Established(server);
+
+            var subscribe     = await peer.ReceiveDSOAsync();
+            Assert.That(subscribe.PrimaryTLV, Is.TypeOf<DSOSubscribeTLV>());
+
+            cancel.Cancel();
+
+            // Without a word of the server's in between.
+            var unsubscribe   = await peer.ReceiveDSOAsync();
+
+            Assert.That(unsubscribe.PrimaryTLV,                                           Is.TypeOf<DSOUnsubscribeTLV>(), "§6.4.1");
+            Assert.That(((DSOUnsubscribeTLV) unsubscribe.PrimaryTLV!).SubscribeMessageId,  Is.EqualTo(subscribe.MessageId));
+            Assert.That(async () => await subscribing,                                    Throws.InstanceOf<OperationCanceledException>());
+
+            await peer.SendAsync(DSOMessage.Response(subscribe.MessageId, DNSResponseCodes.NoError));
+
+            var again         = push.SubscribeAsync(Api, DNSResourceRecordTypes.A);
+            var second        = await AnswerSubscribe(peer, Api, DNSResourceRecordTypes.A);
+            var subscription  = await again.WaitAsync(Wait);
+
+            Assert.That(second.MessageId,    Is.Not.EqualTo(subscribe.MessageId));
+            Assert.That(subscription.State,  Is.EqualTo(DNSPushSubscriptionStates.Subscribed), "the answer to the first ended nothing");
+
+            await subscription.DisposeAsync();
+
+            var last          = await peer.ReceiveDSOAsync();
+
+            Assert.That(last.PrimaryTLV,                                                  Is.TypeOf<DSOUnsubscribeTLV>());
+            Assert.That(((DSOUnsubscribeTLV) last.PrimaryTLV!).SubscribeMessageId,         Is.EqualTo(second.MessageId), "the first is not unsubscribed twice");
+
+        }
+
+        /// <summary>
+        /// A push client let go of while its SUBSCRIBE is on the way, and the next one
+        /// on the same connection for the same name: what a node does whose own watcher
+        /// makes way for its push proxy. The server had both subscriptions - "a
+        /// duplicate SUBSCRIBE message [...] is a fatal error" (RFC 8765 §6.2.1) - and
+        /// closed the connection on the second.
+        /// </summary>
+        [Test]
+        public async Task ANextPushClient_AfterOneLetGoOfBeforeItsAnswer_IsSubscribed_OnTheSameSession()
+        {
+
+            var zone = new HoldingZone(NewZone());
+
+            var server = await StartServer(zone);
+
+            try
+            {
+                await using var client = TCPClient(server);
+
+                var first        = new DNSPushClient(client);
+                var subscribing  = first.SubscribeAsync(Api, DNSResourceRecordTypes.A);
+
+                await zone.Asked.WaitAsync(Wait);
+                await first.DisposeAsync().AsTask().WaitAsync(Wait);
+
+                await using var second  = new DNSPushClient(client);
+                var told                = new Told();
+                var again               = second.SubscribeAsync(Api, DNSResourceRecordTypes.A, OnChanges: told.Handler);
+
+                zone.LetGo();
+
+                var subscription        = await again.WaitAsync(Wait);
+
+                Assert.That(subscription.State,         Is.EqualTo(DNSPushSubscriptionStates.Subscribed));
+                Assert.That((await told.Next()).Added,  Is.EqualTo(new[] { Text(AnA(Api, "127.0.0.42")) }));
+
+                await subscribing.WaitAsync(Wait);
+
+            }
+            finally
+            {
+                await server.Stop();
+            }
+
+        }
+
+        /// <summary>
+        /// "A client MUST be prepared to receive (and silently ignore) Push
+        /// Notifications for subscriptions it has previously removed" (RFC 8765 §6):
+        /// also between a push client let go of and the next one. It was a fatal
+        /// error, after which the server was not asked for a DSO session for an hour.
+        /// </summary>
+        [Test]
+        public async Task APushForAnEndedSubscription_BetweenTwoPushClients_IsIgnored()
+        {
+
+            using var server = new ScriptedServer();
+
+            await using var client = TCPClient(server);
+
+            Peer? connected = null;
+
+            try
+            {
+
+                await using (var first = new DNSPushClient(client))
+                {
+
+                    var subscribing = first.SubscribeAsync(Api, DNSResourceRecordTypes.A);
+
+                    connected       = await Established(server);
+
+                    await AnswerSubscribe(connected, Api, DNSResourceRecordTypes.A);
+                    await subscribing.WaitAsync(Wait);
+
+                }
+
+                var unsubscribe = await connected.ReceiveDSOAsync();
+                Assert.That(unsubscribe.PrimaryTLV, Is.TypeOf<DSOUnsubscribeTLV>());
+
+                // It crossed the UNSUBSCRIBE, and nobody is there to take it. The answer
+                // behind it says when it was read.
+                await connected.SendAsync(Push((AnA(Api, "127.0.0.42"), false)));
+                await connected.SendAsync(DSOMessage.Unidirectional(new DSOKeepaliveTLV(TimeSpan.FromMinutes(4), TimeSpan.FromMinutes(4))));
+
+                await Eventually(() => client.DSO.InactivityTimeout == TimeSpan.FromMinutes(4), "the PUSH was read, and the session lasts");
+
+                await using var second = new DNSPushClient(client);
+
+                var again        = second.SubscribeAsync(Api, DNSResourceRecordTypes.A);
+
+                await AnswerSubscribe(connected, Api, DNSResourceRecordTypes.A);
+
+                Assert.That((await again.WaitAsync(Wait)).State,  Is.EqualTo(DNSPushSubscriptionStates.Subscribed));
+
+            }
+            finally
+            {
+                connected?.Dispose();
+            }
 
         }
 

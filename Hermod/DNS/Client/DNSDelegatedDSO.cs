@@ -90,6 +90,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         private Boolean  connected;
         private Boolean  established;
+        private Boolean  subscribed;
         private Boolean  pumping;
         private Int32    connection;
         private UInt16   lastMessageId;
@@ -339,14 +340,26 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
                 }
 
+                // Once: a DNS Push client may be let go of at any moment.
+                var taker = OnUnidirectional;
+
+                // RFC 8765 §6: "a client MUST be prepared to receive (and silently ignore) Push
+                // Notifications for subscriptions it has previously removed" - also when the DNS
+                // Push client that had them is gone, and the next one not there yet.
+                if (taker is null && message.PrimaryTLV?.Type == DSOType.Push)
+                {
+                    lock (sync)
+                        if (subscribed)
+                            continue;
+                }
+
                 String? error;
 
                 try
                 {
-                    error = OnUnidirectional?.Invoke(current, message, wire)
-                                ?? (OnUnidirectional is null
-                                        ? $"a unidirectional message with the Primary TLV {message.PrimaryTLV?.Type}, and no DNS Push client to take it"
-                                        : null);
+                    error = taker is not null
+                                ? taker(current, message, wire)
+                                : $"a unidirectional message with the Primary TLV {message.PrimaryTLV?.Type}, and no DNS Push client to take it";
                 }
                 catch (Exception e)
                 {
@@ -428,22 +441,33 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 waiting[id]    = waiter;
                 queue.Add(outgoing);
 
+                // A PUSH may come from now on, for a subscription ended meanwhile as well.
+                if (PrimaryTLV is DSOSubscribeTLV)
+                    subscribed = true;
+
             }
 
             Pump();
-
-            if (!await outgoing.Sent.Task.WaitAsync(CancellationToken).ConfigureAwait(false))
-            {
-                lock (sync)
-                    waiting.Remove(id);
-                return null;
-            }
 
             DSOMessage? response;
 
             try
             {
+
+                if (!await outgoing.Sent.Task.WaitAsync(CancellationToken).ConfigureAwait(false))
+                {
+                    lock (sync)
+                        waiting.Remove(id);
+                    return null;
+                }
+
                 response = await waiter.Task.WaitAsync(ResponseTimeout, CancellationToken).ConfigureAwait(false);
+
+            }
+            catch (OperationCanceledException) when (PrimaryTLV is DSOSubscribeTLV)
+            {
+                UnsubscribeUnanswered(outgoing);
+                throw;
             }
             catch (TimeoutException)
             {
@@ -466,6 +490,35 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             }
 
             return (current, response);
+
+        }
+
+        #endregion
+
+        #region (private) UnsubscribeUnanswered(Subscribe)
+
+        /// <summary>
+        /// A SUBSCRIBE that nobody waits for any more: it does not go out where it is still
+        /// queued; else an UNSUBSCRIBE is queued behind it, without waiting for its response
+        /// (RFC 8765 §6.4.1). The server would hold the subscription otherwise, and take the
+        /// next SUBSCRIBE for the same name as a duplicate, "a fatal error" (§6.2.1).
+        /// </summary>
+        private void UnsubscribeUnanswered(Outgoing Subscribe)
+        {
+
+            lock (sync)
+            {
+
+                waiting.Remove(Subscribe.MessageId);
+
+                if (queue.Remove(Subscribe) || !established || connection != Subscribe.Connection)
+                    return;
+
+                queue.Add(new Outgoing(DSOMessage.Unidirectional(new DSOUnsubscribeTLV(Subscribe.MessageId)).ToByteArray(), 0, connection));
+
+            }
+
+            Pump();
 
         }
 
@@ -540,6 +593,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 wasEstablished  = established;
 
                 established     = false;
+                subscribed      = false;
                 connection++;
 
                 waiters         = [.. waiting.Values];

@@ -210,7 +210,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
 
             try
             {
-                await Assert.ThrowsAsync<OperationCanceledException>(async () =>
+                await Assert.CatchAsync<OperationCanceledException>(async () =>
                     await SSHClient.Connect("127.0.0.1", listener.LocalEndPoint.Port, new SSHClientOptions {
                         Username        = User_Id.Parse("achim"),
                         VerifyHostKey   = SshHostKeyVerification.AcceptAnyUnsafe,

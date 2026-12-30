@@ -18,47 +18,50 @@
 using System.Formats.Asn1;
 using System.Security.Cryptography.X509Certificates;
 
-namespace org.GraphDefined.Vanaheimr.Hermod.SunSpecModbusTLS.Common;
-
-/// <summary>
-/// Extracts the SunSpec role from a peer's X.509v3 certificate.
-/// Per [MBTLS] §8.4 / SunSpecTCP-29..31:
-///   * OID 1.3.6.1.4.1.50316.802.1
-///   * Value is a single ASN.1 UTF8String
-///   * Exactly one role per certificate
-/// </summary>
-public static class RoleExtractor
+namespace org.GraphDefined.Vanaheimr.Hermod.SunSpecModbusTLS.Common
 {
+
     /// <summary>
-    /// Read the role string out of <paramref name="cert"/>'s Role Extension.
-    /// Returns null when the extension is absent or unparseable.
-    /// Per SunSpecTCP-32, absent role -> server MUST reject the request
-    /// (we let the caller decide; this method does not throw on missing role).
+    /// Extracts the SunSpec role from a peer's X.509v3 certificate.
+    /// Per [MBTLS] §8.4 / SunSpecTCP-29..31:
+    ///   * OID 1.3.6.1.4.1.50316.802.1
+    ///   * Value is a single ASN.1 UTF8String
+    ///   * Exactly one role per certificate
     /// </summary>
-    public static string? TryExtractRole(X509Certificate2 cert)
+    public static class RoleExtractor
     {
-        var ext = cert.Extensions[SunSpecRoles.RoleOid];
-        if (ext is null) return null;
-
-        try
+        /// <summary>
+        /// Read the role string out of <paramref name="cert"/>'s Role Extension.
+        /// Returns null when the extension is absent or unparseable.
+        /// Per SunSpecTCP-32, absent role -> server MUST reject the request
+        /// (we let the caller decide; this method does not throw on missing role).
+        /// </summary>
+        public static string? TryExtractRole(X509Certificate2 cert)
         {
-            var reader = new AsnReader(ext.RawData, AsnEncodingRules.DER);
-            var role = reader.ReadCharacterString(UniversalTagNumber.UTF8String);
+            var ext = cert.Extensions[SunSpecRoles.RoleOid];
+            if (ext is null) return null;
 
-            if (reader.HasData)
+            try
+            {
+                var reader = new AsnReader(ext.RawData, AsnEncodingRules.DER);
+                var role = reader.ReadCharacterString(UniversalTagNumber.UTF8String);
+
+                if (reader.HasData)
+                    return null;
+
+                // Defensive: SunSpecTCP-31 - a role is treated as a single string.
+                // We disallow embedded NUL bytes which some vendors used to sneak in
+                // alternate roles past naive parsers.
+                if (string.IsNullOrEmpty(role) || role.Contains('\0'))
+                    return null;
+
+                return role;
+            }
+            catch (AsnContentException)
+            {
                 return null;
-
-            // Defensive: SunSpecTCP-31 - a role is treated as a single string.
-            // We disallow embedded NUL bytes which some vendors used to sneak in
-            // alternate roles past naive parsers.
-            if (string.IsNullOrEmpty(role) || role.Contains('\0'))
-                return null;
-
-            return role;
-        }
-        catch (AsnContentException)
-        {
-            return null;
+            }
         }
     }
+
 }

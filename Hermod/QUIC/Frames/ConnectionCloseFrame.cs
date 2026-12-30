@@ -22,55 +22,58 @@ using org.GraphDefined.Vanaheimr.Hermod.Quic.Core.Buffers;
 
 #endregion
 
-namespace org.GraphDefined.Vanaheimr.Hermod.Quic.Frames;
-
-/// <summary>
-/// CONNECTION_CLOSE frame (type 0x1c/0x1d, RFC 9000 §19.19). Type 0x1c reports a QUIC transport
-/// error (with the triggering frame type), type 0x1d an application error (without the frame-type field).
-/// </summary>
-public sealed record ConnectionCloseFrame(
-    ulong ErrorCode,
-    bool IsApplicationError,
-    ulong TriggeringFrameType,
-    string ReasonPhrase) : Frame
+namespace org.GraphDefined.Vanaheimr.Hermod.Quic.Frames
 {
-    /// <summary>
-    /// Creates a transport CONNECTION_CLOSE (type 0x1c).
-    /// </summary>
-    public static ConnectionCloseFrame Transport(TransportError error, string reason = "", ulong triggeringFrameType = 0)
-        => new((ulong)error, IsApplicationError: false, triggeringFrameType, reason);
-
-    public override void Write(ref BufferWriter writer)
-    {
-        writer.WriteVarInt(IsApplicationError ? FrameType.ConnectionCloseApp : FrameType.ConnectionCloseQuic);
-        writer.WriteVarInt(ErrorCode);
-        if (!IsApplicationError)
-            writer.WriteVarInt(TriggeringFrameType);
-
-        byte[] reason = Encoding.UTF8.GetBytes(ReasonPhrase);
-        writer.WriteVarInt((ulong)reason.Length);
-        writer.WriteBytes(reason);
-    }
 
     /// <summary>
-    /// Parses the frame body. <paramref name="isApplication"/> follows from the type (0x1d).
+    /// CONNECTION_CLOSE frame (type 0x1c/0x1d, RFC 9000 §19.19). Type 0x1c reports a QUIC transport
+    /// error (with the triggering frame type), type 0x1d an application error (without the frame-type field).
     /// </summary>
-    public static bool TryReadBody(ref BufferReader reader, bool isApplication, out ConnectionCloseFrame? frame)
+    public sealed record ConnectionCloseFrame(
+        ulong ErrorCode,
+        bool IsApplicationError,
+        ulong TriggeringFrameType,
+        string ReasonPhrase) : Frame
     {
-        frame = null;
-        if (!reader.TryReadVarInt(out ulong errorCode))
-            return false;
+        /// <summary>
+        /// Creates a transport CONNECTION_CLOSE (type 0x1c).
+        /// </summary>
+        public static ConnectionCloseFrame Transport(TransportError error, string reason = "", ulong triggeringFrameType = 0)
+            => new((ulong)error, IsApplicationError: false, triggeringFrameType, reason);
 
-        ulong triggeringFrameType = 0;
-        if (!isApplication && !reader.TryReadVarInt(out triggeringFrameType))
-            return false;
+        public override void Write(ref BufferWriter writer)
+        {
+            writer.WriteVarInt(IsApplicationError ? FrameType.ConnectionCloseApp : FrameType.ConnectionCloseQuic);
+            writer.WriteVarInt(ErrorCode);
+            if (!IsApplicationError)
+                writer.WriteVarInt(TriggeringFrameType);
 
-        if (!reader.TryReadVarInt(out ulong reasonLength) ||
-            reasonLength > (ulong)reader.Remaining ||
-            !reader.TryReadBytes((int)reasonLength, out ReadOnlySpan<byte> reasonBytes))
-            return false;
+            byte[] reason = Encoding.UTF8.GetBytes(ReasonPhrase);
+            writer.WriteVarInt((ulong)reason.Length);
+            writer.WriteBytes(reason);
+        }
 
-        frame = new ConnectionCloseFrame(errorCode, isApplication, triggeringFrameType, Encoding.UTF8.GetString(reasonBytes));
-        return true;
+        /// <summary>
+        /// Parses the frame body. <paramref name="isApplication"/> follows from the type (0x1d).
+        /// </summary>
+        public static bool TryReadBody(ref BufferReader reader, bool isApplication, out ConnectionCloseFrame? frame)
+        {
+            frame = null;
+            if (!reader.TryReadVarInt(out ulong errorCode))
+                return false;
+
+            ulong triggeringFrameType = 0;
+            if (!isApplication && !reader.TryReadVarInt(out triggeringFrameType))
+                return false;
+
+            if (!reader.TryReadVarInt(out ulong reasonLength) ||
+                reasonLength > (ulong)reader.Remaining ||
+                !reader.TryReadBytes((int)reasonLength, out ReadOnlySpan<byte> reasonBytes))
+                return false;
+
+            frame = new ConnectionCloseFrame(errorCode, isApplication, triggeringFrameType, Encoding.UTF8.GetString(reasonBytes));
+            return true;
+        }
     }
+
 }

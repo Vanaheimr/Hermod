@@ -94,7 +94,10 @@ dotnet test HermodTests/HermodTests.csproj --configuration Release --no-build --
 
 Follow the code around you: framework type names (`String`, `UInt16`,
 `Boolean`), parameters in PascalCase, aligned columns, `#region` blocks and XML
-documentation on public members. New files start with the Apache header of the
+documentation on public members. Namespaces are block-scoped, with the file's
+contents indented inside them, as in Styx and the rest of the family;
+`.editorconfig` says so too. Preprocessor directives stay at column 0, also
+inside a namespace and a type. New files start with the Apache header of the
 existing ones. A comment says why, not what. Shell scripts have LF line
 endings.
 

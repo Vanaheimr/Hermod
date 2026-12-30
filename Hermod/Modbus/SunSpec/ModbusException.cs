@@ -16,10 +16,13 @@
  */
 
 
-namespace org.GraphDefined.Vanaheimr.Hermod.SunSpecModbusTLS.Common;
-
-public sealed class ModbusException(ModbusExceptionCode code)
-    : Exception($"Modbus exception 0x{(byte)code:X2} ({code})")
+namespace org.GraphDefined.Vanaheimr.Hermod.SunSpecModbusTLS.Common
 {
-    public ModbusExceptionCode Code { get; } = code;
+
+    public sealed class ModbusException(ModbusExceptionCode code)
+        : Exception($"Modbus exception 0x{(byte)code:X2} ({code})")
+    {
+        public ModbusExceptionCode Code { get; } = code;
+    }
+
 }

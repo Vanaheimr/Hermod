@@ -22,172 +22,175 @@ using System.Buffers.Binary;
 
 #endregion
 
-namespace org.GraphDefined.Vanaheimr.Hermod.Quic.Core.Buffers;
-
-/// <summary>
-/// Growing write buffer (big-endian) for assembling outgoing QUIC packets.
-/// <para>
-/// The backing store is rented from the <see cref="ArrayPool{Byte}"/> and doubled on demand.
-/// <see cref="Dispose"/> returns it – therefore always use with <c>using</c>.
-/// Designed as a <c>struct</c>; pass by <c>ref</c> to avoid copies (and double dispose).
-/// </para>
-/// </summary>
-public struct BufferWriter : IDisposable
+namespace org.GraphDefined.Vanaheimr.Hermod.Quic.Core.Buffers
 {
-    private const int DefaultCapacity = 1500;
-
-    private byte[]? _buffer;
-    private int _written;
-    private bool _disposed;
-
-    public BufferWriter(int initialCapacity = DefaultCapacity)
-    {
-        if (initialCapacity <= 0)
-            throw new ArgumentOutOfRangeException(nameof(initialCapacity));
-        _buffer = ArrayPool<byte>.Shared.Rent(initialCapacity);
-        _written = 0;
-        _disposed = false;
-    }
 
     /// <summary>
-    /// Number of bytes written so far.
+    /// Growing write buffer (big-endian) for assembling outgoing QUIC packets.
+    /// <para>
+    /// The backing store is rented from the <see cref="ArrayPool{Byte}"/> and doubled on demand.
+    /// <see cref="Dispose"/> returns it – therefore always use with <c>using</c>.
+    /// Designed as a <c>struct</c>; pass by <c>ref</c> to avoid copies (and double dispose).
+    /// </para>
     /// </summary>
-    public readonly int Length => _written;
-
-    /// <summary>
-    /// The bytes written so far as a slice (valid until the next write/dispose operation).
-    /// </summary>
-    public readonly ReadOnlySpan<byte> WrittenSpan
-        => _buffer is null ? ReadOnlySpan<byte>.Empty : _buffer.AsSpan(0, _written);
-
-    public void WriteByte(byte value)
+    public struct BufferWriter : IDisposable
     {
-        byte[] buf = EnsureCapacity(1);
-        buf[_written] = value;
-        _written += 1;
-    }
+        private const int DefaultCapacity = 1500;
 
-    public void WriteUInt16(ushort value)
-    {
-        byte[] buf = EnsureCapacity(2);
-        BinaryPrimitives.WriteUInt16BigEndian(buf.AsSpan(_written), value);
-        _written += 2;
-    }
+        private byte[]? _buffer;
+        private int _written;
+        private bool _disposed;
 
-    public void WriteUInt32(uint value)
-    {
-        byte[] buf = EnsureCapacity(4);
-        BinaryPrimitives.WriteUInt32BigEndian(buf.AsSpan(_written), value);
-        _written += 4;
-    }
+        public BufferWriter(int initialCapacity = DefaultCapacity)
+        {
+            if (initialCapacity <= 0)
+                throw new ArgumentOutOfRangeException(nameof(initialCapacity));
+            _buffer = ArrayPool<byte>.Shared.Rent(initialCapacity);
+            _written = 0;
+            _disposed = false;
+        }
 
-    public void WriteUInt64(ulong value)
-    {
-        byte[] buf = EnsureCapacity(8);
-        BinaryPrimitives.WriteUInt64BigEndian(buf.AsSpan(_written), value);
-        _written += 8;
-    }
+        /// <summary>
+        /// Number of bytes written so far.
+        /// </summary>
+        public readonly int Length => _written;
 
-    /// <summary>
-    /// Writes a QUIC VarInt (RFC 9000 §16).
-    /// </summary>
-    public void WriteVarInt(ulong value)
-    {
-        byte[] buf = EnsureCapacity(VarInt.GetLength(value));
-        _written += VarInt.Write(buf.AsSpan(_written), value);
-    }
+        /// <summary>
+        /// The bytes written so far as a slice (valid until the next write/dispose operation).
+        /// </summary>
+        public readonly ReadOnlySpan<byte> WrittenSpan
+            => _buffer is null ? ReadOnlySpan<byte>.Empty : _buffer.AsSpan(0, _written);
 
-    public void WriteBytes(ReadOnlySpan<byte> value)
-    {
-        if (value.IsEmpty)
-            return;
-        byte[] buf = EnsureCapacity(value.Length);
-        value.CopyTo(buf.AsSpan(_written));
-        _written += value.Length;
-    }
+        public void WriteByte(byte value)
+        {
+            byte[] buf = EnsureCapacity(1);
+            buf[_written] = value;
+            _written += 1;
+        }
 
-    /// <summary>
-    /// Writes <paramref name="count"/> bytes with the value <paramref name="value"/> (e.g. PADDING).
-    /// </summary>
-    public void WriteRepeated(byte value, int count)
-    {
-        if (count <= 0)
-            return;
-        byte[] buf = EnsureCapacity(count);
-        buf.AsSpan(_written, count).Fill(value);
-        _written += count;
-    }
+        public void WriteUInt16(ushort value)
+        {
+            byte[] buf = EnsureCapacity(2);
+            BinaryPrimitives.WriteUInt16BigEndian(buf.AsSpan(_written), value);
+            _written += 2;
+        }
 
-    /// <summary>
-    /// Reserves <paramref name="count"/> bytes and returns a writable span onto them.
-    /// Useful e.g. for filling in a length afterwards. The span is only valid until the next
-    /// write operation (possible reallocation).
-    /// </summary>
-    public Span<byte> GetSpan(int count)
-    {
-        byte[] buf = EnsureCapacity(count);
-        Span<byte> span = buf.AsSpan(_written, count);
-        _written += count;
-        return span;
-    }
+        public void WriteUInt32(uint value)
+        {
+            byte[] buf = EnsureCapacity(4);
+            BinaryPrimitives.WriteUInt32BigEndian(buf.AsSpan(_written), value);
+            _written += 4;
+        }
 
-    /// <summary>
-    /// Returns a writable span onto already-written bytes for patching afterwards
-    /// (e.g. filling in a length field whose value is only known after writing the content).
-    /// Only valid immediately before the next write operation.
-    /// </summary>
-    public readonly Span<byte> PatchSpan(int offset, int count)
-    {
-        if (offset < 0 || count < 0 || offset + count > _written)
-            throw new ArgumentOutOfRangeException(nameof(offset));
-        return _buffer!.AsSpan(offset, count);
-    }
+        public void WriteUInt64(ulong value)
+        {
+            byte[] buf = EnsureCapacity(8);
+            BinaryPrimitives.WriteUInt64BigEndian(buf.AsSpan(_written), value);
+            _written += 8;
+        }
 
-    /// <summary>
-    /// Discards everything beyond <paramref name="length"/> bytes — the buffer itself is retained.
-    /// Used to undo a speculative write: write, measure, and on overshoot rewind to the previous
-    /// length (e.g. when filling a packet up to its size budget).
-    /// </summary>
-    public void Truncate(int length)
-    {
-        if (length < 0 || length > _written)
-            throw new ArgumentOutOfRangeException(nameof(length));
-        _written = length;
-    }
+        /// <summary>
+        /// Writes a QUIC VarInt (RFC 9000 §16).
+        /// </summary>
+        public void WriteVarInt(ulong value)
+        {
+            byte[] buf = EnsureCapacity(VarInt.GetLength(value));
+            _written += VarInt.Write(buf.AsSpan(_written), value);
+        }
 
-    /// <summary>
-    /// Ensures space for <paramref name="additional"/> more bytes and returns the backing store.
-    /// </summary>
-    private byte[] EnsureCapacity(int additional)
-    {
-        ObjectDisposedException.ThrowIf(_disposed, typeof(BufferWriter));
+        public void WriteBytes(ReadOnlySpan<byte> value)
+        {
+            if (value.IsEmpty)
+                return;
+            byte[] buf = EnsureCapacity(value.Length);
+            value.CopyTo(buf.AsSpan(_written));
+            _written += value.Length;
+        }
 
-        // Lazy init: a writer created via 'new BufferWriter()' (implicit struct default ctor)
-        // has no rented buffer yet.
-        _buffer ??= ArrayPool<byte>.Shared.Rent(Math.Max(DefaultCapacity, additional));
+        /// <summary>
+        /// Writes <paramref name="count"/> bytes with the value <paramref name="value"/> (e.g. PADDING).
+        /// </summary>
+        public void WriteRepeated(byte value, int count)
+        {
+            if (count <= 0)
+                return;
+            byte[] buf = EnsureCapacity(count);
+            buf.AsSpan(_written, count).Fill(value);
+            _written += count;
+        }
 
-        int required = _written + additional;
-        if (required <= _buffer.Length)
-            return _buffer;
+        /// <summary>
+        /// Reserves <paramref name="count"/> bytes and returns a writable span onto them.
+        /// Useful e.g. for filling in a length afterwards. The span is only valid until the next
+        /// write operation (possible reallocation).
+        /// </summary>
+        public Span<byte> GetSpan(int count)
+        {
+            byte[] buf = EnsureCapacity(count);
+            Span<byte> span = buf.AsSpan(_written, count);
+            _written += count;
+            return span;
+        }
 
-        int newCapacity = _buffer.Length * 2;
-        while (newCapacity < required)
-            newCapacity *= 2;
+        /// <summary>
+        /// Returns a writable span onto already-written bytes for patching afterwards
+        /// (e.g. filling in a length field whose value is only known after writing the content).
+        /// Only valid immediately before the next write operation.
+        /// </summary>
+        public readonly Span<byte> PatchSpan(int offset, int count)
+        {
+            if (offset < 0 || count < 0 || offset + count > _written)
+                throw new ArgumentOutOfRangeException(nameof(offset));
+            return _buffer!.AsSpan(offset, count);
+        }
 
-        byte[] newBuffer = ArrayPool<byte>.Shared.Rent(newCapacity);
-        _buffer.AsSpan(0, _written).CopyTo(newBuffer);
-        ArrayPool<byte>.Shared.Return(_buffer);
-        _buffer = newBuffer;
-        return _buffer;
-    }
+        /// <summary>
+        /// Discards everything beyond <paramref name="length"/> bytes — the buffer itself is retained.
+        /// Used to undo a speculative write: write, measure, and on overshoot rewind to the previous
+        /// length (e.g. when filling a packet up to its size budget).
+        /// </summary>
+        public void Truncate(int length)
+        {
+            if (length < 0 || length > _written)
+                throw new ArgumentOutOfRangeException(nameof(length));
+            _written = length;
+        }
 
-    public void Dispose()
-    {
-        if (_disposed)
-            return;
-        if (_buffer is not null)
+        /// <summary>
+        /// Ensures space for <paramref name="additional"/> more bytes and returns the backing store.
+        /// </summary>
+        private byte[] EnsureCapacity(int additional)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, typeof(BufferWriter));
+
+            // Lazy init: a writer created via 'new BufferWriter()' (implicit struct default ctor)
+            // has no rented buffer yet.
+            _buffer ??= ArrayPool<byte>.Shared.Rent(Math.Max(DefaultCapacity, additional));
+
+            int required = _written + additional;
+            if (required <= _buffer.Length)
+                return _buffer;
+
+            int newCapacity = _buffer.Length * 2;
+            while (newCapacity < required)
+                newCapacity *= 2;
+
+            byte[] newBuffer = ArrayPool<byte>.Shared.Rent(newCapacity);
+            _buffer.AsSpan(0, _written).CopyTo(newBuffer);
             ArrayPool<byte>.Shared.Return(_buffer);
-        _buffer = null;
-        _disposed = true;
+            _buffer = newBuffer;
+            return _buffer;
+        }
+
+        public void Dispose()
+        {
+            if (_disposed)
+                return;
+            if (_buffer is not null)
+                ArrayPool<byte>.Shared.Return(_buffer);
+            _buffer = null;
+            _disposed = true;
+        }
     }
+
 }

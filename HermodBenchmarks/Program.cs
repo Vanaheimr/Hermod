@@ -17,14 +17,17 @@
 
 using BenchmarkDotNet.Running;
 
-namespace org.GraphDefined.Vanaheimr.Hermod.Benchmarks;
-
-public static class Program
+namespace org.GraphDefined.Vanaheimr.Hermod.Benchmarks
 {
 
-    public static void Main(String[] args)
+    public static class Program
     {
-        BenchmarkSwitcher.FromAssembly(typeof(Program).Assembly).Run(args);
+
+        public static void Main(String[] args)
+        {
+            BenchmarkSwitcher.FromAssembly(typeof(Program).Assembly).Run(args);
+        }
+
     }
 
 }

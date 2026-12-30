@@ -22,70 +22,73 @@ using System.Text;
 
 #endregion
 
-namespace org.GraphDefined.Vanaheimr.Hermod.SMTP;
-
-/// <summary>
-/// REQUIRETLS support (RFC 8689)
-/// When a message has REQUIRETLS, it must only be transmitted over TLS
-/// and the receiving server must also support REQUIRETLS.
-/// </summary>
-public sealed class RequireTlsHandler
+namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 {
-    private readonly ILogger _logger;
-
-    public RequireTlsHandler(ILogger logger)
-    {
-        _logger = logger;
-    }
 
     /// <summary>
-    /// Check if REQUIRETLS is present in MAIL FROM
+    /// REQUIRETLS support (RFC 8689)
+    /// When a message has REQUIRETLS, it must only be transmitted over TLS
+    /// and the receiving server must also support REQUIRETLS.
     /// </summary>
-    public static bool ParseRequireTls(string mailFromParams)
+    public sealed class RequireTlsHandler
     {
-        return mailFromParams.Contains("REQUIRETLS", StringComparison.OrdinalIgnoreCase);
-    }
+        private readonly ILogger _logger;
 
-    /// <summary>
-    /// Validate that REQUIRETLS requirements are met for sending
-    /// </summary>
-    public bool ValidateForSending(
-        bool        requireTls,
-        bool        tlsActive,
-        MtaStsPolicy mtaStsPolicy)
-    {
-        if (!requireTls)
-            return true;
-
-        // Must have TLS active on current connection
-        if (!tlsActive)
+        public RequireTlsHandler(ILogger logger)
         {
-            _logger.Log(LogLevel.Warning, "REQUIRETLS: Connection is not TLS-secured");
+            _logger = logger;
+        }
+
+        /// <summary>
+        /// Check if REQUIRETLS is present in MAIL FROM
+        /// </summary>
+        public static bool ParseRequireTls(string mailFromParams)
+        {
+            return mailFromParams.Contains("REQUIRETLS", StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
+        /// Validate that REQUIRETLS requirements are met for sending
+        /// </summary>
+        public bool ValidateForSending(
+            bool        requireTls,
+            bool        tlsActive,
+            MtaStsPolicy mtaStsPolicy)
+        {
+            if (!requireTls)
+                return true;
+
+            // Must have TLS active on current connection
+            if (!tlsActive)
+            {
+                _logger.Log(LogLevel.Warning, "REQUIRETLS: Connection is not TLS-secured");
+                return false;
+            }
+
+            // Must have MTA-STS policy in enforce mode (or no policy check if we trust the hop)
+            if (mtaStsPolicy.Mode == MtaStsMode.Enforce)
+            {
+                return true;
+            }
+
+            _logger.Log(LogLevel.Warning, "REQUIRETLS: Remote domain doesn't have MTA-STS enforce policy");
             return false;
         }
 
-        // Must have MTA-STS policy in enforce mode (or no policy check if we trust the hop)
-        if (mtaStsPolicy.Mode == MtaStsMode.Enforce)
+        /// <summary>
+        /// Add REQUIRETLS to outbound message if it was on the inbound
+        /// </summary>
+        public static string PropagateRequireTls(string mailFromCommand, bool requireTls)
         {
-            return true;
+            if (!requireTls)
+                return mailFromCommand;
+
+            if (mailFromCommand.Contains("REQUIRETLS", StringComparison.OrdinalIgnoreCase))
+                return mailFromCommand;
+
+            // Add REQUIRETLS before the closing >
+            return mailFromCommand.TrimEnd() + " REQUIRETLS";
         }
-
-        _logger.Log(LogLevel.Warning, "REQUIRETLS: Remote domain doesn't have MTA-STS enforce policy");
-        return false;
     }
 
-    /// <summary>
-    /// Add REQUIRETLS to outbound message if it was on the inbound
-    /// </summary>
-    public static string PropagateRequireTls(string mailFromCommand, bool requireTls)
-    {
-        if (!requireTls)
-            return mailFromCommand;
-
-        if (mailFromCommand.Contains("REQUIRETLS", StringComparison.OrdinalIgnoreCase))
-            return mailFromCommand;
-
-        // Add REQUIRETLS before the closing >
-        return mailFromCommand.TrimEnd() + " REQUIRETLS";
-    }
 }

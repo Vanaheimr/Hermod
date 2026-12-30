@@ -15,25 +15,28 @@
  * limitations under the License.
  */
 
-namespace org.GraphDefined.Vanaheimr.Hermod.Tests;
-
-/// <summary>
-/// Helper functions to parse the RFC hex vectors (often grouped with spaces/line breaks).
-/// </summary>
-internal static class Hex
+namespace org.GraphDefined.Vanaheimr.Hermod.Tests
 {
-    public static byte[] Parse(string hex)
+
+    /// <summary>
+    /// Helper functions to parse the RFC hex vectors (often grouped with spaces/line breaks).
+    /// </summary>
+    internal static class Hex
     {
-        Span<char> compact = stackalloc char[hex.Length];
-        int n = 0;
-        foreach (char c in hex)
+        public static byte[] Parse(string hex)
         {
-            if (c is ' ' or '\n' or '\r' or '\t')
-                continue;
-            compact[n++] = c;
+            Span<char> compact = stackalloc char[hex.Length];
+            int n = 0;
+            foreach (char c in hex)
+            {
+                if (c is ' ' or '\n' or '\r' or '\t')
+                    continue;
+                compact[n++] = c;
+            }
+            return Convert.FromHexString(compact[..n]);
         }
-        return Convert.FromHexString(compact[..n]);
+
+        public static string ToHex(ReadOnlySpan<byte> bytes) => Convert.ToHexString(bytes).ToLowerInvariant();
     }
 
-    public static string ToHex(ReadOnlySpan<byte> bytes) => Convert.ToHexString(bytes).ToLowerInvariant();
 }

@@ -15,44 +15,47 @@
  * limitations under the License.
  */
 
-namespace org.GraphDefined.Vanaheimr.Hermod.Tests;
-
-/// <summary>
-/// Takes the test thread's SynchronizationContext away until disposed, so that
-/// what completes a task on this thread runs the task's continuations right here.
-/// </summary>
-/// <remarks>
-/// The TPL never runs a continuation inline on a thread with a SynchronizationContext
-/// of its own, and NUnit gives its test threads one. An in-process pump that completes
-/// a handler's read would otherwise hand the handler to the thread pool and pump on
-/// without it: on a loaded machine the pool runs it only after the pump has used up
-/// all its rounds, in some 260 ms. Without the context the handler runs in the pump,
-/// as it does on a server's own pump thread, which has none.
-/// </remarks>
-internal readonly struct NoSynchronizationContext : IDisposable
+namespace org.GraphDefined.Vanaheimr.Hermod.Tests
 {
 
-    private readonly SynchronizationContext? previous;
-
-    private NoSynchronizationContext(SynchronizationContext? Previous)
-    {
-        previous = Previous;
-    }
-
     /// <summary>
-    /// Take the context away until the result is disposed.
+    /// Takes the test thread's SynchronizationContext away until disposed, so that
+    /// what completes a task on this thread runs the task's continuations right here.
     /// </summary>
-    public static NoSynchronizationContext Enter()
+    /// <remarks>
+    /// The TPL never runs a continuation inline on a thread with a SynchronizationContext
+    /// of its own, and NUnit gives its test threads one. An in-process pump that completes
+    /// a handler's read would otherwise hand the handler to the thread pool and pump on
+    /// without it: on a loaded machine the pool runs it only after the pump has used up
+    /// all its rounds, in some 260 ms. Without the context the handler runs in the pump,
+    /// as it does on a server's own pump thread, which has none.
+    /// </remarks>
+    internal readonly struct NoSynchronizationContext : IDisposable
     {
-        var previous = SynchronizationContext.Current;
-        SynchronizationContext.SetSynchronizationContext(null);
-        return new NoSynchronizationContext(previous);
-    }
 
-    /// <summary>
-    /// Give the context back.
-    /// </summary>
-    public void Dispose()
-        => SynchronizationContext.SetSynchronizationContext(previous);
+        private readonly SynchronizationContext? previous;
+
+        private NoSynchronizationContext(SynchronizationContext? Previous)
+        {
+            previous = Previous;
+        }
+
+        /// <summary>
+        /// Take the context away until the result is disposed.
+        /// </summary>
+        public static NoSynchronizationContext Enter()
+        {
+            var previous = SynchronizationContext.Current;
+            SynchronizationContext.SetSynchronizationContext(null);
+            return new NoSynchronizationContext(previous);
+        }
+
+        /// <summary>
+        /// Give the context back.
+        /// </summary>
+        public void Dispose()
+            => SynchronizationContext.SetSynchronizationContext(previous);
+
+    }
 
 }

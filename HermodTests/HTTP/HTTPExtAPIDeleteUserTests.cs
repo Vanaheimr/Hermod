@@ -466,6 +466,95 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
 
         #endregion
 
+        #region The_Last_Of_The_Root_Group_Is_Not_Disabled()
+
+        /// <summary>
+        /// Disabled is as good as deleted: the last one of the root group stays
+        /// enabled, whichever way it is asked for.
+        /// </summary>
+        [Test]
+        public async Task The_Last_Of_The_Root_Group_Is_Not_Disabled()
+        {
+
+            var api    = await StartAPI();
+            var root   = await NewGroup(api, HTTPExtAPI.rootGroupId.ToString());
+            var alice  = await NewUser (api, User_Id.Parse("alice"));
+            var bob    = await NewUser (api, User_Id.Parse("bob"));
+            var carol  = await NewUser (api, User_Id.Parse("carol"));
+
+            Assert.That((await api.AddUserToUserGroup(alice, User2UserGroupEdgeLabel.IsAdmin,  root)).IsSuccess,  Is.True);
+            Assert.That((await api.AddUserToUserGroup(bob,   User2UserGroupEdgeLabel.IsMember, root)).IsSuccess,  Is.True);
+            Assert.That((await api.AddUserToUserGroup(carol, User2UserGroupEdgeLabel.IsGuest,  root)).IsSuccess,  Is.True);
+
+            User Disabled(User User)
+            {
+                var builder = User.ToBuilder();
+                builder.IsDisabled = true;
+                return builder.ToImmutable;
+            }
+
+            // Alice is left, and Carol is a guest of the group only.
+            foreach (var user in new[] { bob, carol })
+            {
+
+                var allowed = await api.UpdateUser(UserOf(api, user.Id), builder => builder.IsDisabled = true, SkipUserUpdatedNotifications: true);
+
+                Assert.That(allowed.Result,                          Is.EqualTo(CommandResult.Success),  allowed.Description.FirstText());
+                Assert.That(UserOf(api, user.Id).IsDisabled,         Is.True);
+
+            }
+
+            var byDelegate     = await api.UpdateUser     (UserOf(api, alice.Id), builder => builder.IsDisabled = true, SkipUserUpdatedNotifications: true);
+            var byUser         = await api.UpdateUser     (Disabled(UserOf(api, alice.Id)),                             SkipUserUpdatedNotifications: true);
+            var byAddOrUpdate  = await api.AddOrUpdateUser(Disabled(UserOf(api, alice.Id)));
+
+            Assert.Multiple(() => {
+                Assert.That(byDelegate.   Result,                    Is.Not.EqualTo(CommandResult.Success),  "UpdateUser(User, UpdateDelegate)");
+                Assert.That(byUser.       Result,                    Is.Not.EqualTo(CommandResult.Success),  "UpdateUser(User)");
+                Assert.That(byAddOrUpdate.Result,                    Is.Not.EqualTo(CommandResult.Success),  "AddOrUpdateUser(User)");
+                Assert.That(byDelegate.   Description.FirstText(),   Does.Contain("root group"));
+                Assert.That(byUser.       Description.FirstText(),   Does.Contain("root group"));
+                Assert.That(byAddOrUpdate.Description.FirstText(),   Does.Contain("root group"));
+                Assert.That(UserOf(api, alice.Id).IsDisabled,        Is.False);
+                Assert.That(api.IsMember(alice, root.Id),            Is.True);
+            });
+
+            // What else there is to change of it can be changed.
+            var renamed = await api.UpdateUser(UserOf(api, alice.Id), builder => builder.Name = I18NString.Create("Alice"), SkipUserUpdatedNotifications: true);
+
+            Assert.That(renamed.Result,  Is.EqualTo(CommandResult.Success),  renamed.Description.FirstText());
+
+        }
+
+        #endregion
+
+        #region Of_Two_Of_The_Root_Group_One_Deleted_And_One_Disabled_At_Once_One_Stays()
+
+        [Test]
+        public async Task Of_Two_Of_The_Root_Group_One_Deleted_And_One_Disabled_At_Once_One_Stays()
+        {
+
+            var api    = await StartAPI();
+            var root   = await NewGroup(api, HTTPExtAPI.rootGroupId.ToString());
+            var alice  = await NewUser (api, User_Id.Parse("alice"));
+            var bob    = await NewUser (api, User_Id.Parse("bob"));
+
+            Assert.That((await api.AddUserToUserGroup(alice, User2UserGroupEdgeLabel.IsAdmin, root)).IsSuccess,  Is.True);
+            Assert.That((await api.AddUserToUserGroup(bob,   User2UserGroupEdgeLabel.IsAdmin, root)).IsSuccess,  Is.True);
+
+            var deleting   = Task.Run(() => api.DeleteUser(alice, SkipUserDeletedNotifications: true));
+            var disabling  = Task.Run(() => api.UpdateUser(bob, builder => builder.IsDisabled = true, SkipUserUpdatedNotifications: true));
+
+            await Task.WhenAll(deleting, disabling);
+
+            Assert.That(deleting.Result.Result == CommandResult.Success,
+                        Is.Not.EqualTo(disabling.Result.Result == CommandResult.Success),
+                        $"deleted: {deleting.Result.Result}, disabled: {disabling.Result.Result}");
+
+        }
+
+        #endregion
+
         #region A_Disabled_Account_Does_Not_Keep_The_Root_Group()
 
         /// <summary>

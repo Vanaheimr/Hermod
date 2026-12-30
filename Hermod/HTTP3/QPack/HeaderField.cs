@@ -15,12 +15,15 @@
  * limitations under the License.
  */
 
-namespace org.GraphDefined.Vanaheimr.Hermod.HTTP3.Qpack;
-
-/// <summary>
-/// An HTTP header field (name/value). Names are always lowercase in HTTP/3.
-/// </summary>
-public readonly record struct HeaderField(string Name, string Value)
+namespace org.GraphDefined.Vanaheimr.Hermod.HTTP3.Qpack
 {
-    public override string ToString() => $"{Name}: {Value}";
+
+    /// <summary>
+    /// An HTTP header field (name/value). Names are always lowercase in HTTP/3.
+    /// </summary>
+    public readonly record struct HeaderField(string Name, string Value)
+    {
+        public override string ToString() => $"{Name}: {Value}";
+    }
+
 }

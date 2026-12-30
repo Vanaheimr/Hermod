@@ -133,7 +133,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
             await using var server = await StartAsync(CancellationToken);
             await using var client = await server.ConnectAsync(CancellationToken);
 
-            server.FailOn = auditEvent => auditEvent is ChannelOpenedEvent { ChannelType: "direct-tcpip" };
+            server.FailOn = auditEvent => auditEvent is TunnelRequestedEvent;
 
             await Assert.ThatAsync(async () => await client.OpenTCPStream(Host, port, CancellationToken),
                                    Throws.InstanceOf<SshChannelOpenException>());
@@ -151,6 +151,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
             Assert.That(server.Audit.Events.OfType<ChannelOpenedEvent>().Single(opened => opened.ChannelType == "direct-tcpip").Target,
                         Is.EqualTo($"{Host}:{port}"),
                         "a tunnel is recorded with where it goes");
+
+            Assert.That(server.Audit.Events.OfType<TunnelFailedEvent>(), Is.Empty);
 
         }
 
@@ -206,7 +208,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
             await using var server = await StartAsync(CancellationToken);
 
             server.FailOn = auditEvent => auditEvent is not (AuthMethodSucceededEvent or AuthenticationSucceededEvent or ExecRequestedEvent or
-                                                             SessionOpenedEvent or SubsystemRequestedEvent or RemoteForwardOpenedEvent);
+                                                             SessionOpenedEvent or SubsystemRequestedEvent or RemoteForwardOpenedEvent or TunnelRequestedEvent);
 
             // The first key is refused, which is an attempt that failed.
             await using var client = await server.ConnectAsync(CancellationToken, SshHostKey.GenerateEd25519());
@@ -219,6 +221,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
 
             await using (await client.RequestRemoteForward("127.0.0.1", IPPort.Zero, "127.0.0.1", IPPort.Parse(9), CancellationToken))
             { }
+
+            using (var target = new TcpListener(System.Net.IPAddress.Loopback, 0))
+            {
+                target.Start();
+                await using var tunnel = await client.OpenTCPStream("127.0.0.1", IPPort.Parse(((IPEndPoint) target.LocalEndpoint).Port), CancellationToken);
+            }
 
             Assert.Multiple(() => {
                 Assert.That(refused,     Is.False);

@@ -21,44 +21,47 @@ using org.GraphDefined.Vanaheimr.Hermod.Quic.Core.Buffers;
 
 #endregion
 
-namespace org.GraphDefined.Vanaheimr.Hermod.Quic.Frames;
-
-/// <summary>
-/// Base type of all QUIC frames (RFC 9000, §19). A packet payload is a plain concatenation of
-/// frames without any framing – the frames are not self-describing, the receiver must know every
-/// type (unknown types ⇒ FRAME_ENCODING_ERROR).
-/// </summary>
-public abstract record Frame
+namespace org.GraphDefined.Vanaheimr.Hermod.Quic.Frames
 {
+
     /// <summary>
-    /// Serialises the frame (including the frame type) into <paramref name="writer"/>.
+    /// Base type of all QUIC frames (RFC 9000, §19). A packet payload is a plain concatenation of
+    /// frames without any framing – the frames are not self-describing, the receiver must know every
+    /// type (unknown types ⇒ FRAME_ENCODING_ERROR).
     /// </summary>
-    public abstract void Write(ref BufferWriter writer);
-}
+    public abstract record Frame
+    {
+        /// <summary>
+        /// Serialises the frame (including the frame type) into <paramref name="writer"/>.
+        /// </summary>
+        public abstract void Write(ref BufferWriter writer);
+    }
 
-/// <summary>
-/// One or more consecutive PADDING frames (type 0x00), combined as a run length.
-/// Used to bring a packet up to a minimum size (e.g. client Initial ≥ 1200 bytes).
-/// </summary>
-public sealed record PaddingFrame(int Length) : Frame
-{
-    public override void Write(ref BufferWriter writer) => writer.WriteRepeated(0x00, Length);
-}
+    /// <summary>
+    /// One or more consecutive PADDING frames (type 0x00), combined as a run length.
+    /// Used to bring a packet up to a minimum size (e.g. client Initial ≥ 1200 bytes).
+    /// </summary>
+    public sealed record PaddingFrame(int Length) : Frame
+    {
+        public override void Write(ref BufferWriter writer) => writer.WriteRepeated(0x00, Length);
+    }
 
-/// <summary>
-/// PING frame (type 0x01): elicits an ACK from the receiver; serves as keep-alive/path probe.
-/// </summary>
-public sealed record PingFrame : Frame
-{
-    public static readonly PingFrame Instance = new();
-    public override void Write(ref BufferWriter writer) => writer.WriteVarInt(FrameType.Ping);
-}
+    /// <summary>
+    /// PING frame (type 0x01): elicits an ACK from the receiver; serves as keep-alive/path probe.
+    /// </summary>
+    public sealed record PingFrame : Frame
+    {
+        public static readonly PingFrame Instance = new();
+        public override void Write(ref BufferWriter writer) => writer.WriteVarInt(FrameType.Ping);
+    }
 
-/// <summary>
-/// HANDSHAKE_DONE frame (type 0x1e): the server confirms the completed handshake.
-/// </summary>
-public sealed record HandshakeDoneFrame : Frame
-{
-    public static readonly HandshakeDoneFrame Instance = new();
-    public override void Write(ref BufferWriter writer) => writer.WriteVarInt(FrameType.HandshakeDone);
+    /// <summary>
+    /// HANDSHAKE_DONE frame (type 0x1e): the server confirms the completed handshake.
+    /// </summary>
+    public sealed record HandshakeDoneFrame : Frame
+    {
+        public static readonly HandshakeDoneFrame Instance = new();
+        public override void Write(ref BufferWriter writer) => writer.WriteVarInt(FrameType.HandshakeDone);
+    }
+
 }

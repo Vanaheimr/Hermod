@@ -24,30 +24,33 @@ using org.GraphDefined.Vanaheimr.Hermod.HTTP;
 
 #endregion
 
-namespace org.GraphDefined.Vanaheimr.Hermod.Benchmarks;
-
-[MemoryDiagnoser]
-public class NetworkParsingBenchmarks
+namespace org.GraphDefined.Vanaheimr.Hermod.Benchmarks
 {
 
-    [Benchmark]
-    public Boolean ParseIPv4Address()
-        => IPv4Address.TryParse("192.168.178.42", out _);
+    [MemoryDiagnoser]
+    public class NetworkParsingBenchmarks
+    {
 
-    [Benchmark]
-    public Boolean ParseIPv6Address()
-        => IPv6Address.TryParse("2001:0db8:85a3:0000:0000:8a2e:0370:7334", out _);
+        [Benchmark]
+        public Boolean ParseIPv4Address()
+            => IPv4Address.TryParse("192.168.178.42", out _);
 
-    [Benchmark]
-    public Boolean ParseIPv6Compressed()
-        => IPv6Address.TryParse("2001:db8::8a2e:370:7334", out _);
+        [Benchmark]
+        public Boolean ParseIPv6Address()
+            => IPv6Address.TryParse("2001:0db8:85a3:0000:0000:8a2e:0370:7334", out _);
 
-    [Benchmark]
-    public Boolean ParseDomainName()
-        => DomainName.TryParse("api.charging.cloud", out _, out _);
+        [Benchmark]
+        public Boolean ParseIPv6Compressed()
+            => IPv6Address.TryParse("2001:db8::8a2e:370:7334", out _);
 
-    [Benchmark]
-    public Boolean ParseURL()
-        => URL.TryParse("https://api.example.org:8443/v1/stations/DE-ABC-001?verbose=true&limit=50", out _);
+        [Benchmark]
+        public Boolean ParseDomainName()
+            => DomainName.TryParse("api.charging.cloud", out _, out _);
+
+        [Benchmark]
+        public Boolean ParseURL()
+            => URL.TryParse("https://api.example.org:8443/v1/stations/DE-ABC-001?verbose=true&limit=50", out _);
+
+    }
 
 }

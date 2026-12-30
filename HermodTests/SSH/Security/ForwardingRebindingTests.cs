@@ -48,8 +48,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
     /// </para>
     ///
     /// <para>
-    /// The binding decision now happens at the connect site, against the addresses actually connected to. These
-    /// tests pin that: a forbidden target must never be connected to, whichever resolution said what.
+    /// A name is now resolved once, before the channel is confirmed, and exactly the addresses the ACL allowed
+    /// are connected to. These tests pin that: a forbidden target must never be connected to, whatever a
+    /// second resolution would have said.
     /// </para>
     /// </summary>
     [TestFixture]
@@ -235,7 +236,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
                     Assert.That(canary.Reached, Is.False,
                                 "the forbidden address must never be connected to, however many times the name resolves");
 
-                    Assert.That(calls, Is.GreaterThan(0), "the resolver must actually have been consulted");
+                    Assert.That(calls, Is.EqualTo(1), "one tunnel, one resolution: a second could only say something else");
 
                 });
 
