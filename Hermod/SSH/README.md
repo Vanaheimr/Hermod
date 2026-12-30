@@ -437,11 +437,18 @@ Three things about them are worth knowing:
   `RemoteForwardOpenedEvent` and `RemoteForwardClosedEvent` for what `ssh -R` listens on and until
   when, `PolicyDeniedEvent` with what was denied and why - a tunnel to a target the policy forbids as
   much as a subsystem -, `LimitExceededEvent`. One record per event, not a format string — meant for
-  a SIEM rather than a log file. Not audited so far: what a session does over SFTP, beyond that it
-  asked for it, and the host keys a client accepts or rejects.
+  a SIEM rather than a log file. Not audited so far: the host keys a client accepts or rejects.
+- **What a session does over SFTP is in the audit.** `SftpRequestedEvent` before anything is opened,
+  created, changed, renamed or removed, `SftpOperationEvent` with how it ended, and with the bytes read
+  and written when a file is closed - by the client, by a quota, or by the end of the session. Single
+  reads and writes are not recorded, nor are `stat` and its like, unless the file system refused them:
+  much what OpenSSH's `sftp-server` logs. What an access profile or a quota refused is a
+  `PolicyDeniedEvent`. A client decides how many events that makes: where the sink is slow, it can fill the
+  queue of a `BoundedAuditSink` that drops, and so push out what it did before. With
+  `AuditOverflowPolicy.Block` it has to wait instead.
 - **Nothing is granted that could not be recorded.** Where the audit sink throws, nobody signs in,
-  and no command, shell, subsystem, tunnel or remote forward starts; the client is told that it is
-  refused. A refusal or an end that cannot be recorded is lost, and nothing else happens.
+  no command, shell, subsystem, tunnel or remote forward starts, and nothing is opened or changed over
+  SFTP; the client is told that it is refused. A refusal or an end that cannot be recorded is lost, and nothing else happens.
   **A sink that writes to a full disk, and says so, therefore locks everybody out - whoever came to
   make room included.** If that must not happen, put a `BoundedAuditSink` in front of it: the server
   goes on, a slow SIEM stalls no connection, and what was not delivered is counted - `DroppedCount`

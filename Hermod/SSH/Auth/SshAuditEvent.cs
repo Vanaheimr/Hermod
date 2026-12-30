@@ -127,7 +127,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         /// </summary>
         /// <remarks>
         /// A server grants nothing it could not record: where this throws on a sign-in, a command, a shell,
-        /// a subsystem or a forwarding, that is refused - so a sink that writes to a full disk, and says so,
+        /// a subsystem, an SFTP operation or a forwarding, that is refused - so a sink that writes to a full disk, and says so,
         /// locks everybody out, whoever came to make room included. A sink that must not do that does not
         /// throw: put a <see cref="BoundedAuditSink"/> in front of it. Where it throws on anything else - a
         /// refusal, an end - the event is lost, and nothing else happens.
