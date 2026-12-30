@@ -31,7 +31,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.Concurrent
     /// <summary>
     /// Tests between .NET HTTP clients and Hermod HTTP servers.
     /// </summary>
-    [TestFixture]
+    /// <remarks>
+    /// A thousand requests at once queue up in the thread pool of the process,
+    /// and whatever ran beside them waited behind them: up to ten seconds, where
+    /// other tests allow a request five. So nothing runs beside them.
+    /// </remarks>
+    [TestFixture, NonParallelizable]
     public class DotNetHTTPClientTests_MinimalAPI : AMinimalDotNetWebAPI
     {
 
