@@ -178,6 +178,8 @@ token while its channel is still open - `context.Stopping` says that this is why
 `LocalSftpFileSystem` is root-jailed — paths are resolved and then checked against the root, so
 `../` and a symlink pointing out both fail. `SshAccessProfile` narrows it further to
 upload-only or download-only, and `SftpLimits` adds quotas and a bandwidth ceiling.
+A session its client ends closes with exit status 0, as `scp` and scripts expect it; one that breaks
+the protocol, or that the server ends, with 1.
 
 A file system of your own implements `ISftpFileSystem`. Two of its methods have defaults for one
 that writes in place, as `LocalSftpFileSystem` does, and are there to be overridden by one that does

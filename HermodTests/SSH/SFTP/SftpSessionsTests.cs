@@ -120,7 +120,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
         private readonly ISshHostKey  hostKey  = SshHostKey.GenerateEd25519();
         private readonly ISshHostKey  userKey  = SshHostKey.GenerateEd25519();
 
-        private async Task<(SshServer Server, IPPort Port)> StartAsync(SftpSessionFactory  Factory,
+        private async Task<(SshServer Server, IPPort Port)> StartAsync(SftpSessionFactory? Factory,
                                                                        CancellationToken   CancellationToken,
                                                                        ISshAuditSink?      AuditSink       = null,
                                                                        ISftpFileSystem?    SftpFileSystem  = null)
@@ -150,6 +150,54 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
                    VerifyHostKey  = blob => blob.AsSpan().SequenceEqual(hostKey.PublicKeyBlob),
                    Credentials    = [ userKey ]
                }, CancellationToken);
+
+        /// <summary>
+        /// Open the sftp subsystem and send its first packets as they are, without a client of ours in
+        /// between; then what came back to the end of the channel, and every exit-status that came on it
+        /// before it was closed.
+        /// </summary>
+        /// <param name="Before">Called once the server answered the first packet, before the client ends the session.</param>
+        private static async Task<(Int32 Received, UInt32[] ExitStatuses)> RunToTheEndAsync(SSHClient          Client,
+                                                                                            Byte[]             Packets,
+                                                                                            Boolean            ThenEof,
+                                                                                            Func<Task>?        Before,
+                                                                                            CancellationToken  CancellationToken)
+        {
+
+            using var within  = CancellationTokenSource.CreateLinkedTokenSource(CancellationToken);
+            within.CancelAfter(TimeSpan.FromSeconds(25));
+
+            var channel       = await Client.OpenSubsystem("sftp", within.Token);
+            var buffer        = new Byte[4096];
+            var received      = 0;
+
+            await channel.SendDataAsync(Packets, within.Token);
+
+            received         += await channel.Input.ReadAsync(buffer, within.Token);
+
+            if (Before is not null)
+                await Before();
+
+            if (ThenEof)
+                await channel.SendEofAsync(within.Token);
+
+            while (await channel.Input.ReadAsync(buffer, within.Token) is var read and > 0)
+                received     += read;
+
+            var statuses      = new List<UInt32>();
+
+            while (await channel.ReadRequestAsync(within.Token) is SshChannelRequest request)
+                if (request.Type == "exit-status")
+                    statuses.Add(System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(request.Data));
+
+            return (received, [.. statuses]);
+
+        }
+
+        /// <summary>
+        /// SSH_FXP_INIT, version 3.
+        /// </summary>
+        private static readonly Byte[] Init = [ 0, 0, 0, 5, 1, 0, 0, 0, 3 ];
 
         private static async Task Within(Task    Happening,
                                          String  What)
@@ -325,6 +373,83 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
                 Assert.That(audited.OfType<PolicyDeniedEvent>().Select(denied => (denied.PolicyType, denied.Target, denied.Reason)),
                             Does.Contain(("subsystem", "sftp", "not served: the accounts cannot be read")),
                             "answered, rather than left waiting for a reply");
+
+            }
+            finally
+            {
+                await server.DisposeAsync();
+            }
+
+        }
+
+        #endregion
+
+        #region ExitStatus_IsZero_WhereTheClientEndedTheSession_AndOne_WhereItBrokeTheProtocol
+
+        /// <summary>
+        /// As sshd tells how its sftp-server exited. OpenSSH's scp takes the exit code of ssh for its own,
+        /// and without an exit-status every copy counted as failed, however well it went.
+        /// </summary>
+        [TestCase(true)]
+        [TestCase(false)]
+        [CancelAfter(30000)]
+        public async Task ExitStatus_IsZero_WhereTheClientEndedTheSession_AndOne_WhereItBrokeTheProtocol(Boolean            SessionBySession,
+                                                                                                         CancellationToken  CancellationToken)
+        {
+
+            var (server, port) = await StartAsync(SessionBySession
+                                                      ? (session, _) => ValueTask.FromResult<SftpSessionOptions?>(new SftpSessionOptions(new SessionFileSystem(session.Username.ToString())))
+                                                      : null,
+                                                  CancellationToken,
+                                                  SftpFileSystem: SessionBySession ? null : new InMemorySftpFileSystem());
+
+            try
+            {
+
+                await using var client = await ConnectAsync(port, "achim", CancellationToken);
+
+                var ended   = await RunToTheEndAsync(client, Init,                    true,  null, CancellationToken);
+                var broken  = await RunToTheEndAsync(client, [ .. Init, 0, 0, 0, 0 ], false, null, CancellationToken);
+
+                Assert.Multiple(() => {
+                    Assert.That(ended. Received,      Is.GreaterThan(0),               "SSH_FXP_VERSION did not come");
+                    Assert.That(ended. ExitStatuses,  Is.EqualTo(new UInt32[] { 0 }),  "a session its client ended did not end with exit-status 0, once");
+                    Assert.That(broken.ExitStatuses,  Is.EqualTo(new UInt32[] { 1 }),  "a packet without a type did not end with exit-status 1, once");
+                });
+
+            }
+            finally
+            {
+                await server.DisposeAsync();
+            }
+
+        }
+
+        #endregion
+
+        #region ExitStatus_IsOne_WhereTheServerEndedTheSession
+
+        /// <summary>
+        /// A client whose session was ended by whoever let it in did not finish what it was about.
+        /// </summary>
+        [Test]
+        [CancelAfter(30000)]
+        public async Task ExitStatus_IsOne_WhereTheServerEndedTheSession(CancellationToken CancellationToken)
+        {
+
+            using var ends     = new CancellationTokenSource();
+
+            var (server, port) = await StartAsync((_, _) => ValueTask.FromResult<SftpSessionOptions?>(new SftpSessionOptions(new InMemorySftpFileSystem()) { Ends = ends.Token }),
+                                                  CancellationToken);
+
+            try
+            {
+
+                await using var client = await ConnectAsync(port, "achim", CancellationToken);
+
+                var ended = await RunToTheEndAsync(client, Init, false, () => ends.CancelAsync(), CancellationToken);
+
+                Assert.That(ended.ExitStatuses, Is.EqualTo(new UInt32[] { 1 }), "a session the server ended did not end with exit-status 1, once");
 
             }
             finally

@@ -1333,7 +1333,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Server
 
             else if (options.SftpFileSystem is not null)
                 subsystems = new () {
-                    ["sftp"] = (ch, ct) => SftpServer.ServeAsync(new StreamSftpDuplex(ch.AsStream()), options.SftpFileSystem, options.SftpProfile, options.SftpLimits, ct, Session.ClientIdentification)
+                    ["sftp"] = (ch, ct) => ServeSftpAsync(ch, options.SftpFileSystem, options.SftpProfile, options.SftpLimits, Session.ClientIdentification, ct)
                 };
 
             // Every other subsystem, where the server serves any: asked after SFTP, and never for "sftp",
@@ -1470,26 +1470,93 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Server
 
             try
             {
-                await SftpServer.ServeAsync(new StreamSftpDuplex(Channel.AsStream()),
-                                            Sftp.FileSystem,
-                                            Sftp.Profile,
-                                            Sftp.Limits,
-                                            serving.Token,
-                                            ClientIdentification).ConfigureAwait(false);
+                await ServeSftpAsync(Channel,
+                                     Sftp.FileSystem,
+                                     Sftp.Profile,
+                                     Sftp.Limits,
+                                     ClientIdentification,
+                                     serving.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (Sftp.Ends.IsCancellationRequested && !CancellationToken.IsCancellationRequested)
-            {
-                try
-                {
-                    await Channel.CloseAsync(CancellationToken).ConfigureAwait(false);
-                }
-                catch
-                { }
-            }
+            { }
             finally
             {
                 await DisposeFileSystemAsync(Sftp.FileSystem).ConfigureAwait(false);
             }
+
+        }
+
+        #endregion
+
+        #region (private static) ServeSftpAsync(Channel, FileSystem, Profile, Limits, ClientIdentification, CancellationToken)
+
+        /// <summary>
+        /// Serve SFTP on a channel, tell the client how it ended, and close the channel.
+        /// </summary>
+        /// <remarks>
+        /// As sshd tells how its sftp-server exited (RFC 4254, section 6.10): exit-status 0 where the
+        /// client ended the session, 1 where it broke the protocol or the session was ended for it. A
+        /// request that was refused is neither: its answer said so. Without an exit-status OpenSSH's
+        /// <c>scp</c>, whose exit code is the one of the <c>ssh</c> it runs, counts every copy as failed,
+        /// however well it went.
+        /// </remarks>
+        private static async ValueTask ServeSftpAsync(SshMuxChannel             Channel,
+                                                      ISftpFileSystem           FileSystem,
+                                                      SshAccessProfile?         Profile,
+                                                      SftpLimits?               Limits,
+                                                      SshIdentificationString?  ClientIdentification,
+                                                      CancellationToken         CancellationToken)
+        {
+
+            var exitStatus = 1U;
+
+            try
+            {
+                await SftpServer.ServeAsync(new SftpChannel(Channel), FileSystem, Profile, Limits, CancellationToken, ClientIdentification).ConfigureAwait(false);
+                exitStatus = 0U;
+            }
+            finally
+            {
+
+                try
+                {
+                    await Channel.SendExitStatusAsync(exitStatus, CancellationToken.None).ConfigureAwait(false);
+                }
+                catch
+                { }
+
+                try
+                {
+                    await Channel.CloseAsync(CancellationToken.None).ConfigureAwait(false);
+                }
+                catch
+                { }
+
+            }
+
+        }
+
+        /// <summary>
+        /// A channel as the SFTP server sees it. The SFTP server closes it when the session is over - but
+        /// nothing may be sent on a channel after its CLOSE, and the exit-status is still to come. So
+        /// closing it is left to whoever serves the session.
+        /// </summary>
+        private sealed class SftpChannel(SshMuxChannel Channel) : ISftpDuplex
+        {
+
+            private readonly StreamSftpDuplex duplex = new (Channel.AsStream());
+
+            public ValueTask<Byte[]?> TryReadExactAsync(Int32 Count, CancellationToken CancellationToken = default)
+                => duplex.TryReadExactAsync(Count, CancellationToken);
+
+            public ValueTask<Byte[]>  ReadExactAsync   (Int32 Count, CancellationToken CancellationToken = default)
+                => duplex.ReadExactAsync(Count, CancellationToken);
+
+            public ValueTask          SendAsync        (ReadOnlyMemory<Byte> Data, CancellationToken CancellationToken = default)
+                => duplex.SendAsync(Data, CancellationToken);
+
+            public ValueTask          CloseAsync       (CancellationToken CancellationToken = default)
+                => ValueTask.CompletedTask;
 
         }
 
