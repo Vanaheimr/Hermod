@@ -304,34 +304,68 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP2
             try
             {
 
+                // As many answered requests as may be reset later, all of them first.
+                // The handler of an answered request counts until its task has ended,
+                // a little after its response. With one before each "/stuck", as it
+                // was here, that handler could hold the last place under load, and the
+                // request was refused with 199 stuck.
                 var streamId = 1U;
+                var answered = 0;
+                var accepted = 0;
                 var refused  = 0;
+                var bounded  = false;
 
-                for (var i = 0; i < 3 * MaxConcurrentStreams && refused == 0; i++)
+                while (answered < 3 * MaxConcurrentStreams && refused < 250)
                 {
 
                     await peer.RequestAsync(streamId, "/other");
 
-                    if (await peer.TryResponseAsync(streamId, PipedH2ServerConnection.StepTimeout) is null)
-                        refused++;
+                    if (await peer.TryResponseAsync(streamId, PipedH2ServerConnection.StepTimeout) is not null)
+                        answered++;
 
                     else
                     {
-                        await peer.RequestAsync(streamId + 2, "/stuck");
-                        await peer.SendAsync   (HTTP2Frame.CreateRstStream(streamId + 2, HTTP2ErrorCode.CANCEL));
+                        refused++;
+                        await Task.Delay(20);
                     }
 
-                    streamId += 4;
+                    streamId += 2;
 
                 }
 
-                // The server counts a handler before its task runs, and this one's own
-                // count follows once it does. Under load the refusal was faster, and
-                // 199 of the 200 had started.
-                await H2.EventuallyAsync(() => handlers.Started >= 2 * MaxConcurrentStreams);
+                while (accepted < 3 * MaxConcurrentStreams && refused < 250 && !bounded)
+                {
+
+                    await peer.RequestAsync(streamId, "/stuck");
+                    await peer.PingAsync();
+
+                    if (!peer.FramesOn(streamId).Any(frame => frame.Frame.Type == HTTP2FrameType.RST_STREAM))
+                    {
+                        await peer.SendAsync(HTTP2Frame.CreateRstStream(streamId, HTTP2ErrorCode.CANCEL));
+                        accepted++;
+                    }
+
+                    // The bound, unless a handler of the requests above has not quite
+                    // ended, or the last one stuck has not begun: the server counts a
+                    // handler before its task runs. Then the request is repeated, as a
+                    // client may after REFUSED_STREAM.
+                    else
+                    {
+
+                        refused++;
+                        bounded = handlers.Started >= 2 * MaxConcurrentStreams;
+
+                        if (!bounded)
+                            await Task.Delay(20);
+
+                    }
+
+                    streamId += 2;
+
+                }
 
                 var goAway  = await GoAwayAsync(peer);
-                var reset   = peer.FramesOn(streamId - 4).FirstOrDefault(frame => frame.Frame.Type == HTTP2FrameType.RST_STREAM)?.ToString();
+                var reset   = peer.FramesOn(streamId - 2).FirstOrDefault(frame => frame.Frame.Type == HTTP2FrameType.RST_STREAM)?.ToString();
 
                 Assert.Multiple(() =>
                 {
