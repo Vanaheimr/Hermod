@@ -320,6 +320,98 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
         }
 
 
+        // The key of a customer, made up: 26 letters and digits, as Spamhaus gives them out.
+        private const String Key = "abcdefgh1jklmn0pqrstuvwxy2";
+
+        /// <summary>
+        /// A list that gives each customer a zone of their own, with their key in it, is asked
+        /// there - and named without the key to the client it refuses, in the message, in the
+        /// result the storage is told, and in the log.
+        /// </summary>
+        [Test]
+        public async Task The_key_in_a_zone_is_asked_with_and_told_nobody()
+        {
+
+            var dns = new BlocklistDNS(($"9.0.0.127.{Key}.zen.dnsbl.test", "127.0.0.2"), ($"2.0.0.127.{Key}.zen.dnsbl.test", "127.0.0.2"));
+            await using var server = new Server(DNS: dns, Configure: Blocklists(DnsBlocklistAction.Reject, Zones: [ $"{Key}.zen.dnsbl.test" ]));
+
+            String[] refusal;
+
+            using (var wire = await server.ConnectAsync(From: ListedClient))
+            {
+                Assert.That(await wire.CommandAsync("EHLO client.example"),               Is.EqualTo(250));
+                Assert.That(await wire.CommandAsync("MAIL FROM:<sender@client.example>"), Is.EqualTo(250));
+                refusal = [.. (await wire.CommandLinesAsync("RCPT TO:<alice@hermod.test>")).Lines];
+            }
+
+            await SendTo(server, "postmaster@hermod.test");
+
+            Assert.Multiple(() => {
+                Assert.That(dns.Asked,         Does.Contain($"9.0.0.127.{Key}.zen.dnsbl.test"), "the list is asked as the customer");
+                Assert.That(refusal.Single(),  Does.EndWith("blocked using zen.dnsbl.test"));
+                Assert.That(server.Storage.Messages.Single(),                   Does.Contain("X-DNSBL: zen.dnsbl.test=127.0.0.2\r\n").And.Not.Contain(Key));
+                Assert.That(server.Storage.Verifications.Single()?.Blocklists,  Is.EqualTo(new[] { "zen.dnsbl.test" }));
+            });
+
+        }
+
+
+        /// <summary>
+        /// What is said of a list that is not used names it without the key as well: one that
+        /// answers every name, and one that cannot be asked, whose error quotes the name.
+        /// </summary>
+        [Test]
+        public async Task The_key_in_a_zone_is_not_logged()
+        {
+
+            var zone    = $"{Key}.zen.dnsbl.test";
+            var client  = System.Net.IPAddress.Parse("192.0.2.99");
+            var log     = new KeptLog();
+
+            await new DNSVerifier(new BlocklistDNS() { Wildcard = (zone, "127.0.0.2") }, log).
+                      CheckBlocklistsAsync(client, new DnsBlocklistConfig { Zones = [ zone ] });
+
+            var everybody = log.Lines.ToArray();
+            log.Lines.Clear();
+
+            // An empty label, which no DNS name has.
+            await new DNSVerifier(new BlocklistDNS(), log).
+                      CheckBlocklistsAsync(client, new DnsBlocklistConfig { Zones = [ $"{Key}..zen.dnsbl.test" ] });
+
+            Assert.Multiple(() => {
+                Assert.That(everybody,  Has.Some.Contains("DNS blocklist zen.dnsbl.test names 127.0.0.1"));
+                Assert.That(everybody,  Has.None.Contains(Key));
+                Assert.That(log.Lines,  Has.Some.Contains("not asked"));
+                Assert.That(log.Lines,  Has.None.Contains(Key));
+            });
+
+        }
+
+        private sealed class KeptLog : ILogger
+        {
+
+            public readonly ConcurrentQueue<String> Lines = new();
+
+            public void Log(LogLevel Level, String Message)
+                => Lines.Enqueue(Message);
+
+        }
+
+
+        [TestCase("zen.spamhaus.org",                         "zen.spamhaus.org")]
+        [TestCase("dnsbl-1.uceprotect.net",                   "dnsbl-1.uceprotect.net")]
+        [TestCase("hostkarma.junkemailfilter.com",            "hostkarma.junkemailfilter.com")]
+        [TestCase("a-rather-long-label.example.org",          "a-rather-long-label.example.org", TestName = "A label with a hyphen is no key")]
+        [TestCase("bl.averylongproviderdomain.example",       "bl.averylongproviderdomain.example", TestName = "The domain of the list stays")]
+        [TestCase("bl.averylongproviderdomain.co.uk",         "bl.averylongproviderdomain.co.uk", TestName = "The domain of the list stays below a suffix of two labels")]
+        [TestCase($"{Key}.zen.dq.spamhaus.net",               "zen.dq.spamhaus.net")]
+        [TestCase($"bl.{Key}.example.org",                    "bl.example.org")]
+        [TestCase($"{Key}.example.org",                       "example.org")]
+        public void A_list_is_named_without_a_key(String Zone, String Name)
+
+            => Assert.That(DnsBlocklistConfig.NameOf(Zone), Is.EqualTo(Name));
+
+
         [Test]
         public async Task A_private_address_is_not_asked_about()
         {

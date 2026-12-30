@@ -65,7 +65,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
     {
 
         /// <summary>
-        /// The zones asked, e.g. zen.spamhaus.org.
+        /// The zones asked, e.g. zen.spamhaus.org. One that holds the key of a customer is
+        /// asked as it is, and named without it (<see cref="NameOf(String)"/>).
         /// </summary>
         public required IReadOnlyList<String>  Zones                   { get; init; }
 
@@ -91,6 +92,42 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         /// too - no list names them, so not by default.
         /// </summary>
         public Boolean                          CheckPrivateAddresses   { get; init; } = false;
+
+
+        #region (static) NameOf(Zone)
+
+        /// <summary>
+        /// The length from which on a label of letters and digits alone is taken for a key.
+        /// </summary>
+        private const Int32 KeyLength = 16;
+
+        /// <summary>
+        /// A zone as others may read it: without the key some lists give each customer as a
+        /// label of it, &lt;key&gt;.zen.dq.spamhaus.net.
+        /// </summary>
+        /// <remarks>
+        /// Whoever knows the key asks the list in the customer's name and at their expense.
+        /// The refusal is read by the very client the list names, the X-DNSBL header by
+        /// whoever the message is forwarded to, and a log is no place for a key either.
+        /// No list says which label is its key, so a long one of letters and digits alone is
+        /// taken for one, wherever it stands before the registered domain of the list. A list
+        /// that has such a label for another reason is named without it, which still says
+        /// whose it is.
+        /// </remarks>
+        /// <param name="Zone">The zone of a DNS blocklist.</param>
+        public static String NameOf(String Zone)
+        {
+
+            var labels  = Zone.Split('.');
+            var domain  = labels.Length - (PublicSuffixList.GetRegistrableDomain(Zone)?.Split('.').Length ?? 2);
+
+            return String.Join('.', labels.Where((label, index) => index >= domain          ||
+                                                                   label.Length < KeyLength ||
+                                                                  !label.All(Char.IsAsciiLetterOrDigit)));
+
+        }
+
+        #endregion
 
     }
 

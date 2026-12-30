@@ -1183,8 +1183,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                     !isOwnPostmaster && !IsPostmaster(recipient) &&
                     await BlocklistingsAsync(ct) is [ var listing, .. ])
                 {
-                    logger.Log(LogLevel.Info, $"{_clientIp} is on the DNS blocklist {listing.Zone} ({listing.Answer}): {recipient} refused");
-                    await SendResponseAsync(554, $"5.7.1 Service unavailable; client host [{_clientIp}] blocked using {listing.Zone}");
+                    logger.Log(LogLevel.Info, $"{_clientIp} is on the DNS blocklist {listing.Name} ({listing.Answer}): {recipient} refused");
+                    await SendResponseAsync(554, $"5.7.1 Service unavailable; client host [{_clientIp}] blocked using {listing.Name}");
                     return;
                 }
 
@@ -1698,7 +1698,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                     blocklistings = await BlocklistingsAsync(ct);
 
                 if (blocklistings.Count > 0)
-                    verification = verification with { Blocklists = [.. blocklistings.Select(listing => listing.Zone)] };
+                    verification = verification with { Blocklists = [.. blocklistings.Select(listing => listing.Name)] };
 
                 // What is done with the postmaster's mail is what the storage and the aggregate
                 // report are told, not the policy it was exempted from: under "reject" it is
@@ -1832,7 +1832,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
             if (dmarcQuarantine)
                 traceHeaders += "X-DMARC-Quarantine: true\r\n";
             if (blocklistings.Count > 0)
-                traceHeaders += $"X-DNSBL: {String.Join(", ", blocklistings.Select(listing => $"{listing.Zone}={listing.Answer}"))}\r\n";
+                traceHeaders += $"X-DNSBL: {String.Join(", ", blocklistings.Select(listing => $"{listing.Name}={listing.Answer}"))}\r\n";
 
             // RFC 8601 §5: "an MTA for example.com receiving a message MUST delete or otherwise
             // obscure any instance of this header field bearing an authentication service

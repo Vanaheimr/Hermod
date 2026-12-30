@@ -32,8 +32,20 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
     /// A DNS blocklist that names an address, and what it answered - 127.0.0.4, say,
     /// which tells its own reason.
     /// </summary>
+    /// <param name="Zone">The zone that was asked, which may hold the key of a customer.</param>
+    /// <param name="Answer">What it answered.</param>
     public sealed record DnsBlocklisting(String  Zone,
-                                         String  Answer);
+                                         String  Answer)
+    {
+
+        /// <summary>
+        /// The name of the list for others to read: the zone without a key in it
+        /// (<see cref="DnsBlocklistConfig.NameOf(String)"/>).
+        /// </summary>
+        public String Name
+            => DnsBlocklistConfig.NameOf(Zone);
+
+    }
 
 
     public sealed partial class DNSVerifier
@@ -169,12 +181,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
             if (mustNotTask.Result == true)
             {
-                Logger.Log(LogLevel.Warning, $"DNS blocklist {Zone} names {mustNot}, which no list may (RFC 5782 §5): it answers every name, and is not used");
+                Logger.Log(LogLevel.Warning, $"DNS blocklist {DnsBlocklistConfig.NameOf(Zone)} names {mustNot}, which no list may (RFC 5782 §5): it answers every name, and is not used");
                 return BlocklistState.NamesEverybody;
             }
 
             if (mustTask.Result == false)
-                Logger.Log(LogLevel.Warning, $"DNS blocklist {Zone} does not name its test address {must} (RFC 5782 §5): it may hold no data any more");
+                Logger.Log(LogLevel.Warning, $"DNS blocklist {DnsBlocklistConfig.NameOf(Zone)} does not name its test address {must} (RFC 5782 §5): it may hold no data any more");
 
             return BlocklistState.Operating;
 
@@ -211,7 +223,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             }
             catch (Exception e)
             {
-                Logger.Log(LogLevel.Info, $"DNS blocklist {Zone}: its test entry not asked: {e.Message}");
+                Logger.Log(LogLevel.Info, $"DNS blocklist {DnsBlocklistConfig.NameOf(Zone)}: its test entry not asked: {WithoutKey(e.Message, Zone)}");
                 return null;
             }
 
@@ -253,11 +265,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             }
             catch (Exception e)
             {
-                Logger.Log(LogLevel.Info, $"DNS blocklist {Zone} not asked: {e.Message}");
+                Logger.Log(LogLevel.Info, $"DNS blocklist {DnsBlocklistConfig.NameOf(Zone)} not asked: {WithoutKey(e.Message, Zone)}");
                 return null;
             }
 
         }
+
+        #endregion
+
+        #region (private static) WithoutKey(Text, Zone)
+
+        // What went wrong may quote the name that was asked, and with it the key.
+        private static String WithoutKey(String Text, String Zone)
+            => Text.Replace(Zone, DnsBlocklistConfig.NameOf(Zone), StringComparison.OrdinalIgnoreCase);
 
         #endregion
 

@@ -88,7 +88,7 @@ Last verified: **2026-10-15**
 | [RFC 6376](https://www.rfc-editor.org/rfc/rfc6376.html), DKIM | Implemented and cross-validated (both directions with `dkimpy`): one shared canonicalizer over raw bytes (`simple`/`relaxed` exact), hashing over the octets of the message - an 8-bit body in ISO-8859-1 as well as UTF-8 (`MessageOctets`, `DkimSigner.SignOctets`) -, bottom-up `h=`, empty-body handling. Signing (`rsa-sha256`) - per From: domain in the outbound client - and verification, also of a message on its own (`DNSVerifier.VerifyDkimAsync(Byte[])`, signed and verified in `SMTPOutboundClientTests.Dkim`); a broken signature is advisory (§6.1), left to DMARC. Signatures never carry the `l=` body-length tag (§8.2). Verification is reported unless `VerifyDkim = false`. |
 | [RFC 7489](https://www.rfc-editor.org/rfc/rfc7489.html), DMARC | Implemented and cross-validated: policy lookup with organizational-domain fallback (embedded Public Suffix List), identifier alignment (relaxed/strict, SPF and DKIM - any DKIM signature that holds, not only the first, §4.2), `pct` sampling, `p`/`sp` enforcement, all switched off by `VerifyDmarc = false`. Aggregate (RUA) + forensic (RUF) report generation is **opt-in**, with external-destination consent (§7.1). Received aggregate reports are read by `DmarcReportReader`: the XML of Appendix C or of DMARCbis, plain, gzipped or zipped, at most 20 MiB unpacked and without a DTD (`DmarcReportReaderTests`). |
 | [RFC 8617](https://www.rfc-editor.org/rfc/rfc8617.html), ARC | Implemented and cross-validated (both directions with `dkimpy`): chain validation (`arc=pass\|fail\|none`) on every inbound message - reported, never a reason to deliver what DMARC rejects, as there is no list of trusted sealers - and sealing (AAR+AMS+AS) provided as a forwarder component. |
-| [RFC 5782](https://www.rfc-editor.org/rfc/rfc5782.html), DNS blocklists | Implemented and regression-tested, **opt-in** (`SMTPServerConfig.DnsBlocklists`): the address of a client that is not signed in is asked about once a connection, IPv4 backwards and IPv6 by its nibbles, all zones at once; `Reject` refuses its recipients at `RCPT` with 554 - all but the postmaster -, `Mark` accepts and marks (`DnsVerificationResult.Blocklists`, `X-DNSBL`). Only answers in 127.0.0.0/8 count: 127.255.255.x (a list refusing the question, e.g. through a public resolver) and the addresses of a resolver that answers every name are logged, not counted. Private addresses are not asked about. |
+| [RFC 5782](https://www.rfc-editor.org/rfc/rfc5782.html), DNS blocklists | Implemented and regression-tested, **opt-in** (`SMTPServerConfig.DnsBlocklists`): the address of a client that is not signed in is asked about once a connection, IPv4 backwards and IPv6 by its nibbles, all zones at once; `Reject` refuses its recipients at `RCPT` with 554 - all but the postmaster -, `Mark` accepts and marks (`DnsVerificationResult.Blocklists`, `X-DNSBL`). Any `A` record names the client, whatever its value (§6). A list that names its test entry 127.0.0.1 (IPv6: ::FFFF:7F00:1) answers every name - given up, parked, or refusing a question that came through a public resolver -; it is logged and not used until it no longer does (§5). A key a list gives each customer as a label of its zone (`<key>.zen.dq.spamhaus.net`) is left out of the reply, the header, the result and the log (`DnsBlocklistConfig.NameOf`). Private addresses are not asked about. |
 | [RFC 8601](https://www.rfc-editor.org/rfc/rfc8601.html), Authentication-Results | Implemented and regression-tested: accurate `spf=… smtp.mailfrom=`, `dkim=… header.d=`, `dmarc=… header.from=`, and `arc=` results written above the trace header; a method switched off in the configuration is left out rather than reported as `none`. |
 | [RFC 6591](https://www.rfc-editor.org/rfc/rfc6591.html), ARF (feedback report) | Implemented, **opt-in**: DMARC forensic (RUF) reports carry the offending message's headers, rate-limited per domain. |
 | [Public Suffix List](https://publicsuffix.org/) (not an RFC) | Implemented and cross-validated: embedded Mozilla PSL snapshot, validated against all official `test_psl.txt` vectors; drives DMARC organizational-domain derivation. |
@@ -327,8 +327,8 @@ scope** — a correct, tested reference implementation of the modern SMTP,
 transport-security, and email-authentication standards. These boundaries are
 explicit:
 
-- **Not a hardened production MX.** There is no anti-spam / anti-abuse layer
-  (greylisting, DNSBL/RBL, content scoring, reputation); without an
+- **Not a hardened production MX.** Against spam there are DNS blocklists, opt-in,
+  and nothing else (no greylisting, content scoring or reputation); without an
   `IRecipientValidator`, recipients are accepted catch-all with no
   mailbox-existence check (backscatter risk); the parsers
   process untrusted input and have not been fuzzed or security-audited.
@@ -336,9 +336,8 @@ explicit:
   IMAP/POP/Maildir and quota are out of scope.
 - **SPF `exp=`** is not implemented: a refusal does not carry the explanation
   the domain publishes.
-- **Operational gaps:** no mail-loop/`Received`-hop-count limit, no
-  metrics/alerting; queue entries are written atomically, but queue durability
-  is not battle-tested.
+- **Operational gaps:** no metrics/alerting; queue entries are written
+  atomically, but queue durability is not battle-tested.
 - **A demonstration user store** (`FileUserStore`, a flat file): passwords are
   checked against salted PBKDF2 SCRAM keys, with an unsalted SHA-256 column only
   as a fallback for accounts without them; a missing file is created with no
