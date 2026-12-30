@@ -188,6 +188,21 @@ namespace org.GraphDefined.Vanaheimr.Hermod
         public TLSSession?                                               TLSSession                       { get; protected set; }
 
         /// <summary>
+        /// Whether to take note of what the server says first in a TLS handshake: <see cref="TLSServerAnswer"/>.
+        /// Not for a server whose key may come raw, as that is another TLS stack.
+        /// </summary>
+        public Boolean                                                   NotesTLSServerAnswer             { get; set; }
+
+        /// <summary>
+        /// What the server said first in the latest TLS handshake, also in one that failed, where
+        /// this was to be noted; or null when that was nothing, or no TLS.
+        /// </summary>
+        public TLSServerAnswer?                                          TLSServerAnswer
+            => tlsServerAnswer?.Answer;
+
+        private TLSServerAnswerStream?                                   tlsServerAnswer;
+
+        /// <summary>
         /// Take the key pins that stand behind the given validator of server
         /// certificates, where it says them (KeyPinValidator.WithKeyPins) and
         /// none were set: a client that is given such a validator and
@@ -571,8 +586,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod
                 if (ServerKeyPins?.Invoke() is { RawPublicKeys: not RawPublicKeyMode.Off } serverKeyPins)
                     return await StartTLSWithRawPublicKeys(tcpStream, serverKeyPins, CancellationToken);
 
+                tlsServerAnswer = NotesTLSServerAnswer
+                                      ? new TLSServerAnswerStream(tcpStream)
+                                      : null;
+
                 tlsStream = new SslStream(
-                                tcpStream,
+                                tlsServerAnswer ?? tcpStream,
                                 leaveInnerStreamOpen: false
                             );
 
