@@ -219,6 +219,80 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.DSO
 
         #endregion
 
+        #region ANextPushClient_AfterOneLetGoOfBeforeItsAnswer_IsSubscribed()
+
+        /// <summary>
+        /// As DNSPushClient_Tests has it for a stream: a push client let go of while its SUBSCRIBE
+        /// is with the server, and the next one for the same name. The UNSUBSCRIBE goes in the
+        /// batch behind the SUBSCRIBE (RFC 8765 §6.4.1); the second would be a duplicate otherwise,
+        /// "a fatal error" (§6.2.1).
+        /// </summary>
+        [Test]
+        public async Task ANextPushClient_AfterOneLetGoOfBeforeItsAnswer_IsSubscribed()
+        {
+
+            var zone    = new DNSPushClient_Tests.HoldingZone(NewZone());
+            var server  = NameServer(zone);
+
+            await using var carried = Carried.Over(server);
+
+            var first        = new DNSPushClient(carried.ClientSide);
+            var subscribing  = first.SubscribeAsync(Api, DNSResourceRecordTypes.A);
+
+            await zone.Asked.WaitAsync(Wait);
+            await first.DisposeAsync().AsTask().WaitAsync(Wait);
+
+            await using var second  = new DNSPushClient(carried.ClientSide);
+            var told                = new Told();
+            var again               = second.SubscribeAsync(Api, DNSResourceRecordTypes.A, OnChanges: told.Handler);
+
+            zone.LetGo();
+
+            var subscription        = await again.WaitAsync(Wait);
+
+            Assert.That(subscription.State,                          Is.EqualTo(DNSPushSubscriptionStates.Subscribed));
+            Assert.That((await told.Next()).Added,                   Is.EqualTo(new[] { "127.0.0.42" }));
+            Assert.That(carried.ClientSide.Subscriptions,            Is.EqualTo(1));
+            Assert.That(server.DNSPushSubscriptionsOf("station-1"),  Is.EqualTo(1), "the first is held no longer");
+
+            await subscribing.WaitAsync(Wait);
+
+        }
+
+        #endregion
+
+        #region APushForAnEndedSubscription_WithoutAPushClient_IsIgnored()
+
+        /// <summary>
+        /// "A client MUST be prepared to receive (and silently ignore) Push Notifications for
+        /// subscriptions it has previously removed" (RFC 8765 §6): also when the push client that
+        /// had them is gone. Before the first SUBSCRIBE a PUSH is a fatal error still.
+        /// </summary>
+        [Test]
+        public async Task APushForAnEndedSubscription_WithoutAPushClient_IsIgnored()
+        {
+
+            var push    = DNSPushSession.PushMessages([ (AnA(Api, "127.0.0.42"), false) ]).Single();
+            var server  = NameServer(NewZone());
+
+            await using var carried = Carried.Over(server);
+
+            await carried.ClientSide.EstablishAsync();
+
+            Assert.That(await carried.ClientSide.ReceiveAsync([ push ]),  Is.False, "nobody ever subscribed to anything");
+            Assert.That(carried.ClientSide.IsEstablished,                 Is.False);
+
+            await using (var first = new DNSPushClient(carried.ClientSide))
+                await first.SubscribeAsync(Api, DNSResourceRecordTypes.A);
+
+            Assert.That(carried.ClientSide.IsEstablished,                 Is.True);
+            Assert.That(await carried.ClientSide.ReceiveAsync([ push ]),  Is.True);
+            Assert.That(carried.ClientSide.IsEstablished,                 Is.True);
+
+        }
+
+        #endregion
+
         #region AQuietSession_IsKept()
 
         /// <summary>

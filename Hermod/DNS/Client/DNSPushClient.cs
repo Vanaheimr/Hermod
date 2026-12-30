@@ -248,6 +248,20 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// </summary>
         internal UInt16?                     messageId;
 
+        /// <summary>
+        /// The SUBSCRIBE that is under way, from right before it goes out until its
+        /// answer was taken in.
+        /// </summary>
+        internal Asking?                     asking;
+
+        /// <summary>
+        /// A SUBSCRIBE under way.
+        /// </summary>
+        /// <param name="GiveUp">Gives up on its answer: it is unsubscribed then.</param>
+        /// <param name="Done">Whether it was answered, failed, or its UNSUBSCRIBE went out.</param>
+        internal sealed record Asking(CancellationTokenSource  GiveUp,
+                                      TaskCompletionSource     Done);
+
         internal readonly Dictionary<String, Entry>  records = [];
 
         internal readonly String             normalizedName;
@@ -309,7 +323,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         /// <summary>
         /// Cancel the subscription: an UNSUBSCRIBE goes to the server if it had
-        /// accepted it (§6.4), and no change is reported any more.
+        /// accepted it, or was asked and has not answered yet (§6.4), and no change
+        /// is reported any more.
         /// </summary>
         public ValueTask DisposeAsync()
             => new (client.UnsubscribeAsync(this));
@@ -738,6 +753,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 return;
             }
 
+            using var giveUp  = CancellationTokenSource.CreateLinkedTokenSource(token);
+            var       asking  = new DNSPushSubscription.Asking(giveUp, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+
             // Before the SUBSCRIBE goes out: the server sends the records there
             // are right behind its NOERROR (§6.2.2), and the reader hands that
             // PUSH over before the answer has made it back here.
@@ -747,9 +765,41 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 if (Subscription.attempt != attempt)
                     return;
 
-                Subscription.connection = connection;
+                Subscription.connection  = connection;
+                Subscription.asking      = asking;
 
             }
+
+            try
+            {
+                await AskAsync(Subscription, attempt, connection, giveUp.Token).ConfigureAwait(false);
+            }
+            finally
+            {
+
+                lock (Sync)
+                    if (ReferenceEquals(Subscription.asking, asking))
+                        Subscription.asking = null;
+
+                asking.Done.TrySetResult();
+
+            }
+
+        }
+
+        #endregion
+
+        #region (private) AskAsync(Subscription, Attempt, Connection, CancellationToken)
+
+        /// <summary>
+        /// Send the SUBSCRIBE of an attempt on the session of the given connection,
+        /// and take in its answer.
+        /// </summary>
+        private async Task AskAsync(DNSPushSubscription  Subscription,
+                                    Int64                Attempt,
+                                    Int32                Connection,
+                                    CancellationToken    CancellationToken)
+        {
 
             (Int32 Connection, DSOMessage Response)? answer;
 
@@ -757,7 +807,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             {
                 answer = await dso.RequestAsync(new DSOSubscribeTLV(Subscription.Name, Subscription.Type, Subscription.Class),
                                                 StartsLongLived: true,
-                                                token).ConfigureAwait(false);
+                                                CancellationToken).ConfigureAwait(false);
             }
             catch (Exception e)
             {
@@ -765,14 +815,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 if (e is not OperationCanceledException)
                     logger.LogInformation(e, "The DNS Push subscription {Subscription} could not be sent to {DNSServer}", Subscription.Name, serverLabel);
 
-                Failed(Subscription, attempt, null, null, null);
+                Failed(Subscription, Attempt, null, null, null);
                 return;
 
             }
 
             if (answer is not (Int32 answeredOn, DSOMessage response))
             {
-                Failed(Subscription, attempt, null, null, null);
+                Failed(Subscription, Attempt, null, null, null);
                 return;
             }
 
@@ -786,7 +836,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 lock (Sync)
                 {
 
-                    if (Subscription.attempt != attempt || answeredOn != connection)
+                    if (Subscription.attempt != Attempt || answeredOn != Connection)
                         unwanted = true;
 
                     else
@@ -807,8 +857,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
                     await Unsubscribe(answeredOn, response.MessageId).ConfigureAwait(false);
 
-                    if (answeredOn != connection)
-                        Failed(Subscription, attempt, null, null, null);
+                    if (answeredOn != Connection)
+                        Failed(Subscription, Attempt, null, null, null);
 
                 }
 
@@ -827,7 +877,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             dso.SubscribeHold.Hold(delay, response.ResponseCode);
 
             Failed(Subscription,
-                   attempt,
+                   Attempt,
                    response.ResponseCode,
                    null,
                    delay);
@@ -941,19 +991,25 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         #region (internal) UnsubscribeAsync(Subscription)
 
         /// <summary>
-        /// End a subscription: tell the server, if it had accepted it (§6.4).
+        /// End a subscription: tell the server, if it had accepted it, or was asked
+        /// and has not answered yet (§6.4, §6.4.1). The UNSUBSCRIBE went out once this
+        /// is done: whoever subscribes to the name next, on the same session, comes
+        /// after it.
         /// </summary>
         internal async Task UnsubscribeAsync(DNSPushSubscription Subscription)
         {
 
-            Int32?   connection;
-            UInt16?  messageId;
+            Int32?                       connection;
+            UInt16?                      messageId;
+            DNSPushSubscription.Asking?  asking;
 
             lock (Sync)
             {
 
                 if (Subscription.state == DNSPushSubscriptionStates.Ended)
                     return;
+
+                asking       = Subscription.asking;
 
                 connection   = Subscription.state == DNSPushSubscriptionStates.Subscribed
                                    ? Subscription.connection
@@ -972,6 +1028,26 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
             if (connection is Int32 on && messageId is UInt16 id)
                 await Unsubscribe(on, id).ConfigureAwait(false);
+
+            // Its SUBSCRIBE is still to be answered: nobody waits for that.
+            else if (asking is not null)
+            {
+
+                try
+                {
+                    await asking.GiveUp.CancelAsync().ConfigureAwait(false);
+                }
+                catch (ObjectDisposedException)
+                { }
+
+                try
+                {
+                    await asking.Done.Task.WaitAsync(UnsubscribeTimeout).ConfigureAwait(false);
+                }
+                catch (TimeoutException)
+                { }
+
+            }
 
         }
 
