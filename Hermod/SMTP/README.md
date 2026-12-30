@@ -147,6 +147,9 @@ Last verified: **2026-10-15**
   (`GetSetAside`), keeps delivered mail without its content for
   `DeliveredRetention` (7 days) and failed mail for `FailedRetention` (30 days).
   An id too long for a file name names its file by its beginning and a hash.
+  Asking after an entry does not keep it from being changed, and one that
+  somebody else has open is tried again for half a second (Windows does not
+  replace a file that is open).
 - The timeouts of both clients are per command and per block of the message (RFC
   5321 §4.5.3.2): the whole reply has to be there in time, in however many
   pieces it comes, and a message may take as long as its size needs.
@@ -155,7 +158,12 @@ Last verified: **2026-10-15**
   queue: a crash before that has it tried again (RFC 5321 §6.1). `StopAsync`
   cuts short the attempts under way - they do not count - and returns when what
   became of every message is written
-  (`SMTPOutboundClientTests.Interrupted`).
+  (`SMTPOutboundClientTests.Interrupted`). What the queue cannot take - the disk
+  is full - is kept in memory and written at the next retry check, each part of
+  it once and without another attempt; a message whose attempt cannot be noted
+  as begun is not tried, and that is no failed attempt
+  (`SMTPOutboundClientTests.FullDisk`). A process that ends before the disk has
+  room leaves the message to be tried again.
 - When the next hop takes some recipients of a message and refuses others for
   now, those wait for `RetryIntervals`, `MaxRetries` and `GiveUpAfter` as a
   message refused as a whole does (RFC 5321 §4.5.4.1). Recipients over the

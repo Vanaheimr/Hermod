@@ -65,6 +65,23 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                                                 SendResult      Result,
                                                 Boolean         Probing);
 
+        // What the queue does not know yet, since it could not be written: by the id of the message,
+        // which stays in _processingIds until it is.
+        private readonly ConcurrentDictionary<String, Unwritten>       _unwritten                = new();
+
+        /// <summary>
+        /// What is to be written of a message, in this order: the reports its sender is owed, the
+        /// copies for some of its recipients, and what became of it. What is written is taken off,
+        /// so that none of it is written twice when a later one fails.
+        /// </summary>
+        /// <param name="mail">The message.</param>
+        /// <param name="steps">What is to be written.</param>
+        private sealed class Unwritten(QueuedMail mail, params IEnumerable<Func<Task>> steps)
+        {
+            public QueuedMail         Mail   { get; } = mail;
+            public Queue<Func<Task>>  Steps  { get; } = new (steps);
+        }
+
         /// <summary>
         /// How long a message waits while another one tries its destination.
         /// </summary>
@@ -137,8 +154,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         /// Take no more messages, cut short the attempts under way, and return when what follows
         /// them is written: a message whose attempt was cut short waits for the next start, and one
         /// the next hop has answered is noted as delivered, deferred or failed, with its reports and
-        /// retries in the queue. Do not wait for it in a handler of OnStatusChanged: it waits for
-        /// that handler.
+        /// retries in the queue. What the queue cannot take now either is said in the log. Do not
+        /// wait for it in a handler of OnStatusChanged: it waits for that handler.
         /// </summary>
         public async Task StopAsync()
         {
@@ -167,6 +184,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             // The consumers start no more of them.
             await Task.WhenAll(_deliveries.Keys);
 
+            // The last chance for what could not be written so far.
+            await WriteUnwrittenAsync();
+
+            foreach (var unwritten in _unwritten.Values)
+                logger.Log(LogLevel.Error, $"What became of {unwritten.Mail.Id} is not in the queue: when the queue is opened again, the message is tried again");
+
             IsRunning = false;
             logger.Log(LogLevel.Info, "Queue processor stopped");
 
@@ -186,42 +209,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                 {
 
                     // New in the queue, but not to be tried yet: a retry for some recipients of
-                    // another message (HandleMixedOutcomeAsync). The retry check finds it when it
+                    // another message (MixedOutcomeOf). The retry check finds it when it
                     // is due.
                     if (mail.Status == QueueItemStatus.Deferred && mail.NextRetry > Timestamp.Now)
                         continue;
 
-                    // Skip if already being processed (deduplication)
-                    if (!_processingIds.TryAdd(mail.Id, true))
-                    {
-                        logger.Log(LogLevel.Debug, $"Skipping duplicate: {mail.Id}");
-                        continue;
-                    }
-
-                    // Check domain rate limiting
-                    if (!CanSendToDomain(mail.TargetDomain))
-                    {
-
-                        logger.Log(LogLevel.Debug, $"Rate limited, deferring: {mail.Id} to {mail.TargetDomain}");
-                        _processingIds.TryRemove(mail.Id, out _);
-
-                        // Defer for later
-                        mail.Status     = QueueItemStatus.Deferred;
-                        mail.NextRetry  = Timestamp.Now.AddSeconds(queueProcessorConfig.DomainCooldownSeconds);
-                        await UpdateAsync(mail);
-                        continue;
-
-                    }
-
-                    // A destination that failed at its last attempt is not tried again at once.
-                    if (await HeldBackAsync(mail))
-                    {
-                        _processingIds.TryRemove(mail.Id, out _);
-                        continue;
-                    }
-
-                    // Start delivery in background, with semaphore control
-                    StartDelivery(mail, ct);
+                    await TakeAsync(mail, IsNew: true, ct);
 
                 }
             }
@@ -248,7 +241,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             {
                 await foreach (var _ in mailQueue.RetryCheckReader.ReadAllAsync(ct))
                 {
-                    await ProcessDeferredMailsAsync(ct);
+                    try
+                    {
+                        await ProcessDeferredMailsAsync(ct);
+                    }
+                    catch (Exception e) when (e is not OperationCanceledException || !ct.IsCancellationRequested)
+                    {
+                        // The queue could not be read this time. The next check comes, for every message.
+                        logger.Log(LogLevel.Error, $"The queue could not be looked through for messages that are due: {e.Message}");
+                    }
                 }
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -267,6 +268,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
             ResetDomainCounters();
 
+            await WriteUnwrittenAsync(ct);
+
             var deferredMails = await mailQueue.GetPendingAsync(50, ct);
 
             if (deferredMails.Count == 0)
@@ -279,28 +282,79 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                 if (ct.IsCancellationRequested)
                     break;
 
-                // Skip if already being processed
-                if (!_processingIds.TryAdd(mail.Id, true))
-                    continue;
+                await TakeAsync(mail, IsNew: false, ct);
+
+            }
+
+        }
+
+        /// <summary>
+        /// Deliver a message that is due - unless that is under way, or its domain or its
+        /// destination has to wait. Never throws: the consumers go on with the next message,
+        /// whatever becomes of this one.
+        /// </summary>
+        /// <param name="mail">The message.</param>
+        /// <param name="IsNew">Whether it is new, or was found when the queue was looked through.</param>
+        /// <param name="ct">The token of StopAsync.</param>
+        private async Task TakeAsync(QueuedMail mail, Boolean IsNew, CancellationToken ct)
+        {
+
+            // Skip if already being processed (deduplication)
+            if (!_processingIds.TryAdd(mail.Id, true))
+            {
+                if (IsNew)
+                    logger.Log(LogLevel.Debug, $"Skipping duplicate: {mail.Id}");
+                return;
+            }
+
+            try
+            {
 
                 // Check domain rate limiting
                 if (!CanSendToDomain(mail.TargetDomain))
                 {
-                    _processingIds.TryRemove(mail.Id, out _);
-                    continue;
+
+                    // One that was found is found again at the next check; a new one is deferred.
+                    if (!IsNew)
+                    {
+                        Release(mail);
+                        return;
+                    }
+
+                    logger.Log(LogLevel.Debug, $"Rate limited, deferring: {mail.Id} to {mail.TargetDomain}");
+
+                    mail.Status     = QueueItemStatus.Deferred;
+                    mail.NextRetry  = Timestamp.Now.AddSeconds(queueProcessorConfig.DomainCooldownSeconds);
+
+                    if (await WriteAsync(new Unwritten(mail, () => UpdateAsync(mail))))
+                        Release(mail);
+
+                    return;
+
                 }
 
-                // A destination that failed at its last attempt waits for its time.
+                // A destination that failed at its last attempt is not tried again at once.
                 if (await HeldBackAsync(mail))
-                {
-                    _processingIds.TryRemove(mail.Id, out _);
-                    continue;
-                }
+                    return;
 
-                StartDelivery(mail, ct);
+            }
+            catch (Exception e)
+            {
+                logger.Log(LogLevel.Error, $"{mail.Id} could not be taken from the queue: {e.Message}");
+                Release(mail);
+                return;
             }
 
+            // Start delivery in background, with semaphore control
+            StartDelivery(mail, ct);
+
         }
+
+        /// <summary>
+        /// Nothing is under way for the message any more: it may be taken from the queue again.
+        /// </summary>
+        private void Release(QueuedMail mail)
+            => _processingIds.TryRemove(mail.Id, out _);
 
         private void StartDelivery(QueuedMail mail, CancellationToken ct)
         {
@@ -321,6 +375,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         /// </summary>
         private async Task DeliverWithSemaphoreAsync(QueuedMail mail, CancellationToken ct)
         {
+
+            // Whether the queue knows what became of the message.
+            var written = true;
+
             try
             {
 
@@ -328,7 +386,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
                 try
                 {
-                    await DeliverMailAsync(mail, ct);
+                    written = await DeliverMailAsync(mail, ct);
                 }
                 finally
                 {
@@ -342,24 +400,52 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             }
             catch (Exception e)
             {
-                logger.Log(LogLevel.Error, $"What became of {mail.Id} could not be written to the queue: {e.Message}");
+                logger.Log(LogLevel.Error, $"Delivery of {mail.Id} failed: {e.Message}");
             }
             finally
             {
-                _processingIds.TryRemove(mail.Id, out _);
+                if (written)
+                    Release(mail);
             }
+
         }
 
-        private async Task DeliverMailAsync(QueuedMail mail, CancellationToken ct)
+        /// <summary>
+        /// Try the message once, and write what became of it.
+        /// </summary>
+        /// <returns>Whether that is in the queue: false when it is still to be written (_unwritten).</returns>
+        private async Task<Boolean> DeliverMailAsync(QueuedMail mail, CancellationToken ct)
         {
+
+            RecordDomainSend(mail.TargetDomain);
+
+            // Mark as processing. No attempt when that cannot be written: it is the message's
+            // state in the queue that says it may have been sent. Not to be able to is no failure
+            // of the message, which waits as it did.
+            var waiting = mail.Status;
+
             try
             {
-
-                RecordDomainSend(mail.TargetDomain);
-
-                // Mark as processing
                 mail.Status = QueueItemStatus.Processing;
                 await UpdateAsync(mail);
+            }
+            catch (Exception e)
+            {
+
+                logger.Log(LogLevel.Warning, $"{mail.Id} is not tried now, since that could not be written to the queue: {e.Message}");
+
+                mail.Status = waiting;
+                LeaveDestination(mail);
+
+                return await WriteAsync(new Unwritten(mail, () => UpdateAsync(mail)));
+
+            }
+
+            SendResult result;
+            Unwritten  outcome;
+
+            try
+            {
 
                 logger.Log(LogLevel.Info, $"→ Delivering {mail.Id} to {mail.TargetDomain} (attempt {mail.RetryCount + 1})");
 
@@ -367,7 +453,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                                  ? localDelivery
                                  : null;
 
-                var result = local is not null
+                result     = local is not null
 
                     ? await local.DeliverAsync(mail, ct)
 
@@ -393,9 +479,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                 if (ct.IsCancellationRequested && result.OwnFinding && result.Status != SendStatus.Success)
                     throw new OperationCanceledException(ct);
 
-                await HandleDeliveryResultAsync(mail, result, DeliveredHere: local is not null);
-
-                NoteDestination(mail, result);
+                outcome = OutcomeOf(mail, result, DeliveredHere: local is not null);
 
             }
             catch (Exception ex)
@@ -418,8 +502,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                     mail.Status    = QueueItemStatus.Pending;
                     mail.NextRetry = Timestamp.Now;
 
-                    await UpdateAsync(mail);
-                    return;
+                    return await WriteAsync(new Unwritten(mail, () => UpdateAsync(mail)));
 
                 }
 
@@ -440,25 +523,89 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                     logger.Log(LogLevel.Warning,
                         $"✗ Giving up on {mail.Id} after {mail.RetryCount} attempts: {mail.LastError}");
 
-                    await bounceHandler.SendBounceAsync(mail, SendResult.TempFail(ex.Message));
-
                     mail.Status = QueueItemStatus.Failed;
-                    await UpdateAsync(mail);
-                    return;
+
+                    return await WriteAsync(new Unwritten(mail,
+                                                          () => bounceHandler.SendBounceAsync(mail, SendResult.TempFail(ex.Message)),
+                                                          () => UpdateAsync(mail)));
 
                 }
 
                 mail.NextRetry = RetryCalculator.GetNextRetryTime(mail.RetryCount, queueProcessorConfig.RetryIntervals);
                 mail.Status = QueueItemStatus.Deferred;
 
-                await UpdateAsync(mail);
+                return await WriteAsync(new Unwritten(mail, () => UpdateAsync(mail)));
+
+            }
+
+            var written = await WriteAsync(outcome);
+
+            NoteDestination(mail, result);
+
+            return written;
+
+        }
+
+        /// <summary>
+        /// Write what is to be written of a message. What cannot be - the disk is full, somebody
+        /// has the file open - is kept, and written at a later retry check. Never throws.
+        /// </summary>
+        /// <remarks>
+        /// RFC 5321 §6.1: a server that accepted a message "MUST NOT lose the message for frivolous
+        /// reasons, such as because the host later crashes or because of a predictable resource
+        /// shortage". In the queue, a message whose outcome was not written is still being
+        /// delivered, and no retry check looks at one of those; and to try it again would send
+        /// one that has arrived a second time.
+        /// </remarks>
+        /// <returns>Whether all of it is written.</returns>
+        private async Task<Boolean> WriteAsync(Unwritten Unwritten)
+        {
+
+            try
+            {
+                while (Unwritten.Steps.TryPeek(out var step))
+                {
+                    await step();
+                    Unwritten.Steps.Dequeue();
+                }
+            }
+            catch (Exception e)
+            {
+
+                logger.Log(_unwritten.TryAdd(Unwritten.Mail.Id, Unwritten) ? LogLevel.Error : LogLevel.Warning,
+                           $"What became of {Unwritten.Mail.Id} could not be written to the queue, and is written at the next retry check: {e.Message}");
+
+                return false;
+
+            }
+
+            if (_unwritten.TryRemove(Unwritten.Mail.Id, out _))
+                logger.Log(LogLevel.Info, $"What became of {Unwritten.Mail.Id} is in the queue now");
+
+            return true;
+
+        }
+
+        /// <summary>
+        /// Try again to write what could not be written.
+        /// </summary>
+        private async Task WriteUnwrittenAsync(CancellationToken ct = default)
+        {
+            foreach (var unwritten in _unwritten.Values)
+            {
+
+                if (ct.IsCancellationRequested)
+                    break;
+
+                if (await WriteAsync(unwritten))
+                    Release(unwritten.Mail);
 
             }
         }
 
         /// <summary>
-        /// What follows an attempt: the reports its sender is owed, and the message delivered,
-        /// deferred or failed.
+        /// What is to be written after an attempt: the reports its sender is owed, and the message
+        /// delivered, deferred or failed.
         /// </summary>
         /// <remarks>
         /// The message is noted as delivered or failed last. RFC 5321 §6.1: a server that accepted a
@@ -471,15 +618,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         /// <param name="mail">The message.</param>
         /// <param name="result">The answer to the attempt.</param>
         /// <param name="DeliveredHere">Whether the message was stored here (LocalDelivery), not handed to a next hop.</param>
-        private async Task HandleDeliveryResultAsync(QueuedMail mail, SendResult result, Boolean DeliveredHere = false)
+        private Unwritten OutcomeOf(QueuedMail mail, SendResult result, Boolean DeliveredHere = false)
         {
 
             // Accepted for some recipients, refused for others: each gets what it needs.
             if (result.Recipients.Select(outcome => outcome.Status).Distinct().Count() > 1)
-            {
-                await HandleMixedOutcomeAsync(mail, result);
-                return;
-            }
+                return MixedOutcomeOf(mail, result);
 
             switch (result.Status)
             {
@@ -495,15 +639,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                     // DSN (RFC 3461 §5.2.2), of no remote MTA. One handed to a next hop: a relayed
                     // status notification - only if NOTIFY=SUCCESS was requested and the next hop
                     // did not advertise DSN (else it owns the delivered notification).
-                    if (DeliveredHere)
-                        await bounceHandler.SendDeliveredNotificationAsync(mail);
-                    else
-                        await bounceHandler.SendRelayNotificationAsync(mail, result.RemoteSupportsDsn);
-
                     mail.DeliveredAt     = Timestamp.Now;
                     mail.Status          = QueueItemStatus.Delivered;
-                    await UpdateAsync(mail);
-                    break;
+
+                    return new Unwritten(mail,
+                                         () => DeliveredHere
+                                                   ? bounceHandler.SendDeliveredNotificationAsync(mail)
+                                                   : bounceHandler.SendRelayNotificationAsync(mail, result.RemoteSupportsDsn),
+                                         () => UpdateAsync(mail));
 
                 case SendStatus.TempFail:
                     mail.RetryCount++;
@@ -515,10 +658,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                         logger.Log(LogLevel.Warning, 
                             $"✗ Giving up on {mail.Id} after {mail.RetryCount} attempts: {mail.LastError}");
                     
-                        await bounceHandler.SendBounceAsync(mail, result);
-
                         mail.Status = QueueItemStatus.Failed;
-                        await UpdateAsync(mail);
+
+                        return new Unwritten(mail,
+                                             () => bounceHandler.SendBounceAsync(mail, result),
+                                             () => UpdateAsync(mail));
                     }
                     else
                     {
@@ -528,31 +672,34 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                         logger.Log(LogLevel.Warning, 
                             $"↻ Deferred {mail.Id}: {mail.LastError} (retry #{mail.RetryCount} at {mail.NextRetry:HH:mm:ss})");
 
-                        await UpdateAsync(mail);
+                        var deferred = new Unwritten(mail, () => UpdateAsync(mail));
 
                         // Send delay notification if applicable
                         if (queueProcessorConfig.SendDelayNotifications && 
                             !_delayNotificationsSent.Contains(mail.Id) &&
                             Timestamp.Now - mail.QueuedAt > queueProcessorConfig.DelayNotificationAfter)
                         {
-                            await bounceHandler.SendDelayNotificationAsync(mail, result, giveUpAfter: queueProcessorConfig.GiveUpAfter);
-                            _delayNotificationsSent.Add(mail.Id);
+                            deferred.Steps.Enqueue(async () => {
+                                await bounceHandler.SendDelayNotificationAsync(mail, result, giveUpAfter: queueProcessorConfig.GiveUpAfter);
+                                _delayNotificationsSent.Add(mail.Id);
+                            });
                         }
-                    }
-                    break;
 
-                case SendStatus.PermFail:
+                        return deferred;
+                    }
+
+                default:
                     logger.Log(LogLevel.Warning, 
                         $"✗ Permanent failure {mail.Id}: {result.ResponseCode} {result.ResponseText}");
 
                     mail.LastError = $"{result.ResponseCode} {result.ResponseText}";
                     mail.RemoteMx = result.RemoteMx;
 
-                    await bounceHandler.SendBounceAsync(mail, result);
-
                     mail.Status = QueueItemStatus.Failed;
-                    await UpdateAsync(mail);
-                    break;
+
+                    return new Unwritten(mail,
+                                         () => bounceHandler.SendBounceAsync(mail, result),
+                                         () => UpdateAsync(mail));
 
             }
         }
@@ -563,7 +710,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         /// bounce to the sender, and those refused for now go back into the queue on their own,
         /// with the retry count and schedule the message had - or are given up on, and bounced, as
         /// a message refused for now is. The message is done when all of that is in the queue, not
-        /// before (HandleDeliveryResultAsync).
+        /// before (OutcomeOf).
         /// </summary>
         /// <remarks>
         /// Recipients over the number the next hop takes in a transaction were not refused: RFC 5321
@@ -572,7 +719,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         /// after a transaction that took some of them, and when none is taken they are refused for
         /// now like any other.
         /// </remarks>
-        private async Task HandleMixedOutcomeAsync(QueuedMail mail, SendResult result)
+        private Unwritten MixedOutcomeOf(QueuedMail mail, SendResult result)
         {
 
             var accepted   = result.Recipients.Where(outcome => outcome.Status == SendStatus.Success). Select(outcome => outcome.Recipient).ToArray();
@@ -587,12 +734,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             mail.RemoteMx        = result.RemoteMx;
             mail.RemoteResponse  = result.ResponseText;
 
+            var unwritten        = new Unwritten(mail);
+
             if (accepted.Length > 0)
-                await bounceHandler.SendRelayNotificationAsync(CopyFor(mail, accepted, "delivered"), result.RemoteSupportsDsn);
+                unwritten.Steps.Enqueue(() => bounceHandler.SendRelayNotificationAsync(CopyFor(mail, accepted, "delivered"), result.RemoteSupportsDsn));
 
             foreach (var outcome in refused)
-                await bounceHandler.SendBounceAsync(CopyFor(mail, [ outcome.Recipient ], "refused"),
-                                                    SendResult.PermFail(outcome.Code, outcome.Reply ?? outcome.Text, result.RemoteMx));
+                unwritten.Steps.Enqueue(() => bounceHandler.SendBounceAsync(CopyFor(mail, [ outcome.Recipient ], "refused"),
+                                                                            SendResult.PermFail(outcome.Code, outcome.Reply ?? outcome.Text, result.RemoteMx)));
 
             if (overLimit.Length > 0)
             {
@@ -601,8 +750,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                 next.RetryCount  = mail.RetryCount;
                 next.LastError   = $"{overLimit[0].Code} {overLimit[0].Text}";
 
-                await mailQueue.EnqueueAsync(next);
-                Changed(next);
+                unwritten.Steps.Enqueue(() => EnqueueAsync(next));
 
             }
 
@@ -620,8 +768,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                         $"✗ Giving up on {String.Join(", ", retry.EnvelopeTo)} of {mail.Id} after {retry.RetryCount} attempts: {retry.LastError}");
 
                     foreach (var outcome in waiting)
-                        await bounceHandler.SendBounceAsync(CopyFor(mail, [ outcome.Recipient ], "given-up"),
-                                                            SendResult.TempFail(outcome.Code, outcome.Reply ?? outcome.Text, result.RemoteMx));
+                        unwritten.Steps.Enqueue(() => bounceHandler.SendBounceAsync(CopyFor(mail, [ outcome.Recipient ], "given-up"),
+                                                                                    SendResult.TempFail(outcome.Code, outcome.Reply ?? outcome.Text, result.RemoteMx)));
 
                 }
 
@@ -632,8 +780,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                     retry.NextRetry  = RetryCalculator.GetNextRetryTime(retry.RetryCount, queueProcessorConfig.RetryIntervals);
                     retry.Status     = QueueItemStatus.Deferred;
 
-                    await mailQueue.EnqueueAsync(retry);
-                    Changed(retry);
+                    unwritten.Steps.Enqueue(() => EnqueueAsync(retry));
 
                 }
 
@@ -650,7 +797,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                 mail.Status       = QueueItemStatus.Failed;
             }
 
-            await UpdateAsync(mail);
+            unwritten.Steps.Enqueue(() => UpdateAsync(mail));
+
+            return unwritten;
 
         }
 
@@ -661,6 +810,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         private async Task UpdateAsync(QueuedMail mail)
         {
             await mailQueue.UpdateAsync(mail);
+            Changed(mail);
+        }
+
+        private async Task EnqueueAsync(QueuedMail mail)
+        {
+            await mailQueue.EnqueueAsync(mail);
             Changed(mail);
         }
 
@@ -766,9 +921,26 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         }
 
         /// <summary>
+        /// The message that was to try its destination does not: the next one that is due may.
+        /// </summary>
+        private void LeaveDestination(QueuedMail Mail)
+        {
+
+            var destination = Idna.Key(Mail.TargetDomain);
+
+            lock (_failedDestinations)
+            {
+                if (_failedDestinations.TryGetValue(destination, out var failed) && failed.Probing)
+                    _failedDestinations[destination] = failed with { Probing = false };
+            }
+
+        }
+
+        /// <summary>
         /// Whether the message waits for its destination, which failed at its last attempt: until
         /// the message that failed there is due - and while the first message that is due tries
         /// it. A message that has waited as long as it may has failed, and its sender learns why.
+        /// One that waits or has failed is released once that is written.
         /// </summary>
         private async Task<Boolean> HeldBackAsync(QueuedMail Mail)
         {
@@ -811,10 +983,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
                 Mail.LastError = $"{failed.ResponseCode} {failed.ResponseText}";
 
-                await bounceHandler.SendBounceAsync(Mail, failed);
-
                 Mail.Status    = QueueItemStatus.Failed;
-                await UpdateAsync(Mail);
+
+                if (await WriteAsync(new Unwritten(Mail,
+                                                   () => bounceHandler.SendBounceAsync(Mail, failed),
+                                                   () => UpdateAsync(Mail))))
+                    Release(Mail);
+
                 return true;
 
             }
@@ -824,7 +999,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             Mail.Status    = QueueItemStatus.Deferred;
             Mail.NextRetry = until.Value;
             Mail.LastError ??= $"{failed.ResponseCode} {failed.ResponseText}";
-            await UpdateAsync(Mail);
+
+            if (await WriteAsync(new Unwritten(Mail, () => UpdateAsync(Mail))))
+                Release(Mail);
 
             return true;
 
