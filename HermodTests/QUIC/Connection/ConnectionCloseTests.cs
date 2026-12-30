@@ -19,7 +19,6 @@
 
 using org.GraphDefined.Vanaheimr.Hermod.Tests.QUIC;
 
-using System.Threading;
 using org.GraphDefined.Vanaheimr.Hermod.Quic;
 using org.GraphDefined.Vanaheimr.Hermod.Quic.Connection;
 using org.GraphDefined.Vanaheimr.Hermod.Quic.Tls;
@@ -37,11 +36,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.QUIC.Connection
     [TestFixture]
     public class ConnectionCloseTests
     {
-        private static (QuicClientConnection client, QuicServerConnection server) Handshaken(ServerCertificate cert)
+        private static (QuicClientConnection client, QuicServerConnection server) Handshaken(ServerCertificate cert, TimeProvider? clock = null)
         {
             var validation = new CertificateValidationOptions { CustomTrustRoots = [cert.Certificate] };
-            var client = new QuicClientConnection("localhost", certificateValidation: validation);
-            var server = new QuicServerConnection(cert);
+            var client = new QuicClientConnection("localhost", certificateValidation: validation, timeProvider: clock);
+            var server = new QuicServerConnection(cert, timeProvider: clock);
             client.Start();
 
             for (int round = 0; round < 20 && !client.HandshakeConfirmed; round++)
@@ -101,8 +100,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.QUIC.Connection
         [Test]
         public void ClosingConnection_TransitionsToClosed_AfterCloseTimeout()
         {
+            // 3·PTO follows the round trips the connection measured, and on the system clock the
+            // handshake is one of them: on a busy machine it came to more than the 400 ms the test
+            // waited. On a clock of its own the handshake takes no time - see
+            // ConnectionMigrationTests, where a path validation has the same deadline.
+            var clock = new FakeTimeProvider();
+
             using var cert = ServerCertificate.CreateSelfSigned("localhost");
-            (QuicClientConnection client, QuicServerConnection server) = Handshaken(cert);
+            (QuicClientConnection client, QuicServerConnection server) = Handshaken(cert, clock);
             using var _ = client;
             using var __ = server;
 
@@ -110,8 +115,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.QUIC.Connection
             Assert.That(client.IsClosing, Is.True);
             Assert.That(client.IsClosed, Is.False);
 
-            // After more than 3·PTO (tiny in-process) the final closed state follows.
-            Thread.Sleep(400);
+            clock.Advance(TimeSpan.FromMilliseconds(1));
+            client.CheckIdleTimeout();
+            Assert.That(client.IsClosed, Is.False, "not before 3·PTO are over (RFC 9000 §10.2)");
+
+            // After more than 3·PTO the final closed state follows.
+            clock.Advance(TimeSpan.FromSeconds(1));
             client.CheckIdleTimeout(); // drives the transition
 
             Assert.That(client.IsClosed, Is.True);

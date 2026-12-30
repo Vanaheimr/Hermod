@@ -314,6 +314,133 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Multicast
 
         #endregion
 
+        #region AMaintenanceRun_IsLeftOut_WhileTheOneBeforeIsStillGoing()
+
+        /// <summary>
+        /// A clock whose timers of one length only the test fires, and that keeps whoever asks it
+        /// for the time from within such a timer waiting.
+        /// </summary>
+        private sealed class HeldMaintenanceClock(TimeSpan Interval) : TimeProvider
+        {
+
+            [ThreadStatic]
+            private static Boolean             withinMaintenance;
+
+            private        Action?             maintenance;
+            private        Int32               entered;
+
+            /// <summary>
+            /// How many runs have got as far as asking for the time.
+            /// </summary>
+            public Int32                       Entered
+                => Volatile.Read(ref entered);
+
+            /// <summary>
+            /// Lets the runs go on that wait for the time.
+            /// </summary>
+            public ManualResetEventSlim        GoOn    { get; } = new (false);
+
+            public override ITimer CreateTimer(TimerCallback Callback, Object? State, TimeSpan DueTime, TimeSpan Period)
+            {
+
+                if (Period != Interval)
+                    return base.CreateTimer(Callback, State, DueTime, Period);
+
+                maintenance = () => {
+                    withinMaintenance = true;
+                    try
+                    {
+                        Callback(State);
+                    }
+                    finally
+                    {
+                        withinMaintenance = false;
+                    }
+                };
+
+                return base.CreateTimer(_ => { }, null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+
+            }
+
+            public override DateTimeOffset GetUtcNow()
+            {
+
+                // Only the first question of a run: its later ones are the cache's.
+                if (withinMaintenance)
+                {
+                    withinMaintenance = false;
+                    Interlocked.Increment(ref entered);
+                    GoOn.Wait(TimeSpan.FromSeconds(60));
+                }
+
+                return base.GetUtcNow();
+
+            }
+
+            /// <summary>
+            /// The timer fires, on a thread of its own as on one of the thread pool's.
+            /// </summary>
+            public Task FireAsync()
+                => Task.Factory.StartNew(maintenance!, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
+        }
+
+        /// <summary>
+        /// The timer fires whether the run before has ended or not. A run that waits for it holds a
+        /// thread of the thread pool: fourteen of them did, with 250 instances on a busy machine, and
+        /// everything else in the process waited for up to sixteen seconds.
+        /// </summary>
+        [Test]
+        public async Task AMaintenanceRun_IsLeftOut_WhileTheOneBeforeIsStillGoing()
+        {
+
+            var interval  = TimeSpan.FromMinutes(17);
+            var clock     = new HeldMaintenanceClock(interval);
+            var network   = new InMemoryMulticastDNSNetwork();
+
+            await using var clientTransport  = network.CreateTransport(ClientAddress);
+            await using var client           = new MulticastDNSClient(clientTransport,
+                                                                      new MulticastDNSClientOptions { BrowseMaintenanceInterval = interval },
+                                                                      clock);
+
+            await client.StartAsync();
+
+            var browser   = await client.BrowseAsync(TestService);
+            var first     = clock.FireAsync();
+
+            try
+            {
+
+                await WaitUntil(() => clock.Entered == 1, TimeSpan.FromSeconds(30));
+
+                var second  = clock.FireAsync();
+                var ended   = await Task.WhenAny(second, Task.Delay(TimeSpan.FromSeconds(30))) == second;
+
+                Assert.Multiple(() => {
+                    Assert.That(ended,              Is.True,        "the second run waited for the first");
+                    Assert.That(first.IsCompleted,  Is.False,       "the first run was to be still going");
+                    Assert.That(clock.Entered,      Is.EqualTo(1));
+                });
+
+            }
+            finally
+            {
+                clock.GoOn.Set();
+            }
+
+            await first. WaitAsync(TimeSpan.FromSeconds(30));
+
+            // And the one after it is not left out.
+            await clock.FireAsync().WaitAsync(TimeSpan.FromSeconds(30));
+
+            Assert.That(clock.Entered, Is.EqualTo(2));
+
+            await browser.StopAsync();
+
+        }
+
+        #endregion
+
         #region ManyKnownAnswers_ContinueInTruncatedPackets()
 
         [Test]

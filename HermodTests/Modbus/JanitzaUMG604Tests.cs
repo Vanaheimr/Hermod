@@ -312,19 +312,33 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.Modbus
 
             await using var client = new LegacyModbusTCPClient(IPv4Address.Localhost, server.TCPPort, StartingAddressOffset: 0);
 
-            var sw = Stopwatch.StartNew();
             var r1 = await client.ReadHoldingRegisters(1, 2);
             var r2 = await client.ReadHoldingRegisters(1, 2);
             var r3 = await client.ReadHoldingRegisters(1, 2);
-            sw.Stop();
 
             Assert.Multiple(() => {
                 Assert.That(r1.HoldingRegisters, Is.EqualTo(new UInt16[] { 1, 11 }));
                 Assert.That(r2.HoldingRegisters, Is.EqualTo(new UInt16[] { 2, 12 }));
                 Assert.That(r3.HoldingRegisters, Is.EqualTo(new UInt16[] { 3, 13 }));
-                // Previously had an artificial 500ms delay per request (= 1500ms+ for 3 requests).
-                Assert.That(sw.ElapsedMilliseconds, Is.LessThan(1000));
             });
+
+            // Previously had an artificial 500ms delay per request. Every request had it, and
+            // so had the fastest one - which a busy machine, holding up one or another, has not.
+            var fastest = TimeSpan.MaxValue;
+
+            for (var i = 0; i < 20 && fastest >= TimeSpan.FromMilliseconds(400); i++)
+            {
+
+                var started = Stopwatch.GetTimestamp();
+                await client.ReadHoldingRegisters(1, 2);
+                var took    = Stopwatch.GetElapsedTime(started);
+
+                if (took < fastest)
+                    fastest = took;
+
+            }
+
+            Assert.That(fastest, Is.LessThan(TimeSpan.FromMilliseconds(400)), "every request is delayed");
 
         }
 

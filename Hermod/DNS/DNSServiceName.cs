@@ -349,6 +349,38 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                );
 
         /// <summary>
+        /// Whether two names are the same once <see cref="ASCIICaseFold"/> has folded them,
+        /// without folding them: a lookup in a cache compares a name with every one in it,
+        /// and two new strings each time were most of its cost.
+        /// </summary>
+        private static Boolean EqualsASCIICaseFolded(String Text1, String Text2)
+        {
+
+            if (Text1.Length != Text2.Length)
+                return false;
+
+            for (var i = 0; i < Text1.Length; i++)
+            {
+
+                var character1 = Text1[i];
+                var character2 = Text2[i];
+
+                if (character1 == character2)
+                    continue;
+
+                // "A" to "Z" and "a" to "z" differ in this one bit, and so do other
+                // characters, such as "@" and "`": hence the look at the range.
+                if ((character1 | 0x20) != (character2 | 0x20) ||
+                    (character1 | 0x20) is not (>= 'a' and <= 'z'))
+                    return false;
+
+            }
+
+            return true;
+
+        }
+
+        /// <summary>
         /// Create a DNS service name from already separated labels. This is the unambiguous
         /// form for labels containing dots, backslashes, spaces or Unicode characters.
         /// </summary>
@@ -630,9 +662,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
                // RFC 6762 §16: ASCII A-Z are case-insensitive; UTF-8 multibyte
                // characters remain distinct. This must agree with GetHashCode().
-               String.Equals(ASCIICaseFold(FullName),
-                             ASCIICaseFold(DNSService.FullName),
-                             StringComparison.Ordinal);
+               EqualsASCIICaseFolded(FullName, DNSService.FullName);
 
         #endregion
 

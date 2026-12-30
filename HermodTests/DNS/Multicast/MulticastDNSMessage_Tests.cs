@@ -1183,6 +1183,78 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Multicast
         }
 
         #endregion
+
+        #region DNSServiceNames_AreEqual_WhereTheirFoldedNamesAre()
+
+        /// <summary>
+        /// Every two characters up to U+017F, "K" and the Kelvin sign: names are equal exactly
+        /// where RFC 6762 §16 folds them to the same, and equal names have the same hash code.
+        /// </summary>
+        [Test]
+        public void DNSServiceNames_AreEqual_WhereTheirFoldedNamesAre()
+        {
+
+            var names  = Enumerable.Range(0x21, 0x15F).
+                                    Append(0x212A).
+                                    Where (character => !Char.IsControl((Char) character)).
+                                    Select(character => DNSServiceName.FromLabels($"a{(Char) character}", "local")).
+                                    ToArray();
+
+            var wrong  = new List<String>();
+
+            foreach (var name1 in names)
+                foreach (var name2 in names)
+                {
+
+                    var same = String.Equals(DNSServiceName.ASCIICaseFold(name1.FullName),
+                                             DNSServiceName.ASCIICaseFold(name2.FullName),
+                                             StringComparison.Ordinal);
+
+                    if (name1.Equals(name2) != same || (same && name1.GetHashCode() != name2.GetHashCode()))
+                        wrong.Add($"{name1} / {name2}");
+
+                }
+
+            Assert.That(names.Length,  Is.GreaterThan(300));
+            Assert.That(wrong,         Is.Empty);
+
+        }
+
+        #endregion
+
+        #region ComparingDNSServiceNames_AllocatesNothing()
+
+        /// <summary>
+        /// A lookup in the cache compares a name with every one in it. With two folded copies for
+        /// each of them, a browser of 250 instances made gigabytes of strings in a minute.
+        /// </summary>
+        [Test]
+        public void ComparingDNSServiceNames_AllocatesNothing()
+        {
+
+            var name       = DNSServiceName.Parse("Printer._ipp._tcp.local.");
+            var same       = DNSServiceName.Parse("PRINTER._ipp._tcp.local.");
+            var other      = DNSServiceName.Parse("Scanner._ipp._tcp.local.");
+            var equal      = 0;
+
+            var before     = GC.GetAllocatedBytesForCurrentThread();
+
+            for (var i = 0; i < 10000; i++)
+            {
+                if (name.Equals(same))
+                    equal++;
+                if (name.Equals(other))
+                    equal++;
+            }
+
+            var allocated  = GC.GetAllocatedBytesForCurrentThread() - before;
+
+            Assert.That(equal,      Is.EqualTo(10000));
+            Assert.That(allocated,  Is.LessThan(10000), "less than one byte a comparison");
+
+        }
+
+        #endregion
     }
 
 }

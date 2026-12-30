@@ -368,7 +368,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.PKI
                                      pair.Private
                                  );
 
-                    found.Add($"  {algorithm.Id,-20}  {(KeyAlgorithm.CanBePresented(algorithm.Id, usable) ? "served" : "not served here")}");
+                    // With more time than the default: on a machine busy with other test runs a
+                    // handshake took longer than that, and an algorithm that is served was not.
+                    found.Add($"  {algorithm.Id,-20}  {(KeyAlgorithm.CanBePresented(algorithm.Id, usable, TimeSpan.FromMinutes(1)) ? "served" : "not served here")}");
 
                 }
                 catch (Exception e)
@@ -457,7 +459,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.PKI
             var noTimeAsync  = await KeyAlgorithm.CanBePresentedAsync(id, certificate, TimeSpan.Zero);
             var keptAfter    = asKnown.KnownToBePresentable;
 
-            var inTime       = KeyAlgorithm.CanBePresented     (id, certificate, KeyAlgorithm.ProbeTimeout);
+            // How long that is, is not asked here, and the default was too short for a machine
+            // busy with other test runs.
+            var inTime       = KeyAlgorithm.CanBePresented     (id, certificate, TimeSpan.FromSeconds(50));
             var keptThen     = asKnown.KnownToBePresentable;
 
             Assert.Multiple(() => {

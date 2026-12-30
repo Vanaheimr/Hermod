@@ -743,12 +743,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.Modbus
                                          CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
             var chain              = new ServerCertificateChain(certificate);
 
-            // A port that was free a moment ago: the frontend cannot say which it
-            // bound when it fails.
-            var probe              = new TcpListener(NetIPAddress.Loopback, 0);
-            probe.Start();
-            var port               = IPPort.Parse(((System.Net.IPEndPoint) probe.LocalEndpoint).Port);
-            probe.Stop();
+            // A port of the test's own, handed to the frontend and taken back: the
+            // frontend cannot say which it bound when it fails, and one that was
+            // merely free a moment ago was listened on by another test by the time
+            // this one looked.
+            using var closedPort   = new ClosedPort();
+            var port               = closedPort.Number;
 
             using var meter        = new SunSpecMeterDevice("meter-test-disposed", SunSpecMeterMode.ImportOnly);
             using var frontend     = new ModbusTlsFrontend(
@@ -776,6 +776,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.Modbus
                                          new FailingAtWarningsLogger<ModbusTlsFrontend>()
                                      );
 
+            closedPort.HandOver();
+
             var frontendTask       = frontend.RunAsync();
 
             Assert.That(async () => await frontend.BoundEndPoint.WaitAsync(TimeSpan.FromSeconds(10)),
@@ -786,18 +788,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.Modbus
                         Throws.InstanceOf<FailingAtWarningsLogger<ModbusTlsFrontend>.Failure>(),
                         "RunAsync() did not fail");
 
-            // The port is free again: nobody answers on it, and another listener
-            // can have it.
+            // The port is free again: nobody answers on it, and another socket can
+            // have it for itself.
             using (var client = new TcpClient())
                 Assert.That(async () => await client.ConnectAsync(NetIPAddress.Loopback, port.ToInt32()),
                             Throws.InstanceOf<SocketException>(),
                             "something still accepts on the port of the frontend that failed");
 
-            var again = new TcpListener(NetIPAddress.Loopback, port.ToInt32());
-
-            Assert.That(() => again.Start(), Throws.Nothing, "the port of the frontend that failed is still taken");
-
-            again.Stop();
+            Assert.That(closedPort.TakeBack, Throws.Nothing, "the port of the frontend that failed is still taken");
 
         }
 

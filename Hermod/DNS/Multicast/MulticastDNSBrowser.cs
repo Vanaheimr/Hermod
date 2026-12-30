@@ -186,6 +186,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         private          ITimer?                                           maintenanceTimer;
         private          Boolean                                           isDisposed;
         private          Int32                                             duplicateQuestionSeen;
+        private          Int32                                             maintenanceGoing;
 
         #endregion
 
@@ -725,7 +726,39 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         #region (private) Maintenance()
 
+        /// <summary>
+        /// What the maintenance timer calls. The timer does not wait for the call before: where
+        /// a run took longer than the interval, the next ones queued up at the lock, each
+        /// holding a thread of the thread pool, and nothing else in the process got one. A call
+        /// that finds a run still going is therefore left out; the next one sees what it would
+        /// have seen.
+        /// </summary>
         private void Maintenance()
+        {
+
+            if (Interlocked.Exchange(ref maintenanceGoing, 1) != 0)
+                return;
+
+            try
+            {
+                RefreshAndExpire();
+            }
+            finally
+            {
+                Volatile.Write(ref maintenanceGoing, 0);
+            }
+
+        }
+
+        #endregion
+
+        #region (private) RefreshAndExpire()
+
+        /// <summary>
+        /// Ask again for the instances whose pointer is due (RFC 6762 §5.2), and drop those
+        /// whose pointer is gone.
+        /// </summary>
+        private void RefreshAndExpire()
         {
 
             var cts = cancellationTokenSource;

@@ -240,13 +240,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Clients
         /// <summary>
         /// A client with an SSH connection of its own.
         /// </summary>
-        private DNSSSHClient Client(Running Running, String Username = "cs001")
+        private DNSSSHClient Client(Running Running, String Username = "cs001", TimeSpan? QueryTimeout = null)
 
             => new (
                    "127.0.0.1",
                    Login(Username),
                    Running.Port,
-                   QueryTimeout: Timeout
+                   QueryTimeout: QueryTimeout ?? Timeout
                );
 
         private static String[] AddressesOf(DNSInfo Answer)
@@ -445,9 +445,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Clients
         public async Task Queries_ArePipelined_AndAnswersOutOfOrderAreMatchedByID(CancellationToken CancellationToken)
         {
 
+            var firstRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
             await using var running = await StartAsync(CancellationToken, Script: async (number, channel, token) => {
 
                 var first   = await ReadQueryAsync(channel, token);
+                firstRead.TrySetResult();
                 var second  = await ReadQueryAsync(channel, token);
 
                 // The answer says which query it answers by its last octet: 192.0.2.2, then 192.0.2.1.
@@ -462,14 +465,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Clients
 
             });
 
-            await using var client  = Client(running);
+            // How long a query may take is not asked here: only the time of the whole test ends one.
+            await using var client  = Client(running, QueryTimeout: TimeSpan.FromMinutes(1));
 
-            // The channel is opened first, so that the order the two queries are written in is the
-            // order they are asked in.
+            // The channel is opened first, and the second query asked once the server has read the
+            // first, so that the order the two are written in is the order they are asked in.
             await client.ConnectAsync(CancellationToken);
 
             var first   = client.Query(DomainName.Parse("one.example."), [ DNSResourceRecordTypes.A ], CancellationToken: CancellationToken);
-            await Task.Delay(100, CancellationToken);
+            await firstRead.Task.WaitAsync(CancellationToken);
             var second  = client.Query(DomainName.Parse("two.example."), [ DNSResourceRecordTypes.A ], CancellationToken: CancellationToken);
 
             var answers = await Task.WhenAll(first, second);

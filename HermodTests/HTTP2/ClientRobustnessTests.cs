@@ -289,27 +289,34 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP2
         public async Task Keepalive_DetectsSilentConnection()
         {
             // The mock accepts the request's HEADERS but never responds, and never
-            // ACKs a PING (it ignores everything after the handshake).
+            // ACKs a PING (it ignores everything after the handshake). The test
+            // decides when the time for the ACK is over: how long a second takes on
+            // a busy machine says nothing about the client.
+            var ackTimeout = TimeSpan.FromMinutes(10);
+            var clock      = new HeldTimeouts(ackTimeout);
+
             await using var mock = MockH2Server.Start(0, (idx, ssl, f, enc) => Task.CompletedTask);
 
             var conn = await HTTP2Client.ConnectAsync("localhost", mock.Port, H2.AcceptAnyServerCert,
                 Options: new HTTP2ClientOptions
                 {
                     KeepAliveInterval = TimeSpan.FromMilliseconds(400),
-                    KeepAliveTimeout  = TimeSpan.FromMilliseconds(600)
+                    KeepAliveTimeout  = ackTimeout,
+                    TimeProvider      = clock
                 });
 
-            var sw = Stopwatch.StartNew();
-            Exception? caught = null;
-            try { await conn.SendRequestAsync(HTTPMethod.GET, URIScheme.https, "localhost", "/"); }
-            catch (Exception ex) { caught = ex; }
-            sw.Stop();
+            var request = conn.SendRequestAsync(HTTPMethod.GET, URIScheme.https, "localhost", "/");
 
-            Assert.Multiple(() =>
-            {
-                Assert.That(caught,      Is.Not.Null,                       "request to a silent server fails (not hangs)");
-                Assert.That(sw.Elapsed,  Is.LessThan(TimeSpan.FromSeconds(5)), "keepalive detects it promptly");
-            });
+            Assert.That(await clock.FireAsync(ackTimeout, Since: 0, Timeout: TimeSpan.FromSeconds(30)), Is.True,
+                        "an idle connection is asked whether it is still there");
+
+            Exception? caught = null;
+            try { await request.WaitAsync(TimeSpan.FromSeconds(30)); }
+            catch (Exception ex) { caught = ex; }
+
+            Assert.That(caught,          Is.InstanceOf<HTTP2ConnectionException>(), "request to a silent server fails (not hangs)");
+            Assert.That(caught!.Message, Does.Contain("Keepalive PING"),            "and it is the keepalive that found out");
+
             await conn.CloseAsync();
         }
 
