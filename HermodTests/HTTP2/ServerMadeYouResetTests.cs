@@ -313,10 +313,26 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP2
                     await peer.RequestAsync(streamId, "/other");
 
                     if (await peer.TryResponseAsync(streamId, PipedH2ServerConnection.StepTimeout) is null)
-                        refused++;
+                    {
+
+                        // A handler is counted before its task runs, and until its task
+                        // has ended, a little after its response went out: the one of
+                        // "/other" before this may have been the 200th, beside 199 that
+                        // are stuck. Refused for that one, a later request is not.
+                        if (await H2.EventuallyAsync(() => handlers.Started >= 2 * MaxConcurrentStreams, 1000))
+                            refused++;
+
+                    }
 
                     else
                     {
+
+                        // Close to the bound the handler of "/other" is given the time
+                        // to end, for the same reason: counted still, it would have the
+                        // stuck one refused, unseen, as that one is reset at once.
+                        if (i >= 2 * MaxConcurrentStreams - 1)
+                            await Task.Delay(100);
+
                         await peer.RequestAsync(streamId + 2, "/stuck");
                         await peer.SendAsync   (HTTP2Frame.CreateRstStream(streamId + 2, HTTP2ErrorCode.CANCEL));
                     }
@@ -324,11 +340,6 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP2
                     streamId += 4;
 
                 }
-
-                // The server counts a handler before its task runs, and this one's own
-                // count follows once it does. Under load the refusal was faster, and
-                // 199 of the 200 had started.
-                await H2.EventuallyAsync(() => handlers.Started >= 2 * MaxConcurrentStreams);
 
                 var goAway  = await GoAwayAsync(peer);
                 var reset   = peer.FramesOn(streamId - 4).FirstOrDefault(frame => frame.Frame.Type == HTTP2FrameType.RST_STREAM)?.ToString();
