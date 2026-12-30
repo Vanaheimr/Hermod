@@ -466,6 +466,10 @@ and server roles.
   connection that ended inside a chunk took the octets already in the buffer
   with the exception, so a body cut short in its first chunk looked as if none
   of it had come.
+- A chunk size is never taken for the size of a buffer: where a chunk is handed
+  over as a whole, as `ReadAllChunks` does, memory is taken for the octets that
+  arrive. Until 2026-12-30 it was taken for those announced. A chunk larger than
+  an array can be is refused when its size is read.
 - Trailers are parsed after the terminal chunk and exposed as trailing headers.
 - Body-size and metadata limits apply while streaming; buffering the entire
   encoded message is not required.
@@ -1506,7 +1510,9 @@ wire and ran under `Tests.HTTP` only, until HTTP1ConformanceTests' pin of
 server's token ending the wait for a request added two cases to
 `HTTPServerSocketRegressionTests`: **1472**. Looking a status code up in a table
 added two to `HTTPStatusCodeTests`: **1474**. The server parsing a header
-section once added one to `AbsoluteFormTests`: **1475**.
+section once added one to `AbsoluteFormTests`: **1475**. Taking memory for the
+chunk that arrives and not for the one announced added six to
+`ChunkedFramingTests`: **1481**.
 
 Run it with:
 

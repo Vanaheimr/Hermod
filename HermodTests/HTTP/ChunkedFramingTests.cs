@@ -510,6 +510,98 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
 
         #endregion
 
+        #region AnAnnouncedChunkSizeAllocatesNothing()
+
+        /// <summary>
+        /// A chunk size is what the peer says, and costs it a few digits. ReadAllChunks,
+        /// with which the client reads a chunked response, took memory for all of it
+        /// before the first octet came. 64 megabytes announced and five octets sent are
+        /// five octets, and one segment of 16 KB to read them into.
+        /// </summary>
+        [Test]
+        public void AnAnnouncedChunkSizeAllocatesNothing()
+        {
+
+            var chunked    = new ChunkedTransferEncodingStream(new MemoryStream(Encoding.ASCII.GetBytes("4000000\r\nHello")));
+
+            // Reading from a MemoryStream completes at once, so all of it happens on this thread.
+            var before     = GC.GetAllocatedBytesForCurrentThread();
+            var reading    = chunked.ReadAllChunks((_, _, _, _) => { });
+            var allocated  = GC.GetAllocatedBytesForCurrentThread() - before;
+
+            Assert.That(reading.IsCompleted,  Is.True);
+            Assert.That(() => reading,        Throws.InstanceOf<HTTPInvalidChunkException>());
+            Assert.That(allocated,            Is.LessThan(256 * 1024), "bytes for a chunk of five octets");
+
+        }
+
+        #endregion
+
+        #region AChunkNoArrayCanHoldIsRefused(ChunkSize)
+
+        /// <summary>
+        /// ReadAllChunks hands a chunk over as one array. One larger than an array can
+        /// be is refused as soon as its size is known, and as what it is, whatever is
+        /// left of the size in 32 bits.
+        /// </summary>
+        [TestCase("7fffffc8")]
+        [TestCase("ffffffff")]
+        [TestCase("100000005")]
+        [TestCase("7fffffffffffffff")]
+        public void AChunkNoArrayCanHoldIsRefused(String ChunkSize)
+        {
+
+            var wire     = new MemoryStream(Encoding.ASCII.GetBytes($"{ChunkSize}\r\nHello\r\n0\r\n\r\n"));
+            var chunked  = new ChunkedTransferEncodingStream(wire);
+
+            Assert.That(async () => await chunked.ReadAllChunks((_, _, _, _) => { }),
+                        Throws.InstanceOf<HTTPInvalidChunkException>());
+
+            Assert.That(wire.Position, Is.EqualTo(ChunkSize.Length + 2), "nothing after the chunk-size line is read");
+
+        }
+
+        #endregion
+
+        #region ChunksOfAnySizeAreHandedOverWhole()
+
+        /// <summary>
+        /// What is handed over is the chunk that was sent, for sizes around those of the
+        /// segments it is collected in, and nothing of the next chunk.
+        /// </summary>
+        [Test]
+        public async Task ChunksOfAnySizeAreHandedOverWhole()
+        {
+
+            Int32[] sizes  = [ 1, 5, 16383, 16384, 16385, 32768, 100000, 1048577, 3000000, 2 ];
+            var     random = new Random(1);
+            var     sent   = sizes.Select(size => { var chunk = new Byte[size]; random.NextBytes(chunk); return chunk; }).ToArray();
+            var     wire   = new MemoryStream();
+
+            foreach (var chunk in sent)
+            {
+                wire.Write(Encoding.ASCII.GetBytes($"{chunk.Length:x}\r\n"));
+                wire.Write(chunk);
+                wire.Write("\r\n"u8);
+            }
+
+            wire.Write("0\r\nX-Trace: test\r\n\r\n"u8);
+            wire.Position  = 0;
+
+            var received   = new List<Byte[]>();
+            var trailers   = await new ChunkedTransferEncodingStream(wire).ReadAllChunks((_, _, _, data) => received.Add(data));
+
+            Assert.That(received.Select(chunk => chunk.Length),  Is.EqualTo(sizes));
+
+            for (var i = 0; i < sent.Length; i++)
+                Assert.That(received[i].AsSpan().SequenceEqual(sent[i]), Is.True, $"chunk {i} of {sizes[i]} octets");
+
+            Assert.That(trailers,                                Is.EqualTo(new[] { ("X-Trace", "test") }));
+
+        }
+
+        #endregion
+
     }
 
 }

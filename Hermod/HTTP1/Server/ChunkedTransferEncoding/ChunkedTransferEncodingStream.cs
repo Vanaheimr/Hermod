@@ -18,7 +18,6 @@
 #region Usings
 
 using System.Text;
-using System.Buffers;
 using System.Diagnostics;
 using System.Globalization;
 
@@ -887,11 +886,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
             // ETag: "abc123"\r\n
             // \r\n
 
-            Int32 bufferSize       = 8192;
-            using var bufferOwner  = MemoryPool<Byte>.Shared.Rent(bufferSize * 2);
-            var       buffer       = bufferOwner.Memory;
-            var       counter      = 1UL;
-            var       sw           = Stopwatch.StartNew();
+            var counter  = 1UL;
+            var sw       = Stopwatch.StartNew();
 
             while (!CancellationToken.IsCancellationRequested && !done)
             {
@@ -904,7 +900,6 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                 var currentChunkSize  = ParseChunkSize(sizeLine, out var extensions);
                 if (extensions is not null)
                     chunkExtensions.Add(extensions);
-                var currentChunkRead  = 0;
 
                 if (currentChunkSize == 0)
                 {
@@ -916,19 +911,29 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
                 }
 
-                using var ms = new MemoryStream((Int32) currentChunkSize);
-                while (currentChunkRead < currentChunkSize)
+                // A chunk is handed over as one array, and there is none this large.
+                if (currentChunkSize > Array.MaxLength)
+                    throw new HTTPInvalidChunkException($"An HTTP chunk of {currentChunkSize} octets is too large to be read as a whole.");
+
+                // The chunk size is what the peer says, and costs it a few digits:
+                // memory is taken for what arrives, not for what was announced.
+                using var chunkBuffer = new PooledBodyBuffer();
+
+                while (chunkBuffer.Length < currentChunkSize)
                 {
-                    var remaining = (int) Math.Min(buffer.Length, currentChunkSize - currentChunkRead);
-                    var bytesRead = await innerStream.ReadAsync(buffer[..remaining], CancellationToken);
+
+                    var memory     = chunkBuffer.GetMemory();
+                    var remaining  = (Int32) Math.Min(memory.Length, currentChunkSize - chunkBuffer.Length);
+                    var bytesRead  = await innerStream.ReadAsync(memory[..remaining], CancellationToken);
+
                     if (bytesRead == 0)
                         throw new HTTPInvalidChunkException("Unexpected end during HTTP chunk data read.");
 
-                    await ms.WriteAsync(buffer[..bytesRead], CancellationToken);
-                    currentChunkRead += bytesRead;
+                    chunkBuffer.Advance(bytesRead);
+
                 }
 
-                var chunkData = ms.ToArray();
+                var chunkData = chunkBuffer.ToArray();
 
                 OnChunkReceived?.Invoke(
                     Timestamp.Now,
