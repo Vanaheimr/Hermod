@@ -48,6 +48,31 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
         }
 
 
+        /// <summary>
+        /// RFC 3030 §2: "The message data is sent immediately after the trailing CR LF of the BDAT
+        /// command line" - and so it is on its way when the server says that it cannot find it.
+        /// </summary>
+        [Test]
+        public async Task A_client_whose_chunk_cannot_be_found_gets_the_421_and_no_reset()
+        {
+
+            await using var server = new Server();
+            using var wire         = await server.ConnectAsync();
+
+            var sending = wire.SendAsync("BDAT -1\r\n" + new String('x', 250_000));
+
+            // Long enough for a reset to come before the reply is read.
+            await Task.Delay(500);
+
+            var codes   = await wire.DrainAsync(TimeSpan.FromSeconds(5));
+
+            Assert.That(codes, Is.EqualTo(new[] { 421 }));
+
+            await sending.WaitAsync(TimeSpan.FromSeconds(10));
+
+        }
+
+
         [Test]
         public async Task A_client_in_the_middle_of_sending_its_DATA_gets_the_421_of_a_shutdown_and_no_reset()
         {
