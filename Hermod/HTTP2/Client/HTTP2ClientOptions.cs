@@ -162,6 +162,27 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP2
         public HTTPClientCredentials? Credentials { get; init; }
 
         /// <summary>
+        /// Where the cookies of the responses are kept, and those of the requests
+        /// come from (RFC 6265 and draft-ietf-httpbis-rfc6265bis-22). Null, the
+        /// default, keeps none: <c>set-cookie</c> is the caller's to read then.
+        ///
+        /// Every request takes part — buffered, streamed, the opening one of a
+        /// WebSocket, each hop of a redirect and the one that answers a 401 —
+        /// except a plain CONNECT, and one whose caller sends a <c>cookie</c>
+        /// field of its own, which goes out as it is. The response's cookies are
+        /// stored either way.
+        ///
+        /// Several connections can share a jar, and those of an
+        /// <see cref="HTTP2ClientPool"/> do. It is safe for that, and gives a
+        /// cookie only to the hosts and paths it was set for.
+        ///
+        /// A server that sets many large cookies makes the requests to it large.
+        /// One whose header list is over the server's own MAX_HEADER_LIST_SIZE is
+        /// refused before it is sent, as any such request is.
+        /// </summary>
+        public HTTPCookieJar? CookieJar         { get; init; }
+
+        /// <summary>
         /// Maximum redirection hops to follow automatically (RFC 9110, Section 15.4).
         /// Zero (the default) returns the 3xx to the caller.
         ///

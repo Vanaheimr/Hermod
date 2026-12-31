@@ -856,7 +856,47 @@ catching up. What it has so far:
   half is `HTTP2Response.DigestVerification` and, for a spliced download,
   `HTTP2DownloadResult.DigestVerification`.
 
-Still open on the client: a cookie jar.
+- **Cookies** (RFC 6265, draft-ietf-httpbis-rfc6265bis-22) — with
+  `CookieJar = new HTTPCookieJar()` the client stores the cookies responses set
+  and sends them back. Off by default. Buffered and streamed requests take
+  part, and so do downloads, the opening request of a WebSocket, each hop of a
+  redirect and the request that answers a 401. A plain CONNECT does not. A
+  caller's own `cookie` field goes out as it is, and what it is answered with is
+  still stored. See below.
+
+#### The cookie jar
+
+`HTTPCookieJar` is in `Hermod/HTTP/`, since nothing in it depends on the version.
+Connections can share one, and those of an `HTTP2ClientPool` do.
+
+```csharp
+var jar  = new HTTPCookieJar();
+var conn = await HTTP2Client.ConnectAsync("example.com", IPPort.HTTPS,
+                                          Options: new HTTP2ClientOptions {
+                                                       CookieJar    = jar,
+                                                       MaxRedirects = 5
+                                                   });
+```
+
+It follows the storage and retrieval models of 6265bis (§5.7, §5.8):
+
+| | |
+|---|---|
+| where a cookie goes | To its host alone, or with `Domain` to all hosts of that domain, and to its path and below. Ports do not count. A `Domain` that is a public suffix (`co.uk`, `github.io`) is refused, by the list Hermod carries for DMARC |
+| `Secure` | Comes in and goes out over `https` and `wss` alone. `http://localhost` is not secure here. A cookie set over `http` cannot take the place of a `Secure` one, nor be sent before it |
+| expiry | `Max-Age` before `Expires`, and 400 days at most. `EndSession()` removes the cookies that have neither |
+| limits | 50 cookies per domain and 3000 in all by default. Over that, those used longest ago go, of a domain those without `Secure` first |
+| `SameSite` | Kept, and restricts nothing: our requests come from no site, like an address typed into a browser |
+| persistence | None. Cookies are credentials, and where to keep them is the application's decision; `Cookies` lists them. A stored cookie's `ToString()` leaves out its value |
+
+The cookie goes out as one field, not as the crumbs RFC 9113 §8.2.3 allows. They
+exist for better compression, and the HPACK encoder never indexes a cookie.
+
+`HTTP2CachingClient` sits above the connection that adds the cookies, so it asks
+the jar before it looks for a stored response, and stores one under the cookies
+its request carried. Otherwise a page with `Vary: Cookie` would go to whoever
+logs in next. For the same reason it no longer stores the response at the end of
+a redirect under the path the redirect began at: that could be a login page.
 
 **Why redirect following stops at the origin.** A connection speaks to the origin
 it connected to, and pooling here is single-origin *by design*. Connecting to a second origin
@@ -1490,6 +1530,7 @@ has the results.
 - RFC 9111 — HTTP Caching
 - RFC 9530 — Digest Fields
 - RFC 8470 — Using Early Data in HTTP
+- RFC 6265 and draft-ietf-httpbis-rfc6265bis-22 — Cookies: HTTP State Management Mechanism
 - RFC 7617 — The 'Basic' HTTP Authentication Scheme
 - RFC 6750 — OAuth 2.0 Bearer Token Usage
 - RFC 7616 — HTTP Digest Access Authentication

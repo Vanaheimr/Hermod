@@ -822,13 +822,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP2
             if (ExtraHeaders is not null)
                 headers.AddRange(ExtraHeaders);
 
+            var jarCookies = AddCookies(headers, Scheme, Authority, Path);
+
             // The exchange carries everything needed to re-issue the request on a
             // fresh stream should the server refuse this one (REFUSED_STREAM).
             var exchange = new ClientExchange{
                                RequestHeaders  = headers,
                                RequestBody     = Body,
                                HasBody         = hasBody,
-                               RequestToken    = CancellationToken
+                               RequestToken    = CancellationToken,
+                               JarCookies      = jarCookies,
+                               CookiesFrom     = (Scheme, Authority, Path)
                            };
 
             var streamId = await IssueOnNewStreamAsync(exchange);
@@ -837,6 +841,62 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP2
                        streamId,
                        AwaitResponseAsync(exchange)
                    );
+
+        }
+
+        /// <summary>
+        /// The cookies <see cref="HTTP2ClientOptions.CookieJar"/> has for a request
+        /// of this connection right now, or null: what <see cref="HTTP2CachingClient"/>,
+        /// which looks for a stored response before there is a request, has to
+        /// know for a <c>Vary: Cookie</c>.
+        /// </summary>
+        internal String? JarCookiesFor(URIScheme Scheme, String Authority, String Path)
+
+            => options.CookieJar?.CookiesFor(Scheme, Authority, Path);
+
+
+        /// <summary>
+        /// Add the cookies the jar has for this request, unless the caller has
+        /// put a <c>cookie</c> field of its own there. One field, not the crumbs
+        /// RFC 9113, Section 8.2.3 allows for better compression: the encoder
+        /// never indexes a cookie, so there is nothing to gain.
+        /// </summary>
+        /// <returns>The cookies added, or null.</returns>
+        private String? AddCookies(List<(String Name, String Value)>  Headers,
+                                   URIScheme                          Scheme,
+                                   String                             Authority,
+                                   String                             Path)
+        {
+
+            if (options.CookieJar is null || Headers.Any(header => header.Name == "cookie"))
+                return null;
+
+            var cookies = JarCookiesFor(Scheme, Authority, Path);
+
+            if (cookies is not null)
+                Headers.Add(("cookie", cookies));
+
+            return cookies;
+
+        }
+
+        /// <summary>
+        /// Put the cookies of a final response into the jar. Those of an interim
+        /// one are left out, as RFC 6265bis, Section 5.3 permits, and those in
+        /// trailers are none.
+        /// </summary>
+        private void StoreCookies(ClientExchange                     Exchange,
+                                  List<(String Name, String Value)>  Headers)
+        {
+
+            if (options.CookieJar is { } jar && Exchange.CookiesFrom is { } request)
+                jar.Store(
+                    request.Scheme,
+                    request.Authority,
+                    request.Path,
+                    Headers.Where (header => header.Name == "set-cookie").
+                            Select(header => header.Value)
+                );
 
         }
 
@@ -1170,6 +1230,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP2
             if (ExtraHeaders is not null)
                 headers.AddRange(ExtraHeaders);
 
+            AddCookies(headers, Scheme, Authority, Path);
+
             // Vehicles shared between the exchange (connection side) and the returned
             // handle (caller side): created up front so neither needs to look the
             // other up after the exchange is removed on completion.
@@ -1183,6 +1245,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP2
                                         HasBody           = false,
                                         RequestToken      = CancellationToken,
                                         IsStreaming       = true,
+                                        CookiesFrom       = (Scheme, Authority, Path),
                                         ResponseHead      = responseHead,
                                         ResponseChunks    = responseChunks,
                                         ResponseTrailers  = responseTrailers
@@ -1696,13 +1759,24 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP2
             if (ExtraHeaders is not null)
                 headers.AddRange(ExtraHeaders);
 
+            // The opening request of a WebSocket carries cookies as any other
+            // does. A plain CONNECT has no path, and it speaks to a proxy, not to
+            // the authority it names: no cookies go out with it, and none come in.
+            (URIScheme, String, String)? cookiesFrom = Protocol is not null
+                                                           ? (Scheme!, Authority, Path!)
+                                                           : null;
+
+            if (Protocol is not null)
+                AddCookies(headers, Scheme!, Authority, Path!);
+
             var exchange = new ClientExchange
             {
                 RequestHeaders = headers,
                 RequestBody    = null,
                 HasBody        = false,
                 RequestToken   = CancellationToken,
-                IsTunnel       = true
+                IsTunnel       = true,
+                CookiesFrom    = cookiesFrom
             };
 
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, CancellationToken);
@@ -2573,6 +2647,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP2
                 {
                     var status = responseStatus;
 
+                    StoreCookies(Exchange, Decoded);
+
                     if (status is >= 200 and < 300 && !EndStream)
                     {
                         Exchange.Stream.IsConnectTunnel = true;
@@ -2637,6 +2713,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP2
                     return;
 
                 }
+
+                // Before anybody learns of the response: the request it leads to,
+                // a redirect's next hop first of all, needs its cookies.
+                StoreCookies(Exchange, Decoded);
 
                 // A streaming exchange: surface the response head immediately so the
                 // caller can start reading the body (which arrives as DATA), and
@@ -4197,6 +4277,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP2
             public required CancellationToken           RequestToken    { get; init; }
             public int                                  RetryCount      { get; set; }
 
+            // The request the cookies of the response belong to (null where it
+            // sets none: a plain CONNECT), and the cookies the jar gave it.
+            public (URIScheme Scheme, String Authority, String Path)?  CookiesFrom  { get; init; }
+            public String?                              JarCookies      { get; init; }
+
             // CONNECT-tunnel exchange: completed with the response :status when the
             // response HEADERS arrive (a 2xx keeps the stream open as a tunnel).
             public bool                                 IsTunnel        { get; init; }
@@ -4358,7 +4443,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP2
                 Trailers               = Exchange.Trailers,
                 InformationalResponses = Exchange.Interim,
                 DecodedContentEncoding = decodedContentEncoding,
-                DigestVerification     = digestVerification
+                DigestVerification     = digestVerification,
+                JarCookies             = Exchange.JarCookies
             });
 
         }

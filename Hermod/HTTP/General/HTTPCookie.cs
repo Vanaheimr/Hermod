@@ -43,8 +43,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
     /// as "abc", and a value "a:a" was written back as "a".
     /// </para>
     /// <para>
-    /// Hermod keeps no cookie store. Of the storage model of 6265bis,
-    /// Section 5.7, it applies what needs no request to judge: a cookie every
+    /// What a cookie means for a later request is for an <see cref="HTTPCookieJar"/>
+    /// to say. Of the storage model of 6265bis, Section 5.7, what needs no
+    /// request to judge is applied here: a cookie every
     /// user agent ignores whatever the request - one that names
     /// SameSite=None without Secure, a "__Secure-" cookie without Secure, a
     /// "__Host-" cookie without Secure, with a Domain or without Path=/ - is
