@@ -330,8 +330,11 @@ explicit:
 - **Not a hardened production MX.** Against spam there are DNS blocklists, opt-in,
   and nothing else (no greylisting, content scoring or reputation); without an
   `IRecipientValidator`, recipients are accepted catch-all with no
-  mailbox-existence check (backscatter risk); the parsers
-  process untrusted input and have not been fuzzed or security-audited.
+  mailbox-existence check (backscatter risk). The parsers of untrusted input
+  are fuzzed with every test run - briefly, with a fixed seed, on changed but
+  once valid input (`MailParserFuzzTests`, `SMTPSessionWireTests.Fuzz`);
+  `HERMOD_FUZZ_ITERATIONS` searches for longer. They have had no coverage-guided
+  fuzzing and no independent security audit.
 - **No mailbox access protocol.** Inbound mail is stored as flat `.eml` files;
   IMAP/POP/Maildir and quota are out of scope.
 - **SPF `exp=`** is not implemented: a refusal does not carry the explanation
@@ -347,8 +350,8 @@ explicit:
   policy is the operator's.
 
 A claim of exhaustive RFC conformance would additionally require a maintained
-requirement-by-requirement matrix, external compliance tooling, and continuous
-parser fuzzing.
+requirement-by-requirement matrix, external compliance tooling, and continuous,
+coverage-guided parser fuzzing.
 
 ## Maintenance rule
 

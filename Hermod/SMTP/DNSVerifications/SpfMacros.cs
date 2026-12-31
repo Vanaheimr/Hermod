@@ -71,13 +71,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
             // RFC 7208 §7.3: if too long, trim whole labels from the left down to 253 chars.
             var result = sb.ToString();
-            while (result.Length > 253)
+            var start  = 0;
+            while (result.Length - start > 253)
             {
-                var dot = result.IndexOf('.');
+                var dot = result.IndexOf('.', start);
                 if (dot < 0) break;
-                result = result[(dot + 1)..];
+                start = dot + 1;
             }
-            return result;
+            return result[start..];
 
         }
 

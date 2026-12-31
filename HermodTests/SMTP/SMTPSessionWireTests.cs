@@ -190,6 +190,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
             /// <param name="Submission">Where a signed-in client's message goes; none: stored or queued by the server.</param>
             /// <param name="WithQueue">A queue for relayed mail - which nothing empties; without one, nothing is relayed.</param>
             /// <param name="SenderValidator">Decides which addresses a signed-in client may send as; none means any.</param>
+            /// <param name="Logger">What the server reports goes there; none: nowhere.</param>
             public Server(Boolean                                    RejectBareLineEndings  = true,
                           Int32                                      MaxMessageSize         = 64 * 1024,
                           RateLimitConfig?                           RateLimits             = null,
@@ -199,7 +200,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
                           IUserStore?                                UserStore              = null,
                           IMailSubmission?                           Submission             = null,
                           Boolean                                    WithQueue              = false,
-                          ISenderValidator?                          SenderValidator        = null)
+                          ISenderValidator?                          SenderValidator        = null,
+                          ILogger?                                   Logger                 = null)
             {
 
                 directory       = Directory.CreateTempSubdirectory("hermod-smtp-").FullName;
@@ -227,7 +229,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
                 server          = new SMTPServer(Configure?.Invoke(config) ?? config,
                                                  DNS ?? new NoDNS(),
-                                                 new QuietLogger(),
+                                                 Logger ?? new QuietLogger(),
                                                  userStore:           UserStore,
                                                  // Relayed mail waits there; nothing takes it out.
                                                  mailQueue:           (Queue = WithQueue ? new FileMailQueue(directory, new QuietLogger()) : null) is { } queue

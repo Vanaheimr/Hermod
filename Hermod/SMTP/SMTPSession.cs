@@ -68,6 +68,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
         private readonly SmtpAuthManager       _authManager    = new (userStore, logger);
         private Boolean                        _inAuthExchange;
         private Boolean                        _timedOut;       // the client was idle past SessionTimeout; 421 sent
+        private Boolean                        _clientQuit;     // the client said QUIT; _state is Quit after some 421 as well
         private X509Certificate2?              _clientCertificate;
 
         // DSN support (RFC 3461)
@@ -286,8 +287,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                 _bdatBuffer.Dispose();
 
                 // After QUIT the client sends nothing more, and has its 221. In every other case
-                // it may still be sending.
-                if (_state != SMTPSessionState.Quit)
+                // it may still be sending - after a 421 for a BDAT whose chunk cannot be found, it
+                // is.
+                if (!_clientQuit)
                     await ReadUntilTheClientClosesAsync();
 
                 client.Close();
@@ -2753,7 +2755,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
         private async Task HandleQuitAsync()
         {
             await SendResponseAsync(221, $"2.0.0 {ServerName} closing connection");
-            _state = SMTPSessionState.Quit;
+            _state      = SMTPSessionState.Quit;
+            _clientQuit = true;
         }
 
         /// <summary>
@@ -2765,10 +2768,21 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
         private async Task SendResponseAsync(int code, string message, bool multiline = false)
         {
             var separator = multiline ? '-' : ' ';
-            var response = $"{code}{separator}{message}";
+            var response = $"{code}{separator}{WithoutControls(message)}";
             logger.Log(LogLevel.Debug, $"S: {response}");
             await _writer.WriteLineAsync(response);
         }
+
+        /// <summary>
+        /// The text of a reply with a "?" in the place of every control character: RFC 5321 §4.2
+        /// has textstring = 1*(%d09 / %d32-126). A reply that says what is wrong with a command
+        /// repeats a piece of it, and so whatever octets the client had put there.
+        /// </summary>
+        private static String WithoutControls(String Text)
+
+            => Text.Any(character => Char.IsControl(character) && character != '\t')
+                   ? String.Concat(Text.Select(character => Char.IsControl(character) && character != '\t' ? '?' : character))
+                   : Text;
 
         private async Task<SMTPLine?> ReadLineAsync(Int32 maxLength, CancellationToken ct)
         {

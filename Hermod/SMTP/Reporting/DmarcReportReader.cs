@@ -183,6 +183,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             {
                 return null;
             }
+            catch (DecoderFallbackException)
+            {
+                // Octets that are no text in the encoding of the document: a fatal error by
+                // XML 1.0 §4.3.3, which the XmlTextReader says with this exception and not its own.
+                return null;
+            }
 
         }
 
