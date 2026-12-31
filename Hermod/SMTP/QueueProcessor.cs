@@ -471,7 +471,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                     mail.RecipientDsns,
                     mail.MessageOctets,
                     mail.SmtpUtf8,
-                    mail.IsReport
+                    mail.IsReport,
+                    mail.IsTlsReport
                 );
 
                 // The SMTP client reports an attempt that was cut short as one that failed. It said
@@ -848,6 +849,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                    RequireTls      = mail.RequireTls,
                    SmtpUtf8        = mail.SmtpUtf8,
                    IsReport        = mail.IsReport,
+                   IsTlsReport     = mail.IsTlsReport,
                    Notify          = mail.Notify,
                    Ret             = mail.Ret,
                    EnvId           = mail.EnvId,

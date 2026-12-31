@@ -71,13 +71,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                     foreach (var line in policy.PolicyString ?? [])
                         w.WriteStringValue(line);
                     w.WriteEndArray();
-                    if (policy.MxHosts.Count > 0)
-                    {
-                        w.WriteStartArray("mx-host");
-                        foreach (var mx in policy.MxHosts)
-                            w.WriteStringValue(mx);
-                        w.WriteEndArray();
-                    }
+                    w.WriteStartArray("mx-host");
+                    foreach (var mx in policy.MxHosts)
+                        w.WriteStringValue(mx);
+                    w.WriteEndArray();
                     w.WriteString("policy-domain", report.PolicyDomain);
                     w.WriteEndObject();
 

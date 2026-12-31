@@ -137,7 +137,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                     EnvelopeFrom   = options.ReportFromAddress,
                     EnvelopeTo     = [toAddress],
                     MessageContent = message,
-                    TargetDomain   = destDomain
+                    TargetDomain   = destDomain,
+                    IsTlsReport    = true
                 }, ct).ConfigureAwait(false);
 
                 logger.Log(LogLevel.Info, $"TLS-RPT report for {report.PolicyDomain} ({report.Policies.Count} policy block(s)) queued to {toAddress}");

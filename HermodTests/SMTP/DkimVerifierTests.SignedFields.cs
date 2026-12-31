@@ -59,6 +59,46 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
             => Names.Count(name => name.Equals("from", StringComparison.OrdinalIgnoreCase));
 
 
+        #region T-15: the header fields of a TLS report
+
+        private static readonly String TlsReport = "TLS-Report-Domain: policy.test\r\nTLS-Report-Submitter: client.example\r\n" + Letter;
+
+        [TestCase("from:to:subject",                                             TestName = "The fields of a TLS report are signed: not configured")]
+        [TestCase("from:TLS-Report-Submitter:to:TLS-Report-Domain:subject",      TestName = "The fields of a TLS report are signed: configured, once")]
+        [Description("T-15 - RFC 8460 §5.3, of TLS-Report-Domain and TLS-Report-Submitter: \"These additional headers SHOULD be included in the DKIM [RFC6376] signature for the message\"")]
+        public async Task The_fields_of_a_TLS_report_are_signed(String SignedHeaders)
+        {
+
+            using var key = RSA.Create(2048);
+
+            var signed            = SignedBy(key, SignedHeaders, TlsReport);
+            var (result, details) = await Verify(signed, Record(key));
+
+            Assert.Multiple(() => {
+                Assert.That(SignedFieldsOf(signed).Select(name => name.ToLowerInvariant()),
+                            Is.EquivalentTo(new[] { "from", "to", "subject", "tls-report-domain", "tls-report-submitter" }),  signed);
+                Assert.That(result, Is.EqualTo(DkimResult.Pass), details);
+            });
+
+        }
+
+
+        [Test(Description = "T-15 - RFC 8460 §5.3: a TLS-Report-Domain changed after signing breaks the signature")]
+        public async Task A_TLS_Report_Domain_changed_after_signing_breaks_the_signature()
+        {
+
+            using var key = RSA.Create(2048);
+
+            var signed            = SignedBy(key, "from:to:subject", TlsReport).Replace("TLS-Report-Domain: policy.test", "TLS-Report-Domain: other.test");
+            var (result, details) = await Verify(signed, Record(key));
+
+            Assert.That(result, Is.EqualTo(DkimResult.Fail), details);
+
+        }
+
+        #endregion
+
+
         #region P-6: From signed whatever the configuration names
 
         [TestCase("to:subject", TestName = "A signer configured with to:subject signs From all the same")]
