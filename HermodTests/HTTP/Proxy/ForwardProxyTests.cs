@@ -50,7 +50,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.Proxy
 
         #region Data
 
-        private static readonly TimeSpan  Patience      = TimeSpan.FromSeconds(10);
+        // How long a client waits for its tunnel, and a test for its client. Five
+        // seconds, a client's own default, were too few for the TLS to the proxy on
+        // a busy machine: the client gave up, and said 502 where the 407 was due.
+        private static readonly TimeSpan  Patience      = TimeSpan.FromSeconds(45);
 
         private const           String    Login         = "CP001";
 
@@ -162,7 +165,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.Proxy
 
         private static WebSocketClient AWebSocketClient(URL URL, HTTPProxy Proxy)
 
-            => new (URL, ConnectTimeout: TimeSpan.FromSeconds(5)) {
+            => new (URL, ConnectTimeout: Patience) {
                    Proxy            = Proxy,
                    ReconnectPolicy  = null
                };
@@ -177,7 +180,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.Proxy
         /// asked for a tunnel to the endpoint, and a command runs end to end.
         /// </summary>
         [Test]
-        [CancelAfter(30000)]
+        [CancelAfter(60000)]
         public async Task SSH_ThroughAProxy(CancellationToken CancellationToken)
         {
 
@@ -185,7 +188,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.Proxy
             await using var _ = server;
 
             await using var proxy      = new TestForwardProxy();
-            using var       webSocket  = new SshWebSocketClient(url, Proxy: new HTTPProxy(proxy.URL));
+            using var       webSocket  = new SshWebSocketClient(url, ConnectTimeout: Patience, Proxy: new HTTPProxy(proxy.URL));
             await using var client     = await SSHClient.Connect(webSocket, AnSshClient(), CancellationToken);
 
             var result = await client.Execute("whoami", CancellationToken);
@@ -207,7 +210,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.Proxy
         /// takes, and with it the WebSocket is opened and SSH runs through the tunnel.
         /// </summary>
         [Test]
-        [CancelAfter(30000)]
+        [CancelAfter(60000)]
         public async Task Basic_IsSentToTheProxy_And407WithoutIt(CancellationToken CancellationToken)
         {
 
@@ -231,7 +234,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.Proxy
 
             }
 
-            using var       webSocket  = new SshWebSocketClient(url, Proxy: new HTTPProxy(proxy.URL) { Authentication = basic });
+            using var       webSocket  = new SshWebSocketClient(url, ConnectTimeout: Patience, Proxy: new HTTPProxy(proxy.URL) { Authentication = basic });
             await using var client     = await SSHClient.Connect(webSocket, AnSshClient(), CancellationToken);
 
             var result = await client.Execute("whoami", CancellationToken);
@@ -251,7 +254,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.Proxy
         /// The SSH over WebSocket client tells a refusal of the proxy as the 407 it was.
         /// </summary>
         [Test]
-        [CancelAfter(30000)]
+        [CancelAfter(60000)]
         public async Task SSHWebSocketClient_SaysThe407(CancellationToken CancellationToken)
         {
 
@@ -259,7 +262,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.Proxy
             await using var _ = server;
 
             await using var proxy      = new TestForwardProxy(Authorize: (proxyAuthorization, material) => false);
-            using var       webSocket  = new SshWebSocketClient(url, Proxy: new HTTPProxy(proxy.URL));
+            using var       webSocket  = new SshWebSocketClient(url, ConnectTimeout: Patience, Proxy: new HTTPProxy(proxy.URL));
 
             var refused = await Assert.ThrowsAsync<SshWebSocketException>(async () => await webSocket.OpenAsync(CancellationToken));
 
@@ -281,7 +284,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.Proxy
         /// the connection, and the proxy lets it through.
         /// </summary>
         [Test]
-        [CancelAfter(30000)]
+        [CancelAfter(60000)]
         public async Task TOTP_IsSentToTheProxy(CancellationToken CancellationToken)
         {
 
@@ -289,7 +292,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.Proxy
             await using var _ = server;
 
             await using var proxy      = new TestForwardProxy(Authorize: (proxyAuthorization, material) => IsTheTOTP(proxyAuthorization, Unbound, null));
-            using var       webSocket  = new SshWebSocketClient(url, Proxy: new HTTPProxy(proxy.URL) { TOTPConfig = Unbound, TOTPLogin = Login });
+            using var       webSocket  = new SshWebSocketClient(url, ConnectTimeout: Patience, Proxy: new HTTPProxy(proxy.URL) { TOTPConfig = Unbound, TOTPLogin = Login });
             await using var client     = await SSHClient.Connect(webSocket, AnSshClient(), CancellationToken);
 
             var result = await client.Execute("whoami", CancellationToken);
@@ -312,7 +315,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.Proxy
         /// connection, it is no password on any other.
         /// </summary>
         [Test]
-        [CancelAfter(30000)]
+        [CancelAfter(60000)]
         public async Task BoundTOTP_IsBoundToTheTLSToTheProxy(CancellationToken CancellationToken)
         {
 
@@ -333,7 +336,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.Proxy
             await using (var unboundChecker = new TestForwardProxy(certificate, (proxyAuthorization, material) => IsTheTOTP(proxyAuthorization, Unbound, null)))
             {
 
-                using var refused = new SshWebSocketClient(url, Proxy: BoundTo(unboundChecker));
+                using var refused = new SshWebSocketClient(url, ConnectTimeout: Patience, Proxy: BoundTo(unboundChecker));
 
                 var refusal = await Assert.ThrowsAsync<SshWebSocketException>(async () => await refused.OpenAsync(CancellationToken));
 
@@ -343,7 +346,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.Proxy
             }
 
             await using var proxy      = new TestForwardProxy(certificate, (proxyAuthorization, material) => material is not null && IsTheTOTP(proxyAuthorization, Bound, material));
-            using var       webSocket  = new SshWebSocketClient(url, Proxy: BoundTo(proxy));
+            using var       webSocket  = new SshWebSocketClient(url, ConnectTimeout: Patience, Proxy: BoundTo(proxy));
             await using var client     = await SSHClient.Connect(webSocket, AnSshClient(), CancellationToken);
 
             var result = await client.Execute("whoami", CancellationToken);
@@ -402,7 +405,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.Proxy
         /// for the server's authority and sees nothing more of it.
         /// </summary>
         [Test]
-        [CancelAfter(30000)]
+        [CancelAfter(60000)]
         public async Task TheTLSToTheServer_RunsInsideTheTunnel(CancellationToken CancellationToken)
         {
 
@@ -419,7 +422,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.Proxy
             await using var client = new WebSocketClient(
                                          URL.Parse($"wss://127.0.0.1:{server.IPPort}"),
                                          RemoteCertificateValidator:  KeyPinValidator.ForServerCertificates<IWebSocketClient>(KeyPinPolicy.PinnedTo(KeyPin.FromKey(key))),
-                                         ConnectTimeout:              TimeSpan.FromSeconds(5)
+                                         ConnectTimeout:              Patience
                                      ) {
                                          Proxy            = new HTTPProxy(proxy.URL),
                                          ReconnectPolicy  = null
@@ -445,17 +448,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.Proxy
         /// client is told.
         /// </summary>
         [Test]
-        [CancelAfter(30000)]
+        [CancelAfter(60000)]
         public async Task TheProxyCannotReachTheServer_502(CancellationToken CancellationToken)
         {
 
             await using var proxy   = new TestForwardProxy();
 
-            // A port nothing listens on: bound and let go again.
-            var listener            = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
-            listener.Start();
-            var closedPort          = ((System.Net.IPEndPoint) listener.LocalEndpoint).Port;
-            listener.Stop();
+            using var closedPort    = new ClosedPort();
 
             await using var client  = AWebSocketClient(URL.Parse($"ws://127.0.0.1:{closedPort}/"), new HTTPProxy(proxy.URL));
 

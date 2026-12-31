@@ -44,8 +44,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests
     /// Here the port is held by a socket that is bound to it and does not
     /// listen. A connection to it is refused as to any port nobody listens on -
     /// on Linux at once, on Windows after about two seconds, which it spends
-    /// trying the refused connection again - and the operating system does not
-    /// hand the port to anybody binding port 0. That no other socket can bind
+    /// trying the refused connection again. That no other socket can bind
     /// it explicitly and listen took three things, each found by trying every
     /// address and option such a socket might use, from another process, on
     /// Windows and on Debian:
@@ -63,18 +62,23 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests
     /// TIME_WAIT can be bound again; set on both sockets, it lets the kernel
     /// bind a second one to the port and have it listen there.
     ///
+    /// The port is one the operating system gives to nobody who binds port 0: it
+    /// is chosen from below 32768, where Linux starts handing ports out, and
+    /// Windows and macOS from 49152 on. Only somebody who asks for this very
+    /// port by its number can take it, in the moments in which nothing holds it.
+    /// Until 2026-12 the operating system chose it, and in those moments gave it
+    /// to others: with three threads opening and closing ports beside it,
+    /// Windows gave a port let go of to one of them in the very next moment
+    /// about once in a hundred times. With ports from here that did not happen
+    /// once in 13000.
+    ///
     /// A test that starts a server of its own on the port hands the port over
     /// right before, and takes it back once that server has stopped. Handed
     /// over, the port is still not let go of: the socket that holds it is
     /// replaced at once by one bound without those options, which the server
     /// can bind next to - on 127.0.0.1 and [::1], as Hermod's servers do - but
-    /// which still keeps the operating system from giving the port to anybody
-    /// binding port 0. Without it, the port was free from the moment the server
-    /// let go of it until the test took it back - a few milliseconds, in which
-    /// a process binding port 0 fifteen hundred times a second was given it
-    /// now and then: Windows hands ports out one after another, to every
-    /// process alike, and a process that binds that often goes round all of
-    /// them in seconds.
+    /// which still keeps the port from another ClosedPort, in this process or in
+    /// the next.
     ///
     /// Not every server binds next to that socket on Windows. One on [::] in
     /// dual mode - as HTTPServer binds on HermodIPAddress.Any - is refused the
@@ -86,34 +90,26 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests
     /// does: a bind with that option to a specific address succeeds next to a
     /// socket that holds the wildcard address without it. A server on [::] is
     /// handed the port for [::], and the port is then let go of right before
-    /// the server binds it, on every platform but Linux: it is anybody's for
-    /// that moment alone, and for a process binding port 0 to be given it,
-    /// Windows would have to come round to this very port within it. On Linux,
+    /// the server binds it, on every platform but Linux: for that moment it is
+    /// anybody's who asks for it by its number. On Linux,
     /// where .NET sets SO_REUSEADDR on every socket it binds and a socket that
     /// does not listen keeps no other from listening, a server on [::] binds
     /// next to the socket like any other, and the port stays held.
     ///
-    /// Once, with six test processes running at once, the port was found taken
-    /// when it was handed over (AddressAlreadyInUse), with nobody listening or
-    /// connected on it, in the tenth of a millisecond between the one socket
-    /// and the other. Windows hands out ports one after another and never the
-    /// one let go of a moment ago (not once in 1500 tries), so whoever took it
-    /// asked for it by its number - a socket that was bound and not listening,
-    /// which only netstat -q shows. Who that was is not known. So a bind that
-    /// finds the port taken, when it is handed over or taken back, is tried
-    /// again for some seconds, and what was on the port - bound sockets too,
-    /// with the process they belong to - goes to the test's output, or into
-    /// the exception if the port stays taken.
+    /// A server that is only just leaving may still be on the port when it is
+    /// taken back. So a bind that finds the port taken, when it is handed over
+    /// or taken back, is tried again for some seconds, and what was on the port -
+    /// bound sockets too, which only netstat -q shows, with the process they
+    /// belong to - goes to the test's output, or into the exception if the port
+    /// stays taken.
     ///
     /// None of this works on macOS. A connection to a port whose socket is bound
     /// and does not listen is not refused there: the SYN is dropped, and the
     /// connect gives up after some eight seconds. And a socket on [::] keeps
     /// neither 127.0.0.1 nor [::1] from anybody, but 0.0.0.0 from the test's own
-    /// server. So on macOS nothing holds the port. It is chosen from below 49152
-    /// instead, where macOS starts handing ports out: whoever binds port 0 is
-    /// never given it, and only somebody who asks for this very port by its
-    /// number could take it. Handing it over is then nothing to do, and taking
-    /// it back is waiting until nobody is on it.
+    /// server. So on macOS nothing holds the port, and that nobody is given it
+    /// who does not ask for it by its number has to do. Handing it over is then
+    /// nothing to do, and taking it back is waiting until nobody is on it.
     /// </remarks>
     public sealed class ClosedPort : IDisposable
     {
@@ -147,8 +143,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests
         private static readonly Boolean   HeldByASocket  = !OperatingSystem.IsMacOS();
 
         /// <summary>
-        /// The ports this process has chosen itself where no socket holds them,
-        /// so that no two tests are given the same one.
+        /// The ports this process has chosen, so that no two tests are given the
+        /// same one, not even while no socket holds it.
         /// </summary>
         private static readonly ConcurrentDictionary<Int32, Boolean>  Chosen  = new();
 
@@ -171,21 +167,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests
         #region Constructor(s)
 
         /// <summary>
-        /// A port the operating system chooses, held from the start.
+        /// A port nobody is on, held from the start.
         /// </summary>
         public ClosedPort()
         {
-
-            if (!HeldByASocket)
-            {
-                Number  = Choose();
-                return;
-            }
-
-            holder  = Bind(IPPort.Zero, Exclusively: true);
-
-            Number  = IPPort.Parse((UInt16) ((IPEndPoint) holder!.LocalEndPoint!).Port);
-
+            (Number, holder) = Choose();
         }
 
         #endregion
@@ -200,8 +186,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests
         /// </summary>
         /// <remarks>
         /// So may anybody who asks for this very port by its number - but nobody
-        /// is given it who asks for any free port, except, anywhere but on Linux,
-        /// while a server it was handed over to for [::] has not bound it yet.
+        /// is given it who asks for any free port.
         /// </remarks>
         /// <param name="ForIPv6Any">Whether the server binds the port on [::], in dual mode or not, which Windows refuses next to what keeps the port held otherwise. Anywhere but on Linux, the port is let go of then, and so is best handed over right before that server binds it.</param>
         /// <exception cref="InvalidOperationException">The port could not be kept bound.</exception>
@@ -332,9 +317,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests
         /// <summary>
         /// A socket bound to the port on [::] in dual mode, and not listening.
         /// Exclusively, no other socket can be bound to the port next to it;
-        /// otherwise the test's own server can, on 127.0.0.1 and [::1]. Port 0
-        /// lets the operating system choose one. Where no socket holds the port,
-        /// none is returned, once nobody was found on it.
+        /// otherwise the test's own server can, on 127.0.0.1 and [::1]. Where no
+        /// socket holds the port, none is returned, once nobody was found on it.
         /// </summary>
         /// <exception cref="SocketException">The port is taken.</exception>
         private static Socket? Bind(IPPort   Port,
@@ -387,30 +371,30 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests
 
         /// <summary>
         /// A port nobody is on, from where the operating system gives none to
-        /// those who ask for any.
+        /// those who ask for any, and the socket that holds it, if one does.
         /// </summary>
-        private static IPPort Choose()
+        private static (IPPort Port, Socket? Holder) Choose()
         {
 
             for (var i = 0; i < 1000; i++)
             {
 
-                var port = Random.Shared.Next(30000, 49152);
+                var number = Random.Shared.Next(20000, 32768);
 
-                if (!Chosen.TryAdd(port, true))
+                if (!Chosen.TryAdd(number, true))
                     continue;
 
                 try
                 {
-                    BindEverywhere(port);
-                    return IPPort.Parse(port);
+                    var port = IPPort.Parse(number);
+                    return (port, Bind(port, Exclusively: true));
                 }
                 catch (SocketException)
                 { }
 
             }
 
-            throw new InvalidOperationException("No free TCP port was found between 30000 and 49151.");
+            throw new InvalidOperationException("No free TCP port was found between 20000 and 32767.");
 
         }
 

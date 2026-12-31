@@ -565,37 +565,40 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
         /// A client asking for the same port again right away was refused now and then (seen in a
         /// nightly on Debian). Two hundred rounds, so that one of them meets that window: fifty met it
         /// in about one run of four.
+        ///
+        /// All on one port that the test holds: one the server chose would be free for anybody once the
+        /// forward is cancelled, and Windows gave it to another test before this one had looked.
         /// </summary>
         [Test]
         [CancelAfter(60000)]
         public async Task ACancelledRemoteForward_HasFreedItsPortWhenTheServerAnswers(CancellationToken CancellationToken)
         {
 
+            using var port           = new ClosedPort();
             var (target, targetPort) = StartNamedServer("the target", CancellationToken);
             var (server, client)     = await ConnectRawAsync(CancellationToken);
 
             try
             {
 
-                var stillBound = new List<Int32>();
+                port.HandOver();
 
                 for (var round = 1; round <= 200; round++)
                 {
 
-                    var forward = await SshRemoteForwarding.RequestRemoteForward(client, "127.0.0.1", IPPort.Zero, "127.0.0.1", targetPort, CancellationToken);
-                    var port    = forward.BoundPort;
+                    var forward = await SshRemoteForwarding.RequestRemoteForward(client, "127.0.0.1", port.Number, "127.0.0.1", targetPort, CancellationToken);
 
                     Assert.That(await forward.CancelAsync(CancellationToken), Is.True, "the server stopped listening");
 
-                    var probe = new TcpListener(IPAddress.Loopback, port.ToInt32());
+                    var probe = new TcpListener(IPAddress.Loopback, port.Number.ToInt32());
 
                     try
                     {
                         probe.Start();
                     }
-                    catch (SocketException)
+                    catch (SocketException e)
                     {
-                        stillBound.Add(round);
+                        Assert.Fail($"In round {round} the port was still bound after the server's answer: {e.SocketErrorCode}");
                     }
                     finally
                     {
@@ -603,8 +606,6 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
                     }
 
                 }
-
-                Assert.That(stillBound, Is.Empty, "rounds whose port was still bound after the server's answer");
 
             }
             finally

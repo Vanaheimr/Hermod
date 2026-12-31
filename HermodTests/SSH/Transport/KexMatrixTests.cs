@@ -45,7 +45,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
         [TestCase(SshAlgorithmNames.Kex.DhGroup16Sha512,       64)]
         [TestCase(SshAlgorithmNames.Kex.MlKem768X25519Sha256,  32)]
         [TestCase(SshAlgorithmNames.Kex.SntruP761X25519Sha512, 64)]
-        [CancelAfter(20000)]
+        [CancelAfter(120000)] // group16 computes for 3 s on an idle machine, and took more than 20 s on a busy one.
         public async Task Handshake_WithKex(String Kex, Int32 ExpectedSessionIdLength, CancellationToken CancellationToken)
         {
 

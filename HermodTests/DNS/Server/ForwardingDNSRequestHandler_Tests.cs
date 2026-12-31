@@ -17,6 +17,8 @@
 
 #region Usings
 
+using System.Diagnostics;
+
 using NUnit.Framework;
 
 using org.GraphDefined.Vanaheimr.Hermod.DNS;
@@ -684,6 +686,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Server
         public async Task Hands_On_What_Is_Left_Of_A_TTL()
         {
 
+            // A busy machine takes its time: once the 2.2 seconds below took eleven.
+            // So no record may have lost more than has passed since it was made.
+            var age      = Stopwatch.StartNew();
+
             var a        = AnA("csms.example.org.", "192.0.2.10");
             var soa      = new SOA(DomainName.Parse("example.org."), DNSQueryClasses.IN, TimeSpan.FromMinutes(5),
                                    DomainName.Parse("ns.example.org."), SimpleEMailAddress.Parse("hostmaster@example.org"),
@@ -700,14 +706,23 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Server
                      (await handler.ProcessDNSRequest(QueryFor("example.org.",      DNSResourceRecordTypes.SOA)))!.AnswerRRs.   Single().TimeToLive.TotalSeconds,
                      (await handler.ProcessDNSRequest(QueryFor("csms.example.org.", DNSResourceRecordTypes.TXT)))!.AuthorityRRs.Single().TimeToLive.TotalSeconds ];
 
-            var first    = await Ask();
-            await Task.Delay(TimeSpan.FromSeconds(2.2));
-            var second   = await Ask();
+            var first      = await Ask();
+            var firstAge   = age.Elapsed.TotalSeconds;
 
-            Assert.That(first,         Is.EqualTo(new[] { 300.0, 300.0, 60.0 }).Within(1));
-            Assert.That(second[0],     Is.InRange(first[0] - 10, first[0] - 2));
-            Assert.That(second[1],     Is.InRange(first[1] - 10, first[1] - 2));
-            Assert.That(second[2],     Is.InRange(first[2] - 10, first[2] - 2));
+            await Task.Delay(TimeSpan.FromSeconds(2.2));
+
+            var second     = await Ask();
+            var secondAge  = age.Elapsed.TotalSeconds;
+
+            var whole      = new[] { 300.0, 300.0, 60.0 };
+
+            Assert.Multiple(() => {
+                for (var i = 0; i < whole.Length; i++)
+                {
+                    Assert.That(first [i],  Is.InRange(whole[i] - firstAge  - 1, whole[i]));
+                    Assert.That(second[i],  Is.InRange(whole[i] - secondAge - 1, first[i] - 2));
+                }
+            });
 
         }
 

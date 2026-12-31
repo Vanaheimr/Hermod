@@ -63,6 +63,32 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests
 
         #endregion
 
+        #region ItIsNoneTheSystemGivesOut()
+
+        /// <summary>
+        /// Whoever binds port 0 is never given it: while it is handed over or
+        /// taken back, nothing holds it for a moment, and Windows gives a port
+        /// let go of to the next who asks for any.
+        /// </summary>
+        [Test]
+        public void ItIsNoneTheSystemGivesOut()
+        {
+
+            // Windows and macOS: as IANA has it (RFC 6335, section 6).
+            var givenOutFrom  = OperatingSystem.IsLinux()
+                                    ? Int32.Parse(File.ReadAllText("/proc/sys/net/ipv4/ip_local_port_range").Split((Char[]?) null, StringSplitOptions.RemoveEmptyEntries)[0])
+                                    : 49152;
+
+            Assume.That(givenOutFrom, Is.GreaterThanOrEqualTo(32768), "This Linux is set to give out lower ports than it does by default.");
+
+            using var port    = new ClosedPort();
+
+            Assert.That(port.Number.ToInt32(), Is.LessThan(givenOutFrom));
+
+        }
+
+        #endregion
+
         #region NobodyElseCanListenOnIt(Where, ReuseAddress)
 
         /// <summary>

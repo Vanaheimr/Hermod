@@ -262,7 +262,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
         [TestCase(SshAlgorithmNames.Kex.DhGroup16Sha512,        "SHA512")]
         [TestCase(SshAlgorithmNames.Kex.MlKem768X25519Sha256,   "SHA256")]
         [TestCase(SshAlgorithmNames.Kex.SntruP761X25519Sha512,  "SHA512")]
-        [CancelAfter(30000)]
+        [CancelAfter(120000)] // group16 computes for 3 s on an idle machine, and took more than 30 s on a busy one.
         public async Task BothEnds_Agree(String KeyExchange, String Hash, CancellationToken CancellationToken)
         {
 
