@@ -130,7 +130,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         /// a subsystem, an SFTP operation or a forwarding, that is refused - so a sink that writes to a full disk, and says so,
         /// locks everybody out, whoever came to make room included. A sink that must not do that does not
         /// throw: put a <see cref="BoundedAuditSink"/> in front of it. Where it throws on anything else - a
-        /// refusal, an end - the event is lost, and nothing else happens.
+        /// refusal, an end - the event is lost, and nothing else happens. A client likewise signs in to no
+        /// server whose host key it could not record as accepted.
         /// </remarks>
         ValueTask WriteAsync(SshAuditEvent Event, CancellationToken CancellationToken = default);
     }

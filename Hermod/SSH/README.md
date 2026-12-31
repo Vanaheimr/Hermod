@@ -437,7 +437,13 @@ Three things about them are worth knowing:
   `RemoteForwardOpenedEvent` and `RemoteForwardClosedEvent` for what `ssh -R` listens on and until
   when, `PolicyDeniedEvent` with what was denied and why - a tunnel to a target the policy forbids as
   much as a subsystem -, `LimitExceededEvent`. One record per event, not a format string — meant for
-  a SIEM rather than a log file. Not audited so far: the host keys a client accepts or rejects.
+  a SIEM rather than a log file.
+- **The host keys a client meets are in its audit**, where `SSHClientOptions.AuditSink` is set:
+  `HostKeyAcceptedEvent` with what the trust rests on - a pin, `known_hosts`, a host certificate and its
+  CA, trust on first use, or `not verified` -, `HostKeyRejectedEvent` with why not, for every jump host
+  too. The grounds are known where `VerifyHostKey` is what `HostKeyPolicy.ForHost` returned; a check of
+  the application's own is recorded as `callback`. Nothing else a client does is recorded, nor are the
+  low-level handshakes (`SshTransport`, `SshProxyJump`), which take no sink.
 - **What a session does over SFTP is in the audit.** `SftpRequestedEvent` before anything is opened,
   created, changed, renamed or removed, `SftpOperationEvent` with how it ended, and with the bytes read
   and written when a file is closed - by the client, by a quota, or by the end of the session. Single
@@ -448,7 +454,8 @@ Three things about them are worth knowing:
   `AuditOverflowPolicy.Block` it has to wait instead.
 - **Nothing is granted that could not be recorded.** Where the audit sink throws, nobody signs in,
   no command, shell, subsystem, tunnel or remote forward starts, and nothing is opened or changed over
-  SFTP; the client is told that it is refused. A refusal or an end that cannot be recorded is lost, and nothing else happens.
+  SFTP; the client is told that it is refused. A client of ours signs in to no server whose host key it
+  could not record as accepted. A refusal or an end that cannot be recorded is lost, and nothing else happens.
   **A sink that writes to a full disk, and says so, therefore locks everybody out - whoever came to
   make room included.** If that must not happen, put a `BoundedAuditSink` in front of it: the server
   goes on, a slow SIEM stalls no connection, and what was not delivered is counted - `DroppedCount`

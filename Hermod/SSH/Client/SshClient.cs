@@ -67,6 +67,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Client
         public required Func<Byte[], Boolean>     VerifyHostKey  { get; init; }
 
         /// <summary>
+        /// Where it is recorded which host key the server showed and whether it was trusted
+        /// (<see cref="HostKeyAcceptedEvent"/>, <see cref="HostKeyRejectedEvent"/>), or null (the default) for
+        /// nowhere. An accepted key is recorded before anything is authenticated: where the sink throws,
+        /// connecting fails with an <see cref="SshAuditException"/> - put a <see cref="BoundedAuditSink"/> in
+        /// front of a sink that must not be in the way. A jump host whose own options name no sink is
+        /// recorded here as well.
+        /// </summary>
+        public ISshAuditSink?                     AuditSink      { get; init; }
+
+        /// <summary>
         /// The public-key credentials to try, in order: <see cref="ISshHostKey"/> signers - a private key,
         /// an agent-backed key (<c>SshAgentKey</c>) or a certificate-bearing key (<c>CertifiedKey</c>).
         /// </summary>
@@ -191,6 +201,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Client
         /// </summary>
         public const String KeepAliveRequestName = "keepalive@openssh.com";
 
+        // The connections of this process that are audited, across all clients.
+        private static   Int64                    auditedConnections;
+
         private readonly IDuplexPipe              pipe;
         private readonly SshTransport             transport;
         private readonly SshChannelMultiplexer    channelMultiplexer;
@@ -285,6 +298,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Client
         /// <exception cref="TimeoutException">Connecting took longer than <see cref="SSHClientOptions.ConnectTimeout"/>.</exception>
         /// <exception cref="SshAuthenticationException">None of the credentials was accepted.</exception>
         /// <exception cref="SshJumpHostException">A jump host could not be reached; the hops before it are closed again.</exception>
+        /// <exception cref="SshAuditException">The host key was accepted, and <see cref="SSHClientOptions.AuditSink"/> failed to record it.</exception>
         public static async ValueTask<SSHClient> Connect(String             host,
                                                          IPPort             port,
                                                          SSHClientOptions   Options,
@@ -348,9 +362,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Client
                                      HostKeysReceived     = null
                                  };
 
-            // The jump host's own options may name no DNS client: the server's resolves its name then.
+            // The jump host's own options may name no DNS client: the server's resolves its name then. Nor
+            // an audit sink, and a host key would go unrecorded because of a line somebody forgot.
             return options with {
                        DNSClient        = options.DNSClient ?? Server.DNSClient,
+                       AuditSink        = options.AuditSink ?? Server.AuditSink,
                        ProxyJump        = [],
                        JumpHostOptions  = null
                    };
@@ -382,6 +398,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Client
                                                            ).ConfigureAwait(false)
                                                  ),
                        $"{host}:{port}",
+                       $"{host}:{port}",
                        Options,
                        Through,
                        CancellationToken);
@@ -411,6 +428,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Client
 
             return Connect(_ => ValueTask.FromResult(Pipe),
                            (Pipe as DuplexPipe)?.RemoteSocket?.ToString() ?? "the connection given",
+                           (Pipe as DuplexPipe)?.RemoteSocket?.ToString(),
                            Options,
                            null,
                            CancellationToken);
@@ -441,6 +459,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Client
 
             return Connect(async connecting => await WebSocket.OpenAsync(connecting).ConfigureAwait(false),
                            WebSocket.RemoteURL.ToString(),
+                           $"{WebSocket.RemoteURL.Host}:{WebSocket.RemoteURL.Port}",   // the URL may carry a password
                            Options,
                            null,
                            CancellationToken);
@@ -449,11 +468,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Client
 
         #endregion
 
-        #region (private static) Connect (Open, Destination, Options, Through, CancellationToken)
+        #region (private static) Connect (Open, Destination, PeerEndpoint, Options, Through, CancellationToken)
 
         // Whichever way the connection is opened: the handshake, the authentication and the multiplexer.
         private static async ValueTask<SSHClient> Connect(Func<CancellationToken, ValueTask<IDuplexPipe>>  Open,
                                                           String                                           Destination,
+                                                          String?                                          PeerEndpoint,
                                                           SSHClientOptions                                 Options,
                                                           SSHClient?                                       Through,
                                                           CancellationToken                                CancellationToken)
@@ -461,6 +481,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Client
 
             IDuplexPipe?  pipe = null;
             SshTransport  transport;
+
+            var hostKeyAudit = Options.AuditSink is not null
+                                   ? new SshHostKeyAudit(
+                                         new SshAuditContext(
+                                             Options.AuditSink,
+                                             Interlocked.Increment(ref auditedConnections).ToString(),
+                                             PeerEndpoint,
+                                             SshRole.Client
+                                         ),
+                                         PeerEndpoint ?? Destination,
+                                         Options.VerifyHostKey
+                                     )
+                                   : null;
 
             using (var limit      = new CancellationTokenSource(Options.ConnectTimeout ?? Timeout.InfiniteTimeSpan, Options.ConnectClock))
             using (var connecting = CancellationTokenSource.CreateLinkedTokenSource(CancellationToken, limit.Token))
@@ -473,7 +506,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Client
 
                     transport = await SshTransport.ClientHandshakeAsync(
                                           pipe,
-                                          VerifyHostKey:      Options.VerifyHostKey,
+                                          VerifyHostKey:      hostKeyAudit is not null ? hostKeyAudit.Verify : Options.VerifyHostKey,
                                           RequireStrictKex:   Options.RequireStrictKex,
                                           CancellationToken:  connecting.Token
                                       ).ConfigureAwait(false);
@@ -486,6 +519,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Client
                     // otherwise keep the socket until the process ends.
                     if (pipe is not null)
                         await AbandonAsync(pipe).ConfigureAwait(false);
+
+                    if (hostKeyAudit is not null)
+                        await hostKeyAudit.RecordAsync().ConfigureAwait(false);
 
                     if (exception is OperationCanceledException && connecting.IsCancellationRequested && !CancellationToken.IsCancellationRequested)
                         throw new TimeoutException(FormattableString.Invariant($"Could not connect to {Destination} within {Options.ConnectTimeout!.Value.TotalSeconds:0.###} s."), exception);
@@ -500,6 +536,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Client
 
             try
             {
+
+                if (hostKeyAudit is not null)
+                    await hostKeyAudit.GrantAsync(CancellationToken).ConfigureAwait(false);
 
                 authenticated = await UserAuthentication.ClientAuthenticateAsync(
                                           transport,

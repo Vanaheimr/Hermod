@@ -106,7 +106,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
 
     /// <summary>
-    /// Thrown where somebody authenticated and is not let in, because the audit sink failed to record it.
+    /// Thrown where somebody authenticated and is not let in, or where a client accepted a host key and does
+    /// not sign in, because the audit sink failed to record it.
     /// </summary>
     public sealed class SshAuditException : Exception
     {
