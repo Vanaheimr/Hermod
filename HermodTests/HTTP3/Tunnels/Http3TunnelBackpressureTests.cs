@@ -38,7 +38,6 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP3.Tunnels
     /// while a watermark of bytes waits to go out.
     /// </summary>
     [TestFixture]
-    [NonParallelizable] // A write not done after 50 pump rounds counts as held back: beside other fixtures, one that is only late counts too, before the tunnel is full.
     public class Http3TunnelBackpressureTests
     {
 
@@ -53,31 +52,42 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP3.Tunnels
         private const int ChunkSize = 16 * 1024;
 
         /// <summary>
+        /// One round of both connections, their timers included: a pump wakes on a timer as well
+        /// as on traffic, and only a timer notices that a consumer has read and made room.
+        ///
+        /// Each round takes a millisecond of a clock that stands still otherwise. The pacer gives its
+        /// budget by the time that has passed, as a share of the round trip (RFC 9002 §7.7). On the
+        /// system's clock 50 rounds with nothing to send are over within 0.1 ms. After a round trip
+        /// that a busy machine had made long, that was too short for a budget, and a write that was
+        /// only late counted as held back, before the tunnel was full.
+        /// </summary>
+        private static void PumpOnce(FakeTimeProvider Clock, Http3ClientConnection Client, Http3ServerConnection Server)
+        {
+            Clock.Advance(TimeSpan.FromMilliseconds(1));
+            Client.CheckTimeouts();
+            Server.CheckTimeouts();
+            foreach (byte[] datagram in Client.GetDatagramsToSend())
+                Server.ProcessDatagram(datagram);
+            foreach (byte[] datagram in Server.GetDatagramsToSend())
+                Client.ProcessDatagram(datagram);
+        }
+
+        /// <summary>
         /// A client and a server with a raw tunnel between them: the server accepts every Extended
         /// CONNECT and hands its end of the tunnel out, never reading it itself.
         /// </summary>
         private sealed class Pair : IDisposable
         {
 
+            public required FakeTimeProvider       Clock        { get; init; }
             public required ServerCertificate      Certificate  { get; init; }
             public required Http3ClientConnection  Client       { get; init; }
             public required Http3ServerConnection  Server       { get; init; }
             public required Http3Tunnel            ClientTunnel { get; init; }
             public required Http3Tunnel            ServerTunnel { get; init; }
 
-            /// <summary>
-            /// One round of both connections, their timers included: a pump wakes on a timer as well
-            /// as on traffic, and only a timer notices that a consumer has read and made room.
-            /// </summary>
             public void Pump()
-            {
-                Client.CheckTimeouts();
-                Server.CheckTimeouts();
-                foreach (byte[] datagram in Client.GetDatagramsToSend())
-                    Server.ProcessDatagram(datagram);
-                foreach (byte[] datagram in Server.GetDatagramsToSend())
-                    Client.ProcessDatagram(datagram);
-            }
+                => PumpOnce(Clock, Client, Server);
 
             public void Dispose()
             {
@@ -91,25 +101,21 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP3.Tunnels
         private static Pair OpenPair()
         {
 
+            var          clock         = new FakeTimeProvider();
             var          cert          = ServerCertificate.CreateSelfSigned("localhost");
             Http3Tunnel? serverTunnel  = null;
 
             var server = new Http3ServerConnection(cert,
                                                    _ => new Http3Response { Status = 200, Body = [] },
-                                                   connectHandler: _ => new Http3ConnectResult { Status = 200, OnTunnel = tunnel => serverTunnel = tunnel });
+                                                   connectHandler: _ => new Http3ConnectResult { Status = 200, OnTunnel = tunnel => serverTunnel = tunnel },
+                                                   timeProvider: clock);
 
             var client = new Http3ClientConnection("localhost",
-                                                   certificateValidation: new CertificateValidationOptions { CustomTrustRoots = [cert.Certificate] });
+                                                   certificateValidation: new CertificateValidationOptions { CustomTrustRoots = [cert.Certificate] },
+                                                   timeProvider: clock);
 
             void Pump()
-            {
-                client.CheckTimeouts();
-                server.CheckTimeouts();
-                foreach (byte[] datagram in client.GetDatagramsToSend())
-                    server.ProcessDatagram(datagram);
-                foreach (byte[] datagram in server.GetDatagramsToSend())
-                    client.ProcessDatagram(datagram);
-            }
+                => PumpOnce(clock, client, server);
 
             client.Start();
             for (int round = 0; round < 20 && !client.HandshakeConfirmed; round++)
@@ -129,7 +135,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP3.Tunnels
             Assert.That(clientTunnel, Is.Not.Null, "the client's tunnel");
             Assert.That(serverTunnel, Is.Not.Null, "the server's tunnel");
 
-            return new Pair { Certificate = cert, Client = client, Server = server, ClientTunnel = clientTunnel!, ServerTunnel = serverTunnel! };
+            return new Pair { Clock = clock, Certificate = cert, Client = client, Server = server, ClientTunnel = clientTunnel!, ServerTunnel = serverTunnel! };
 
         }
 
