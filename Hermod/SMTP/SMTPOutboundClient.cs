@@ -135,12 +135,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                 // DKIM: with the key of the From: domain - unless the message carries a signature of
                 // that domain already, made before it was queued, so that the copy its sender kept
                 // is the message that was sent.
-                // A message given as octets is signed - and sent - as exactly those octets.
-                var asText     = messageOctets is not null ? MessageOctets.ToText(messageOctets) : messageContent;
-                var fromDomain = DkimSigning.FromDomain(asText);
+                // A message given as octets is signed - and sent - as exactly those octets; its header
+                // fields are read as UTF-8 (RFC 6532 §3.2), or a domain in U-labels is none.
+                var header     = messageOctets is not null ? Encoding.UTF8.GetString(MessageOctets.Header(messageOctets)) : messageContent;
+                var fromDomain = DkimSigning.FromDomain(header);
                 var signer     = (fromDomain is not null ? _dkimSignerFor?.Invoke(fromDomain) : null) ?? __dkimSigner;
 
-                var sign       = signer is not null && !(fromDomain is not null && DkimSigning.IsSignedBy(asText, fromDomain));
+                var sign       = signer is not null && !(fromDomain is not null && DkimSigning.IsSignedBy(header, fromDomain));
 
                 // A report of this host goes to a server that takes less than it needs in a form that
                 // server takes, signed anew; null where it goes as it is.
@@ -304,7 +305,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                         if (mxHosts.Count == 0)
                         {
                             _logger.Log(LogLevel.Warning, $"{_config.LocalHostname} is the best MX host of {targetDomain}; not delivering to itself");
-                            return SendResult.OwnPermFail(550, $"5.4.6 {_config.LocalHostname} is the best MX host of {targetDomain}: a routing loop");
+                            return SendResult.OwnPermFail(550, $"5.4.6 {EhloName} is the best MX host of {targetDomain}: a routing loop");
                         }
 
                     }
@@ -507,7 +508,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                 // not at fault, and a bounce would go back for every message sent meanwhile. It is
                 // tried again later, and says which host it is (RFC 3463 X.4.4, "unable to route").
                 if (route.Host is not null && noAddress.Count > 0)
-                    return SendResult.OwnTempFail(451, $"4.4.4 The smart host {route.Host} has no address, as its name servers say; " +
+                    return SendResult.OwnTempFail(451, $"4.4.4 The smart host {Idna.ToAscii(route.Host)} has no address, as its name servers say; " +
                                                        "the message is tried again later - is the smart host's name right?");
 
                 // RFC 5321 §5.1: "If MX records are present, but none of them are usable, or the
@@ -1595,7 +1596,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             => Idna.SameDomain(host, _config.LocalHostname);
 
         /// <summary>
-        /// The name the relay gives itself in EHLO and HELO. RFC 6531 §3.7.1: "the SMTPUTF8-aware
+        /// The name the relay gives itself in EHLO and HELO, and in a bounce. RFC 6531 §3.7.1: "the SMTPUTF8-aware
         /// SMTP client MUST send only ASCII (LDH label or A-label [RFC5890]) domains in the EHLO
         /// command" - a relay named in U-labels says its A-labels.
         /// </summary>

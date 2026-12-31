@@ -69,6 +69,21 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
             Assert.That(result.Status,        Is.EqualTo(SendStatus.PermFail));
             Assert.That(result.ResponseText,  Does.Contain("5.4.6"), "itself the best MX host: a routing loop");
+            Assert.That(result.ResponseText,  Does.Contain("relay.xn--bcher-kva.test").And.Not.Contain("ü"), "a bounce has it, and goes to servers without SMTPUTF8 too");
+
+        }
+
+
+        [Test]
+        public async Task A_smart_host_in_U_labels_without_an_address_is_named_in_A_labels()
+        {
+
+            var dns    = new ZoneDNS().Error("relay.xn--bcher-kva.test", DNSResourceRecordTypes.A,    DNSResponseCodes.NameError).
+                                       Error("relay.xn--bcher-kva.test", DNSResourceRecordTypes.AAAA, DNSResponseCodes.NameError);
+
+            var result = await Send(dns, SmartHost: "relay.bücher.test");
+
+            Assert.That(result.ResponseText,  Does.StartWith("4.4.4 The smart host relay.xn--bcher-kva.test has no address"), "a delay report or a bounce has it");
 
         }
 

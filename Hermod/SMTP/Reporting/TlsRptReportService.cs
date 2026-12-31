@@ -45,6 +45,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                                             ILogger                 logger)
     {
 
+        // The sender of the reports, as every server on their way takes it.
+        private readonly TlsRptReportingOptions _options = ReportSender.InSevenBit(options);
+
         #region Record(ev)
 
         /// <summary>
@@ -63,9 +66,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         public async Task RunAsync(CancellationToken ct)
         {
 
-            logger.Log(LogLevel.Info, $"TLS-RPT reporting active (full UTC days, checked every {Math.Clamp(options.Interval.TotalMinutes / 12, 1, 15):0} min)");
+            logger.Log(LogLevel.Info, $"TLS-RPT reporting active (full UTC days, checked every {Math.Clamp(_options.Interval.TotalMinutes / 12, 1, 15):0} min)");
 
-            var tick    = TimeSpan.FromMinutes(Math.Clamp(options.Interval.TotalMinutes / 12, 1, 15));
+            var tick    = TimeSpan.FromMinutes(Math.Clamp(_options.Interval.TotalMinutes / 12, 1, 15));
 
             while (!ct.IsCancellationRequested)
             {
@@ -119,8 +122,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                 return;
             }
 
-            var reportId = $"{report.WindowEnd.ToUnixTimeSeconds()}.{UUIDv7.Generate():N}@{options.ReportingDomain}";
-            var json     = TlsRptReportJson.Build(report, options.OrgName, options.ContactInfo, reportId);
+            var reportId = $"{report.WindowEnd.ToUnixTimeSeconds()}.{UUIDv7.Generate():N}@{_options.ReportingDomain}";
+            var json     = TlsRptReportJson.Build(report, _options.OrgName, _options.ContactInfo, reportId);
 
             foreach (var toAddress in policy.RuaMailto)
             {
@@ -134,7 +137,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                 await mailQueue.EnqueueAsync(new QueuedMail
                 {
                     Id             = UUIDv7.Generate().ToString("N"),
-                    EnvelopeFrom   = options.ReportFromAddress,
+                    EnvelopeFrom   = _options.ReportFromAddress,
                     EnvelopeTo     = [toAddress],
                     MessageContent = message,
                     TargetDomain   = destDomain,
@@ -153,21 +156,21 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
             var gz       = Gzip(json);
             var b64      = WrapBase64(Convert.ToBase64String(gz));
-            var filename = $"{options.ReportingDomain}!{report.PolicyDomain}!{report.WindowBegin.ToUnixTimeSeconds()}!{report.WindowEnd.ToUnixTimeSeconds()}.json.gz";
+            var filename = $"{_options.ReportingDomain}!{report.PolicyDomain}!{report.WindowBegin.ToUnixTimeSeconds()}!{report.WindowEnd.ToUnixTimeSeconds()}.json.gz";
             var boundary = "tlsrpt-" + UUIDv7.Generate().ToString("N");
             var date     = DateTimeOffset.UtcNow.ToString("ddd, dd MMM yyyy HH:mm:ss +0000", CultureInfo.InvariantCulture);
 
             var sb = new StringBuilder();
-            sb.Append("From: ").Append(options.ReportFromDisplay).Append("\r\n");
+            sb.Append("From: ").Append(_options.ReportFromDisplay).Append("\r\n");
             sb.Append("To: ").Append(toAddress).Append("\r\n");
             // RFC 8460 §5.3 subject convention.
             sb.Append("Subject: Report Domain: ").Append(report.PolicyDomain)
-              .Append(" Submitter: ").Append(options.ReportingDomain)
+              .Append(" Submitter: ").Append(_options.ReportingDomain)
               .Append(" Report-ID: <").Append(reportId).Append(">\r\n");
             sb.Append("TLS-Report-Domain: ").Append(report.PolicyDomain).Append("\r\n");
-            sb.Append("TLS-Report-Submitter: ").Append(options.ReportingDomain).Append("\r\n");
+            sb.Append("TLS-Report-Submitter: ").Append(_options.ReportingDomain).Append("\r\n");
             sb.Append("Date: ").Append(date).Append("\r\n");
-            sb.Append("Message-ID: <").Append(UUIDv7.Generate().ToString("N")).Append('@').Append(options.ReportingDomain).Append(">\r\n");
+            sb.Append("Message-ID: <").Append(UUIDv7.Generate().ToString("N")).Append('@').Append(_options.ReportingDomain).Append(">\r\n");
             sb.Append("Auto-Submitted: auto-generated\r\n");
             // RFC 8460 §5.3: "when sending failure reports via SMTP, Sending MTAs MUST NOT honor
             // MTA-STS or DANE TLSA failures" - a report on a domain's broken TLS must not wait for that
