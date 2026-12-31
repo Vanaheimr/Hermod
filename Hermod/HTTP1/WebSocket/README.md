@@ -49,7 +49,9 @@ Implemented (both server and client, unless noted):
 - Client handshake validation (RFC 6455 Section 4.1): HTTP status 101, the
   `Sec-WebSocket-Accept` hash, the `Upgrade: websocket` / `Connection: Upgrade`
   tokens, and rejection of any unsolicited extension or subprotocol in the
-  response.
+  response. A server that chooses a subprotocol nobody offered - or none, where
+  the client says `RequireSubprotocol` - is told with a close frame `1002`, as
+  it takes the connection for open.
 - Client nonces (`Sec-WebSocket-Key`) and all masking keys come from a
   cryptographically secure RNG (RFC 6455 Section 5.3 / 10.3).
 - Subprotocol negotiation (`Sec-WebSocket-Protocol`, e.g. `ocpp2.1`) with an

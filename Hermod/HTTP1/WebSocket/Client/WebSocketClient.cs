@@ -474,6 +474,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
 
         public IEnumerable<String>                  SecWebSocketProtocols                { get; }
 
+        /// <summary>
+        /// Whether the server has to choose one of the subprotocols offered. RFC 6455
+        /// lets it choose none, and leaves it to the client what to make of that: where
+        /// only the subprotocol says what is spoken, the client closes the connection
+        /// with 1002. Read with every attempt to connect; false by default.
+        /// </summary>
+        public Boolean                              RequireSubprotocol                   { get; set; }
+
         public Boolean                              CloseConnectionOnUnexpectedFrames    { get; set; } = false;
 
         /// <summary>
@@ -2009,14 +2017,73 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
                             webSocketUpgradeAccepted = false;
                         }
 
-                        // Step 6: The server must not select a subprotocol the client did not offer.
-                        else if (httpResponse.SecWebSocketProtocol is String responseProtocol &&
-                                 responseProtocol.Trim().IsNotNullOrEmpty() &&
-                                 !SecWebSocketProtocols.Any(p => p.Equals(responseProtocol.Trim(), StringComparison.Ordinal))) {
-                            ClientCloseMessage  = $"The server selected an unsolicited WebSocket subprotocol: '{responseProtocol}'!";
-                            networkingCancellationTokenSource.Cancel();
-                            webSocketUpgradeAccepted = false;
+                        // Step 6: The server must not select a subprotocol the client did not offer,
+                        //         and has to select one, where the client requires it.
+                        else
+                        {
+
+                            var responseProtocol  = httpResponse.SecWebSocketProtocol?.Trim();
+                            var wrongSubprotocol  = responseProtocol.IsNotNullOrEmpty()
+                                                        ? SecWebSocketProtocols.Any(p => p.Equals(responseProtocol, StringComparison.Ordinal))
+                                                              ? null
+                                                              : "The server selected an unsolicited WebSocket subprotocol"
+                                                        : RequireSubprotocol
+                                                              ? "The server selected no WebSocket subprotocol"
+                                                              : null;
+
+                            if (wrongSubprotocol is not null)
+                            {
+
+                                ClientCloseMessage = responseProtocol.IsNotNullOrEmpty()
+                                                         ? $"{wrongSubprotocol}: '{responseProtocol}'!"
+                                                         : $"{wrongSubprotocol}!";
+
+                                // The server has sent its 101 and takes the connection for open: it is
+                                // told why it ends. Nobody here is told of a connection, as none was made.
+                                if (HTTPStream is not null &&
+                                    (tcpClient?.Client is not null || http3Client is not null))
+                                {
+                                    await NewConnection(HTTPStream).Close(
+                                              WebSocketFrame.ClosingStatusCode.ProtocolError,
+                                              $"{wrongSubprotocol}!"
+                                          );
+                                }
+
+                                networkingCancellationTokenSource.Cancel();
+                                webSocketUpgradeAccepted = false;
+
+                            }
+
                         }
+
+                        // The WebSocket connection over what the upgrade was asked for on.
+                        WebSocketClientConnection NewConnection(Stream Transport)
+
+                            => http3Client is { } overHTTP3
+
+                                   // Over HTTP/3 there is no TCP socket: the ends are those of QUIC's.
+                                   ? new WebSocketClientConnection(
+                                         this,
+                                         overHTTP3.LocalEndPoint  is { } localEnd  ? IPSocket.FromIPEndPoint(localEnd)  : IPSocket.Zero,
+                                         overHTTP3.RemoteEndPoint is { } remoteEnd ? IPSocket.FromIPEndPoint(remoteEnd) : IPSocket.Zero,
+                                         Transport,
+                                         () => overHTTP3.Connection.IsClosed || overHTTP3.Connection.IsDraining,
+                                         httpRequest,
+                                         httpResponse,
+                                         CustomData:                  null,
+                                         SlowNetworkSimulationDelay:  null
+                                     )
+
+                                   : new WebSocketClientConnection(
+                                         this,
+                                         tcpClient!.Client,
+                                         tcpClient.GetStream(),
+                                         Transport,
+                                         httpRequest,
+                                         httpResponse,
+                                         CustomData:                  null,
+                                         SlowNetworkSimulationDelay:  null
+                                     );
 
                         if (!webSocketUpgradeAccepted)
                             waitingForHTTPResponse = httpResponse;
@@ -2044,31 +2111,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
                             ReconnectAttempts        = 0;
                             DuplicateRefusalsInARow  = 0;
 
-                            if (http3Client is { } overHTTP3)
-                                // Over HTTP/3 there is no TCP socket: the ends are those of QUIC's.
-                                webSocketClientConnection = new WebSocketClientConnection(
-                                                                this,
-                                                                overHTTP3.LocalEndPoint  is { } localEnd  ? IPSocket.FromIPEndPoint(localEnd)  : IPSocket.Zero,
-                                                                overHTTP3.RemoteEndPoint is { } remoteEnd ? IPSocket.FromIPEndPoint(remoteEnd) : IPSocket.Zero,
-                                                                HTTPStream,
-                                                                () => overHTTP3.Connection.IsClosed || overHTTP3.Connection.IsDraining,
-                                                                httpRequest,
-                                                                httpResponse,
-                                                                CustomData:                  null,
-                                                                SlowNetworkSimulationDelay:  null
-                                                            );
-
-                            else
-                                webSocketClientConnection = new WebSocketClientConnection(
-                                                                this,
-                                                                tcpClient!.Client,
-                                                                tcpClient.GetStream(),
-                                                                HTTPStream,
-                                                                httpRequest,
-                                                                httpResponse,
-                                                                CustomData:                  null,
-                                                                SlowNetworkSimulationDelay:  null
-                                                            );
+                            webSocketClientConnection = NewConnection(HTTPStream);
 
                             webSocketClientConnection.MaxBackpressure         = MaxBackpressure;
                             webSocketClientConnection.BackpressureBehaviour   = BackpressureBehaviour;
