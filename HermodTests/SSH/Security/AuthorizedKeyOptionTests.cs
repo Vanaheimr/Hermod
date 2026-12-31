@@ -241,7 +241,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
 
                 try
                 {
-                    var forward = await SshRemoteForwarding.RequestRemoteForward(client.Multiplexer, "127.0.0.1", IPPort.Parse((FreeLoopbackPort()).ToUInt16()),
+                    // Port 0: the server binds whatever port it gets. A port found free here and asked
+                    // for after could be taken in between, and the control would fail for that.
+                    var forward = await SshRemoteForwarding.RequestRemoteForward(client.Multiplexer, "127.0.0.1", IPPort.Zero,
                                                                                        "127.0.0.1", IPPort.Parse(9), CancellationToken);
                     await forward.DisposeAsync();
                     return true;
@@ -257,15 +259,6 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
                 await server.DisposeAsync();
             }
 
-        }
-
-        private static IPPort FreeLoopbackPort()
-        {
-            var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
-            listener.Start();
-            var port = IPPort.Parse(((System.Net.IPEndPoint) listener.LocalEndpoint).Port);
-            listener.Stop();
-            return port;
         }
 
         #endregion

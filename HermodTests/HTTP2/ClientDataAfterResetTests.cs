@@ -128,6 +128,33 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP2
 
         }
 
+        /// <summary>
+        /// The next <paramref name="Length"/> bytes of DATA the client sends on
+        /// <paramref name="StreamId"/>, one line per frame, with its length.
+        /// </summary>
+        private static async Task<List<String>> SentUntilDataOfAsync(HoldingH2Transport  Transport,
+                                                                     UInt32              StreamId,
+                                                                     Int64               Length)
+        {
+
+            var sent = new List<String>();
+
+            while (Length > 0)
+            {
+
+                var frame  = await Transport.NextFrameOnAsync(StreamId);
+                var bytes  = frame.Payload?.Length ?? 0;
+
+                sent.Add($"{frame.StreamId} {frame.Type} ({bytes} bytes)");
+
+                Length    -= bytes;
+
+            }
+
+            return sent;
+
+        }
+
         private static String? Field(List<(String Name, String Value)> Fields, String Name)
 
             => Fields.FirstOrDefault(field => field.Name == Name).Value;
@@ -691,12 +718,20 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP2
 
             // Read while it is written: the transport's pipe takes less than the
             // whole connection window before the other end reads.
-            var reading     = SentUntilHeadersOfAsync(transport, decoder, 5);
+            var reading     = SentUntilDataOfAsync(transport, first.StreamId, InitialConnectionWindow - 15);
 
             await first.WriteAsync(new Byte[InitialConnectionWindow - 15]).WaitAsync(HoldingH2Transport.StepTimeout);
 
-            var other       = StartUploadAsync(connection, "/other");
+            // The write returns before the writer loop is done with it: the last
+            // frame is in the buffer until the loop flushes it. Were the other
+            // request's HEADERS in there by then, the loop would send them along,
+            // be the one that is held in them, and never come to the second
+            // upload. So that request starts once the frame has arrived.
             var firstSent   = await reading;
+
+            var other       = StartUploadAsync(connection, "/other");
+
+            firstSent.AddRange(await SentUntilHeadersOfAsync(transport, decoder, 5));
 
             var dropped     = second.WriteAsync(ASCII("after the reset"));
 
