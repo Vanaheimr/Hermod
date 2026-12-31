@@ -134,20 +134,27 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
             if (String.IsNullOrWhiteSpace(Text))
                 return false;
 
-            var text = Text.Trim();
-            var r    = ListIdPattern.Match(text);
+            // Not with regular expressions: they try every blank before the bracket, and every dot
+            // of the id, as the place where it might go on - the square of the length of a value
+            // that is none.
+            var text    = Text.Trim();
+            var bracket = text.LastIndexOf('<');
 
-            if (r.Success)
+            if (bracket >= 0 && text.EndsWith('>') && IsId(text.AsSpan()[(bracket + 1)..^1]))
             {
 
-                var name = EncodedWords.Decode(MailboxAddress.Unquote(r.Groups[1].Value)).Trim();
+                var phrase = text[..bracket].TrimEnd();
 
-                ListId = new ListId(name, r.Groups[2].Value.Trim());
+                if (phrase.Contains('\n'))
+                    return false;
+
+                ListId = new ListId(EncodedWords.Decode(MailboxAddress.Unquote(phrase)).Trim(),
+                                    text[(bracket + 1)..^1]);
                 return true;
 
             }
 
-            if (BareIdPattern.IsMatch(text))
+            if (!text.Contains('"') && IsId(text))
             {
                 ListId = new ListId("", text);
                 return true;
@@ -157,8 +164,20 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
 
         }
 
-        private static readonly Regex ListIdPattern  = new (@"^(.*?)\s*<([^<>\s@]+\.[^<>\s@]+)>\s*$", RegexOptions.CultureInvariant);
-        private static readonly Regex BareIdPattern  = new (@"^[^<>\s@""]+\.[^<>\s@""]+$",           RegexOptions.CultureInvariant);
+        /// <summary>
+        /// Whether a text has the form of an id: a dot that is neither its first nor its last
+        /// character, and no bracket, no "@" and no white space.
+        /// </summary>
+        private static Boolean IsId(ReadOnlySpan<Char> Id)
+        {
+
+            foreach (var character in Id)
+                if (character is '<' or '>' or '@' || Char.IsWhiteSpace(character))
+                    return false;
+
+            return Id.Length > 2 && Id[1..^1].Contains('.');
+
+        }
 
         #endregion
 

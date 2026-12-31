@@ -130,6 +130,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             if (name.Length == 0)
                 return null;
 
+            // RFC 1035 §2.3.4: a name has 255 octets or less, which are 253 characters as it is
+            // written. A longer one is no name - and each of its labels would be looked up.
+            if (name.Length > MaxNameLength)
+                return null;
+
             var labels = name.Split('.');
             var n      = labels.Length;
 
@@ -232,6 +237,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                     return false;
             return true;
         }
+
+        private const Int32 MaxNameLength = 253;
 
         private static String Join(String[] labels, Int32 start, Int32 count)
             => String.Join('.', labels, start, count);

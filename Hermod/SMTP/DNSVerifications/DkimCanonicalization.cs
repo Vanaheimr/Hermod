@@ -184,8 +184,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                 // EndsWith(String) compares under the current culture, which leaves out what has
                 // no weight in its collation: a last line of a control character - a DOS
                 // end-of-file, an ESC, a DEL, text by RFC 5322 §3.5 - was taken for an empty one.
-                while (result.EndsWith("\r\n\r\n", StringComparison.Ordinal))
-                    result = result[..^2];
+                // They are counted first and cut off once: cut off one by one, the body is copied
+                // for each of them, and whoever has a DKIM key in the DNS can send millions.
+                var end = result.Length;
+
+                while (end >= 4 && result.AsSpan(end - 4, 4).SequenceEqual("\r\n\r\n"))
+                    end -= 2;
+
+                result = result[..end];
 
                 if (!result.EndsWith("\r\n", StringComparison.Ordinal))
                     result += "\r\n";
@@ -212,8 +218,21 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                                                   String                 method)
         {
 
-            var sb   = new StringBuilder();
-            var used = new Dictionary<String, Int32>(StringComparer.OrdinalIgnoreCase);
+            var sb = new StringBuilder();
+
+            // The fields of each name, the last one on top. The sender chooses both how many names
+            // h= has and how many fields the message: the fields are not gone through for each name.
+            var remaining = new Dictionary<String, Stack<DkimHeaderField>>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var field in fields)
+            {
+
+                if (!remaining.TryGetValue(field.Name, out var ofThisName))
+                    remaining.Add(field.Name, ofThisName = new Stack<DkimHeaderField>());
+
+                ofThisName.Push(field);
+
+            }
 
             foreach (var rawName in signedHeaderNames)
             {
@@ -222,14 +241,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                 if (name.Length == 0)
                     continue;
 
-                var occurrences = fields.Where(f => f.Name.Equals(name, StringComparison.OrdinalIgnoreCase)).ToList();
-                var already     = used.GetValueOrDefault(name, 0);
-
                 // Take instances from the bottom of the header block upward.
-                if (already < occurrences.Count)
-                    sb.Append(CanonicalizeHeader(occurrences[occurrences.Count - 1 - already], method)).Append("\r\n");
-
-                used[name] = already + 1;
+                if (remaining.TryGetValue(name, out var instances) && instances.TryPop(out var instance))
+                    sb.Append(CanonicalizeHeader(instance, method)).Append("\r\n");
 
             }
 

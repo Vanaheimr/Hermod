@@ -632,20 +632,48 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         private static String WithoutComments(String Value)
         {
 
-            String before;
+            var text   = new StringBuilder(Value.Length);
+            var opened = new Stack<Int32>();
 
-            do
+            for (var i = 0; i < Value.Length; i++)
             {
-                before = Value;
-                Value  = Comment.Replace(Value, " ");
-            }
-            while (Value != before);
 
-            return Value.Trim();
+                switch (Value[i])
+                {
+
+                    case '(':
+                        opened.Push(text.Length);
+                        text.Append('(');
+                        break;
+
+                    // What was opened last is closed: the comment, and all that was in it, goes.
+                    case ')' when opened.TryPop(out var start):
+                        text.Length = start;
+                        text.Append(' ');
+                        break;
+
+                    // quoted-pair = "\" (VCHAR / WSP): a parenthesis after it is one of the text.
+                    case '\\' when opened.Count > 0 && i + 1 < Value.Length && Value[i + 1] != '\n':
+                        text.Append('\\').Append(Value[++i]);
+                        break;
+
+                    // A "\" that quotes nothing is in no comment.
+                    case '\\':
+                        opened.Clear();
+                        text.Append('\\');
+                        break;
+
+                    default:
+                        text.Append(Value[i]);
+                        break;
+
+                }
+
+            }
+
+            return text.ToString().Trim();
 
         }
-
-        private static readonly Regex Comment = new (@"\((?:[^()\\]|\\.)*\)", RegexOptions.CultureInvariant);
 
     }
 
