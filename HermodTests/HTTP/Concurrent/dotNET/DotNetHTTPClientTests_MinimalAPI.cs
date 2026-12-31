@@ -21,7 +21,6 @@ using System.Net;
 using System.Text;
 
 using org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP;
-using org.GraphDefined.Vanaheimr.Illias;
 
 #endregion
 
@@ -32,7 +31,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.Concurrent
     /// Tests between .NET HTTP clients and Hermod HTTP servers.
     /// </summary>
     /// <remarks>
-    /// A thousand requests at once queue up in the thread pool of the process,
+    /// A thousand requests, many of them at once, queue up in the thread pool of the process,
     /// and whatever ran beside them waited behind them: up to ten seconds, where
     /// other tests allow a request five. So nothing runs beside them.
     /// </remarks>
@@ -54,69 +53,40 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.Concurrent
 
         #endregion
 
-        private async Task<Tuple<HttpResponseMessage?, TimeSpan>> POST_Timestamped(string URL,
-                                                                                   string HTTPBody)
-        {
+        #region (private) POST(URL, HTTPBody)
 
-            var startTime = Timestamp.Now;
+        /// <summary>
+        /// The status code and the body of the answer, or 0 and why there was none.
+        /// </summary>
+        private static async Task<(Int32 StatusCode, String? Body)> POST(String  URL,
+                                                                         String  HTTPBody)
+        {
 
             try
             {
 
-                var response = await new HttpClient().PostAsync(URL,
-                                                                  new StringContent(
-                                                                      HTTPBody,
-                                                                      Encoding.UTF8,
-                                                                      "text/plain"
-                                                                  ));
+                using var httpClient  = new HttpClient();
+                using var response    = await httpClient.PostAsync(
+                                                  URL,
+                                                  new StringContent(
+                                                      HTTPBody,
+                                                      Encoding.UTF8,
+                                                      "text/plain"
+                                                  )
+                                              );
 
-                var runtime = Timestamp.Now - startTime;
-
-                return new Tuple<HttpResponseMessage?, TimeSpan>(response,
-                                                                 runtime);
+                return ((Int32) response.StatusCode,
+                        await response.Content.ReadAsStringAsync());
 
             }
-            catch
+            catch (Exception e)
             {
-                return new Tuple<HttpResponseMessage?, TimeSpan>(null,
-                                                                 Timestamp.Now - startTime);
+                return (0, $"{e.GetType().Name}: {e.Message}");
             }
-
-            //     System.Net.Http.HttpRequestException : Es konnte keine Verbindung hergestellt werden, da der Zielcomputer die Verbindung verweigerte. (127.0.0.1:82)
-            //   ----> System.Net.Sockets.SocketException : Es konnte keine Verbindung hergestellt werden, da der Zielcomputer die Verbindung verweigerte.
-            // 
-            //   Stack Trace: 
-            // HttpConnectionPool.ConnectToTcpHostAsync(String host, Int32 port, HttpRequestMessage initialRequest, Boolean async, CancellationToken cancellationToken)
-            // HttpConnectionPool.ConnectAsync(HttpRequestMessage request, Boolean async, CancellationToken cancellationToken)
-            // HttpConnectionPool.CreateHttp11ConnectionAsync(HttpRequestMessage request, Boolean async, CancellationToken cancellationToken)
-            // HttpConnectionPool.AddHttp11ConnectionAsync(QueueItem queueItem)
-            // TaskCompletionSourceWithCancellation`1.WaitWithCancellationAsync(CancellationToken cancellationToken)
-            // HttpConnectionWaiter`1.WaitForConnectionAsync(Boolean async, CancellationToken requestCancellationToken)
-            // HttpConnectionPool.SendWithVersionDetectionAndRetryAsync(HttpRequestMessage request, Boolean async, Boolean doRequestAuth, CancellationToken cancellationToken)
-            // RedirectHandler.SendAsync(HttpRequestMessage request, Boolean async, CancellationToken cancellationToken)
-            // HttpClient.<SendAsync>g__Core|83_0(HttpRequestMessage request, HttpCompletionOption completionOption, CancellationTokenSource cts, Boolean disposeCts, CancellationTokenSource pendingRequestsCts, CancellationToken originalCancellationToken)
-            // DotNetHTTPClientTests.POST_Timestamped(String URL, String HTTPBody) line 103
-            // DotNetHTTPClientTests.HTTPClientTest_Concurrent_001() line 131
-            // GenericAdapter`1.BlockUntilCompleted()
-            // NoMessagePumpStrategy.WaitForCompletion(AwaitAdapter awaiter)
-            // AsyncToSyncAdapter.Await(Func`1 invoke)
-            // TestMethodCommand.RunTestMethod(TestExecutionContext context)
-            // TestMethodCommand.Execute(TestExecutionContext context)
-            // <>c__DisplayClass4_0.<PerformWork>b__0()
-            // <>c__DisplayClass1_0`1.<DoIsolated>b__0(Object _)
-            // ExecutionContext.RunInternal(ExecutionContext executionContext, ContextCallback callback, Object state)
-            // --- End of stack trace from previous location ---
-            // ExecutionContext.RunInternal(ExecutionContext executionContext, ContextCallback callback, Object state)
-            // ContextUtils.DoIsolated(ContextCallback callback, Object state)
-            // ContextUtils.DoIsolated[T](Func`1 func)
-            // SimpleWorkItem.PerformWork()
-            // --SocketException
-            // AwaitableSocketAsyncEventArgs.ThrowException(SocketError error, CancellationToken cancellationToken)
-            // IValueTaskSource.GetResult(Int16 token)
-            // Socket.<ConnectAsync>g__WaitForConnectWithCancellation|281_0(AwaitableSocketAsyncEventArgs saea, ValueTask connectTask, CancellationToken cancellationToken)
-            // HttpConnectionPool.ConnectToTcpHostAsync(String host, Int32 port, HttpRequestMessage initialRequest, Boolean async, CancellationToken cancellationToken)
 
         }
+
+        #endregion
 
         #region HTTPClientTest_Concurrent_001()
 
@@ -124,32 +94,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.Concurrent
         public async Task HTTPClientTest_Concurrent_001()
         {
 
-            var startTime = Timestamp.Now;
-            var httpRequests = new List<Task<Tuple<HttpResponseMessage?, TimeSpan>>>();
-
-            for (var i = 0; i < 1000; i++)
-                httpRequests.Add(POST_Timestamped($"{BaseURL}/mirror/httpBody", i.ToString()));
-
-            var responeses = await Task.WhenAll(httpRequests.ToArray());
-
-            var runtime1 = (Timestamp.Now - startTime).TotalSeconds;
-
-            var responseTuples = responeses.Where(response => response.Item1 is not null).
-                                                 Select(response => new Tuple<string, string, TimeSpan>(
-                                                                         response.Item1!.Content.ReadAsStringAsync().GetAwaiter().GetResult(),
-                                                                         response.Item1!.RequestMessage!.Content!.ReadAsStringAsync().GetAwaiter().GetResult(),
-                                                                         response.Item2!
-                                                                     )).
-                                                 ToArray();
-
-            var responseErrors = responseTuples.Where(tuple => tuple.Item1 != tuple.Item2.Reverse()).
-                                                 ToArray();
-
-            var minRuntime = responseTuples.Min(tuple => tuple.Item3.TotalMilliseconds);
-            var maxRuntime = responseTuples.Max(tuple => tuple.Item3.TotalMilliseconds);
-            var avgRuntime = responseTuples.Average(tuple => tuple.Item3.TotalMilliseconds);
-
-            var runtime2 = (Timestamp.Now - startTime).TotalSeconds;
+            MirroredAnswers.AreAllRight(
+                await MirroredAnswers.To(
+                          1000,
+                          number => POST($"{BaseURL}/mirror/httpBody", number.ToString())
+                      )
+            );
 
         }
 

@@ -52,7 +52,6 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.Concurrent
         public async Task HTTPClientTest_Concurrent_001()
         {
 
-            var startTime     = Timestamp.Now;
             var httpClients   = new List<HTTPClient>();
             var httpRequests  = new List<Task<HTTPResponse>>();
 
@@ -68,30 +67,18 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.Concurrent
                 httpRequests.Add(
                     httpClient.POST(
                         HTTPPath.Root + "mirror" + "httpBody",
-                        i.ToString().ToUTF8Bytes(),//.PadLeft(4, '0').ToUTF8Bytes();
+                        i.ToString().ToUTF8Bytes(),
                         HTTPContentType.Text.PLAIN
                     )
                 );
             }
 
-            var responeses      = await Task.WhenAll(httpRequests.ToArray());
+            var responses = await Task.WhenAll(httpRequests.ToArray());
 
             foreach (var httpClient in httpClients)
                 await httpClient.DisposeAsync();
 
-            var runtime         = Timestamp.Now - startTime;
-
-            var responseTuples  = responeses.    Select (response => new Tuple<String, String, TimeSpan>(response.HTTPRequest?.HTTPBodyAsUTF8String ?? "xxxx",
-                                                                                                            response.             HTTPBodyAsUTF8String ?? "yyyy",
-                                                                                                            response.Runtime)).
-                                                    ToArray();
-
-            var responseErrors  = responseTuples.Where  (tuple    => tuple.Item1 != tuple.Item2.Reverse()).
-                                                    ToArray();
-
-            var minRuntime      = responseTuples.Min    (tuple   => tuple.Item3.TotalMicroseconds);
-            var maxRuntime      = responseTuples.Max    (tuple   => tuple.Item3.TotalMicroseconds);
-            var avgRuntime      = responseTuples.Average(tuple   => tuple.Item3.TotalMicroseconds);
+            MirroredAnswers.AreAllRight(responses.Select(response => ((Int32) response.HTTPStatusCode.Code, response.HTTPBodyAsUTF8String)));
 
         }
 
