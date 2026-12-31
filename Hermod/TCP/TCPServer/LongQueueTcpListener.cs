@@ -88,8 +88,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.TCP
         /// <summary>
         /// Bind and listen. Does nothing when this listener listens already.
         /// </summary>
-        /// <param name="Waiting">How many clients may wait to be accepted. The operating system may still allow fewer: on Linux, net.core.somaxconn.</param>
-        public void Listen(Int32 Waiting)
+        /// <param name="Waiting">How many clients may wait to be accepted; as many as the operating system allows, if not given. It may allow fewer than asked for: on Linux, net.core.somaxconn.</param>
+        public void Listen(Int32 Waiting = Int32.MaxValue)
         {
 
             if (!OperatingSystem.IsWindows() || Waiting <= WindowsBacklog)

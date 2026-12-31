@@ -252,7 +252,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                 foreach (var address in serverConfig.ListenAddresses)
                 {
 
-                    var listener = new TcpListener(address, port.ToInt32());
+                    var listener = new LongQueueTcpListener(address, port.ToUInt16());
 
                     // Before the bind: one that fails leaves its socket open, and it is closed
                     // with the others.
@@ -261,10 +261,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                     if (address.AddressFamily == AddressFamily.InterNetworkV6)
                         listener.Server.DualMode = false;
 
-                    listener.Start();
-                    endPoints.Add((System.Net.IPEndPoint) listener.LocalEndpoint);
+                    listener.Listen();
+                    endPoints.Add(listener.BoundTo);
 
-                    accepting.Add((listener.AcceptTcpClientAsync, isSubmissionPort, implicitTls));
+                    accepting.Add((listener.Accept, isSubmissionPort, implicitTls));
 
                 }
 

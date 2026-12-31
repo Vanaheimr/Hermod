@@ -17,9 +17,6 @@
 
 #region Usings
 
-using System.Net.Sockets;
-using System.Text;
-
 using NUnit.Framework;
 
 #endregion
@@ -40,77 +37,6 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.TCP
     public class ManyClientsWaitingTests
     {
 
-        #region Data
-
-        /// <summary>
-        /// How many clients wait at each address: more than the 200 of Windows.
-        /// </summary>
-        private const           Int32     Waiting  = 300;
-
-        /// <summary>
-        /// For what is certain to come, on a machine that may be busy.
-        /// </summary>
-        private static readonly TimeSpan  Patience = TimeSpan.FromSeconds(30);
-
-        #endregion
-
-
-        #region (private static) Connect(Address, Port, CancellationToken)
-
-        /// <summary>
-        /// A client connected to the given address, or why there is none.
-        /// </summary>
-        private static async Task<(TcpClient? Client, String? Refusal)> Connect(System.Net.IPAddress  Address,
-                                                                                UInt16                Port,
-                                                                                CancellationToken     CancellationToken)
-        {
-
-            var client = new TcpClient(Address.AddressFamily);
-
-            try
-            {
-
-                await client.ConnectAsync(Address, Port, CancellationToken);
-
-                return (client, null);
-
-            }
-            catch (Exception e) when (e is SocketException or OperationCanceledException)
-            {
-
-                client.Dispose();
-
-                return (null, $"{Address}: {e.Message}");
-
-            }
-
-        }
-
-        #endregion
-
-        #region (private static) Echo   (Client, CancellationToken)
-
-        /// <summary>
-        /// What the echo server says to the "ping" of the given client.
-        /// </summary>
-        private static async Task<String> Echo(TcpClient          Client,
-                                               CancellationToken  CancellationToken)
-        {
-
-            var stream = Client.GetStream();
-
-            await stream.WriteAsync(Encoding.ASCII.GetBytes("ping"), CancellationToken);
-
-            var echo = new Byte[4];
-            var read = await stream.ReadAtLeastAsync(echo, echo.Length, throwOnEndOfStream: false, CancellationToken);
-
-            return Encoding.ASCII.GetString(echo, 0, read);
-
-        }
-
-        #endregion
-
-
         #region TheyWait_AndAreServed(StartedAgain)
 
         /// <summary>
@@ -121,11 +47,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.TCP
         /// </summary>
         [TestCase(false)]
         [TestCase(true)]
-        [Platform(Exclude = "MacOsX", Reason = "kern.ipc.somaxconn lets no more than 128 clients wait there, and a program cannot ask for more")]
+        [Platform(Exclude = "MacOsX", Reason = WaitingClients.NotOnMacOS)]
         public async Task TheyWait_AndAreServed(Boolean StartedAgain)
         {
 
-            using var timeout     = new CancellationTokenSource(Patience);
+            using var timeout      = new CancellationTokenSource(WaitingClients.Patience);
             await using var server = new TCPEchoTestServer(IPvXAddress.Localhost, IPPort.Auto);
 
             if (StartedAgain)
@@ -140,43 +66,28 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.TCP
 
             server.OnTCPServerStarted += (tcpServer, timestamp, eventTrackingId, message) => mayAccept.Task;
 
-            var clients   = Array.Empty<(TcpClient? Client, String? Refusal)>();
-
             try
             {
 
                 await server.Start();
 
-                clients = await Task.WhenAll(
-                                    Enumerable.Range(0, 2 * Waiting).
-                                               Select(number => Connect(
-                                                                    number % 2 == 0
-                                                                        ? System.Net.IPAddress.Loopback
-                                                                        : System.Net.IPAddress.IPv6Loopback,
-                                                                    server.TCPPort.ToUInt16(),
-                                                                    timeout.Token
-                                                                ))
-                                );
+                var port          = server.TCPPort.ToUInt16();
 
-                var refusals = clients.Where(client => client.Client is null).ToArray();
-
-                Assert.That(refusals.Length, Is.Zero, $"Clients that were not let in, the first: {refusals.FirstOrDefault().Refusal}");
+                using var clients = await WaitingClients.Connect(
+                                              timeout.Token,
+                                              new System.Net.IPEndPoint(System.Net.IPAddress.Loopback,     port),
+                                              new System.Net.IPEndPoint(System.Net.IPAddress.IPv6Loopback, port)
+                                          );
 
                 mayAccept.SetResult();
 
-                var answers = await Task.WhenAll(clients.Select(client => Echo(client.Client!, timeout.Token)));
-
-                Assert.That(answers, Has.All.EqualTo("ping"));
+                Assert.That(await clients.HearText(4, timeout.Token, "ping"), Has.All.EqualTo("ping"));
 
             }
             finally
             {
-
+                // A server that does not get to accept does not get to stop either.
                 mayAccept.TrySetResult();
-
-                foreach (var (client, _) in clients)
-                    client?.Dispose();
-
             }
 
         }

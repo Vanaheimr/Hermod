@@ -20,6 +20,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP2
 
     using org.GraphDefined.Vanaheimr.Hermod.ACME;
     using org.GraphDefined.Vanaheimr.Hermod.HTTP;
+    using org.GraphDefined.Vanaheimr.Hermod.TCP;
     using System.Collections.Concurrent;
     using System.Net;
     using System.Net.Security;
@@ -320,14 +321,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP2
             using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cts.Token, ExternalToken);
             var       token     = linkedCts.Token;
 
-            var listener = new TcpListener(endpoint);
+            var listener = new LongQueueTcpListener(endpoint.Address, (UInt16) endpoint.Port);
 
             if (dualMode && endpoint.AddressFamily == AddressFamily.InterNetworkV6)
                 listener.Server.DualMode = true;
 
             try
             {
-                listener.Start();
+                listener.Listen();
             }
             catch (Exception e)
             {
@@ -339,9 +340,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP2
                 throw;
             }
 
-            boundEndPoint.TrySetResult((IPEndPoint) listener.LocalEndpoint);
+            boundEndPoint.TrySetResult(listener.BoundTo);
 
-            HTTP2EventSource.Log.ServerListening(listener.LocalEndpoint.ToString()!);
+            HTTP2EventSource.Log.ServerListening(listener.BoundTo.ToString());
 
             try
             {
@@ -349,7 +350,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP2
                 while (!token.IsCancellationRequested)
                 {
 
-                    var tcpClient = await listener.AcceptTcpClientAsync(token);
+                    var tcpClient = await listener.Accept(token);
 
                     // Disable Nagle. HTTP/2 is unusually exposed to it: the protocol
                     // deliberately emits small control frames (SETTINGS ACK,
