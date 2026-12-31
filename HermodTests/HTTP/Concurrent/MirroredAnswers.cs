@@ -37,10 +37,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.Concurrent
         /// How many requests are on their way at the same time.
         /// </summary>
         /// <remarks>
-        /// Windows lets 200 connections wait at a listening socket, however many the server asked
-        /// for, and refuses the next one. Every request here has a connection of its own, and the
-        /// server accepts them on the threads the requests keep busy: with a thousand at once, up
-        /// to 214 of them were refused.
+        /// Windows lets 200 connections wait at the listening socket of Kestrel, however many it
+        /// asked for, and refuses the next one. Every request here has a connection of its own,
+        /// and the server accepts them on the threads the requests keep busy: with a thousand at
+        /// once, up to 214 of them were refused. Hermod's own server has room for them all.
         /// </remarks>
         private const Int32 AtOnce = 150;
 

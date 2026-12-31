@@ -24,6 +24,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 
 using org.GraphDefined.Vanaheimr.Hermod.DNS;
+using org.GraphDefined.Vanaheimr.Hermod.TCP;
 
 #endregion
 
@@ -238,7 +239,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                         if (socket.LocalEndPoint is System.Net.IPEndPoint endPoint)
                             endPoints.Add(endPoint);
 
-                        accepting.Add((async token => AsTcpClient(await socket.AcceptAsync(token)), isSubmissionPort, implicitTls));
+                        accepting.Add((async token => (await socket.AcceptAsync(token)).AsTcpClient(), isSubmissionPort, implicitTls));
 
                     }
 
@@ -349,23 +350,6 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
         }
 
         #endregion
-
-        /// <summary>
-        /// A TcpClient around a socket accepted on a handed-over listener - the form a session
-        /// takes. TcpClient has no public constructor for a connected socket, and the one it
-        /// opens of its own is closed before it is replaced.
-        /// </summary>
-        private static TcpClient AsTcpClient(Socket Accepted)
-        {
-
-            var client = new TcpClient(Accepted.AddressFamily);
-
-            client.Client.Dispose();
-            client.Client = Accepted;
-
-            return client;
-
-        }
 
         private async Task AcceptConnections(Func<CancellationToken, ValueTask<TcpClient>>  accept,
                                              Boolean                                        isSubmissionPort,

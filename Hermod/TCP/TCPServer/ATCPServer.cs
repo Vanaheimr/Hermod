@@ -63,8 +63,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod
         /// readonly, because Start() makes them again for a server that was
         /// stopped - see there.
         /// </summary>
-        private                    TcpListener?                               tcpListenerIPv6;
-        private                    TcpListener?                               tcpListenerIPv4;
+        private                    LongQueueTcpListener?                      tcpListenerIPv6;
+        private                    LongQueueTcpListener?                      tcpListenerIPv4;
 
         /// <summary>
         /// Whether the operating system chose this server's port rather than
@@ -281,7 +281,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod
         public TimeSpan                          ConnectionTimeout                      { get; set; }
 
         /// <summary>
-        /// The maximum number of concurrent TCP client connections.
+        /// The maximum number of concurrent TCP client connections. As many may wait to
+        /// be accepted, where the operating system allows it.
         /// </summary>
         public UInt32                            MaxClientConnections                   { get; }
 
@@ -699,7 +700,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod
                 if (this.IPAddress.IsIPv6)
                 {
 
-                    this.tcpListenerIPv6     = new TcpListener(
+                    this.tcpListenerIPv6     = new LongQueueTcpListener(
                                                    this.IPAddress.ToDotNet(),
                                                    choosing ? (UInt16) 0 : this.TCPPort.ToUInt16()
                                                );
@@ -709,11 +710,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod
                         tcpListenerIPv6.Server.DualMode = true;
 
                     if (choosing)
-                        tcpListenerIPv6.Start((Int32) this.MaxClientConnections);
+                        tcpListenerIPv6.Listen((Int32) this.MaxClientConnections);
 
                     // When the TCP port was == 0, then IPv6 will choose a random port!
-                    var localEndpoint        = tcpListenerIPv6?.LocalEndpoint as IPEndPoint ?? throw new Exception("The TCP listener's local endpoint is not an IPEndPoint!");
-                    this.TCPPort             = IPPort.Parse(localEndpoint.Port);
+                    this.TCPPort             = IPPort.Parse(tcpListenerIPv6.BoundTo.Port);
 
                 }
 
@@ -737,12 +737,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod
                 try
                 {
 
-                    this.tcpListenerIPv4     = new TcpListener(
+                    this.tcpListenerIPv4     = new LongQueueTcpListener(
                                                    IPv4Address.Localhost,
                                                    this.TCPPort.ToUInt16()
                                                );
 
-                    tcpListenerIPv4.Start((Int32) this.MaxClientConnections);
+                    tcpListenerIPv4.Listen((Int32) this.MaxClientConnections);
 
                     break;
 
@@ -779,7 +779,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod
             if (this.IPAddress.IsIPv4 && this.IPAddress.IsLocalhost && tcpListenerIPv4 is null)
             {
 
-                this.tcpListenerIPv4         = new TcpListener(
+                this.tcpListenerIPv4         = new LongQueueTcpListener(
                                                    IPv4Address.Localhost,
                                                    this.TCPPort.ToUInt16()
                                                );
@@ -795,7 +795,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod
                !this.IPAddress.IsLocalhost)
             {
 
-                this.tcpListenerIPv4         = new TcpListener(
+                this.tcpListenerIPv4         = new LongQueueTcpListener(
                                                    this.IPAddress.ToDotNet(),
                                                    this.TCPPort.ToUInt16()
                                                );
@@ -804,10 +804,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod
                 if (this.TCPPort.IsZero)
                 {
 
-                    tcpListenerIPv4.Start((Int32) this.MaxClientConnections);
+                    tcpListenerIPv4.Listen((Int32) this.MaxClientConnections);
 
-                    var localEndpoint        = tcpListenerIPv4?.LocalEndpoint as IPEndPoint ?? throw new Exception("The TCP listener's local endpoint is not an IPEndPoint!");
-                    this.TCPPort             = IPPort.Parse(localEndpoint.Port);
+                    this.TCPPort             = IPPort.Parse(tcpListenerIPv4.BoundTo.Port);
 
                 }
 
@@ -1013,12 +1012,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod
                     {
                         if (tcpListenerIPv6 is null)
                             throw new InvalidOperationException("Cannot start TCP Server on IPv6, because the IPv6 listener is null!");
-                        tcpListenerIPv6.Start((Int32) MaxClientConnections);
+                        tcpListenerIPv6.Listen((Int32) MaxClientConnections);
                     }
 
                     if (IPAddress.IsIPv4 && tcpListenerIPv4 is not null)
                     {
-                        tcpListenerIPv4.Start((Int32) MaxClientConnections);
+                        tcpListenerIPv4.Listen((Int32) MaxClientConnections);
                     }
 
                 }
@@ -1056,7 +1055,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod
                 // that was bound and the IPv4 listener is not separately
                 // started.
                 var bound = (listeningSocket?.LocalEndPoint ??
-                             (IPAddress.IsIPv6 ? tcpListenerIPv6 : tcpListenerIPv4)?.LocalEndpoint)
+                             (IPAddress.IsIPv6 ? tcpListenerIPv6 : tcpListenerIPv4)?.BoundTo)
                                 as System.Net.IPEndPoint;
 
                 // IPSocket too, and not only TCPPort: it is built from the port
@@ -1292,16 +1291,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod
                     var listenerTasks = new List<Task>();
 
                     if (listeningSocket is Socket handedOver)
-                        listenerTasks.Add(AcceptClientsAsync(async cancellationToken => new TcpClient { Client = await handedOver.AcceptAsync(cancellationToken) }));
+                        listenerTasks.Add(AcceptClientsAsync(async cancellationToken => (await handedOver.AcceptAsync(cancellationToken)).AsTcpClient()));
 
                     else
                     {
 
-                        if (IPAddress.IsIPv6 && tcpListenerIPv6 is TcpListener ipv6)
-                            listenerTasks.Add(AcceptClientsAsync(ipv6.AcceptTcpClientAsync));
+                        if (IPAddress.IsIPv6 && tcpListenerIPv6 is LongQueueTcpListener ipv6)
+                            listenerTasks.Add(AcceptClientsAsync(ipv6.Accept));
 
-                        if (IPAddress.IsIPv4 && tcpListenerIPv4 is TcpListener ipv4)
-                            listenerTasks.Add(AcceptClientsAsync(ipv4.AcceptTcpClientAsync));
+                        if (IPAddress.IsIPv4 && tcpListenerIPv4 is LongQueueTcpListener ipv4)
+                            listenerTasks.Add(AcceptClientsAsync(ipv4.Accept));
 
                     }
 

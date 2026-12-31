@@ -55,6 +55,28 @@ namespace org.GraphDefined.Vanaheimr.Hermod.TCP
 
         #endregion
 
+        #region (internal) AsTcpClient(this Accepted)
+
+        /// <summary>
+        /// A TcpClient around a socket that was accepted. TcpClient has no public constructor
+        /// for a connected socket, and the one it opens of its own is closed before it is
+        /// replaced.
+        /// </summary>
+        /// <param name="Accepted">The accepted socket.</param>
+        internal static TcpClient AsTcpClient(this Socket Accepted)
+        {
+
+            var client = new TcpClient(Accepted.AddressFamily);
+
+            client.Client.Dispose();
+            client.Client = Accepted;
+
+            return client;
+
+        }
+
+        #endregion
+
     }
 
 }
