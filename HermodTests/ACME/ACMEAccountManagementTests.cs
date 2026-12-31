@@ -87,7 +87,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
                     Key ?? ACMEAccountKey.Generate(),
                     AccountURL:    AccountURL,
                     PollInterval:  TimeSpan.FromMilliseconds(100),
-                    PollTimeout:   TimeSpan.FromSeconds(20));
+                    PollTimeout:   TestACMEServer.PollTimeout);
 
         private async Task<ACMEClient> ClientWithAccountAsync(ACMEAccountKey? Key = null)
         {

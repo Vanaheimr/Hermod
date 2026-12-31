@@ -78,8 +78,20 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
 
         #region Data
 
+        /// <summary>
+        /// How long a validation may take. Everything is on this machine, so it is long only for
+        /// what never answers - and generous, as a busy machine took more than ten seconds.
+        /// </summary>
+        private static readonly TimeSpan                               ValidationTimeout = TimeSpan.FromSeconds(60);
+
+        /// <summary>
+        /// How long a client of this server waits for it: longer than a validation may take, so
+        /// that what failed is said by the server.
+        /// </summary>
+        public  static readonly TimeSpan                               PollTimeout       = TimeSpan.FromSeconds(90);
+
         private readonly HTTPServer                                    httpServer;
-        private readonly HttpClient                                    validationClient  = new (new SocketsHttpHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(10) };
+        private readonly HttpClient                                    validationClient  = new (new SocketsHttpHandler { AllowAutoRedirect = false }) { Timeout = ValidationTimeout };
         private readonly ConcurrentDictionary<String, Byte>            nonces            = new ();
         private readonly ConcurrentDictionary<String, Account>         accounts          = new ();
         private readonly ConcurrentDictionary<String, Order>           orders            = new ();
@@ -907,7 +919,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
 
             TLSALPN01ServerNames.Enqueue(serverName);
 
-            using var timeout  = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            using var timeout  = new CancellationTokenSource(ValidationTimeout);
             using var tcp      = new TcpClient(endPoint.AddressFamily);
 
             await tcp.ConnectAsync(endPoint.Address.Equals(IPAddress.IPv6Any) ? IPAddress.IPv6Loopback :

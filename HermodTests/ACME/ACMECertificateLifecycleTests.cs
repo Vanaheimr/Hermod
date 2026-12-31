@@ -89,7 +89,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
             => new (ca!.DirectoryURL,
                     ACMEAccountKey.Generate(),
                     PollInterval:  TimeSpan.FromMilliseconds(100),
-                    PollTimeout:   TimeSpan.FromSeconds(20));
+                    PollTimeout:   TestACMEServer.PollTimeout);
 
         private async Task<ACMEClient> ClientWithAccountAsync()
         {

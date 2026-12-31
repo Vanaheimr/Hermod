@@ -120,7 +120,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
             var client = new ACMEClient(ca!.DirectoryURL,
                                         ACMEAccountKey.Generate(),
                                         PollInterval:  TimeSpan.FromMilliseconds(100),
-                                        PollTimeout:   TimeSpan.FromSeconds(20));
+                                        PollTimeout:   TestACMEServer.PollTimeout);
 
             await client.CreateAccountAsync(["admin@example.org"], TermsOfServiceAgreed: true);
 

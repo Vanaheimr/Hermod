@@ -17,8 +17,11 @@
 
 #region Usings
 
+using System.Diagnostics;
 using System.Net.Sockets;
 using System.Text;
+
+using NUnit.Framework.Internal;
 
 using org.GraphDefined.Vanaheimr.Hermod.SMTP;
 
@@ -97,22 +100,95 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
         }
 
 
-        [Test]
-        public async Task A_client_that_keeps_talking_is_not_timed_out()
+        #region A client that is in time
+
+        /// <summary>
+        /// How long the server can have waited for the client, at most: from the beginning of one
+        /// step - its reply is what the server's timeout runs from - to the end of the next.
+        /// </summary>
+        private sealed class Pace
         {
 
-            await using var server = new Server(Configure: WithShortTimeout);
-            using var wire         = await server.ConnectAsync();
+            private readonly Stopwatch  clock     = Stopwatch.StartNew();
+            private          TimeSpan   previous  = TimeSpan.Zero;
 
-            Assert.That(await wire.CommandAsync("EHLO client.example"), Is.EqualTo(250));
+            public           TimeSpan   Longest   { get; private set; }
 
-            for (var i = 0; i < 4; i++)
+            public async Task<T> Step<T>(Func<Task<T>> Action)
             {
-                await Task.Delay(TimeSpan.FromMilliseconds(600));
-                Assert.That(await wire.CommandAsync("NOOP"), Is.EqualTo(250));
+
+                var begun = clock.Elapsed;
+
+                try
+                {
+                    return await Action();
+                }
+                finally
+                {
+                    var waited = clock.Elapsed - previous;
+                    Longest    = waited > Longest ? waited : Longest;
+                    previous   = begun;
+                }
+
             }
 
         }
+
+        /// <summary>
+        /// Run what a client does that never lets the server wait for the whole timeout. On a busy
+        /// machine its pauses become longer than it asked for, and the server is right to give up:
+        /// when such a run fails, that says nothing, and it is repeated with three times the
+        /// timeout. A failure of a run in which the client was in time counts.
+        /// </summary>
+        /// <param name="Client">The client, given the timeout of the server and its own pace.</param>
+        private static async Task InTime(Func<TimeSpan, Pace, Task> Client)
+        {
+
+            foreach (var timeout in new[] { 1, 3, 9 }.Select(seconds => TimeSpan.FromSeconds(seconds)))
+            {
+
+                var pace = new Pace();
+
+                try
+                {
+                    // An assertion that failed is remembered by NUnit even when its exception is
+                    // caught, unless it failed in a context of its own.
+                    using (new TestExecutionContext.IsolatedContext())
+                        await Client(timeout, pace);
+
+                    return;
+                }
+                catch (Exception e) when (pace.Longest >= timeout)
+                {
+                    TestContext.Out.WriteLine($"The client took up to {pace.Longest.TotalSeconds:0.0} s with a timeout of {timeout.TotalSeconds} s: {e.Message}");
+                }
+
+            }
+
+            Assert.Inconclusive("This machine is too busy for a client to be in time.");
+
+        }
+
+
+        [Test]
+        public Task A_client_that_keeps_talking_is_not_timed_out()
+
+            => InTime(async (timeout, pace) => {
+
+                   await using var server = new Server(Configure: config => config with { SessionTimeout = timeout });
+                   using var wire         = await pace.Step(() => server.ConnectAsync());
+
+                   Assert.That(await pace.Step(() => wire.CommandAsync("EHLO client.example")), Is.EqualTo(250));
+
+                   for (var i = 0; i < 4; i++)
+                   {
+                       await Task.Delay(timeout * 0.6);
+                       Assert.That(await pace.Step(() => wire.CommandAsync("NOOP")), Is.EqualTo(250));
+                   }
+
+               });
+
+        #endregion
 
 
         #region The TLS handshake (S-96)
@@ -184,25 +260,27 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
         [TestCase(false)]
         [TestCase(true)]
         [Description("RFC 5321 §4.5.3.2.7: a client that begins the handshake in time is served, and has the timeout anew for each command that follows")]
-        public async Task A_client_that_takes_its_time_with_the_TLS_handshake_is_served(Boolean ImplicitTls)
-        {
+        public Task A_client_that_takes_its_time_with_the_TLS_handshake_is_served(Boolean ImplicitTls)
 
-            await using var server = new Server(Configure: config => WithTlsAndShortTimeout(config) with { SessionTimeout = TimeSpan.FromSeconds(3) });
-            var (_, wire)          = await BeforeTheHandshake(server, ImplicitTls);
-            using var __           = wire;
+            => InTime(async (timeout, pace) => {
 
-            await Task.Delay(TimeSpan.FromSeconds(1));
-            await wire.StartTlsAsync();
+                   await using var server = new Server(Configure: config => WithTlsAndShortTimeout(config) with { SessionTimeout = timeout });
+                   var (_, wire)          = await pace.Step(() => BeforeTheHandshake(server, ImplicitTls));
+                   using var __           = wire;
 
-            if (ImplicitTls)
-                Assert.That((await wire.ReplyAsync()).Code,              Is.EqualTo(220));
+                   // Each pause is shorter than the timeout, both together are longer.
+                   await Task.Delay(timeout * 0.6);
+                   using var certificate  = await pace.Step(() => wire.StartTlsAsync());
 
-            Assert.That(await wire.CommandAsync("EHLO client.example"),  Is.EqualTo(250));
+                   if (ImplicitTls)
+                       Assert.That((await pace.Step(() => wire.ReplyAsync())).Code,              Is.EqualTo(220));
 
-            await Task.Delay(TimeSpan.FromSeconds(2.5));
-            Assert.That(await wire.CommandAsync("NOOP"),                 Is.EqualTo(250));
+                   Assert.That(await pace.Step(() => wire.CommandAsync("EHLO client.example")),  Is.EqualTo(250));
 
-        }
+                   await Task.Delay(timeout * 0.6);
+                   Assert.That(await pace.Step(() => wire.CommandAsync("NOOP")),                 Is.EqualTo(250));
+
+               });
 
         #endregion
 

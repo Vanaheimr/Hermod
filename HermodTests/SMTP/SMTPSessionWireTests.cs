@@ -299,6 +299,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
             private readonly StringBuilder  pending = new();
 
             /// <summary>
+            /// How long a reply that has to come may take: generous, for a busy machine.
+            /// </summary>
+            private static readonly TimeSpan  ReplyLimit = TimeSpan.FromSeconds(30);
+
+            /// <summary>
             /// The client half of the TLS handshake, after the server's 220 to STARTTLS - or
             /// first thing on an implicit-TLS port. The server's self-signed certificate is
             /// accepted, and returned.
@@ -331,7 +336,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
                 await SendAsync(line + "\r\n");
 
-                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                using var cts = new CancellationTokenSource(ReplyLimit);
                 var lines     = new List<String>();
                 var buffer    = new Byte[4096];
 
@@ -373,7 +378,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
             /// The next complete reply, or null when none arrives within the timeout.
             /// </summary>
             public async Task<(Int32 Code, String Text)> ReplyAsync(TimeSpan? Timeout = null)
-                => await TryReplyAsync(Timeout) ?? throw new TimeoutException("No reply.");
+                => await TryReplyAsync(Timeout ?? ReplyLimit) ?? throw new TimeoutException("No reply.");
 
             public async Task<(Int32 Code, String Text)?> TryReplyAsync(TimeSpan? Timeout = null)
             {

@@ -98,7 +98,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.ACME
             => new (ca!.DirectoryURL,
                     accountKey!,
                     PollInterval: TimeSpan.FromMilliseconds(100),
-                    PollTimeout:  TimeSpan.FromSeconds(20));
+                    PollTimeout:  TestACMEServer.PollTimeout);
 
         #endregion
 
