@@ -136,7 +136,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
         // RFC 6533 §3: EmbeddedUnicodeChar = %x5C.78 "{" HEXPOINT "}", HEXPOINT 2 to 6 hex digits,
         // two for what is below 0x100, no leading zero above.
-        private static string EmbeddedUnicodeChar(int codePoint)
+        internal static string EmbeddedUnicodeChar(int codePoint)
             => codePoint < 0x100 ? $"\\x{{{codePoint:X2}}}" : $"\\x{{{codePoint:X}}}";
 
         /// <summary>
