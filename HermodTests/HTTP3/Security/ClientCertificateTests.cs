@@ -427,9 +427,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP3.Security
             server.Start();
 
             await using var client = new Http3Client("localhost", server.Port, validation, clientCertificate: clientCert);
-            await client.ConnectAsync(TimeSpan.FromSeconds(10));
+            await client.ConnectAsync(TestPatience.ForAnAnswer);
 
-            Http3Response response = await client.GetAsync("/").WaitAsync(TimeSpan.FromSeconds(10));
+            Http3Response response = await client.GetAsync("/").WaitAsync(TestPatience.ForAnAnswer);
             Assert.That(response.Status, Is.EqualTo(200));
             Assert.That(response.BodyText, Is.EqualTo("mutually authenticated"));
         }
@@ -459,8 +459,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP3.Security
             // handshake failure was turned into a connection close, the exception escaped into the
             // accept loop and took the whole server with it.
             await using var authorised = new Http3Client("localhost", server.Port, validation, clientCertificate: clientCert);
-            await authorised.ConnectAsync(TimeSpan.FromSeconds(10));
-            Http3Response response = await authorised.GetAsync("/").WaitAsync(TimeSpan.FromSeconds(10));
+            await authorised.ConnectAsync(TestPatience.ForAnAnswer);
+            Http3Response response = await authorised.GetAsync("/").WaitAsync(TestPatience.ForAnAnswer);
             Assert.That(response.Status, Is.EqualTo(200));
         }
     }

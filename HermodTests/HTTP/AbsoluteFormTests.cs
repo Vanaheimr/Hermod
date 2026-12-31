@@ -115,7 +115,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
                                                httpServer!.TCPPort
                                            );
 
-            using var giveUp = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            using var giveUp = new CancellationTokenSource(TestPatience.ForAnAnswer);
 
             await client.SendAsync(Request, giveUp.Token);
 
@@ -230,7 +230,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
                                                httpServer!.TCPPort
                                            );
 
-            using var giveUp = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            using var giveUp = new CancellationTokenSource(TestPatience.ForAnAnswer);
 
             await client.SendAsync("GET http://other.test/a HTTP/1.0\r\n\r\n", giveUp.Token);
 

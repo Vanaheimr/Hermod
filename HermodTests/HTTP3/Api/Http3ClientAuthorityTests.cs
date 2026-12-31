@@ -62,9 +62,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP3.Api
             await using var client = new Http3Client("127.0.0.1", server.Port,
                                                      new CertificateValidationOptions { CustomTrustRoots = [certificate.Certificate] },
                                                      serverName: ServerName);
-            await client.ConnectAsync(TimeSpan.FromSeconds(10));
-            Http3Response get  = await client.GetAsync("/").WaitAsync(TimeSpan.FromSeconds(10));
-            Http3Response post = await client.PostAsync("/", [1, 2, 3]).WaitAsync(TimeSpan.FromSeconds(10));
+            await client.ConnectAsync(TestPatience.ForAnAnswer);
+            Http3Response get  = await client.GetAsync("/").WaitAsync(TestPatience.ForAnAnswer);
+            Http3Response post = await client.PostAsync("/", [1, 2, 3]).WaitAsync(TestPatience.ForAnAnswer);
 
             Assert.That(get.Status,  Is.EqualTo(200));
             Assert.That(post.Status, Is.EqualTo(200));

@@ -100,7 +100,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.Resolving
                                     await stream.WriteAsync(Encoding.ASCII.GetBytes(Answer));
 
                                 var buffer = new Byte[4096];
-                                using var reading = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                                using var reading = new CancellationTokenSource(TestPatience.ForAnAnswer);
                                 var read = 0;
                                 try { read = await stream.ReadAsync(buffer, reading.Token); } catch (OperationCanceledException) { }
 
@@ -114,7 +114,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.Resolving
             }
 
             public async Task<Boolean> WasConnectedToAsync()
-                => await Task.WhenAny(Received, Task.Delay(TimeSpan.FromSeconds(10))) == Received;
+                => await Task.WhenAny(Received, Task.Delay(TestPatience.ForAnAnswer)) == Received;
 
             public void Dispose()
                 => listener.Stop();
@@ -285,7 +285,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.Resolving
         #region HTTP/2
 
         [Test]
-        [CancelAfter(20000)]
+        [CancelAfter(TestPatience.ForATest)]
         public async Task AnHTTP2ClientConnectsToAHostNameThroughItsDNSClient(CancellationToken CancellationToken)
         {
 
@@ -321,7 +321,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.Resolving
         #region HTTP/3
 
         [Test]
-        [CancelAfter(20000)]
+        [CancelAfter(TestPatience.ForATest)]
         public async Task AnHTTP3ClientConnectsToAHostNameThroughItsDNSClient(CancellationToken CancellationToken)
         {
 
@@ -335,7 +335,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.Resolving
 
             await using (var client = new Http3Client("h3.test", server.Port, validation, dnsClient: dnsClient))
             {
-                await client.ConnectAsync(TimeSpan.FromSeconds(10), CancellationToken);
+                await client.ConnectAsync(TestPatience.ForAnAnswer, CancellationToken);
                 Assert.That((await client.GetAsync("/", CancellationToken)).BodyText, Is.EqualTo("here"));
             }
 
@@ -343,7 +343,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.Resolving
             Assert.That(AskedFor(dnsClient), Is.EquivalentTo(new[] { "h3.test", $"_{server.Port.ToInt32()}._https.h3.test" }));
 
             await using var unresolved = new Http3Client("h3.test", server.Port, validation);
-            await Assert.ThrowsAsync<NameResolutionException>(async () => await unresolved.ConnectAsync(TimeSpan.FromSeconds(10), CancellationToken));
+            await Assert.ThrowsAsync<NameResolutionException>(async () => await unresolved.ConnectAsync(TestPatience.ForAnAnswer, CancellationToken));
 
         }
 
@@ -358,7 +358,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.Resolving
             using var server    = new OneConnection();
             var       dnsClient = Loopback();
 
-            await using (var client = await ModbusTCPClient.ConnectAsync("meter.test", server.Port, dnsClient, TimeSpan.FromSeconds(5), CancellationToken.None))
+            await using (var client = await ModbusTCPClient.ConnectAsync("meter.test", server.Port, dnsClient, TestPatience.ForAnAnswer, CancellationToken.None))
             {
                 Assert.That(client.IsTLS, Is.False);
             }
@@ -387,7 +387,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.Resolving
 
             sender.Send(Encoding.ASCII.GetBytes("here"));
 
-            var received = await receiver.ReceiveAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            var received = await receiver.ReceiveAsync().WaitAsync(TestPatience.ForAnAnswer);
 
             Assert.That(Encoding.ASCII.GetString(received.Buffer), Is.EqualTo("here"));
             Assert.That(AskedFor(dnsClient),                        Is.EqualTo(new[] { "syslog.test" }));
@@ -416,7 +416,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.Resolving
         }
 
         [Test]
-        [CancelAfter(20000)]
+        [CancelAfter(TestPatience.ForATest)]
         public async Task AnSMTPRelayConnectsToItsMXThroughItsDNSClient(CancellationToken CancellationToken)
         {
 
@@ -475,7 +475,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.Resolving
         #region TLS warden
 
         [Test]
-        [CancelAfter(20000)]
+        [CancelAfter(TestPatience.ForATest)]
         public async Task TheTLSWardenChecksAHostNameThroughItsDNSClient(CancellationToken CancellationToken)
         {
 
@@ -500,7 +500,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.Resolving
         #region HTTPS monitor
 
         [Test]
-        [CancelAfter(20000)]
+        [CancelAfter(TestPatience.ForATest)]
         public async Task TheHTTPSMonitorReachesAHostNameThroughItsDNSClient(CancellationToken CancellationToken)
         {
 

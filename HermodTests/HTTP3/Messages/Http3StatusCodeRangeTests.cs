@@ -77,8 +77,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP3.Messages
             server.Start();
 
             await using var client = new Http3Client("localhost", server.Port, validation);
-            await client.ConnectAsync(TimeSpan.FromSeconds(10));
-            Http3Response response = await client.GetAsync("/").WaitAsync(TimeSpan.FromSeconds(10));
+            await client.ConnectAsync(TestPatience.ForAnAnswer);
+            Http3Response response = await client.GetAsync("/").WaitAsync(TestPatience.ForAnAnswer);
 
             Assert.That(response.Status, Is.EqualTo(999));
             Assert.That(response.BodyText, Is.EqualTo("invalid, not malformed"));

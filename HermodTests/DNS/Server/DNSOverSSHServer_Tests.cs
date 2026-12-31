@@ -237,8 +237,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Server
 
         private static async Task<T> Within<T>(Task<T> Happening, String What)
         {
-            if (await Task.WhenAny(Happening, Task.Delay(TimeSpan.FromSeconds(10))) != Happening)
-                Assert.Fail($"{What} did not happen within 10 s.");
+            if (await Task.WhenAny(Happening, Task.Delay(TestPatience.ForAnAnswer)) != Happening)
+                Assert.Fail($"{What} did not happen in time.");
             return await Happening;
         }
 
@@ -292,7 +292,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Server
         {
 
             using var within = CancellationTokenSource.CreateLinkedTokenSource(CancellationToken);
-            within.CancelAfter(TimeSpan.FromSeconds(10));
+            within.CancelAfter(TestPatience.ForAnAnswer);
 
             var length = new Byte[2];
 
@@ -328,7 +328,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Server
         private static async Task<(Byte[] Data, UInt32[] ExitStatuses)> ToTheEndAsync(SshMuxChannel Channel)
         {
 
-            using var within  = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            using var within  = new CancellationTokenSource(TestPatience.ForAnAnswer);
 
             var data          = new MemoryStream();
             await Channel.Input.CopyToAsync(data, within.Token);
@@ -398,7 +398,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Server
         /// is refused (§5: "TLS is REQUIRED").
         /// </summary>
         [Test]
-        [CancelAfter(30000)]
+        [CancelAfter(TestPatience.ForATest)]
         public async Task DNSPush_IsServedOverTheChannel_AndRefusedOverPlainTCP(CancellationToken CancellationToken)
         {
 
@@ -443,7 +443,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Server
         /// server. The answers are the same, and the answer is the one the zone has.
         /// </summary>
         [Test]
-        [CancelAfter(30000)]
+        [CancelAfter(TestPatience.ForATest)]
         public async Task T1_AQueryOverTheChannel_GetsTheAnswerItGetsOverTCP(CancellationToken CancellationToken)
         {
 
@@ -495,7 +495,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Server
         /// zone's SOA record.
         /// </summary>
         [Test]
-        [CancelAfter(30000)]
+        [CancelAfter(TestPatience.ForATest)]
         public async Task T2_ThreeQueriesInOneWrite_GetThreeAnswers_MatchedByID(CancellationToken CancellationToken)
         {
 
@@ -559,7 +559,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Server
         /// only part of a message (RFC 7766, section 8), and answers once the last octet is in.
         /// </summary>
         [Test]
-        [CancelAfter(30000)]
+        [CancelAfter(TestPatience.ForATest)]
         public async Task T3_AQueryWrittenOneOctetPerWrite_IsAnswered(CancellationToken CancellationToken)
         {
 
@@ -601,7 +601,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Server
         /// 200 octets each - arrives as one message under one length, every record in it.
         /// </summary>
         [Test]
-        [CancelAfter(30000)]
+        [CancelAfter(TestPatience.ForATest)]
         public async Task T3_AnAnswerOfNearly60000Octets_ArrivesWhole(CancellationToken CancellationToken)
         {
 
@@ -657,7 +657,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Server
         /// connection its own; over TCP, where a client is an address, nothing.
         /// </summary>
         [Test]
-        [CancelAfter(30000)]
+        [CancelAfter(TestPatience.ForATest)]
         public async Task ClientIdentity_IsTheSSHLogin_AndNullOverTCP(CancellationToken CancellationToken)
         {
 
@@ -693,7 +693,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Server
         /// under its ID, and the channel goes on: the query written behind it is answered.
         /// </summary>
         [Test]
-        [CancelAfter(30000)]
+        [CancelAfter(TestPatience.ForATest)]
         public async Task AMessageWhoseHeaderCanBeReadButWhoseRestCannot_IsAnsweredWithFORMERR(CancellationToken CancellationToken)
         {
 
@@ -738,7 +738,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Server
         /// second channel afterwards.
         /// </summary>
         [Test]
-        [CancelAfter(30000)]
+        [CancelAfter(TestPatience.ForATest)]
         public async Task ClientEOF_EndsTheChannelWithExitStatus0_AndTheConnectionGoesOn(CancellationToken CancellationToken)
         {
 
@@ -782,7 +782,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Server
         [TestCase("000b0001010000010000000000", false, TestName = "AProtocolError_EndsTheChannelWithExitStatus1_AndTheConnectionGoesOn(a message of 11 octets)")]
         [TestCase("0080000101000001",       true,  TestName = "AProtocolError_EndsTheChannelWithExitStatus1_AndTheConnectionGoesOn(a stream that ends within a message)")]
         [TestCase("00",                     true,  TestName = "AProtocolError_EndsTheChannelWithExitStatus1_AndTheConnectionGoesOn(a stream that ends within a length)")]
-        [CancelAfter(30000)]
+        [CancelAfter(TestPatience.ForATest)]
         public async Task AProtocolError_EndsTheChannelWithExitStatus1_AndTheConnectionGoesOn(String Octets, Boolean ThenEOF, CancellationToken CancellationToken)
         {
 
@@ -822,11 +822,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Server
         /// channel only: the next query opens a new one on the same connection.
         /// </summary>
         [Test]
-        [CancelAfter(30000)]
+        [CancelAfter(TestPatience.ForATest)]
         public async Task AnIdleChannel_EndsWithExitStatus0_AndTheConnectionGoesOn(CancellationToken CancellationToken)
         {
 
-            var readTimeout = TimeSpan.FromMilliseconds(600);
+            // The second channel is under it as well: opened and then not asked within it, for the machine
+            // is busy, it is closed as the first one was. That happened with 600 ms.
+            var readTimeout = TimeSpan.FromSeconds(3);
 
             await using var running = await StartAsync(CancellationToken, readTimeout);
             await using var ssh     = await ConnectAsync(running, CancellationToken);
@@ -869,7 +871,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Server
         /// the refusal is one of this login, not a server that serves nobody.
         /// </remarks>
         [Test]
-        [CancelAfter(30000)]
+        [CancelAfter(TestPatience.ForATest)]
         public async Task ALoginWithoutTheSubsystem_IsRefused_AndTheConnectionGoesOn(CancellationToken CancellationToken)
         {
 

@@ -669,6 +669,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Quic.Connection
         private TimeSpan CloseTimeout() => 3 * _recovery.Rtt.GetProbeTimeout(_recovery.MaxAckDelay);
 
         /// <summary>
+        /// How long the closing or draining period is by the round trips measured so far (test access).
+        /// </summary>
+        internal TimeSpan CloseTimeoutForTest => CloseTimeout();
+
+        /// <summary>
         /// After the closing/draining period expires, transition to the final closed state.
         /// </summary>
         private void MaybeTransitionToClosed()

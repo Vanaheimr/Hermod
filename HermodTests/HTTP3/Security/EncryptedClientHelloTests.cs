@@ -128,8 +128,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP3.Security
                                                      new CertificateValidationOptions { CustomTrustRoots = [certificate.Certificate] },
                                                      serverName: SecretName,
                                                      echConfigs: published);
-            await client.ConnectAsync(TimeSpan.FromSeconds(10));
-            Http3Response response = await client.GetAsync("/").WaitAsync(TimeSpan.FromSeconds(10));
+            await client.ConnectAsync(TestPatience.ForAnAnswer);
+            Http3Response response = await client.GetAsync("/").WaitAsync(TestPatience.ForAnAnswer);
 
             Assert.That(response.Status, Is.EqualTo(200));
             Assert.That(Encoding.UTF8.GetString(response.Body), Is.EqualTo("hello"));
@@ -262,8 +262,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP3.Security
 
         private static async Task<string> GetAsync(Http3Client client)
         {
-            await client.ConnectAsync(TimeSpan.FromSeconds(10));
-            Http3Response response = await client.GetAsync("/").WaitAsync(TimeSpan.FromSeconds(10));
+            await client.ConnectAsync(TestPatience.ForAnAnswer);
+            Http3Response response = await client.GetAsync("/").WaitAsync(TestPatience.ForAnAnswer);
             Assert.That(response.Status, Is.EqualTo(200));
             return Encoding.UTF8.GetString(response.Body);
         }
@@ -367,7 +367,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP3.Security
 
             await using Http3Client client = Client(certificate, server.Port, echConfigs: [stale.Config]);
 
-            var e = await Assert.ThrowsAsync<IOException>(async () => await client.ConnectAsync(TimeSpan.FromSeconds(10)));
+            var e = await Assert.ThrowsAsync<IOException>(async () => await client.ConnectAsync(TestPatience.ForAnAnswer));
             Assert.That(e!.Message, Does.Contain("did not accept the ECH configurations it handed out itself"));
             Assert.That(client.ConnectionAttempts, Is.EqualTo(2));
         }
@@ -383,7 +383,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP3.Security
 
             await using Http3Client client = Client(certificate, server.Port, echConfigs: [stale.Config]);
 
-            await Assert.ThrowsAsync<IOException>(async () => await client.ConnectAsync(TimeSpan.FromSeconds(10)));
+            await Assert.ThrowsAsync<IOException>(async () => await client.ConnectAsync(TestPatience.ForAnAnswer));
             Assert.That(client.ConnectionAttempts, Is.EqualTo(1));
         }
 

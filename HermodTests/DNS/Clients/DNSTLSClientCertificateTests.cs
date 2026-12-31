@@ -47,7 +47,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Clients
 
         #region Data
 
-        private static readonly TimeSpan  Patience     = TimeSpan.FromSeconds(10);
+        private static readonly TimeSpan  Patience     = TestPatience.ForAnAnswer;
 
         private X509Certificate2          certificate  = default!;
         private X509Certificate2          clientA      = default!;

@@ -189,9 +189,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP3.Security
             server.Start();
 
             await using var client = new Http3Client("localhost", server.Port, validation);
-            await client.ConnectAsync(TimeSpan.FromSeconds(10));
+            await client.ConnectAsync(TestPatience.ForAnAnswer);
 
-            Http3Response response = await client.GetAsync("/").WaitAsync(TimeSpan.FromSeconds(10));
+            Http3Response response = await client.GetAsync("/").WaitAsync(TestPatience.ForAnAnswer);
             Assert.That(response.Status, Is.EqualTo(200));
             Assert.That(response.BodyText, Is.EqualTo("validated"));
             Assert.That(server.RetriesSent, Is.GreaterThan(0), "The server must actually have sent a Retry.");
@@ -214,7 +214,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP3.Security
             server.Start();
 
             List<UdpClient> sources = await FloodAsync(server.Port, attempts);
-            await WaitUntil(() => server.RetriesSent >= attempts, TimeSpan.FromSeconds(10));
+            await WaitUntil(() => server.RetriesSent >= attempts, TestPatience.ForAnAnswer);
             CloseAll(sources);
 
             // Not every datagram necessarily arrives — this is UDP, and the kernel drops what does not
@@ -238,7 +238,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP3.Security
             server.Start();
 
             List<UdpClient> sources = await FloodAsync(server.Port, attempts);
-            await WaitUntil(() => server.ConnectionCount >= attempts / 4, TimeSpan.FromSeconds(10));
+            await WaitUntil(() => server.ConnectionCount >= attempts / 4, TestPatience.ForAnAnswer);
             CloseAll(sources);
 
             Assert.That(server.ConnectionCount, Is.GreaterThan(attempts / 4),
@@ -292,7 +292,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP3.Security
             byte[] initial = FakeInitial(token: tokens.IssueNewToken(System.Net.IPAddress.Loopback));
             client.Send(initial, initial.Length, target);
 
-            await WaitUntil(() => server.NewTokensAccepted > 0, TimeSpan.FromSeconds(10));
+            await WaitUntil(() => server.NewTokensAccepted > 0, TestPatience.ForAnAnswer);
 
             Assert.That(server.NewTokensAccepted, Is.EqualTo(1));
             Assert.That(server.RetriesSent, Is.Zero, "That round trip is exactly what the token saves.");
@@ -317,13 +317,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP3.Security
 
             byte[] first = FakeInitial(token: token);
             client.Send(first, first.Length, target);
-            await WaitUntil(() => server.NewTokensAccepted > 0, TimeSpan.FromSeconds(10));
+            await WaitUntil(() => server.NewTokensAccepted > 0, TestPatience.ForAnAnswer);
 
             // The same token again, from a fresh source port so it is not routed to the connection above.
             using var replayer = new UdpClient(new IPEndPoint(System.Net.IPAddress.Loopback, 0));
             byte[] second = FakeInitial(token: token);
             replayer.Send(second, second.Length, target);
-            await WaitUntil(() => server.RetriesSent > 0, TimeSpan.FromSeconds(10));
+            await WaitUntil(() => server.RetriesSent > 0, TestPatience.ForAnAnswer);
 
             Assert.That(server.NewTokensAccepted, Is.EqualTo(1), "The second use must not count as valid.");
             Assert.That(server.RetriesSent, Is.EqualTo(1), "The replay falls back to address validation.");
@@ -350,7 +350,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP3.Security
             byte[] initial = FakeInitial(token: RandomNumberGenerator.GetBytes(48));
             attacker.Send(initial, initial.Length, target);
 
-            await WaitUntil(() => server.RetriesSent > 0, TimeSpan.FromSeconds(10));
+            await WaitUntil(() => server.RetriesSent > 0, TestPatience.ForAnAnswer);
 
             Assert.That(server.RetriesSent, Is.EqualTo(1));
             Assert.That(server.NewTokensRejected, Is.EqualTo(1));
@@ -389,7 +389,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP3.Security
             byte[] initial = FakeInitial(token: retryToken);
             attacker.Send(initial, initial.Length, target);
 
-            await WaitUntil(() => server.TokensRejected > 0, TimeSpan.FromSeconds(10));
+            await WaitUntil(() => server.TokensRejected > 0, TestPatience.ForAnAnswer);
 
             Assert.That(server.TokensRejected, Is.EqualTo(1));
             Assert.That(server.ConnectionCount, Is.Zero);
@@ -414,7 +414,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP3.Security
             server.Start();
 
             await using var client = new Http3Client("localhost", server.Port, validation);
-            await client.ConnectAsync(TimeSpan.FromSeconds(10));
+            await client.ConnectAsync(TestPatience.ForAnAnswer);
 
             Assert.That(server.RetriesSent, Is.Zero);
             Assert.That(server.ConnectionCount, Is.EqualTo(1));

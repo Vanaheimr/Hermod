@@ -82,27 +82,23 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests
             return this;
         }
 
+        /// <summary>
+        /// All the server sends, up to its closing the connection: a request says "Connection: close".
+        /// </summary>
+        /// <remarks>
+        /// Ten milliseconds without another octet once passed for the end, and on a busy machine the
+        /// body came later than that after the header.
+        /// </remarks>
         public String Response
         {
             get
             {
 
-                var memoryStream  = new MemoryStream();
-                var buffer        = new Byte[65335];
+                TCPStream.ReadTimeout  = (Int32) TestPatience.ForAnAnswer.TotalMilliseconds;
 
-                if (!TCPStream.DataAvailable)
-                    TCPClient.Client.Poll(2_000_000, SelectMode.SelectRead);
+                var memoryStream       = new MemoryStream();
 
-                while (TCPStream.DataAvailable)
-                {
-                    var read = TCPStream.Read(buffer, 0, buffer.Length);
-                    if (read <= 0)
-                        break;
-                    memoryStream.Write(buffer, 0, read);
-                    if (!TCPStream.DataAvailable)
-                        TCPClient.Client.Poll(10_000, SelectMode.SelectRead);
-                }
-
+                TCPStream.CopyTo(memoryStream);
                 TCPClient.Close();
 
                 return memoryStream.ToArray().ToUTF8String();

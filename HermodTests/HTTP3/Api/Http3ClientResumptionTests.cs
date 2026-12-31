@@ -46,7 +46,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP3.Api
 
         private const string SecretName = "secret.example";
 
-        private static readonly TimeSpan Patience = TimeSpan.FromSeconds(20);
+        private static readonly TimeSpan Patience = TestPatience.ForAnAnswer;
 
         private ServerCertificate _certificate = null!;
         private ServerResumptionCache _cache = null!;

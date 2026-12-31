@@ -265,7 +265,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
             await stream.FlushAsync();
 
             using var buffer   = new MemoryStream();
-            using var giveUp   = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            using var giveUp   = new CancellationTokenSource(TestPatience.ForAnAnswer);
 
             await stream.CopyToAsync(buffer, giveUp.Token);
 
@@ -400,7 +400,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
                                                Port
                                            );
 
-            using var giveUp = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            using var giveUp = new CancellationTokenSource(TestPatience.ForAnAnswer);
 
             await client.SendAsync("GET /worker HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n", giveUp.Token);
 

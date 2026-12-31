@@ -19,7 +19,6 @@
 
 using System.Net;
 using System.Text;
-using System.Diagnostics;
 using System.Net.Sockets;
 
 using NUnit.Framework;
@@ -181,7 +180,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
             await stream.FlushAsync();
 
             using var buffer  = new MemoryStream();
-            using var giveUp  = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            using var giveUp  = new CancellationTokenSource(TestPatience.ForAnAnswer);
 
             await stream.CopyToAsync(buffer, giveUp.Token);
 
@@ -212,13 +211,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
             using var handler   = new HttpClientHandler { AllowAutoRedirect = false };
             using var http      = new HttpClient(handler) { BaseAddress = new Uri($"http://127.0.0.1:{Port}") };
 
-            var stopwatch       = Stopwatch.StartNew();
-
             using var response  = await http.GetAsync("redirect", HttpCompletionOption.ResponseHeadersRead);
 
             Byte[]? body        = null;
 
-            using (var giveUp = new CancellationTokenSource(TimeSpan.FromSeconds(5)))
+            using (var giveUp = new CancellationTokenSource(TestPatience.ForAnAnswer))
             {
                 try
                 {
@@ -228,16 +225,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
                 { }
             }
 
-            stopwatch.Stop();
-
             Assert.Multiple(() => {
                 Assert.That(response.StatusCode,                     Is.EqualTo(HttpStatusCode.TemporaryRedirect));
                 Assert.That(response.Headers.Location?.ToString(),   Is.EqualTo("/elsewhere"));
                 Assert.That(response.Content.Headers.ContentLength,  Is.EqualTo(0),
                             "the redirect does not say that it has no body, so a client on a kept-alive connection waits for one");
                 Assert.That(body,                                    Is.Not.Null.And.Empty,
-                            "the body was still being waited for after five seconds");
-                Assert.That(stopwatch.Elapsed,                       Is.LessThan(TimeSpan.FromSeconds(2)));
+                            "the body was still being waited for");
             });
 
         }

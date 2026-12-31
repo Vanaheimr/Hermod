@@ -88,7 +88,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
                                        detectEncodingFromByteOrderMarks: false,
                                        leaveOpen: true
                                    );
-                using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                using var cancellation = new CancellationTokenSource(TestPatience.ForAnAnswer);
 
                 await stream.WriteAsync(
                     Encoding.ASCII.GetBytes(
@@ -155,7 +155,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
                                        detectEncodingFromByteOrderMarks: false,
                                        leaveOpen: true
                                    );
-                using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                using var cancellation = new CancellationTokenSource(TestPatience.ForAnAnswer);
 
                 await stream.WriteAsync(
                     Encoding.ASCII.GetBytes(
@@ -374,7 +374,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
                      )
                 );
 
-                using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                using var cancellation = new CancellationTokenSource(TestPatience.ForAnAnswer);
                 using var responseBuffer = new MemoryStream();
                 var buffer = new Byte[1024];
 
@@ -439,7 +439,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
                                        detectEncodingFromByteOrderMarks: false,
                                        leaveOpen: true
                                    );
-                using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                using var cancellation = new CancellationTokenSource(TestPatience.ForAnAnswer);
 
                 await stream.WriteAsync(
                     Encoding.ASCII.GetBytes(
@@ -497,7 +497,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
                                        detectEncodingFromByteOrderMarks: false,
                                        leaveOpen: true
                                    );
-                using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                using var cancellation = new CancellationTokenSource(TestPatience.ForAnAnswer);
 
                 await stream.WriteAsync(
                     Encoding.ASCII.GetBytes(
@@ -618,7 +618,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
                                            detectEncodingFromByteOrderMarks: false,
                                            leaveOpen: true
                                        );
-                    using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                    using var cancellation = new CancellationTokenSource(TestPatience.ForAnAnswer);
 
                     await stream.WriteAsync(
                         Encoding.ASCII.GetBytes(request),
@@ -1080,7 +1080,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
                     Encoding.ASCII.GetBytes("GET / HTTP/1.1\r\nHost:")
                 );
 
-                using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                using var cancellation = new CancellationTokenSource(TestPatience.ForAnAnswer);
                 var buffer = new Byte[1];
                 var closed = false;
 
@@ -1126,7 +1126,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
                     )
                 );
 
-                using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                using var cancellation = new CancellationTokenSource(TestPatience.ForAnAnswer);
                 using var responseBuffer = new MemoryStream();
                 var buffer = new Byte[1024];
 
@@ -1533,7 +1533,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
                                        detectEncodingFromByteOrderMarks: false,
                                        leaveOpen: true
                                    );
-                using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                using var cancellation = new CancellationTokenSource(TestPatience.ForAnAnswer);
 
                 await stream.WriteAsync(
                     Encoding.ASCII.GetBytes(
@@ -1889,7 +1889,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
                     await client.ConnectAsync(System.Net.IPAddress.Loopback, server.TCPPort.ToInt32());
 
                     await using var stream = client.GetStream();
-                    using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                    using var cancellation = new CancellationTokenSource(TestPatience.ForAnAnswer);
                     await stream.WriteAsync(
                         Encoding.ASCII.GetBytes(
                             $"GET {path} HTTP/1.1\r\n" +
@@ -1942,7 +1942,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
                                        detectEncodingFromByteOrderMarks: false,
                                        leaveOpen: true
                                    );
-                using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                using var cancellation = new CancellationTokenSource(TestPatience.ForAnAnswer);
 
                 await stream.WriteAsync(
                     Encoding.ASCII.GetBytes(
@@ -2003,7 +2003,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
                                        detectEncodingFromByteOrderMarks: false,
                                        leaveOpen: true
                                    );
-                using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+                using var cancellation = new CancellationTokenSource(TestPatience.ForAnAnswer);
 
                 await stream.WriteAsync(
                     Encoding.ASCII.GetBytes(
@@ -2342,7 +2342,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
                                    detectEncodingFromByteOrderMarks: false,
                                    leaveOpen: true
                                );
-            using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            using var cancellation = new CancellationTokenSource(TestPatience.ForAnAnswer);
 
             await stream.WriteAsync(Encoding.ASCII.GetBytes(request), cancellation.Token);
 

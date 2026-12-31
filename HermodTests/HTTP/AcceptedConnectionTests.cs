@@ -181,7 +181,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
                 var received = new MemoryStream();
                 var buffer   = new Byte[4096];
 
-                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                using var timeout = new CancellationTokenSource(TestPatience.ForAnAnswer);
 
                 try
                 {

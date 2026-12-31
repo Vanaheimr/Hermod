@@ -58,7 +58,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Clients
         /// </summary>
         private static readonly User_Id OCPPOnly  = User_Id.Parse("ocpp-only");
 
-        private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(5);
+        private static readonly TimeSpan Timeout = TestPatience.ForAnAnswer;
 
         private readonly ISshHostKey  hostKey     = SshHostKey.GenerateEd25519();
         private readonly ISshHostKey  stationKey  = SshHostKey.GenerateEd25519();
@@ -327,7 +327,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Clients
         /// request, and a query padded as an encrypted transport's is (RFC 8467: to 128 octets).
         /// </summary>
         [Test]
-        [CancelAfter(30000)]
+        [CancelAfter(TestPatience.ForATest)]
         public async Task AQuery_IsAnswered_AndTheServerKnowsTheClientByItsLogin(CancellationToken CancellationToken)
         {
 
@@ -369,7 +369,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Clients
         /// channel, and their answers come back as one.
         /// </summary>
         [Test]
-        [CancelAfter(30000)]
+        [CancelAfter(TestPatience.ForATest)]
         public async Task AQueryForTwoTypes_IsTwoQueriesOfOneQuestionEach_OnOneChannel(CancellationToken CancellationToken)
         {
 
@@ -402,7 +402,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Clients
         /// authentication - and every query gets the address of the name it asked for.
         /// </summary>
         [Test]
-        [CancelAfter(30000)]
+        [CancelAfter(TestPatience.ForATest)]
         public async Task ConcurrentQueries_GoOverOneChannel_EachWithItsOwnAnswer(CancellationToken CancellationToken)
         {
 
@@ -442,7 +442,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Clients
         /// they came the other way round (RFC 7858 §3.3).
         /// </summary>
         [Test]
-        [CancelAfter(30000)]
+        [CancelAfter(TestPatience.ForATest)]
         public async Task Queries_ArePipelined_AndAnswersOutOfOrderAreMatchedByID(CancellationToken CancellationToken)
         {
 
@@ -497,7 +497,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Clients
         /// one connection and one authentication at the server, two channels.
         /// </summary>
         [Test]
-        [CancelAfter(30000)]
+        [CancelAfter(TestPatience.ForATest)]
         public async Task AfterTheServerClosedTheIdleChannel_TheNextQueryOpensANewOneOnTheSameConnection(CancellationToken CancellationToken)
         {
 
@@ -545,7 +545,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Clients
         /// failed query, not a loop.
         /// </summary>
         [Test]
-        [CancelAfter(30000)]
+        [CancelAfter(TestPatience.ForATest)]
         public async Task AChannelThatEndsUnderAQuery_IsReplaced_AndTheQueryAskedAgain(CancellationToken CancellationToken)
         {
 
@@ -653,7 +653,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Clients
         /// to get to it, and took up to three and a half.
         /// </remarks>
         [Test]
-        [CancelAfter(30000)]
+        [CancelAfter(TestPatience.ForATest)]
         public async Task AKeepaliveTimeout_ClosesTheChannelBeforeItExpires_AndNotTheConnection(CancellationToken CancellationToken)
         {
 
@@ -718,7 +718,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Clients
         /// one: two connections and two authentications at the server.
         /// </summary>
         [Test]
-        [CancelAfter(30000)]
+        [CancelAfter(TestPatience.ForATest)]
         public async Task AnOwnConnectionThatEnded_IsMadeAgainAtTheNextQuery(CancellationToken CancellationToken)
         {
 
@@ -752,7 +752,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Clients
         /// it go - and a query asked afterwards is refused.
         /// </summary>
         [Test]
-        [CancelAfter(30000)]
+        [CancelAfter(TestPatience.ForATest)]
         public async Task AnOwnConnection_IsClosedWhenTheClientIsDisposed(CancellationToken CancellationToken)
         {
 
@@ -787,7 +787,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Clients
         /// after the DNS client was disposed of: it closed its channel, and nothing else.
         /// </summary>
         [Test]
-        [CancelAfter(30000)]
+        [CancelAfter(TestPatience.ForATest)]
         public async Task AHandedConnection_IsNotClosedWhenTheClientIsDisposed_AndCarriesOtherSubsystems(CancellationToken CancellationToken)
         {
 
@@ -845,7 +845,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Clients
         /// it out again, and gets the next one - which it has not made itself, and does not close.
         /// </summary>
         [Test]
-        [CancelAfter(30000)]
+        [CancelAfter(TestPatience.ForATest)]
         public async Task AHandedConnectionThatEnded_IsAskedForAgain(CancellationToken CancellationToken)
         {
 
@@ -903,7 +903,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Clients
         /// The positive control: another login asks the same server the same way and is answered.
         /// </remarks>
         [Test]
-        [CancelAfter(30000)]
+        [CancelAfter(TestPatience.ForATest)]
         public async Task ARefusedSubsystem_IsAFailureOfItsOwn_NotATimeout(CancellationToken CancellationToken)
         {
 
@@ -964,7 +964,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Clients
         /// not a server that was not there.
         /// </remarks>
         [Test]
-        [CancelAfter(30000)]
+        [CancelAfter(TestPatience.ForATest)]
         public async Task AHostKeyTheVerifierRejects_NoQueryIsSent(CancellationToken CancellationToken)
         {
 
@@ -1064,7 +1064,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Clients
         /// asked like the others, and its channel kept for the next query.
         /// </summary>
         [Test]
-        [CancelAfter(30_000)]
+        [CancelAfter(TestPatience.ForATest)]
         public async Task AServerOverSSH_IsOneOfTheServersOfADNSClient(CancellationToken CancellationToken)
         {
 
@@ -1102,7 +1102,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Clients
         /// the SSH server's - and a positive control: taken out of the group, there is none.
         /// </summary>
         [Test]
-        [CancelAfter(60_000)]
+        [CancelAfter(TestPatience.ForATest)]
         public async Task AServerOverSSH_AnswersBesideAServerOverTCPThatDoesNot(CancellationToken CancellationToken)
         {
 
@@ -1155,7 +1155,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Clients
         /// <see cref="DNSClient"/> that asked over it.
         /// </summary>
         [Test]
-        [CancelAfter(30_000)]
+        [CancelAfter(TestPatience.ForATest)]
         public async Task AServerOverSSH_OnAConnectionSomebodyElseKeeps_IsOneOfTheServersOfADNSClient(CancellationToken CancellationToken)
         {
 
