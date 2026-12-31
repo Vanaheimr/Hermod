@@ -861,13 +861,15 @@ catching up. What it has so far:
   and sends them back. Off by default. Buffered and streamed requests take
   part, and so do downloads, the opening request of a WebSocket, each hop of a
   redirect and the request that answers a 401. A plain CONNECT does not. A
-  caller's own `cookie` field goes out as it is, and what it is answered with is
+  caller's own `cookie` field goes out as it is, and a TRACE carries none, since
+  its response echoes them (RFC 9110 §9.3.8). What they are answered with is
   still stored. See below.
 
 #### The cookie jar
 
 `HTTPCookieJar` is in `Hermod/HTTP/`, since nothing in it depends on the version.
-Connections can share one, and those of an `HTTP2ClientPool` do.
+Connections can share one, and those of an `HTTP2ClientPool` do. The HTTP/1.x
+client uses it as well ([its README](../HTTP1/README.md)), and can share it.
 
 ```csharp
 var jar  = new HTTPCookieJar();

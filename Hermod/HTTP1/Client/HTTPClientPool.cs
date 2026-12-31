@@ -837,6 +837,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         public UInt64                                                     MaxResponseBodySize           { get; set; } = AHTTPPDU.DefaultMaxResponseBodySize;
 
         /// <summary>
+        /// The cookie jar the clients of this pool share, <see cref="AHTTPClient.CookieJar"/>
+        /// of each from its next request on, or null, the default, for none.
+        /// </summary>
+        public HTTPCookieJar?                                             CookieJar                     { get; set; }
+
+        /// <summary>
         /// The delay between transmission retries.
         /// </summary>
         public TransmissionRetryDelayDelegate                             TransmissionRetryDelay        { get; }
@@ -1297,6 +1303,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                     httpClient = httpClientFactory($" #{Interlocked.Increment(ref clientCounter)}");
 
                 httpClient.MaxResponseBodySize = MaxResponseBodySize;
+                httpClient.CookieJar           = CookieJar;
 
                 return httpClient;
 

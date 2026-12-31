@@ -47,6 +47,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
     /// types into a browser has none, so SameSite is kept and restricts
     /// nothing (Section 5.2).
     /// </para>
+    /// <para>
+    /// A cookie beyond US-ASCII, which a server must not send, is held as a
+    /// character per octet. The clients convert where they read a field as UTF-8.
+    /// </para>
     /// </remarks>
     public sealed class HTTPCookieJar
     {

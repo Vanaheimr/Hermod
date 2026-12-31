@@ -231,6 +231,28 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP2
 
         #endregion
 
+        #region ATRACE_CarriesNoCookies()
+
+        /// <summary>
+        /// Its response echoes the request (RFC 9110, Section 9.3.8).
+        /// </summary>
+        [Test]
+        public async Task ATRACE_CarriesNoCookies()
+        {
+
+            var client = await ClientWith(new HTTPCookieJar());
+
+            await Get(client, "/login");
+            await client.SendRequestAsync(HTTPMethod.TRACE, URIScheme.https, Authority, "/page");
+
+            Assert.That(seen.Last(), Is.EqualTo(("/page", (String?) null)));
+
+            await client.CloseAsync();
+
+        }
+
+        #endregion
+
         #region AStreamedRequest_TakesPart()
 
         [Test]
