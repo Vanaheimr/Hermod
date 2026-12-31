@@ -210,7 +210,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                         .Where(p => p.Success > 0 || p.Failures.Count > 0)
                         .Select(p => new TlsRptPolicyReport(
                             PolicyType:   p.PolicyType,
-                            MxHosts:      p.MxHosts.OrderBy(h => h, StringComparer.Ordinal).ToList(),
+                            // RFC 8460 §4.4: "In the case where "policy-type" is "sts", it's the pattern
+                            // of MX hostnames from the applied policy" - none when there was no policy to
+                            // apply, or a state file does not say which. The RFC does not say what it is
+                            // for the other types: the hosts the sessions were with.
+                            MxHosts:      p.PolicyType == PolicyTypeString(TlsRptPolicyType.Sts)
+                                              ? MtaStsResolver.MxPatternsOf(p.PolicyString ?? [])
+                                              : p.MxHosts.OrderBy(h => h, StringComparer.Ordinal).ToList(),
                             SuccessCount: p.Success,
                             Failures:     p.Failures.Values.Select(f => new TlsRptFailureRow(
                                               f.ResultType, f.SendingMtaIp, f.ReceivingMxHostname, f.ReceivingIp, f.Count, f.FailureReasonCode)).ToList(),

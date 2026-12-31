@@ -460,6 +460,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
         }
 
+        /// <summary>
+        /// The "mx" patterns in the lines of a valid policy, in their order.
+        /// </summary>
+        internal static IReadOnlyList<String> MxPatternsOf(IEnumerable<String> PolicyLines)
+
+            => [.. PolicyLines.Select(line  => PolicyField().Match(line)).
+                               Where (match => match.Success && match.Groups["name"].Value == "mx").
+                               Select(match => match.Groups["value"].Value.TrimEnd(' ', '\t'))];
+
         // sts-version, then a field delimiter: "v=STSv1" *WSP ";"
         [GeneratedRegex(@"^v=STSv1[ \t]*;")]
         private static partial Regex StsVersion();

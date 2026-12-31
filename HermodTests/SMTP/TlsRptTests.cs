@@ -41,7 +41,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
     /// (§3), the policy each report names and the failure-reason-code (§4.4), and the report on its
     /// way (§5.3) - through <see cref="TlsRptResolver"/>, <see cref="TlsRptAggregator"/>,
     /// <see cref="TlsRptReportService"/> and <see cref="TlsRptReportJson"/>.
-    /// The findings T-1, T-2, T-5 to T-7 and T-9 of SMTPConformanceTests.
+    /// The findings T-1, T-2, T-5 to T-7, T-9 and T-16 of SMTPConformanceTests.
     /// </summary>
     [TestFixture]
     public partial class TlsRptTests
@@ -57,7 +57,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
         /// <summary>
         /// TXT records by owner name; every other query has no answer.
         /// </summary>
-        private sealed class TxtDNS(params (String Name, String Text)[] Records) : IDNSClient
+        internal sealed class TxtDNS(params (String Name, String Text)[] Records) : IDNSClient
         {
 
             private static readonly DNSServerConfig origin = new (IPv4Address.Localhost, IPPort.Parse(53));
@@ -324,6 +324,54 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
                 Assert.That(policy.Failures.Single().FailedSessionCount,           Is.EqualTo(1));
                 Assert.That(json.GetProperty("policies")[0].GetProperty("policy").GetProperty("policy-string").GetArrayLength(), Is.Zero);
             });
+
+        }
+
+        #endregion
+
+
+        #region T-16: the mx-host
+
+        private static JsonElement PolicyOf(TlsRptAggregator Aggregator)
+            => JsonDocument.Parse(TlsRptReportJson.Build(Aggregator.Drain().Single(), "Hermod tests", "mailto:postmaster@relay.hermod.test", "4711")).
+                   RootElement.GetProperty("policies")[0].GetProperty("policy");
+
+
+        [Test(Description = "T-16 - RFC 8460 §4.4: \"In the case where \"policy-type\" is \"sts\", it's the pattern of MX hostnames from the applied policy. It is provided as a JSON array of strings\"")]
+        public void The_mx_host_of_an_MTA_STS_policy_is_its_patterns()
+        {
+
+            var aggregator = new TlsRptAggregator(StatePath, new QuietLogger());
+            aggregator.Record(Session(true, PolicyString: [ "version: STSv1", "mode: enforce", "mx: mx.policy.test", "mx:*.backup.policy.test  ", "mxs: no.policy.test", "max_age: 86400" ]));
+
+            Assert.That(Strings(PolicyOf(aggregator).GetProperty("mx-host")), Is.EqualTo(new[] { "mx.policy.test", "*.backup.policy.test" }));
+
+        }
+
+
+        [Test(Description = "T-16 - RFC 8460 §4.3.2.2: an MTA-STS policy that could not be had has no patterns, and the host the session was with is none")]
+        public void The_mx_host_of_a_policy_that_could_not_be_had_is_empty()
+        {
+
+            var aggregator = new TlsRptAggregator(StatePath, new QuietLogger());
+            aggregator.Record(Session(false, "sts-policy-fetch-error"));
+
+            Assert.That(Strings(PolicyOf(aggregator).GetProperty("mx-host")), Is.Empty);
+
+        }
+
+
+        [TestCase(TlsRptPolicyType.Tlsa,           TestName = "The mx-host without an MTA-STS policy is the hosts: tlsa")]
+        [TestCase(TlsRptPolicyType.NoPolicyFound,  TestName = "The mx-host without an MTA-STS policy is the hosts: no-policy-found")]
+        [Description("A guard for T-16: RFC 8460 §4.4 does not say what mx-host is where the policy-type is not \"sts\" - the hosts the sessions were with, as before")]
+        public void The_mx_host_without_an_MTA_STS_policy_is_the_hosts(TlsRptPolicyType PolicyType)
+        {
+
+            var aggregator = new TlsRptAggregator(StatePath, new QuietLogger());
+            aggregator.Record(Session(true) with { PolicyType = PolicyType, MxHost = "mx2.policy.test." });
+            aggregator.Record(Session(true) with { PolicyType = PolicyType, MxHost = "mx1.policy.test"  });
+
+            Assert.That(Strings(PolicyOf(aggregator).GetProperty("mx-host")), Is.EqualTo(new[] { "mx1.policy.test", "mx2.policy.test" }));
 
         }
 

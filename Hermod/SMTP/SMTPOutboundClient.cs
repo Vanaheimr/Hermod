@@ -101,10 +101,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                                                   IReadOnlyCollection<RecipientDsn>? recipientDsns = null,
                                                   Byte[]?            messageOctets = null,
                                                   Boolean            smtpUtf8      = false,
-                                                  Boolean            isReport      = false)
+                                                  Boolean            isReport      = false,
+                                                  Boolean            isTlsReport   = false)
         {
 
             var startTime = Timestamp.Now;
+
+            // RFC 8460 §3: "When sending failure reports via SMTP, Sending MTAs MUST deliver reports
+            // despite any TLS-related failures and SHOULD NOT include this SMTP session in the next
+            // report" - or every report is the reason for another one, a day later.
+            var tlsRptRecorder = isTlsReport ? null : _tlsRptRecorder;
 
             // RFC 6531 §3.2: "When doing lookups, the SMTPUTF8-aware SMTP client or server MUST
             // either use a Unicode-aware DNS library, or transform the internationalized domain
@@ -305,6 +311,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
                 }
 
+                // The policy names none of the MX hosts, and there will be no session to report. The
+                // domain is told all the same: RFC 8461 Appendix B reports each host the policy does not
+                // match, and §6 is there "to ensure that failures that indicate an active attack are
+                // discoverable" - as a forged MX record does.
+                void RecordUnnamed(IEnumerable<MxRecord> hosts)
+                {
+                    foreach (var mx in hosts)
+                        tlsRptRecorder?.Invoke(new TlsRptEvent(policyDomain, TlsRptPolicyType.Sts, mx.Host, null, null, false,
+                                                               "validation-failure", mtaStsPolicy.Lines, NotNamed(mx.Host)));
+                }
+
                 // RFC 8461 §5: under an "enforce" policy no delivery to a host the policy does not
                 // name (§4.1) - the smart host included. And "a compliant MTA MUST NOT permanently
                 // fail to deliver messages before checking, via DNS, for the presence of an updated
@@ -315,6 +332,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                     var allowed = mxHosts.Where(mx => mtaStsPolicy.MatchesMx(mx.Host)).ToList();
                     if (allowed.Count == 0)
                     {
+                        RecordUnnamed(mxHosts);
                         _logger.Log(LogLevel.Error, $"MTA-STS policy of {policyDomain} allows none of {String.Join(", ", mxHosts.Select(mx => mx.Host))}");
                         return SendResult.OwnTempFail(451, $"4.7.5 MTA-STS policy of {policyDomain} allows none of its MX hosts");
                     }
@@ -336,7 +354,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                         var named = mxHosts.Where(mx => mtaStsPolicy.MatchesMx(mx.Host)).ToList();
 
                         if (named.Count == 0)
+                        {
+                            RecordUnnamed(mxHosts);
                             return SendResult.OwnPermFail(550, $"5.7.10 REQUIRETLS: the MTA-STS policy of {policyDomain} names none of the MX hosts of {targetDomain}");
+                        }
 
                         mxHosts = named;
 
@@ -425,6 +446,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                                                secureMx,
                                                policyDomain,
                                                mtaStsPolicy,
+                                               tlsRptRecorder,
                                                dsn ?? DsnParameters.None,
                                                priority,
                                                recipientDsns ?? [],
@@ -512,6 +534,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             }
         }
 
+        /// <summary>
+        /// The "failure-reason-code" (RFC 8460 §4.4) of an MX host the MTA-STS policy does not name.
+        /// </summary>
+        private static String NotNamed(String mxHost)
+            => $"MX host {mxHost} not named by the policy";
+
         /// <param name="smtpUtf8">Whether the sender said that the message needs SMTPUTF8 (RFC 6531 §3.6).</param>
         /// <param name="reportFor">For a report of this host: the report as a server with these extensions takes it, or null when it goes as it is.</param>
         /// <param name="nextHopDomain">The recipient domain: with an MX host from a "secure" MX lookup, a reference identifier of DANE (RFC 7672 §3.2.2).</param>
@@ -519,6 +547,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         /// <param name="policyDomain">The Policy Domain of MTA-STS (RFC 8461 §3.4) - the smart host's through one - and so
         /// the "policy-domain" of the session's TLS-RPT event (RFC 8460 §4.4).</param>
         /// <param name="stsPolicy">The MTA-STS policy of the Policy Domain.</param>
+        /// <param name="tlsRptRecorder">Who is told of the TLS session, for the TLS report; null when nobody is.</param>
         private async Task<SendResult> TrySendToMxAsync(String              mxHost,
                                                         SmartHostRoute      route,
                                                         IPPort              port,
@@ -535,6 +564,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                                                         Boolean             secureMx,
                                                         String              policyDomain,
                                                         MtaStsPolicy        stsPolicy,
+                                                        Action<TlsRptEvent>? tlsRptRecorder,
                                                         DsnParameters       dsn,
                                                         SByte               priority,
                                                         IReadOnlyCollection<RecipientDsn> recipientDsns,
@@ -590,7 +620,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                     _logger.Log(LogLevel.Error,
                         $"DANE: whether DANE applies to {mxHost} cannot be known ({dane.Detail}); deferring (RFC 7672 §2.1.2)");
                     // TLS-RPT (RFC 8460 §4.3): a bogus DNSSEC result under DANE.
-                    _tlsRptRecorder?.Invoke(new TlsRptEvent(policyDomain, TlsRptPolicyType.Tlsa, mxHost, null, null, false, "dnssec-invalid"));
+                    tlsRptRecorder?.Invoke(new TlsRptEvent(policyDomain, TlsRptPolicyType.Tlsa, mxHost, null, null, false, "dnssec-invalid"));
                     return SendResult.OwnTempFail(450, $"4.7.5 DANE TLSA lookup for {mxHost} failed: {dane.Detail}", mxHost);
                 }
 
@@ -742,7 +772,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
                 void RecordTls(Boolean success, String? failureType, String? failureReason = null)
                 {
-                    if (_tlsRptRecorder is null)
+                    if (tlsRptRecorder is null)
                         return;
                     // RFC 8460 §4.3.2.2: a policy the TXT record announced and that could not be had -
                     // "sts-policy-fetch-error", "sts-policy-invalid" - is a failure under MTA-STS,
@@ -789,8 +819,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                         TlsRptPolicyType.Sts   => stsPolicy.Lines,
                         _                      => []
                     };
-                    _tlsRptRecorder(new TlsRptEvent(policyDomain, policyType, mxHost, receivingIp, sendingIp, success, failureType, policyString,
-                                                    success ? null : failureReason));
+                    tlsRptRecorder(new TlsRptEvent(policyDomain, policyType, mxHost, receivingIp, sendingIp, success, failureType, policyString,
+                                                   success ? null : failureReason));
                 }
 
                 // RFC 8461 §5: "testing" - "Sending MTAs that also implement the TLSRPT specification
@@ -1008,7 +1038,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                                                     ? null
                                                     : certificateFailure is not null
                                                           ? certificateReason
-                                                          : $"MX host {mxHost} not named by the policy";
+                                                          : NotNamed(mxHost);
 
                             if (policyFailure is not null)
                                 _logger.Log(LogLevel.Warning, $"MTA-STS policy of {policyDomain} (testing) fails for {mxHost}: {policyFailure}; delivering all the same");
@@ -1038,8 +1068,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
                         }
 
-                        // RFC 8461 §5: testing mode goes on in cleartext, and reports it.
-                        else if (stsTesting)
+                        // Nothing requires TLS, the message goes on in cleartext, and the domain is told:
+                        // RFC 8461 §5 in testing mode; RFC 8460 §1 without a policy - an attacker "deleting
+                        // parts of the SMTP session (such as the "250 STARTTLS" response)" is "not
+                        // necessarily apparent to the receiving MTA".
+                        else
                             RecordTls(false, "starttls-not-supported");
 
                     }
@@ -1060,9 +1093,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                             mxHost);
                     }
 
-                    // RFC 8461 §5: testing mode goes on in cleartext, and reports it - a handshake that
-                    // failed has been reported as that.
-                    else if (stsTesting && !WithoutTls)
+                    // The same where STARTTLS is not offered - unless nobody here wanted it, with
+                    // PreferStartTls off. A handshake that failed has been reported as that.
+                    else if (wantTls && !WithoutTls)
                         RecordTls(false, "starttls-not-supported");
 
                     // AUTH if smarthost credentials provided - never in cleartext across a network: a

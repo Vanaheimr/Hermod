@@ -109,6 +109,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
         }
 
+        /// <summary>
+        /// The header fields of a TLS report (RFC 8460 §5.3).
+        /// </summary>
+        private static readonly String[] tlsReportFields = [ "tls-report-domain", "tls-report-submitter" ];
+
         /// <param name="octets">How the text becomes the octets on the wire: UTF-8 for text, Latin-1 for octets read as text.</param>
         private string Sign(Key key, string message, Encoding octets)
         {
@@ -140,6 +145,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
                 if (!signedNames.Contains("from", StringComparer.OrdinalIgnoreCase))
                     signedNames.Insert(0, "from");
+
+                // And those of a TLS report, which only a TLS report has. RFC 8460 §5.3: "These
+                // additional headers SHOULD be included in the DKIM [RFC6376] signature for the
+                // message" - a report service files the report by them.
+                signedNames.AddRange(tlsReportFields.Where(name => !signedNames.Contains(name, StringComparer.OrdinalIgnoreCase) &&
+                                                                   fields.Any(f => f.Name.Equals(name, StringComparison.OrdinalIgnoreCase))));
 
                 var timestamp    = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
                 var dkimValue    = BuildDkimHeaderValue(config, key.Ed25519 is not null ? "ed25519-sha256" : "rsa-sha256", bodyHash, timestamp, string.Join(":", signedNames));

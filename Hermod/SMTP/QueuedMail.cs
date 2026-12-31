@@ -66,6 +66,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         // else does.
         public Boolean            IsReport          { get; init; } = false;
 
+        // Whether it is a TLS report of this host (TlsRptReportService): the sessions it goes by are in
+        // no TLS report (RFC 8460 §3).
+        public Boolean            IsTlsReport       { get; init; } = false;
+
         // DSN request (RFC 3461) attached by the sender; carried onto the outbound MAIL FROM / RCPT TO
         // (if the remote advertises DSN) and used to decide whether to emit a success DSN on delivery.
         public DsnNotify          Notify            { get; init; } = DsnNotify.Never;
