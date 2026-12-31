@@ -1729,7 +1729,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
 
                     if (!String.IsNullOrEmpty(dmarcEval.Ruf) && dmarcReportService is not null)
                     {
-                        var headerBlock = ExtractHeaderBlock(rawMessage);
+                        var headerBlock = ExtractHeaderBlock(rawBytes);
                         var authResults = $"{config.Hostname}; dmarc={dmarcEval.Result switch { DmarcResult.Pass => "pass", DmarcResult.TempError => "temperror", _ => "fail" }} header.from={dmarcEval.HeaderFromDomain}";
                         // Fire-and-forget: forensic sending does a DNS consent lookup we don't
                         // want to block the inbound DATA acknowledgement on.
@@ -2689,20 +2689,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
             => SmtpPath.DomainOf(address).Length > 0 &&
                SmtpPath.UnquotedLocalPartOf(address).Equals("postmaster", StringComparison.OrdinalIgnoreCase);
 
-        // The header block of a raw message (everything up to the first empty line), used for
-        // the headers-only body of a DMARC forensic (ARF) report.
-        private static string ExtractHeaderBlock(string rawMessage)
-        {
+        // The header block of a message (everything up to the first empty line), used for the
+        // headers-only body of a DMARC forensic (ARF) report - the octets that arrived, not the
+        // text made of them, which has U+FFFD for what is no UTF-8.
+        private static Byte[] ExtractHeaderBlock(Byte[] message)
 
             // A message that begins with the empty line has no header fields (RFC 5322 §2.1).
-            if (rawMessage.StartsWith("\r\n", StringComparison.Ordinal) || rawMessage.StartsWith('\n'))
-                return "";
-
-            var split = rawMessage.IndexOf("\r\n\r\n", StringComparison.Ordinal);
-            if (split < 0)
-                split = rawMessage.IndexOf("\n\n", StringComparison.Ordinal);
-            return split > 0 ? rawMessage[..split] : rawMessage;
-        }
+            => message.AsSpan().StartsWith("\r\n"u8) || message.AsSpan().StartsWith("\n"u8)
+                   ? []
+                   : MessageOctets.Header(message).ToArray();
 
         /// <summary>
         /// RSET aborts the mail transaction only - sender, recipients and mail data

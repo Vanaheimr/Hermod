@@ -17,6 +17,7 @@
 
 #region Usings
 
+using System.Text;
 using System.Xml;
 using System.Xml.Linq;
 
@@ -39,9 +40,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         {
 
             var metadata = new XElement("report_metadata",
-                new XElement("org_name", orgName),
-                new XElement("email",    reportEmail),
-                new XElement("report_id", reportId),
+                new XElement("org_name",  Text(orgName)),
+                new XElement("email",     Text(reportEmail)),
+                new XElement("report_id", Text(reportId)),
                 new XElement("date_range",
                     new XElement("begin", report.WindowBegin.ToUnixTimeSeconds()),
                     new XElement("end",   report.WindowEnd.  ToUnixTimeSeconds())));
@@ -49,13 +50,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             // RFC 7489 Appendix C: in PolicyPublishedType, sp and fo have no minOccurs - one each.
             // Without an sp= tag, p= applies to subdomains too (§6.3); fo= is "0" by default.
             var policyPublished = new XElement("policy_published",
-                new XElement("domain", report.PolicyDomain),
+                new XElement("domain", Text(report.PolicyDomain)),
                 new XElement("adkim",  report.Adkim),
                 new XElement("aspf",   report.Aspf),
                 new XElement("p",      report.RequestedPolicy),
                 new XElement("sp",     report.SubdomainPolicy ?? report.RequestedPolicy),
                 new XElement("pct",    report.Percent),
-                new XElement("fo",     report.FailureOptions));
+                new XElement("fo",     Text(report.FailureOptions)));
 
             var feedback = new XElement("feedback",
                 new XElement("version", "1.0"),
@@ -77,15 +78,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
                 foreach (var dkim in dkimResults)
                     authResults.Add(new XElement("dkim",
-                        new XElement("domain", dkim.Domain),
-                        string.IsNullOrEmpty(dkim.Selector) ? null : new XElement("selector", dkim.Selector),
+                        new XElement("domain", Text(dkim.Domain)),
+                        string.IsNullOrEmpty(dkim.Selector) ? null : new XElement("selector", Text(dkim.Selector)),
                         new XElement("result", dkim.Result)));
 
                 // spf is required (1+); fall back to the header-from domain if there was no domain
                 // to check. Its scope (minOccurs="1") says which identity that was: "mfrom", or
                 // "helo" for a null reverse-path (RFC 7208 §2.4).
                 authResults.Add(new XElement("spf",
-                    new XElement("domain", string.IsNullOrEmpty(row.SpfAuthDomain) ? row.HeaderFrom : row.SpfAuthDomain),
+                    new XElement("domain", Text(string.IsNullOrEmpty(row.SpfAuthDomain) ? row.HeaderFrom : row.SpfAuthDomain)),
                     new XElement("scope",  row.SpfAuthScope),
                     new XElement("result", row.SpfAuthResult)));
 
@@ -101,8 +102,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                             row.PolicyOverride is null ? null : new XElement("reason", new XElement("type", row.PolicyOverride)))),
                     // envelope_from has minOccurs="1": the RFC5321.MailFrom domain, empty for a null reverse-path.
                     new XElement("identifiers",
-                        new XElement("envelope_from", row.EnvelopeFrom),
-                        new XElement("header_from",   row.HeaderFrom)),
+                        new XElement("envelope_from", Text(row.EnvelopeFrom)),
+                        new XElement("header_from",   Text(row.HeaderFrom))),
                     authResults));
 
             }
@@ -117,6 +118,44 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                 doc.Save(xw);
 
             return sw.ToString();
+
+        }
+
+        /// <summary>
+        /// A value as an XML document can have it: U+FFFD for each character it has no place for,
+        /// not as a character reference either (XML 1.0 §2.2: most control characters, U+FFFE and
+        /// U+FFFF, half a surrogate pair). The d= and s= of a DKIM signature are what somebody wrote
+        /// who needs no key for it; the writer throws at such a character, and one message took the
+        /// report on all the others with it (RFC 7489 §7.2.1: "An attempt MUST be made to deliver an
+        /// aggregate report to every remaining URI").
+        /// </summary>
+        internal static String Text(String Value)
+        {
+
+            StringBuilder? text = null;
+
+            for (var i = 0; i < Value.Length; i++)
+            {
+
+                if (XmlConvert.IsXmlChar(Value[i]))
+                {
+                    text?.Append(Value[i]);
+                    continue;
+                }
+
+                if (i + 1 < Value.Length && XmlConvert.IsXmlSurrogatePair(Value[i + 1], Value[i]))
+                {
+                    text?.Append(Value, i, 2);
+                    i++;
+                    continue;
+                }
+
+                text ??= new StringBuilder(Value, 0, i, Value.Length);
+                text.Append('\uFFFD');
+
+            }
+
+            return text?.ToString() ?? Value;
 
         }
 

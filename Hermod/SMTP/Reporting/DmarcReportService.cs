@@ -268,9 +268,22 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         /// </summary>
         /// <param name="authenticationResults">The Authentication-Results of the DMARC result;
         /// its authserv-id is that of a DKIM or SPF failure report too.</param>
+        public Task SendForensicAsync(DmarcEvaluation      eval,
+                                      System.Net.IPAddress sourceIp,
+                                      String               reportedHeaders,
+                                      String               envelopeFrom,
+                                      String               authenticationResults,
+                                      CancellationToken    ct = default)
+
+            => SendForensicAsync(eval, sourceIp, Encoding.UTF8.GetBytes(reportedHeaders), envelopeFrom, authenticationResults, ct);
+
+        /// <summary>
+        /// As above, the header fields of the message given as the octets that arrived - which
+        /// are UTF-8, or are not: the report has a copy of them (RFC 6591 §3.1).
+        /// </summary>
         public async Task SendForensicAsync(DmarcEvaluation      eval,
                                             System.Net.IPAddress sourceIp,
-                                            String            reportedHeaders,
+                                            Byte[]            reportedHeaders,
                                             String            envelopeFrom,
                                             String            authenticationResults,
                                             CancellationToken ct = default)
@@ -283,7 +296,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             // message, a report MUST NOT be automatically generated" - a failure report from
             // another receiver, or an abuse report, answered with a failure report is answered in
             // turn: two receivers that both report send each other reports for ever.
-            if (ArfReport.IsArfMessage(reportedHeaders))
+            if (ArfReport.IsArfMessage(Encoding.UTF8.GetString(reportedHeaders)))
             {
                 logger.Log(LogLevel.Debug, $"No DMARC failure report for {eval.HeaderFromDomain}: the message is an ARF report (RFC 6650 §6)");
                 return;
@@ -312,8 +325,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                     // authentication method's result" - the one the report is about.
                     var results = failure switch {
                                       "signature" => $"{authservId}; dkim={DkimResultText(eval)}" +
-                                                         (AuthenticationResultsFields.DomainPvalue(ArfReport.FailedSignature(eval)?.Domain) is { } d ? $" header.d={d}" : ""),
-                                      "spf"       => $"{authservId}; spf={SpfResultText(eval.SpfResult)} smtp.{(eval.SpfOnHelo ? "helo" : "mailfrom")}={(eval.SpfOnHelo ? eval.SpfDomain : envelopeFrom)}",
+                                                         (AuthenticationResultsFields.DomainPvalue(Idna.ToAscii(ArfReport.FailedSignature(eval)?.Domain ?? "")) is { } d ? $" header.d={d}" : ""),
+                                      "spf"       => $"{authservId}; spf={SpfResultText(eval.SpfResult)} smtp.{(eval.SpfOnHelo ? "helo" : "mailfrom")}={(eval.SpfOnHelo ? eval.SpfDomain : ArfReport.AsciiMailbox(envelopeFrom))}",
                                       _           => authenticationResults
                                   };
 
