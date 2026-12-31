@@ -61,6 +61,18 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
 
     /// <summary>
+    /// What a <see cref="HostKeyPolicy"/> decided about a host key, and on what grounds.
+    /// </summary>
+    /// <param name="Accepted">Whether the key is trusted.</param>
+    /// <param name="Source">
+    /// The source that decided: <c>pin</c>, <c>known_hosts</c>, <c>host certificate</c>,
+    /// <c>trust on first use</c>, or the name a source of one's own was added under; null where none did.
+    /// </param>
+    /// <param name="Reason">Why the key is not trusted; null where it is.</param>
+    public sealed record HostKeyDecision(Boolean Accepted, String? Source, String? Reason = null);
+
+
+    /// <summary>
     /// An ordered chain of host-key trust sources (RFC 4251 §4.1 host authentication). Evaluation stops
     /// at the first source that reaches an <see cref="HostKeyVerdict.Accept"/> or
     /// <see cref="HostKeyVerdict.Reject"/>; a source with no opinion defers to the next. If every source
@@ -72,13 +84,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
         #region Data
 
-        private readonly List<Func<HostKeyPrompt, HostKeyVerdict>> sources;
+        // Each answers null where it has no opinion.
+        private readonly List<Func<HostKeyPrompt, HostKeyDecision?>> sources;
 
         #endregion
 
         #region Constructor(s)
 
-        private HostKeyPolicy(List<Func<HostKeyPrompt, HostKeyVerdict>> Sources)
+        private HostKeyPolicy(List<Func<HostKeyPrompt, HostKeyDecision?>> Sources)
         {
             this.sources = Sources;
         }
@@ -113,8 +126,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
                 prompt =>
                     fingerprints.Any(fp => SshFingerprint.Matches(prompt.PublicKey.Blob, fp)) ||
                     keyBlobs.Any(blob => blob.AsSpan().SequenceEqual(prompt.PublicKey.Blob))
-                        ? HostKeyVerdict.Accept
-                        : HostKeyVerdict.Unknown
+                        ? new HostKeyDecision(true, "pin")
+                        : null
             ]);
 
         }
@@ -144,20 +157,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
             var clock = TimeProvider ?? System.TimeProvider.System;
 
-            sources.Add(prompt =>
-            {
-
-                if (!SshCertificate.IsCertificateAlgorithm(prompt.PublicKey.Algorithm))
-                    return HostKeyVerdict.Unknown;
-
-                if (!SshCertificate.TryParse(prompt.PublicKey.Blob, out var certificate))
-                    return HostKeyVerdict.Reject;
-
-                return SshCertificateValidator.Validate(certificate!, SshCertType.Host, prompt.Host, Trust, clock.GetUtcNow()).IsValid
-                           ? HostKeyVerdict.Accept
-                           : HostKeyVerdict.Reject;
-
-            });
+            sources.Add(prompt => SshCertificate.IsCertificateAlgorithm(prompt.PublicKey.Algorithm)
+                                      ? DecideCertificate("host certificate", prompt, Trust, clock.GetUtcNow())
+                                      : null);
 
             return this;
 
@@ -177,41 +179,40 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
             sources.Add(prompt =>
             {
 
+                const String source = "known_hosts";
+
                 var matches = KnownHosts.Lookup(prompt.Host, prompt.Port);
                 if (matches.Count == 0)
-                    return HostKeyVerdict.Unknown;
+                    return null;
 
                 // A host certificate: validate it against the matching @cert-authority entries.
                 if (SshCertificate.IsCertificateAlgorithm(prompt.PublicKey.Algorithm))
                 {
 
-                    if (!SshCertificate.TryParse(prompt.PublicKey.Blob, out var certificate))
-                        return HostKeyVerdict.Reject;
-
                     var caEntries = matches.Where(e => e.Marker == KnownHostMarker.CertAuthority).ToList();
                     if (caEntries.Count == 0)
-                        return HostKeyVerdict.Unknown;
+                        return SshCertificate.TryParse(prompt.PublicKey.Blob, out _)
+                                   ? null
+                                   : new HostKeyDecision(false, source, "the certificate cannot be read");
 
                     var trust = new SshCertificateAuthorityTrust();
                     foreach (var entry in caEntries)
                         trust.TrustCA(entry.PublicKey.Blob);
 
-                    return SshCertificateValidator.Validate(certificate!, SshCertType.Host, prompt.Host, trust, DateTimeOffset.UtcNow).IsValid
-                               ? HostKeyVerdict.Accept
-                               : HostKeyVerdict.Reject;
+                    return DecideCertificate(source, prompt, trust, DateTimeOffset.UtcNow);
 
                 }
 
                 if (matches.Any(e => e.Marker == KnownHostMarker.Revoked && e.PublicKey.Blob.AsSpan().SequenceEqual(prompt.PublicKey.Blob)))
-                    return HostKeyVerdict.Reject;
+                    return new HostKeyDecision(false, source, "the key is revoked");
 
                 if (matches.Any(e => e.Marker == KnownHostMarker.None && e.PublicKey.Blob.AsSpan().SequenceEqual(prompt.PublicKey.Blob)))
-                    return HostKeyVerdict.Accept;
+                    return new HostKeyDecision(true, source);
 
                 // The host is known but presents a key we do not have on file — a host-key change.
                 return matches.Any(e => e.Marker == KnownHostMarker.None)
-                           ? HostKeyVerdict.Reject
-                           : HostKeyVerdict.Unknown;
+                           ? new HostKeyDecision(false, source, "the host is known by another key")
+                           : null;
 
             });
 
@@ -227,7 +228,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
         #endregion
 
-        #region OrInteractiveTofu(Callback) / Or(Source)
+        #region OrInteractiveTofu(Callback) / Or(Source, Name = "custom source")
 
         /// <summary>
         /// Add a trust-on-first-use source: the callback receives the host and key fingerprints and
@@ -235,40 +236,77 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         /// </summary>
         public HostKeyPolicy OrInteractiveTofu(Func<HostKeyPrompt, Boolean> Callback)
         {
-            sources.Add(prompt => Callback(prompt) ? HostKeyVerdict.Accept : HostKeyVerdict.Reject);
+            sources.Add(prompt => Callback(prompt)
+                                      ? new HostKeyDecision(true,  "trust on first use")
+                                      : new HostKeyDecision(false, "trust on first use", "declined"));
             return this;
         }
 
         /// <summary>
         /// Add a custom source returning a verdict.
         /// </summary>
-        public HostKeyPolicy Or(Func<HostKeyPrompt, HostKeyVerdict> Source)
+        /// <param name="Source">The source.</param>
+        /// <param name="Name">What it is called in a <see cref="HostKeyDecision"/>, and so in the audit.</param>
+        public HostKeyPolicy Or(Func<HostKeyPrompt, HostKeyVerdict>  Source,
+                                String                               Name   = "custom source")
         {
-            sources.Add(Source);
+
+            sources.Add(prompt => Source(prompt) switch {
+                                      HostKeyVerdict.Accept  => new HostKeyDecision(true,  Name),
+                                      HostKeyVerdict.Reject  => new HostKeyDecision(false, Name, "rejected"),
+                                      _                      => null
+                                  });
+
             return this;
+
+        }
+
+        #endregion
+
+        #region (private static) DecideCertificate(Source, Prompt, Trust, Now)
+
+        private static HostKeyDecision DecideCertificate(String                        Source,
+                                                         HostKeyPrompt                 Prompt,
+                                                         SshCertificateAuthorityTrust  Trust,
+                                                         DateTimeOffset                Now)
+        {
+
+            if (!SshCertificate.TryParse(Prompt.PublicKey.Blob, out var certificate))
+                return new HostKeyDecision(false, Source, "the certificate cannot be read");
+
+            var validation = SshCertificateValidator.Validate(certificate!, SshCertType.Host, Prompt.Host, Trust, Now);
+
+            return validation.IsValid
+                       ? new HostKeyDecision(true,  Source)
+                       : new HostKeyDecision(false, Source, validation.Reason);
+
         }
 
         #endregion
 
 
-        #region Verify(Host, Port, HostKeyBlob)
+        #region Verify(Host, Port, HostKeyBlob) / Decide(Host, Port, HostKeyBlob)
 
         /// <summary>
         /// Evaluate the chain for a presented host-key blob.
         /// </summary>
         public Boolean Verify(String Host, IPPort Port, Byte[] HostKeyBlob)
+            => Decide(Host, Port, HostKeyBlob).Accepted;
+
+        /// <summary>
+        /// Evaluate the chain for a presented host-key blob, and say which source decided and why.
+        /// </summary>
+        public HostKeyDecision Decide(String Host, IPPort Port, Byte[] HostKeyBlob)
         {
 
             var prompt = new HostKeyPrompt(Host, Port, new SshPublicKey(HostKeyBlob));
 
             foreach (var source in sources)
-            {
-                var verdict = source(prompt);
-                if (verdict == HostKeyVerdict.Accept) return true;
-                if (verdict == HostKeyVerdict.Reject) return false;
-            }
+                if (source(prompt) is HostKeyDecision decision)
+                    return decision;
 
-            return false;   // strict: no source vouched for the key
+            // Strict: no source vouched for the key.
+            return new HostKeyDecision(false, null, "no source vouched for the key");
 
         }
 
@@ -278,10 +316,47 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
         /// <summary>
         /// A verification callback bound to a host and port, suitable for the transport's
-        /// <c>VerifyHostKey</c> seam (which sees only the key blob).
+        /// <c>VerifyHostKey</c> seam (which sees only the key blob). A client that is given this very
+        /// callback, not one around it, has the source and the reason of the decision in its audit.
         /// </summary>
         public Func<Byte[], Boolean> ForHost(String Host, IPPort Port)
-            => blob => Verify(Host, Port, blob);
+            => new BoundPolicy(this, Host, Port).Verify;
+
+        // A class rather than a lambda, so that DecisionOf finds the policy behind the callback.
+        private sealed class BoundPolicy(HostKeyPolicy Policy, String Host, IPPort Port)
+        {
+
+            public Boolean Verify(Byte[] HostKeyBlob)
+                => Decide(HostKeyBlob).Accepted;
+
+            public HostKeyDecision Decide(Byte[] HostKeyBlob)
+                => Policy.Decide(Host, Port, HostKeyBlob);
+
+        }
+
+        #endregion
+
+        #region (internal static) DecisionOf(VerifyHostKey, HostKeyBlob)
+
+        /// <summary>
+        /// Ask a verification callback, and find out on what grounds it decided: those of the policy it is
+        /// bound to, or that it is not one of a policy's.
+        /// </summary>
+        internal static HostKeyDecision DecisionOf(Func<Byte[], Boolean> VerifyHostKey, Byte[] HostKeyBlob)
+        {
+
+            if (VerifyHostKey.HasSingleTarget && VerifyHostKey.Target is BoundPolicy policy)
+                return policy.Decide(HostKeyBlob);
+
+            // Not a trust at all, and an auditor should be able to tell.
+            if (ReferenceEquals(VerifyHostKey, SshHostKeyVerification.AcceptAnyUnsafe))
+                return new HostKeyDecision(true, "not verified");
+
+            return VerifyHostKey(HostKeyBlob)
+                       ? new HostKeyDecision(true,  "callback")
+                       : new HostKeyDecision(false, "callback", "rejected");
+
+        }
 
         #endregion
 

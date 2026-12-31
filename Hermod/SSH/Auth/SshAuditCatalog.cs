@@ -54,28 +54,37 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
     public sealed record RekeyedEvent(DateTimeOffset Timestamp, Int32 KeyExchangeCount) : SshAuditEvent(Timestamp);
 
     /// <summary>
-    /// The peer's host key was accepted, and how it was trusted (pin / known_hosts / cert / sshfp).
+    /// A client trusts the host key the server showed. Recorded before it signs in.
     /// </summary>
-    /// <remarks>Not raised by this library so far.</remarks>
-    public sealed record HostKeyAcceptedEvent(DateTimeOffset Timestamp, String Fingerprint, String TrustSource) : SshAuditEvent(Timestamp);
+    /// <param name="Fingerprint">The SHA-256 fingerprint of the key; for a host certificate, of the key it certifies.</param>
+    /// <param name="TrustSource">
+    /// Why: the <see cref="HostKeyDecision.Source"/> where <see cref="HostKeyPolicy.ForHost"/> decided,
+    /// <c>callback</c> for a check of the application's own, <c>not verified</c> for
+    /// <see cref="SshHostKeyVerification.AcceptAnyUnsafe"/>.
+    /// </param>
+    public sealed record HostKeyAcceptedEvent(DateTimeOffset Timestamp, String Fingerprint, String TrustSource) : SshAuditEvent(Timestamp)
+    {
+        /// <summary>
+        /// The SHA-256 fingerprint of the CA, where it was a host certificate that was trusted.
+        /// </summary>
+        public String? CertificateAuthority { get; init; }
+    }
 
     /// <summary>
-    /// The peer's host key was rejected, with the real reason.
+    /// A client does not trust the host key the server showed, and does not sign in.
     /// </summary>
-    /// <remarks>Not raised by this library so far.</remarks>
-    public sealed record HostKeyRejectedEvent(DateTimeOffset Timestamp, String Fingerprint, String Reason) : SshAuditEvent(Timestamp);
-
-    /// <summary>
-    /// An authentication attempt was made with a given method and identity.
-    /// </summary>
-    /// <remarks>Not raised by this library so far.</remarks>
-    public sealed record AuthAttemptEvent(DateTimeOffset Timestamp, User_Id Username, String Method, String? Identity) : SshAuditEvent(Timestamp);
-
-    /// <summary>
-    /// Authentication succeeded and an access profile was assigned.
-    /// </summary>
-    /// <remarks>Not raised by this library so far.</remarks>
-    public sealed record AuthorizedEvent(DateTimeOffset Timestamp, User_Id Username, String? AccessProfile) : SshAuditEvent(Timestamp);
+    /// <param name="Fingerprint">The SHA-256 fingerprint of the key; for a host certificate, of the key it certifies.</param>
+    /// <param name="Reason">
+    /// Which source of the policy rejected it and why, or that none vouched for it. For a host certificate
+    /// also why its key was not trusted on its own.
+    /// </param>
+    public sealed record HostKeyRejectedEvent(DateTimeOffset Timestamp, String Fingerprint, String Reason) : SshAuditEvent(Timestamp)
+    {
+        /// <summary>
+        /// The SHA-256 fingerprint of the CA the host certificate names, where it was one.
+        /// </summary>
+        public String? CertificateAuthority { get; init; }
+    }
 
     /// <summary>
     /// A session channel was opened.
