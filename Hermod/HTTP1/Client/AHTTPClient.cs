@@ -255,6 +255,27 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         /// </summary>
         public HTTPClientCache?        Cache            { get; set; }
 
+        /// <summary>
+        /// Where the cookies of the responses are kept, and those of the requests
+        /// come from (RFC 6265 and draft-ietf-httpbis-rfc6265bis-22). Null, the
+        /// default, keeps none, as before: Set-Cookie is the caller's to read.
+        ///
+        /// Every request takes part, each hop of a redirect, the one that answers
+        /// a 401 and those of DownloadAsync included. Two do not get cookies: one
+        /// whose caller sends a Cookie field of its own, which goes out as it is,
+        /// and a TRACE, which would have them echoed (RFC 9110, Section 9.3.8).
+        /// The cookies of the response are stored all the same. A CONNECT speaks
+        /// to a proxy, and neither sends nor stores any.
+        ///
+        /// The cookies are added above <see cref="Cache"/>, which so sees them for
+        /// a Vary: Cookie, and stored below it: a response from the cache sets
+        /// nothing.
+        ///
+        /// Several clients can share a jar, those of HTTP/2 included. It gives a
+        /// cookie only to the hosts and paths it was set for.
+        /// </summary>
+        public HTTPCookieJar?          CookieJar        { get; set; }
+
         public Boolean        Connected
             => IsHTTPConnected;
 
@@ -1351,8 +1372,96 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         /// </summary>
         private String CacheOrigin(HTTPRequest Request)
 
-            => (EnforceTLS || RemoteURL.Scheme?.EnforcesTLS == true ? "https" : "http") +
-               "://" + Request.Host.ToString().ToLowerInvariant();
+            => Scheme + "://" + Request.Host.ToString().ToLowerInvariant();
+
+        /// <summary>
+        /// The scheme this client connects with.
+        /// </summary>
+        private URIScheme Scheme
+
+            => EnforceTLS || RemoteURL.Scheme?.EnforcesTLS == true
+                   ? URIScheme.https
+                   : URIScheme.http;
+
+        #endregion
+
+        #region (private) WithCookies               (Request)
+
+        /// <summary>
+        /// The request with the cookies <see cref="CookieJar"/> has for it, as a
+        /// copy: the caller's request, and the one a redirect is followed from,
+        /// stay without them, so that the next one gets those of its own path
+        /// and of its own time.
+        /// </summary>
+        private HTTPRequest WithCookies(HTTPRequest Request)
+        {
+
+            if (CookieJar is not { } jar                 ||
+                Request.HTTPMethod == HTTPMethod.CONNECT ||
+                Request.HTTPMethod == HTTPMethod.TRACE   ||
+                FieldLines(Request, HTTPRequestHeaderField.Cookie.Name).Length > 0)
+            {
+                return Request;
+            }
+
+            var cookies = jar.CookiesFor(Scheme, Request.Host.ToString(), Request.Path.ToString());
+
+            return cookies is null
+                       ? Request
+                       : new HTTPRequest(Request, FromOctets(cookies));
+
+        }
+
+        #endregion
+
+        #region (private) StoreCookies              (Request, Response)
+
+        /// <summary>
+        /// Put the cookies of a final response into <see cref="CookieJar"/>. Those
+        /// of an interim one are left out, as RFC 6265bis, Section 5.3 permits.
+        /// </summary>
+        private void StoreCookies(HTTPRequest   Request,
+                                  HTTPResponse  Response)
+        {
+
+            if (CookieJar is not { } jar || Request.HTTPMethod == HTTPMethod.CONNECT)
+                return;
+
+            var setCookies = FieldLines(Response, HTTPResponseHeaderField.SetCookie.Name);
+
+            if (setCookies.Length > 0)
+                jar.Store(Scheme, Request.Host.ToString(), Request.Path.ToString(), setCookies.Select(ToOctets));
+
+        }
+
+        /// <summary>
+        /// A jar holds a character per octet, as the HTTP/2 client reads a field,
+        /// where this client reads and writes UTF-8. A cookie beyond US-ASCII
+        /// goes back as the octets it came as only when one of them converts.
+        /// </summary>
+        private static String ToOctets(String Text)
+
+            => Ascii.IsValid(Text)
+                   ? Text
+                   : Encoding.Latin1.GetString(Encoding.UTF8.GetBytes(Text));
+
+        /// <summary>
+        /// The reverse of ToOctets. Octets that are not UTF-8 this client cannot
+        /// write, and their characters go out as they are.
+        /// </summary>
+        private static String FromOctets(String Octets)
+        {
+
+            if (Ascii.IsValid(Octets))
+                return Octets;
+
+            var text = Encoding.UTF8.GetString(Encoding.Latin1.GetBytes(Octets));
+
+            return text.Contains('\uFFFD')
+                       ? Octets
+                       : text;
+
+        }
 
         #endregion
 
@@ -1363,15 +1472,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         /// redirections followed as far as <see cref="MaxRedirects"/> allows, each
         /// single request going out through Send: SendRequest's way, or
         /// DownloadAsync's, which hands a body to its destination as it arrives.
+        /// Each gets the cookies of <see cref="CookieJar"/> on its way out.
         /// </summary>
         private async Task<HTTPResponse> SendAnsweringAndFollowing(HTTPRequest                            Request,
                                                                    Func<HTTPRequest, Task<HTTPResponse>>  Send,
                                                                    CancellationToken                      CancellationToken)
         {
 
+            Task<HTTPResponse> SendWithCookies(HTTPRequest OneRequest)
+                => Send(WithCookies(OneRequest));
+
             var maxRedirects  = MaxRedirects;
             var request       = Request;
-            var response      = await SendAnsweringChallenge(request, Send, CancellationToken).ConfigureAwait(false);
+            var response      = await SendAnsweringChallenge(request, SendWithCookies, CancellationToken).ConfigureAwait(false);
 
             List<String>? chain = null;
 
@@ -1390,7 +1503,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                 (chain ??= []).Add(target.ToString());
 
                 request  = next;
-                response = await SendAnsweringChallenge(request, Send, CancellationToken).ConfigureAwait(false);
+                response = await SendAnsweringChallenge(request, SendWithCookies, CancellationToken).ConfigureAwait(false);
 
                 response.RedirectChain = [.. chain];
 
@@ -2042,6 +2155,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
                                 response.HTTPClient           ??= this;
                                 response.InformationalResponses   = informationalResponses;
+
+                                StoreCookies(Request, response);
 
                                 #endregion
 

@@ -58,7 +58,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP2
         /// Start Kestrel (HTTP/2 only) on a loopback port the test holds until
         /// Kestrel binds it — TLS with a fresh self-signed cert unless
         /// <paramref name="Cleartext"/> (then h2c prior-knowledge) — and map
-        /// routes via <paramref name="Configure"/>.
+        /// routes via <paramref name="Configure"/>. The tests of the HTTP/1.x client
+        /// ask for that version with <paramref name="Protocols"/>.
         /// </summary>
         /// <remarks>
         /// Kestrel could choose a port itself and say which, but only on one
@@ -71,7 +72,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP2
         /// runs on the same machine was now and then given to one of them
         /// before Kestrel could bind it.
         /// </remarks>
-        public static async Task<KestrelH2Server> StartAsync(Action<WebApplication> Configure, Boolean Cleartext = false)
+        public static async Task<KestrelH2Server> StartAsync(Action<WebApplication>  Configure,
+                                                             Boolean                 Cleartext   = false,
+                                                             HttpProtocols           Protocols   = HttpProtocols.Http2)
         {
 
             var port = new ClosedPort();
@@ -85,7 +88,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP2
                 {
                     options.ListenLocalhost(port.Number.ToInt32(), listen =>
                     {
-                        listen.Protocols = HttpProtocols.Http2;   // HTTP/2 only — forces our client to speak it
+                        listen.Protocols = Protocols;   // by default HTTP/2 only — forces our client to speak it
                         if (!Cleartext)
                             listen.UseHttps(H2.MakeCert());
                     });

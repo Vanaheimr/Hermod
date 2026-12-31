@@ -772,10 +772,9 @@ curl 8.23, and Python's requests 2.32 and urllib3 2.3.
 `HTTPCookie` is one cookie and `HTTPCookies` the cookies of one header field.
 Since 2026-11-27 they are read the way a user agent reads them. 6265bis is in
 the RFC Editor's queue, and its draft -22 is the text followed here. The
-HTTP/1.x client sends the cookies it is given, and the server reads the cookies
-it is sent. `HTTPCookieJar`, in `Hermod/HTTP/`, stores the cookies of
-responses and says which of them a request carries. The HTTP/2 client uses it
-([its README](../HTTP2/README.md)); this client does not yet.
+server reads the cookies it is sent. The client sends the cookies it is given,
+and with a cookie jar those the server has set (see *The client: a cookie jar*
+below).
 
 | | |
 |---|---|
@@ -1023,6 +1022,38 @@ attempts, resumes and restarts, the validator and the digest check. A download
 that did not finish has the status `ClientError`, which no server sends, and
 says why in `Error`. Nothing is thrown, as nothing is by the rest of this
 client.
+
+## The client: a cookie jar
+
+`AHTTPClient.CookieJar` keeps the cookies responses set and sends them back,
+since 2026-12-31, as the HTTP/2 client does with its option of that name. Null,
+the default, keeps none, as before. `HTTPClientPool.CookieJar` gives all clients
+of a pool the same one.
+
+```csharp
+var client = new HTTPClient(URL.Parse("https://example.org")) {
+                 CookieJar     = new HTTPCookieJar(),
+                 MaxRedirects  = 5
+             };
+```
+
+The rules are `HTTPCookieJar`'s, in `Hermod/HTTP/`, and
+[the HTTP/2 README](../HTTP2/README.md#the-cookie-jar) lists them. One jar can
+serve several clients, of both versions. A cookie beyond US-ASCII goes back as
+the octets it came as, although this client reads UTF-8 and that one Latin-1.
+
+- **Every request takes part**, each hop of a redirect, the answer to a `401`
+  and `DownloadAsync` included. The cookies go into a copy: the request object
+  a caller holds stays as it is, and `HTTPResponse.HTTPRequest` has what was
+  sent.
+- **A caller's own `Cookie` field** goes out as it is. A `TRACE` carries no
+  cookies, since its response echoes them (RFC 9110 §9.3.8). What either is
+  answered with is stored. A `CONNECT` neither sends nor stores any.
+- **The cache sees them**: they are added above it, so `Vary: Cookie` keeps the
+  pages of two users apart. They are stored below it, so a response from the
+  cache sets nothing.
+- **Not used by `WebSocketClient`**, which is a client of its own. Its handshake
+  can carry what `HTTPCookieJar.CookiesFor` returns.
 
 ## The client: a cache
 
@@ -1338,9 +1369,8 @@ The presence of a typed field does not imply an automatic policy engine:
   and an ordinary `OPTIONS` still goes to the router. The pipeline deliberately
   does not decorate ordinary responses: that is per-resource, and the handler
   already sets it.
-- Cookies are read and written as RFC 6265 and its successor have them, but
-  the client does not store them. An application can with `HTTPCookieJar`: hand
-  it a response's `Set-Cookie` values, and ask it for a request's `Cookie`.
+- The client keeps cookies only with a `CookieJar`, in memory only, and
+  `WebSocketClient` does not use one.
 - `Accept-Query` can be emitted as an extension field, but RFC 10008 content
   negotiation is not automatically enforced.
 
@@ -1436,6 +1466,8 @@ and `DotNetHTTPClientTests_MinimalAPI`.
   `NagleTests`, `HTTPClientDownloadTests`, `AbsoluteFormTests`,
   `ResponseBodyStreamDisposalTests`, `HTTPClientResponseLimitTests`
 - **Caching, the client's (RFC 9111):** `HTTPCacheTests`, `HTTPClientCacheTests`
+- **Cookies, the client's (RFC 6265bis):** `HTTPCookieJarTests`,
+  `HTTPClientCookieJarTests`
 - **Methods and status codes, interim responses included:**
   `HTTPStatusCodeTests`, `HTTPHeadDerivedFromGetTests`,
   `HTTPServerTraceTests`, `HTTPCORSPreflightTests`, `EarlyHintsTests`,
@@ -1535,12 +1567,14 @@ chunk that arrives and not for the one announced added six to
 `ChunkedFramingTests`: **1481**. `HTTPClientResponseLimitTests` came with the
 client's limit on a response body, and joined with it, which makes fifty-five:
 **1497**. The request timeout ending the wait for a chunked body as well added
-three to it: **1500**.
+three to it: **1500**. `HTTPCookieJarTests` and `HTTPClientCookieJarTests`
+came with the client's cookie jar and joined, which makes fifty-seven:
+**1578**.
 
 Run it with:
 
 ```powershell
-dotnet test HermodTests\HermodTests.csproj --filter "FullyQualifiedName~HTTPClientTests|FullyQualifiedName~HTTPServerSocketRegressionTests|FullyQualifiedName~HTTPClientProtocolRegressionTests|FullyQualifiedName~HTTP11AuditRegressionTests|FullyQualifiedName~HTTP_TCPClientTests|FullyQualifiedName~ChunkedFramingTests|FullyQualifiedName~TransferCodingTests|FullyQualifiedName~BodilessResponseTests|FullyQualifiedName~HTTPLineEndingTests|FullyQualifiedName~HTTPClientPoolTests|FullyQualifiedName~NagleTests|FullyQualifiedName~HTTPStatusCodeTests|FullyQualifiedName~HTTPHeadDerivedFromGetTests|FullyQualifiedName~HTTPServerTraceTests|FullyQualifiedName~HTTPCORSPreflightTests|FullyQualifiedName~EarlyHintsTests|FullyQualifiedName~ProblemDetailsTests|FullyQualifiedName~HTTPServerListenerMatrixTests|FullyQualifiedName~HTTPServerALPNTests|FullyQualifiedName~HTTPServerAllowedTLSProtocolsTests|FullyQualifiedName~HTTPSClientTLSByDefaultTests|FullyQualifiedName~HTTPSClientHandshakeTimeoutTests|FullyQualifiedName~AcceptedConnectionTests|FullyQualifiedName~MisdirectedRequestTests|FullyQualifiedName~ContentEncodingHeaderTests|FullyQualifiedName~ContentCodingStreamTests|FullyQualifiedName~ClientContentDecodingTests|FullyQualifiedName~ServerContentCompressionTests|FullyQualifiedName~ResponseHeaderFieldTests|FullyQualifiedName~StructuredFieldsTests|FullyQualifiedName~HTTPDateTests|FullyQualifiedName~HTTPCookiesTests|FullyQualifiedName~ForwardedFieldTests|FullyQualifiedName~ClientCertificateFieldsTests|FullyQualifiedName~ContentTypeFieldTests|FullyQualifiedName~AlternativeServicesTests|FullyQualifiedName~DigestFieldsTests|FullyQualifiedName~LinkFieldTests|FullyQualifiedName~ContentDispositionTests|FullyQualifiedName~StrictTransportSecurityTests|FullyQualifiedName~HTTPDigestAuthenticationTests|FullyQualifiedName~HTTPClientRedirectTests|FullyQualifiedName~HTTPClientChallengeTests|FullyQualifiedName~HTTPClientDownloadTests|FullyQualifiedName~HTTPResourceSemanticsTests|FullyQualifiedName~AbsoluteFormTests|FullyQualifiedName~StaticFileValidatorsTests|FullyQualifiedName~HTTPCacheTests|FullyQualifiedName~HTTPClientCacheTests|FullyQualifiedName~MultipartFormDataTests|FullyQualifiedName~RepeatedFieldLinesTests|FullyQualifiedName~TransferCodingDecodingTests|FullyQualifiedName~MessageSignatureTests|FullyQualifiedName~ResponseBodyStreamDisposalTests|FullyQualifiedName~HTTPClientResponseLimitTests"
+dotnet test HermodTests\HermodTests.csproj --filter "FullyQualifiedName~HTTPClientTests|FullyQualifiedName~HTTPServerSocketRegressionTests|FullyQualifiedName~HTTPClientProtocolRegressionTests|FullyQualifiedName~HTTP11AuditRegressionTests|FullyQualifiedName~HTTP_TCPClientTests|FullyQualifiedName~ChunkedFramingTests|FullyQualifiedName~TransferCodingTests|FullyQualifiedName~BodilessResponseTests|FullyQualifiedName~HTTPLineEndingTests|FullyQualifiedName~HTTPClientPoolTests|FullyQualifiedName~NagleTests|FullyQualifiedName~HTTPStatusCodeTests|FullyQualifiedName~HTTPHeadDerivedFromGetTests|FullyQualifiedName~HTTPServerTraceTests|FullyQualifiedName~HTTPCORSPreflightTests|FullyQualifiedName~EarlyHintsTests|FullyQualifiedName~ProblemDetailsTests|FullyQualifiedName~HTTPServerListenerMatrixTests|FullyQualifiedName~HTTPServerALPNTests|FullyQualifiedName~HTTPServerAllowedTLSProtocolsTests|FullyQualifiedName~HTTPSClientTLSByDefaultTests|FullyQualifiedName~HTTPSClientHandshakeTimeoutTests|FullyQualifiedName~AcceptedConnectionTests|FullyQualifiedName~MisdirectedRequestTests|FullyQualifiedName~ContentEncodingHeaderTests|FullyQualifiedName~ContentCodingStreamTests|FullyQualifiedName~ClientContentDecodingTests|FullyQualifiedName~ServerContentCompressionTests|FullyQualifiedName~ResponseHeaderFieldTests|FullyQualifiedName~StructuredFieldsTests|FullyQualifiedName~HTTPDateTests|FullyQualifiedName~HTTPCookiesTests|FullyQualifiedName~ForwardedFieldTests|FullyQualifiedName~ClientCertificateFieldsTests|FullyQualifiedName~ContentTypeFieldTests|FullyQualifiedName~AlternativeServicesTests|FullyQualifiedName~DigestFieldsTests|FullyQualifiedName~LinkFieldTests|FullyQualifiedName~ContentDispositionTests|FullyQualifiedName~StrictTransportSecurityTests|FullyQualifiedName~HTTPDigestAuthenticationTests|FullyQualifiedName~HTTPClientRedirectTests|FullyQualifiedName~HTTPClientChallengeTests|FullyQualifiedName~HTTPClientDownloadTests|FullyQualifiedName~HTTPResourceSemanticsTests|FullyQualifiedName~AbsoluteFormTests|FullyQualifiedName~StaticFileValidatorsTests|FullyQualifiedName~HTTPCacheTests|FullyQualifiedName~HTTPClientCacheTests|FullyQualifiedName~MultipartFormDataTests|FullyQualifiedName~RepeatedFieldLinesTests|FullyQualifiedName~TransferCodingDecodingTests|FullyQualifiedName~MessageSignatureTests|FullyQualifiedName~ResponseBodyStreamDisposalTests|FullyQualifiedName~HTTPClientResponseLimitTests|FullyQualifiedName~HTTPCookieJarTests|FullyQualifiedName~HTTPClientCookieJarTests"
 ```
 
 ## Deliberate exclusions and qualification

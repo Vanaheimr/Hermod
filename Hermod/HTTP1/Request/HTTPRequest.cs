@@ -1805,6 +1805,34 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
         #endregion
 
+        #region (internal) HTTPRequest(Request, CookieField)
+
+        /// <summary>
+        /// Create a new HTTP request as a copy of the given one with this Cookie
+        /// header field: what a client sends for a request whose cookies are in
+        /// its cookie jar.
+        /// </summary>
+        /// <param name="Request">An HTTP request.</param>
+        /// <param name="CookieField">The value of the Cookie header field.</param>
+        internal HTTPRequest(HTTPRequest  Request,
+                             String       CookieField)
+
+            : this(Request)
+
+        {
+
+            SetHeaderField(HTTPRequestHeaderField.Cookie.Name, CookieField);
+            headerFieldsParsed.TryRemove(HTTPRequestHeaderField.Cookie.Name, out _);
+
+            SetTrailingHeaders(Request.TrailingHeaders.Select(trailer => (trailer.Key, trailer.Value)));
+
+            this.Cookies        = GetHeaderField(HTTPRequestHeaderField.Cookie) ?? new HTTPCookies();
+            this.RawHTTPHeader  = EntireRequestHeader;
+
+        }
+
+        #endregion
+
         #endregion
 
 
