@@ -168,9 +168,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP2
         ///
         /// Every request takes part — buffered, streamed, the opening one of a
         /// WebSocket, each hop of a redirect and the one that answers a 401 —
-        /// except a plain CONNECT, and one whose caller sends a <c>cookie</c>
-        /// field of its own, which goes out as it is. The response's cookies are
-        /// stored either way.
+        /// except a plain CONNECT. Two do not get cookies, and the response's are
+        /// stored all the same: one whose caller sends a <c>cookie</c> field of
+        /// its own, which goes out as it is, and a TRACE, which would have them
+        /// echoed (RFC 9110, Section 9.3.8).
         ///
         /// Several connections can share a jar, and those of an
         /// <see cref="HTTP2ClientPool"/> do. It is safe for that, and gives a

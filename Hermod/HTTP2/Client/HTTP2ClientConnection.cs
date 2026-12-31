@@ -857,9 +857,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP2
 
         /// <summary>
         /// Add the cookies the jar has for this request, unless the caller has
-        /// put a <c>cookie</c> field of its own there. One field, not the crumbs
-        /// RFC 9113, Section 8.2.3 allows for better compression: the encoder
-        /// never indexes a cookie, so there is nothing to gain.
+        /// put a <c>cookie</c> field of its own there, or it is a TRACE, whose
+        /// response would echo them (RFC 9110, Section 9.3.8). One field, not the
+        /// crumbs RFC 9113, Section 8.2.3 allows for better compression: the
+        /// encoder never indexes a cookie, so there is nothing to gain.
         /// </summary>
         /// <returns>The cookies added, or null.</returns>
         private String? AddCookies(List<(String Name, String Value)>  Headers,
@@ -868,7 +869,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP2
                                    String                             Path)
         {
 
-            if (options.CookieJar is null || Headers.Any(header => header.Name == "cookie"))
+            if (options.CookieJar is null || Headers.Any(header => header.Name == "cookie" || header is (":method", "TRACE")))
                 return null;
 
             var cookies = JarCookiesFor(Scheme, Authority, Path);
