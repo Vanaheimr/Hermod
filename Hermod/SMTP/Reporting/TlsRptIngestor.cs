@@ -91,6 +91,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
         /// Extract, parse, persist and log a TLS-RPT report from a received message.
         /// Returns the parsed report, or null if extraction/parsing failed.
         /// </summary>
+        /// <remarks>
+        /// Whether the report is signed is for the caller to ask before
+        /// (<see cref="DNSVerifier.IsSignedTlsReportAsync"/>): RFC 8460 §3 has a report without a
+        /// valid DKIM signature of the reporting domain ignored.
+        /// </remarks>
         public TlsRptReceivedReport? Ingest(EMailMessage message)
         {
 
@@ -178,7 +183,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                 if (!partType.Contains("tlsrpt", StringComparison.OrdinalIgnoreCase))
                     continue;
 
-                var cte   = (HeaderValueFromBlock(partHeaders, "Content-Transfer-Encoding") ?? "").Trim();
+                // RFC 2045 §1: comments "have no semantic content and should be ignored".
+                var cte   = MailAddressParser.StripComments(HeaderValueFromBlock(partHeaders, "Content-Transfer-Encoding") ?? "").Trim();
                 var bytes = DecodeBody(partBody, cte);
 
                 // Gunzip when the payload is gzip (declared +gzip, or by magic number 0x1f 0x8b).
@@ -194,7 +200,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                     return false;
                 }
 
-                json = Encoding.UTF8.GetString(bytes);
+                // RFC 7159 §8.1: "implementations that parse JSON texts MAY ignore the presence of a
+                // byte order mark rather than treating it as an error".
+                json = Encoding.UTF8.GetString(bytes).TrimStart('\uFEFF');
                 return json.Contains('{');
 
             }
@@ -325,8 +333,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
 
         private static String? BoundaryOf(String contentType)
         {
-            var m = Regex.Match(contentType, @"boundary\s*=\s*""?([^"";]+)""?", RegexOptions.IgnoreCase);
-            return m.Success ? m.Groups[1].Value.Trim() : null;
+            // Read as MimeMessage reads it: with comments, and in the sections of RFC 2231 §3.
+            return MimeContentType.Parse(contentType, MimeContentType.TextPlain).Boundary is { Length: > 0 } boundary
+                       ? boundary
+                       : null;
         }
 
         private static String? HeaderValue(IEnumerable<KeyValuePair<String, String>> headers, String name)
@@ -369,8 +379,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                 String? Str(JsonElement e, String prop)
                     => e.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
 
+                // RFC 8460 §4.4: "an integer, encoded as a JSON number" - and RFC 7159 §6: number =
+                // [ minus ] int [ frac ] [ exp ], so 5326.0 and 5.326e3 are the integer 5326. One that
+                // is none, or is too large, counts nothing, and does not lose the rest of the report.
                 Int64 Num(JsonElement e, String prop)
-                    => e.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetInt64() : 0;
+                    => e.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.Number
+                           ? v.TryGetInt64(out var integer)
+                                 ? integer
+                                 : v.TryGetDecimal(out var number) && Decimal.IsInteger(number) && number is >= Int64.MinValue and <= Int64.MaxValue
+                                       ? (Int64) number
+                                       : 0
+                           : 0;
 
                 DateTimeOffset? Date(JsonElement e, String prop)
                     => e.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.String &&
@@ -397,9 +416,18 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                         {
                             policyType   = Str(pElem, "policy-type") ?? "no-policy-found";
                             policyDomain = Str(pElem, "policy-domain");
-                            if (pElem.TryGetProperty("mx-host", out var mx) && mx.ValueKind == JsonValueKind.Array)
-                                foreach (var h in mx.EnumerateArray())
-                                    if (h.ValueKind == JsonValueKind.String) mxHosts.Add(h.GetString()!);
+                            // RFC 8460 §4.4: "a JSON array of strings" - and the example of its
+                            // Appendix B has one string, as who followed that writes it.
+                            if (pElem.TryGetProperty("mx-host", out var mx))
+                            {
+                                if (mx.ValueKind == JsonValueKind.Array)
+                                {
+                                    foreach (var h in mx.EnumerateArray())
+                                        if (h.ValueKind == JsonValueKind.String) mxHosts.Add(h.GetString()!);
+                                }
+                                else if (mx.ValueKind == JsonValueKind.String)
+                                    mxHosts.Add(mx.GetString()!);
+                            }
                         }
 
                         Int64 success = 0, failure = 0;

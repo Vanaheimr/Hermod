@@ -74,12 +74,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
         public String?                              MessageId   { get; set; }
 
         /// <summary>
-        /// The message ids this one answers, without their angle brackets.
+        /// The message ids this one answers, without their angle brackets. One that is no
+        /// msg-id (RFC 5322 §3.6.4) - without an "@", with a space in it - is not written.
         /// </summary>
         public List<String>                         InReplyTo   { get; } = [];
 
         /// <summary>
-        /// The message ids of the thread, without their angle brackets.
+        /// The message ids of the thread, without their angle brackets - each that is one, as
+        /// in <see cref="InReplyTo"/>.
         /// </summary>
         public List<String>                         References  { get; } = [];
 
@@ -140,7 +142,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
             Line($"Date: {MimeEncoding.Date(Date)}");
             Line(MimeEncoding.MailboxListHeader("From", [ From ]));
 
-            if (Sender is not null)
+            // "If the originator of the message can be indicated by a single mailbox and the author and
+            // transmitter are identical, the "Sender:" field SHOULD NOT be used" (RFC 5322 §3.6.2).
+            if (Sender is not null && SMTP.Idna.MailboxKey(Sender.Address) != SMTP.Idna.MailboxKey(From.Address))
                 Line(MimeEncoding.MailboxListHeader("Sender", [ Sender ]));
 
             if (ReplyTo.Count > 0)
@@ -158,11 +162,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
             Line(MimeEncoding.UnstructuredHeader("Subject", Subject));
             Line(MimeEncoding.Fold("Message-ID", [ (Id(MessageId), false) ]));
 
-            if (InReplyTo.Count > 0)
-                Line(MimeEncoding.Fold("In-Reply-To", InReplyTo.Select(id => (Id(id), false))));
+            // The ids of other messages come from their headers, and not every one is a msg-id:
+            // one that is none is left out - not a reason to send no answer.
+            var inReplyTo   = InReplyTo. Where(IsId).ToList();
+            var references  = References.Where(IsId).ToList();
 
-            if (References.Count > 0)
-                Line(MimeEncoding.Fold("References", References.Select(id => (Id(id), false))));
+            if (inReplyTo.Count > 0)
+                Line(MimeEncoding.Fold("In-Reply-To", inReplyTo.Select(id => (Id(id), false))));
+
+            if (references.Count > 0)
+                Line(MimeEncoding.Fold("References", references.Select(id => (Id(id), false))));
 
             foreach (var (name, value) in Headers)
             {
@@ -202,19 +211,25 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
 
         #endregion
 
-        #region (private static) Id(MessageId) / IsFieldName(Name)
+        #region (private static) Id(MessageId) / IsId(MessageId) / IsFieldName(Name)
 
         private static String Id(String MessageId)
-        {
 
-            var id = MessageId.Trim().TrimStart('<').TrimEnd('>');
+            => IsId(MessageId)
+                   ? $"<{Bare(MessageId)}>"
+                   : throw new ArgumentException($"'{MessageId}' is no message id.");
 
-            if (id.Length == 0 || !id.Contains('@') || id.Any(character => character is <= ' ' or > '~' or '<' or '>'))
-                throw new ArgumentException($"'{MessageId}' is no message id.");
+        /// <summary>
+        /// Whether the message id, with its angle brackets or without, can be written as one.
+        /// </summary>
+        internal static Boolean IsId(String MessageId)
 
-            return $"<{id}>";
+            => Bare(MessageId) is { Length: > 0 } id &&
+               id.Contains('@') &&
+              !id.Any(character => character is <= ' ' or > '~' or '<' or '>');
 
-        }
+        private static String Bare(String MessageId)
+            => MessageId.Trim().TrimStart('<').TrimEnd('>');
 
         private static Boolean IsFieldName(String Name)
 

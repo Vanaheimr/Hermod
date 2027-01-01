@@ -46,6 +46,37 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
     public class SMTPSubmissionClientWireTests
     {
 
+        #region C-35: a Return-Path in a message that is sent
+
+        [Test(Description = "C-35 - RFC 5321 §4.4: \"A message-originating SMTP system SHOULD NOT send a message that already contains a Return-path header field\" - a message that was received has one")]
+        public async Task A_message_is_sent_without_the_Return_Path_it_was_received_with()
+        {
+
+            using var server = new FakeSmtpServer(FakeSmtpServer.Mode.Normal);
+            using var client = new SMTPSubmissionClient(DomainName.Parse("127.0.0.1"), server.Port, LocalDomain: "client.example", UseTLS: TLSUsage.NoTLS);
+
+            var status = await client.Send(new EMailEnvelop(EMail.Parse([
+                                               "Return-Path:",
+                                               " <bounces@list.example>",
+                                               "Received: from a.example by b.example; Fri, 01 Jan 2027 09:00:00 +0000",
+                                               "From: <app@client.example>",
+                                               "To: <you@example.org>",
+                                               "Subject: sent on",
+                                               "",
+                                               "Return-Path: <body@client.example>"
+                                           ])), NumberOfRetries: 0);
+
+            Assert.Multiple(() => {
+                Assert.That(status,            Is.EqualTo(MailSentStatus.ok));
+                Assert.That(server.DataLines,  Has.None.Contains("bounces@"));
+                Assert.That(server.DataLines,  Has.One.StartsWith("Received: from a.example"));
+                Assert.That(server.DataLines,  Has.One.StartsWith("Return-Path:").And.One.EqualTo("Return-Path: <body@client.example>"));
+            });
+
+        }
+
+        #endregion
+
         #region A scriptable fake SMTP server
 
         private sealed class FakeSmtpServer : IDisposable

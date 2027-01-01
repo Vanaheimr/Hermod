@@ -17,6 +17,8 @@
 
 #region Usings
 
+using System.Net.Security;
+using System.Security.Cryptography.X509Certificates;
 using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
@@ -120,7 +122,37 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
             handler.AllowAutoRedirect = false;
 
+            // RFC 8461 §3.3: "Matching is performed only against the DNS-ID identifiers" - where the
+            // platform takes the common name of a certificate that has none.
+            handler.SslOptions.RemoteCertificateValidationCallback = (sender, certificate, _, errors) =>
+                errors == SslPolicyErrors.None &&
+                certificate is not null        &&
+                sender is SslStream stream     &&
+                NamesHost(certificate, stream.TargetHostName);
+
             return handler;
+
+        }
+
+        /// <summary>
+        /// Whether a certificate has the name of a host in its subjectAltName: "The certificate MUST
+        /// have a subject alternative name (SAN) [RFC5280] with a DNS-ID [RFC6125] matching the
+        /// hostname" (RFC 8461 §4.2). The common name "MUST NOT be used to identify a service because
+        /// it is not strongly typed" (RFC 9525 §2).
+        /// </summary>
+        /// <param name="Certificate">The certificate the host presented.</param>
+        /// <param name="Host">The name of the host.</param>
+        internal static Boolean NamesHost(X509Certificate Certificate, String Host)
+        {
+
+            var certificate = Certificate as X509Certificate2;
+
+            if (certificate is not null)
+                return certificate.MatchesHostname(Host.TrimEnd('.'), allowWildcards: true, allowCommonName: false);
+
+            using var loaded = X509CertificateLoader.LoadCertificate(Certificate.GetRawCertData());
+
+            return loaded.MatchesHostname(Host.TrimEnd('.'), allowWildcards: true, allowCommonName: false);
 
         }
 

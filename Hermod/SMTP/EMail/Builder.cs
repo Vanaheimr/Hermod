@@ -57,9 +57,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
             public List<String>                          MailText                   { get; } = [];
 
             /// <summary>
-            /// The E-Mail header as enumeration of strings.
+            /// The E-Mail header as enumeration of strings. A field name is the same one in any
+            /// case (RFC 5234 §2.3): "Message-Id" is "Message-ID", and not a second field.
             /// </summary>
-            public ConcurrentDictionary<String, String>  MailHeaders                { get; } = [];
+            public ConcurrentDictionary<String, String>  MailHeaders                { get; } = new (StringComparer.OrdinalIgnoreCase);
 
             /// <summary>
             /// The E-Mail body as enumeration of strings.
@@ -404,13 +405,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
                 get
                 {
 
-                    if (From is null                       ||
-                        From.Address.Value.IsNullOrEmpty() ||
-                        !To.Any()                          ||
-                        Subject.IsNullOrEmpty())
-                    {
-                        throw new Exception("Invalid email!");
-                    }
+                    // RFC 5322 §3.6: "The only required header fields are the origination date field and
+                    // the originator address field(s). All other header fields are syntactically
+                    // optional" - a letter to blind copies alone has no To, and one may have no subject.
+                    if (From is null || From.Address.Value.IsNullOrEmpty())
+                        throw new ArgumentException("An e-mail needs a sender: its From is not set.", nameof(From));
 
                     // The headers as RFC 5322 and RFC 2047 have them: display names and a subject that
                     // are not ASCII as encoded words, a display name with a comma or a quote in quotes,
@@ -430,19 +429,27 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
                     if (ReplyTo.Any())
                         SetEMailHeader("Reply-To",                   AddressHeader("Reply-To", ReplyTo));
 
-                    SetEMailHeader("Subject",                        HeaderValue("Subject", MimeEncoding.UnstructuredHeader("Subject", Subject!)));
+                    if (Subject.IsNotNullOrEmpty())
+                        SetEMailHeader("Subject",                    HeaderValue("Subject", MimeEncoding.UnstructuredHeader("Subject", Subject)));
 
-                    if (Date.HasValue)
-                        SetEMailHeader("Date",                       MimeEncoding.Date(Date.Value));
+                    // RFC 5322 §3.6: "The only required header fields are the origination date field and
+                    // the originator address field(s)." Where there is none it is the time of writing, in
+                    // the header as in EMail.Date.
+                    Date ??= Timestamp.Now;
+                    SetEMailHeader("Date",                           MimeEncoding.Date(Date.Value));
 
                     MessageId ??= Message_Id.Parse(MimeEncoding.NewMessageId(From.Address.Domain));
                     SetEMailHeader("Message-ID",                     $"<{MessageId}>");
 
-                    if (Reference.HasValue)
+                    // The ids of other messages come from their headers, and not every one is a msg-id
+                    // (RFC 5322 §3.6.4): one with a space in it, or not in US-ASCII, is left out.
+                    if (Reference.HasValue && MimeMessageBuilder.IsId(Reference.Value.ToString()))
                         SetEMailHeader("In-Reply-To",                $"<{Reference}>");
 
-                    if (References.Count > 0)
-                        SetEMailHeader("References",                 HeaderValue("References", MimeEncoding.Fold("References", References.Select(id => ($"<{id}>", false)))));
+                    var references = References.Select(id => id.ToString()).Where(MimeMessageBuilder.IsId).ToArray();
+
+                    if (references.Length > 0)
+                        SetEMailHeader("References",                 HeaderValue("References", MimeEncoding.Fold("References", references.Select(id => ($"<{id}>", false)))));
 
                     // RFC 2919 §3: list-id-header = "List-ID:" [phrase] "<" list-id ">" CRLF, and "the list
                     // header fields are subject to the encoding and character restrictions for mail headers":
@@ -491,7 +498,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
                         SetEMailHeader("Content-Language",           ContentLanguage);
 
                     if (ContentDescription is not null)
-                        SetEMailHeader("Content-Description",        ContentDescription);
+                        SetEMailHeader("Content-Description",        HeaderValue("Content-Description", MimeEncoding.UnstructuredHeader("Content-Description", ContentDescription)));
+
+                    // What the application set by its name, or put into MailHeaders itself.
+                    foreach (var header in MailHeaders)
+                        MailHeaders[header.Key] = FieldValue(header.Key, header.Value);
 
 
                     return new EMail(this);
@@ -569,7 +580,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
                 else
                     bodypartToBeSecured  = new EMailBodypart(
                                                ContentTypeBuilder:       AEMail => new MailContentType(MailContentTypes.multipart_mixed).GenerateMIMEBoundary(),
-                                               ContentTransferEncoding:  "7bit",
+                                               ContentTransferEncoding:  TransferEncodingOf(Attachments),
                                                Content:                  [ "This is a multi-part message in MIME format." ],
                                                NestedBodyparts:          new EMailBodypart[] {
                                                                              _EncodeBodyparts()
@@ -581,14 +592,24 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
 
                 #region Check security settings
 
+                // The keys in use, of those the sender and the recipients have: neither revoked nor
+                // expired, and for what they are asked for (RFC 9580 §5.2.1.11, §5.2.3.13, §5.2.3.29).
+                var signingKey     = From?.SecretKeyRing is not null
+                                         ? OpenPGP.SigningKeyOf(From.SecretKeyRing)
+                                         : null;
+
+                var recipientKeys  = To.Concat(Cc).
+                                        Select(recipient => recipient.PublicKeyRing is not null
+                                                                ? OpenPGP.EncryptionKeyOf(recipient.PublicKeyRing)
+                                                                : null).
+                                        ToList();
+
                 switch (SecurityLevel)
                 {
 
                     case EMailSecurity.autosign:
 
-                        if (From?.SecretKeyRing is not null &&
-                            From. SecretKeyRing.GetSecretKeys().Cast<PgpSecretKey>().ToList().Count != 0 &&
-                            Passphrase.IsNotNullOrEmpty())
+                        if (signingKey is not null && Passphrase.IsNotNullOrEmpty())
                         {
                             SignTheMail = true;
                         }
@@ -598,9 +619,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
 
                     case EMailSecurity.sign:
 
-                        if (From?.SecretKeyRing is null ||
-                            From. SecretKeyRing.GetSecretKeys().Cast<PgpSecretKey>().ToList().Count == 0 ||
-                            Passphrase.IsNullOrEmpty())
+                        if (signingKey is null || Passphrase.IsNullOrEmpty())
                         {
                             throw new ApplicationException("Can not sign the e-mail!");
                         }
@@ -612,9 +631,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
 
                     case EMailSecurity.auto:
 
-                        if (From?.SecretKeyRing is not null &&
-                            From. SecretKeyRing.GetSecretKeys().Cast<PgpSecretKey>().ToList().Count != 0 &&
-                            Passphrase.IsNotNullOrEmpty())
+                        if (signingKey is not null && Passphrase.IsNotNullOrEmpty())
                         {
                             SignTheMail    = true;
                         }
@@ -624,7 +641,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
                         // the ciphertext had named to everybody (see EMailSecurity.encrypt).
                         if (SignTheMail &&
                             !Bcc.Any() &&
-                            To.Concat(Cc).All(v => v.PublicKeyRing is not null && v.PublicKeyRing.GetPublicKeys().Cast<PgpPublicKey>().ToList().Count != 0))
+                            recipientKeys.All(key => key is not null))
                         {
                             EncryptTheMail = true;
                         }
@@ -634,11 +651,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
 
                     case EMailSecurity.encrypt:
 
-                        if (From?.SecretKeyRing is null  ||
-                            From. SecretKeyRing.GetSecretKeys().Cast<PgpSecretKey>().ToList().Count == 0 ||
-                            Passphrase.IsNullOrEmpty()  ||
-                            To.Any(v => v.PublicKeyRing is null || v.PublicKeyRing.GetPublicKeys().Cast<PgpPublicKey>().ToList().Count == 0) ||
-                            Cc.Any(v => v.PublicKeyRing is null || v.PublicKeyRing.GetPublicKeys().Cast<PgpPublicKey>().ToList().Count == 0))
+                        if (signingKey is null         ||
+                            Passphrase.IsNullOrEmpty() ||
+                            recipientKeys.Any(key => key is null))
                         {
                             throw new ApplicationException("Can not sign and encrypt the e-mail!");
                         }
@@ -678,26 +693,23 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
                     var Plaintext   = SignableBodypart(bodypartToBeSecured).ToText().Aggregate((a, b) => a + "\r\n" + b).ToUTF8Bytes();
                     var Ciphertext  = new MemoryStream();
 
-                    // Encrypt to EVERY recipient (To + Cc) that carries a public key, so each of them
-                    // can decrypt the message with their own private key — not just the first To.
-                    // Prefer each recipient's encryption-capable (sub)key, fall back to the primary key,
-                    // and de-duplicate in case the same key is listed more than once.
-                    var recipientKeys = To.Concat(Cc).
-                                            Where (recipient => recipient.PublicKeyRing is not null).
-                                            Select(recipient => recipient.PublicKeyRing!.GetPublicKeys().Cast<PgpPublicKey>().FirstOrDefault(key => key.IsEncryptionKey)
-                                                                    ?? recipient.PublicKeyRing!.GetPublicKeys().Cast<PgpPublicKey>().First()).
-                                            DistinctBy(key => key.KeyId).
-                                            ToList();
+                    // What the keys of the recipients say they take (RFC 9580 §12.2, §12.3.1).
+                    var Recipients  = To.Concat(Cc).
+                                         Where (recipient => recipient.PublicKeyRing is not null).
+                                         Select(recipient => (recipient.PublicKeyRing!, (String?) recipient.Address.ToString())).
+                                         ToList();
 
+                    // Encrypt to EVERY recipient (To + Cc), so each of them can decrypt the message with
+                    // their own private key - not just the first To - and once to a key listed twice.
                     OpenPGP.EncryptSignAndZip(InputStream:            new MemoryStream(Plaintext),
                                               Length:                 (UInt64) Plaintext.Length,
-                                              SecretKey:              From!.SecretKeyRing!.GetSecretKeys().Cast<PgpSecretKey>().ToList().First(),
+                                              SecretKey:              signingKey!,
                                               Passphrase:             Passphrase!,
-                                              PublicKeys:             recipientKeys,
+                                              PublicKeys:             recipientKeys.OfType<PgpPublicKey>().DistinctBy(key => key.KeyId),
                                               OutputStream:           Ciphertext,
-                                              SymmetricKeyAlgorithm:  SymmetricKeyAlgorithm,
+                                              SymmetricKeyAlgorithm:  OpenPGP.CipherFor     (Recipients, SymmetricKeyAlgorithm),
                                               HashAlgorithm:          HashAlgorithm,
-                                              CompressionAlgorithm:   CompressionAlgorithm,
+                                              CompressionAlgorithm:   OpenPGP.CompressionFor(Recipients, CompressionAlgorithm),
                                               ArmoredOutput:          true,
                                               Filename:               "encrypted.asc",
                                               LastModificationTime:   Timestamp.Now);
@@ -770,7 +782,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
                                                                                                  Content:                  [
 
                                                                                                                                OpenPGP.CreateSignature(new MemoryStream(dataToBeSigned.ToUTF8Bytes()),
-                                                                                                                                                       From!.SecretKeyRing!.GetSecretKeys().Cast<PgpSecretKey>().ToList().First(),
+                                                                                                                                                       signingKey!,
                                                                                                                                                        Passphrase!,
                                                                                                                                                        HashAlgorithm: HashAlgorithm).
 
@@ -796,6 +808,26 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
 
             #endregion
 
+            #region (private, static) TransferEncodingOf(Bodyparts)
+
+            /// <summary>
+            /// The transfer encoding a multipart of the given parts has - beside the text, which
+            /// is 7-bit: "binary" where one of them is, "8bit" where one is, and "7bit" (RFC 2045
+            /// §6.2: "Labelling unencoded data containing 8bit characters as "7bit" is not allowed").
+            /// </summary>
+            private static String TransferEncodingOf(IEnumerable<EMailBodypart> Bodyparts)
+            {
+
+                var encodings = Bodyparts.Select(bodypart => bodypart.ContentTransferEncoding?.Trim().ToLowerInvariant()).ToArray();
+
+                return encodings.Contains("binary") ? "binary"
+                     : encodings.Contains("8bit")   ? "8bit"
+                     :                                "7bit";
+
+            }
+
+            #endregion
+
             #region (private, static) SignableBodypart(Bodypart)
 
             /// <summary>
@@ -808,6 +840,24 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
             /// </summary>
             /// <param name="Bodypart">A body part to be signed.</param>
             private static EMailBodypart SignableBodypart(EMailBodypart Bodypart)
+            {
+
+                var signable = EncodedBodypart(Bodypart);
+
+                // A part that was read is written back as it was, its header fields too - unless
+                // one of them is nothing that can be signed: white space at the end of its line,
+                // or 8 bit.
+                return signable.IsAsItWasRead &&
+                       signable.RawContent!.Any(line => line.EndsWith(' ') || line.EndsWith('\t') || !line.All(Char.IsAscii))
+                           ? CopyOf(signable,
+                                    signable.ContentTransferEncoding,
+                                    signable.MailBody,
+                                    signable.NestedBodyparts)
+                           : signable;
+
+            }
+
+            private static EMailBodypart EncodedBodypart(EMailBodypart Bodypart)
             {
 
                 var transferEncoding = Bodypart.ContentTransferEncoding?.Trim().ToLowerInvariant();
@@ -841,6 +891,21 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
                 if (!MimeEncoding.NeedsEncoding(octets))
                     return Bodypart;
 
+                // RFC 2046 §5.2.1: a message/rfc822 may not be encoded - where it is not 7-bit it is
+                // signed as the file it is.
+                if (Bodypart.ContentType?.ContentType == MailContentTypes.message_rfc822)
+                {
+
+                    var file = CopyOf(Bodypart,
+                                      "base64",
+                                      Encoding.ASCII.GetString(MimeEncoding.Base64(octets)).TrimEnd('\r', '\n').Split("\r\n"));
+
+                    file.ContentType = new MailContentType(MailContentTypes.application_octet__stream);
+
+                    return file;
+
+                }
+
                 return Bodypart.ContentType is null || Bodypart.ContentType.ContentType.ToString().StartsWith("text_", StringComparison.Ordinal)
 
                            ? CopyOf(Bodypart,
@@ -871,7 +936,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
 
                 foreach (var header in Bodypart.MailHeaders)
                     if (!header.Key.Equals("Content-Transfer-Encoding", StringComparison.OrdinalIgnoreCase))
-                        copy.MailHeaders.TryAdd(header.Key, header.Value);
+                        copy.AddEMailHeader(header.Key, header.Value);
 
                 if (TransferEncoding.IsNotNullOrEmpty())
                     copy.MailHeaders.TryAdd("Content-Transfer-Encoding", TransferEncoding);

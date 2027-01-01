@@ -121,6 +121,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
             this.ReplyTo  = EMailAddressList.Empty;
             this.Subject  = "";
 
+            var to        = new List<EMailAddress>();
+            var cc        = new List<EMailAddress>();
+            var bcc       = new List<EMailAddress>();
+            var seen      = new HashSet<String>(StringComparer.OrdinalIgnoreCase);
+
             foreach (var kvp in MailHeaders)
             {
 
@@ -129,24 +134,38 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
                 if (!ParseHeaders)
                     continue;
 
+                // RFC 5322 §4.5.3: "When multiple occurrences of destination address fields occur in a
+                // message, they SHOULD be treated as if the address list in the first occurrence of
+                // the field is combined with the address lists of the subsequent occurrences" - the
+                // envelope a message is sent with is made of them. Of another field that is there more
+                // than once it is the first: the one a field asked for by its name is, and the From
+                // that DMARC looks at.
+                var first = seen.Add(kvp.Key);
+
                 // A field name is US-ASCII and the same name in any case (RFC 5234 §2.3, RFC 5322
                 // §3.6.8) - lowered invariantly, as "MESSAGE-ID" is "message-id" under tr-TR too.
                 switch (kvp.Key.ToLowerInvariant())
                 {
 
-                    case "from":       this.From       = Mailboxes(kvp.Value).FirstOrDefault() ?? EMailAddress.Parse(kvp.Value); break;
-                    case "to":         this.To         = EMailAddressList.Create(Mailboxes(kvp.Value)); break;
-                    case "cc":         this.Cc         = EMailAddressList.Create(Mailboxes(kvp.Value)); break;
-                    case "bcc":        this.Bcc        = EMailAddressList.Create(Mailboxes(kvp.Value)); break;
+                    // A From may name no mailbox - an empty group, "The automatic system:;" (RFC
+                    // 6854 §2.1) - and spam has one that is none: the rest of the mail is read.
+                    case "from"       when first: this.From       = Mailboxes(kvp.Value).FirstOrDefault(); break;
+                    case "to":                    to. AddRange(Mailboxes(kvp.Value)); break;
+                    case "cc":                    cc. AddRange(Mailboxes(kvp.Value)); break;
+                    case "bcc":                   bcc.AddRange(Mailboxes(kvp.Value)); break;
                     // The field is "Reply-To" (RFC 5322 §3.6.2); "replyto" matched nothing.
-                    case "reply-to":   this.ReplyTo    = EMailAddressList.Create(Mailboxes(kvp.Value)); break;
-                    case "subject":    this.Subject    = EncodedWords.Decode(kvp.Value); break;
-                    case "date":       this.Date       = ParseDate(kvp.Value) ?? default; break;
-                    case "message-id": this.MessageId  = Message_Id.TryParse(kvp.Value.Trim()); break;
+                    case "reply-to"   when first: this.ReplyTo    = EMailAddressList.Create(Mailboxes(kvp.Value)); break;
+                    case "subject"    when first: this.Subject    = EncodedWords.Decode(kvp.Value); break;
+                    case "date"       when first: this.Date       = ParseDate(kvp.Value) ?? default; break;
+                    case "message-id" when first: this.MessageId  = Message_Id.TryParse(MimeMessage.MessageIdOf(kvp.Value) ?? ""); break;
 
                 }
 
             }
+
+            if (to. Count > 0) this.To   = EMailAddressList.Create(to);
+            if (cc. Count > 0) this.Cc   = EMailAddressList.Create(cc);
+            if (bcc.Count > 0) this.Bcc  = EMailAddressList.Create(bcc);
 
         }
 
@@ -180,7 +199,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
                 return mimeDate;
 
             // A comment after the zone - "(CEST)" - goes, and "+0200" becomes the "+02:00" .NET reads.
-            var text = System.Text.RegularExpressions.Regex.Replace(Text, @"\s*\([^)]*\)\s*$", "").Trim();
+            // In one pass: a pattern that looks for the end of a comment from every "(" takes a time
+            // that grows with the square of their number, and whoever sent the message chose it.
+            var text = SMTP.MailAddressParser.StripComments(Text).Trim();
                 text = System.Text.RegularExpressions.Regex.Replace(text, @"([+-])(\d\d)(\d\d)$", "$1$2:$3");
 
             if (DateTimeOffset.TryParseExact(text,
@@ -207,7 +228,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
         /// <param name="MailText">An enumeration of strings.</param>
         private EMail(IEnumerable<String> MailText)
 
-            : this(MailText.TakeWhile(line => line.IsNotNullOrEmpty()).ToArray(),
+            // RFC 5322 §2.1: the body follows "an empty line (i.e., a line with nothing preceding the
+            // CRLF)" - one of white space is part of a folded field (§4.2).
+            : this(MailText.TakeWhile(line => !String.IsNullOrEmpty(line)).ToArray(),
                    MailText)
 
         { }
@@ -428,9 +451,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
                                         Aggregate((a, b) => a + "\r\n" + b)
                              ).ToUTF8Bytes();
 
-            var armoredSignature = String.Join("\r\n", signaturePart.MailBody);
-
-            using var signatureStream = new MemoryStream(armoredSignature.ToUTF8Bytes());
+            using var signatureStream = new MemoryStream(DecodedBody(signaturePart));
 
             return OpenPGP.VerifyDetachedSignature(signedData, signatureStream, SenderPublicKeys);
 
@@ -458,11 +479,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
         public EMailBodypart DecryptPgp(PgpSecretKeyRingBundle RecipientKeys, String Passphrase)
         {
 
-            using var input      = new MemoryStream(ExtractPgpCiphertext().ToUTF8Bytes());
+            using var input      = new MemoryStream(ExtractPgpCiphertext());
             var       plaintext  = OpenPGP.Decrypt(input, RecipientKeys, Passphrase);
 
             // The decrypted payload is itself a MIME body part — parse it back.
-            return new EMailBodypart(plaintext.ToUTF8String().Split(["\r\n"], StringSplitOptions.None));
+            return new EMailBodypart(MimeMessage.TextOf(plaintext).Split(["\r\n"], StringSplitOptions.None));
 
         }
 
@@ -498,11 +519,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
                                                        PgpPublicKeyRingBundle  SenderPublicKeys)
         {
 
-            using var input               = new MemoryStream(ExtractPgpCiphertext().ToUTF8Bytes());
+            using var input               = new MemoryStream(ExtractPgpCiphertext());
             var (plaintext, signature)    = OpenPGP.DecryptAndVerify(input, RecipientKeys, Passphrase, SenderPublicKeys);
 
             return new PgpDecryptionResult(
-                       new EMailBodypart(plaintext.ToUTF8String().Split(["\r\n"], StringSplitOptions.None)),
+                       new EMailBodypart(MimeMessage.TextOf(plaintext).Split(["\r\n"], StringSplitOptions.None)),
                        signature
                    );
 
@@ -515,20 +536,28 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
         /// <summary>
         /// Return the armored OpenPGP message from this (multipart/encrypted) e-mail.
         /// </summary>
-        private String ExtractPgpCiphertext()
+        private Byte[] ExtractPgpCiphertext()
         {
 
             if (Body is null || !Body.IsPgpEncrypted)
                 throw new InvalidOperationException("This e-mail is not an OpenPGP/MIME encrypted message!");
 
             // The ciphertext lives in the application/octet-stream part (RFC 3156 §4).
-            var ciphertextPart = Body.NestedBodyparts.
-                                     FirstOrDefault(part => part.MailBody.Any(line => line.Contains("BEGIN PGP MESSAGE")))
-                                 ?? throw new InvalidOperationException("No OpenPGP message part found in the encrypted e-mail!");
-
-            return String.Join("\r\n", ciphertextPart.MailBody);
+            return Body.NestedBodyparts.
+                        Select(DecodedBody).
+                        FirstOrDefault(octets => octets.AsSpan().IndexOf("BEGIN PGP MESSAGE"u8) >= 0)
+                   ?? throw new InvalidOperationException("No OpenPGP message part found in the encrypted e-mail!");
 
         }
+
+        /// <summary>
+        /// The body of a part without its transfer encoding. RFC 3156 §3: "it would be wise for an
+        /// implementation to accept messages with any content-transfer-encoding".
+        /// </summary>
+        private static Byte[] DecodedBody(EMailBodypart Part)
+
+            => TransferEncodings.Decode(String.Join("\r\n", Part.MailBody).ToUTF8Bytes(),
+                                        SMTP.MailAddressParser.StripComments(Part.ContentTransferEncoding ?? ""));
 
         #endregion
 
@@ -545,7 +574,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
             get
             {
 
-                var importance = GetEMailHeader("Importance");
+                // A comment may stand beside the word of a structured field (RFC 5322 §3.2.2), and is no
+                // part of its value.
+                var importance = SMTP.MailAddressParser.StripComments(GetEMailHeader("Importance"));
                 if (importance.IsNotNullOrEmpty())
                 {
                     if (importance.Trim().Equals("high", StringComparison.OrdinalIgnoreCase)) return MailImportance.High;
@@ -554,7 +585,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
                 }
 
                 // X-Priority: "1 (Highest)" … "5 (Lowest)" — the leading digit is what matters.
-                var xPriority = GetEMailHeader("X-Priority").TrimStart();
+                var xPriority = SMTP.MailAddressParser.StripComments(GetEMailHeader("X-Priority")).TrimStart();
                 if (xPriority.Length > 0 && Char.IsDigit(xPriority[0]))
                 {
                     if (xPriority[0] is '1' or '2') return MailImportance.High;
@@ -562,7 +593,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
                     return MailImportance.Normal;
                 }
 
-                var msPriority = GetEMailHeader("X-MSMail-Priority");
+                var msPriority = SMTP.MailAddressParser.StripComments(GetEMailHeader("X-MSMail-Priority"));
                 if (msPriority.IsNotNullOrEmpty())
                 {
                     if (msPriority.Trim().Equals("high", StringComparison.OrdinalIgnoreCase)) return MailImportance.High;
@@ -600,7 +631,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
         /// <summary>
         /// Create a Message Disposition Notification (read receipt, RFC 8098) for this e-mail, addressed
         /// to its "Disposition-Notification-To" header. Returns null if no read receipt was requested,
-        /// and for an e-mail that is itself an MDN.
+        /// for an e-mail that is itself an MDN, and where the request has a parameter that is required
+        /// (RFC 8098 §2.2): none is understood.
         /// A mail client calls this when the user displays (or otherwise disposes of) the message and
         /// then sends the result like any other e-mail.
         /// </summary>
@@ -624,9 +656,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
             // field. An MDN MUST NOT be generated in response to an MDN." - the first binds its
             // sender, the second binds us: an MDN that asks for one anyway is not answered, or
             // two agents that answer automatically send MDNs to each other for ever.
-            var contentType = MimeContentType.Parse(GetEMailHeader("Content-Type"), MimeContentType.TextPlain);
-            if (contentType.Is("multipart/report") &&
-                String.Equals(contentType.Parameters.GetValueOrDefault("report-type")?.Trim(), "disposition-notification", StringComparison.OrdinalIgnoreCase))
+            if (DispositionNotification.MustNotBeAnswered(MimeContentType.Parse(GetEMailHeader("Content-Type"), MimeContentType.TextPlain),
+                                                          GetEMailHeader("Disposition-Notification-Options")))
             {
                 return null;
             }
@@ -666,9 +697,31 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
                                                      Select(line => System.Text.RegularExpressions.Regex.Replace(line, "[\r\n\0]", " "))
                                       : [ $"To: {notifyTo}" ];
 
+            // RFC 5322 §3.4: display-name = phrase - a name with a comma in quotes, one that is not
+            // US-ASCII in encoded words (RFC 2047 §5 (3)). The address as it is: a reader whose
+            // address is internationalized has it in UTF-8 (RFC 6532 §3.2).
+            var readerName      = System.Text.RegularExpressions.Regex.Replace(ReportingAgent.OwnerName ?? "", "[\r\n\0]", " ").Trim();
+            var from            = MimeEncoding.Fold("From",
+                                                    readerName.Length > 0
+                                                        ? [ .. MimeEncoding.Phrase(readerName, 76 - "From: ".Length).Select(piece => (piece, false)), ($"<{reporter}>", false) ]
+                                                        : [ (reporter, false) ],
+                                                    76).
+                                      Split("\r\n");
+
+            // RFC 6533 §5: what is not US-ASCII is reported in media types of its own -
+            // message/global-disposition-notification, with the address type utf-8, and
+            // message/global-headers - and RFC 2045 §6.2: "Labelling unencoded data containing
+            // 8bit characters as "7bit" is not allowed", nor is no label, which means 7bit (§6.1).
+            static Boolean IsAscii(IEnumerable<String> Lines)
+                => Lines.All(line => line.All(Char.IsAscii));
+
+            static String[] TransferEncoding(Boolean Ascii)
+                => Ascii ? [] : [ "Content-Transfer-Encoding: 8bit" ];
+
+            var readerIsAscii   = IsAscii([ reporter ]);
+
             var lines = new List<String>
             {
-                $"From: {ReportingAgent}",
                 subject,
                 // RFC 5322 §3.3: zone = (FWS ( "+" / "-" ) 4DIGIT) / obs-zone - not the "GMT" of
                 // the RFC 1123 pattern, an obs-zone (§4.3), which §4 says "MUST NOT be generated".
@@ -677,22 +730,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
                 "MIME-Version: 1.0",
                 "Auto-Submitted: auto-replied",   // RFC 3834 — this is an automatic reply; do not reply to it
                 "Content-Type: multipart/report; report-type=disposition-notification;",
-                $"    boundary=\"{boundary}\"",
-                "",
+                $"    boundary=\"{boundary}\""
+            };
 
-                // Part 1 — human-readable
-                "--" + boundary,
-                "Content-Type: text/plain; charset=utf-8",
-                "",
-                $"This is a return receipt for the mail you sent to {reporter}.",
-                $"It was {disposition.Type.ToString().ToLowerInvariant()}.",
-                "",
-
-                // Part 2 — machine-readable disposition-notification (RFC 8098 §3.1.2)
-                "--" + boundary,
-                "Content-Type: message/disposition-notification",
-                "",
-                $"Reporting-UA: {reporterDomain}; {product}"
+            // Part 2 — machine-readable disposition-notification (RFC 8098 §3.1.2)
+            var notification = new List<String>
+            {
+                $"Reporting-UA: {DispositionNotification.ReportingUA(reporterDomain, product)}"
             };
 
             // RFC 8098 §3.2.3: "If there is an Original-Recipient header field in the message, or
@@ -704,18 +748,44 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
                                         Replace("\r", " ").Replace("\n", " ").Trim();
 
             if (originalRecipient.Length > 0)
-                lines.Add($"Original-Recipient: {originalRecipient}");
+                notification.Add($"Original-Recipient: {originalRecipient}");
 
-            lines.Add($"Final-Recipient: rfc822; {reporter}");
+            notification.Add($"Final-Recipient: {(readerIsAscii ? "rfc822" : "utf-8")}; {reporter}");
 
             var originalMessageId = GetEMailHeader("Message-ID");
             if (originalMessageId.IsNotNullOrEmpty())
-                lines.Add($"Original-Message-ID: {originalMessageId}");
+                notification.Add($"Original-Message-ID: {originalMessageId}");
 
-            lines.Add($"Disposition: {disposition}");
+            notification.Add($"Disposition: {disposition}");
+
+            var original            = IncludeOriginalHeaders
+                                          ? [ .. headerLines ?? ToText().TakeWhile(line => !String.IsNullOrEmpty(line)) ]
+                                          : Array.Empty<String>();
+            var notificationIsAscii = IsAscii(notification);
+            var originalIsAscii     = IsAscii(original);
+
+            lines.AddRange(TransferEncoding(readerIsAscii && notificationIsAscii && originalIsAscii));
             lines.Add("");
 
-            lines.InsertRange(1, to);
+            // Part 1 — human-readable
+            lines.Add("--" + boundary);
+            lines.Add("Content-Type: text/plain; charset=utf-8");
+            lines.AddRange(TransferEncoding(readerIsAscii));
+            lines.Add("");
+            lines.Add($"This is a return receipt for the mail you sent to {reporter}.");
+            lines.Add($"It was {disposition.Type.ToString().ToLowerInvariant()}.");
+            lines.Add("");
+
+            lines.Add("--" + boundary);
+            lines.Add(notificationIsAscii
+                          ? "Content-Type: message/disposition-notification"
+                          : "Content-Type: message/global-disposition-notification");
+            lines.AddRange(TransferEncoding(notificationIsAscii));
+            lines.Add("");
+            lines.AddRange(notification);
+            lines.Add("");
+
+            lines.InsertRange(0, [ .. from, .. to ]);
 
             // Part 3 — original headers (optional). RFC 6522 §4: "The text/rfc822-headers body part
             // SHOULD contain all the mail header fields from the message that caused the report" -
@@ -725,9 +795,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
             if (IncludeOriginalHeaders)
             {
                 lines.Add("--" + boundary);
-                lines.Add("Content-Type: text/rfc822-headers");
+                lines.Add(originalIsAscii
+                              ? "Content-Type: text/rfc822-headers"
+                              : "Content-Type: message/global-headers");
+                lines.AddRange(TransferEncoding(originalIsAscii));
                 lines.Add("");
-                lines.AddRange(headerLines ?? ToText().TakeWhile(line => line.IsNotNullOrEmpty()));
+                lines.AddRange(original);
                 lines.Add("");
             }
 
@@ -780,7 +853,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
         }
 
         private static Boolean IsBcc(String Name)
-            => Name.Equals("Bcc", StringComparison.OrdinalIgnoreCase);
+            => Name.Equals("Bcc",        StringComparison.OrdinalIgnoreCase) ||
+               // RFC 5322 §3.6.6: it functions "identically to" Bcc, for a message that is resent.
+               Name.Equals("Resent-Bcc", StringComparison.OrdinalIgnoreCase);
 
         /// <summary>
         /// The lines of the first field of the given name, as it was written - for a parsed

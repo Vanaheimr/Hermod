@@ -24,6 +24,7 @@ using System.Text;
 
 using Org.BouncyCastle.Bcpg;
 using Org.BouncyCastle.Bcpg.OpenPgp;
+using Org.BouncyCastle.Bcpg.Sig;
 using Org.BouncyCastle.Security;
 
 #endregion
@@ -33,6 +34,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod
 
     public static class OpenPGP
     {
+
+        #region MaxCompressionLayers
+
+        /// <summary>
+        /// How many Compressed Data packets in each other are opened to find a signature: RFC 9580
+        /// §13.14 wants a limit, and who compresses at all does it once.
+        /// </summary>
+        public const Int32 MaxCompressionLayers = 8;
+
+        #endregion
 
         #region KeyManagement
 
@@ -56,14 +67,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod
         #region ReadPublicKeyRingBundle(Text)
 
         public static PgpPublicKeyRingBundle ReadPublicKeyRingBundle(String Text)
-            => new PgpPublicKeyRingBundle(PgpUtilities.GetDecoderStream(Text.ToMemoryStream()));
+            => new PgpPublicKeyRingBundle(PgpPackets.Decode(Text.ToMemoryStream()));
 
         #endregion
 
         #region ReadPublicKeyRingBundle(InputStream)
 
         public static PgpPublicKeyRingBundle ReadPublicKeyRingBundle(Stream InputStream)
-            => new PgpPublicKeyRingBundle(PgpUtilities.GetDecoderStream(InputStream));
+            => new PgpPublicKeyRingBundle(PgpPackets.Decode(InputStream));
 
         #endregion
 
@@ -72,7 +83,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod
         public static PgpPublicKeyRing ReadPublicKeyRing(String Text)
         {
 
-            var InputStream = PgpUtilities.GetDecoderStream(Text.ToMemoryStream());
+            var InputStream = PgpPackets.Decode(Text.ToMemoryStream());
             if (InputStream is null)
                 throw new ArgumentException("The given text input is not valid PGP/GPG data!");
 
@@ -104,7 +115,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod
             try
             {
 
-                var InputStream = PgpUtilities.GetDecoderStream(Text.ToMemoryStream());
+                var InputStream = PgpPackets.Decode(Text.ToMemoryStream());
                 if (InputStream is null)
                     return false;
 
@@ -137,7 +148,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod
         #region ReadPublicKeyRing(InputStream)
 
         public static PgpPublicKeyRing? ReadPublicKeyRing(Stream InputStream)
-            => new PgpPublicKeyRingBundle(PgpUtilities.GetDecoderStream(InputStream)).GetKeyRings().Cast<PgpPublicKeyRing>().FirstOrDefault();
+            => new PgpPublicKeyRingBundle(PgpPackets.Decode(InputStream)).GetKeyRings().Cast<PgpPublicKeyRing>().FirstOrDefault();
 
         #endregion
 
@@ -159,14 +170,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod
         #region ReadSecretKeyRingBundle(Text)
 
         public static PgpSecretKeyRingBundle ReadSecretKeyRingBundle(String Text)
-            => new PgpSecretKeyRingBundle(PgpUtilities.GetDecoderStream(Text.ToMemoryStream()));
+            => new PgpSecretKeyRingBundle(PgpPackets.Decode(Text.ToMemoryStream()));
 
         #endregion
 
         #region ReadSecretKeyRingBundle(InputStream)
 
         public static PgpSecretKeyRingBundle ReadSecretKeyRingBundle(Stream InputStream)
-            => new PgpSecretKeyRingBundle(PgpUtilities.GetDecoderStream(InputStream));
+            => new PgpSecretKeyRingBundle(PgpPackets.Decode(InputStream));
 
         #endregion
 
@@ -200,7 +211,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod
         public static PgpSecretKeyRing? ReadSecretKeyRing(Stream InputStream)
         {
 
-            var SecretKeyRingBundle = new PgpSecretKeyRingBundle(PgpUtilities.GetDecoderStream(InputStream));
+            var SecretKeyRingBundle = new PgpSecretKeyRingBundle(PgpPackets.Decode(InputStream));
 
             // we just loop through the collection till we find a key suitable for encryption, in the real
             // world you would probably want to be a bit smarter about this.
@@ -275,10 +286,410 @@ namespace org.GraphDefined.Vanaheimr.Hermod
 
         #endregion
 
+        #region KeyStatus(PublicKey, Primary, At, Flags)
+
+        /// <summary>
+        /// What is to be thought of a key of a ring at a point in time: whether it is revoked,
+        /// has expired, and is meant for what it is asked for (RFC 9580 §5.2.1.11, §5.2.1.12,
+        /// §5.2.3.13, §5.2.3.29). Of its self-signatures the most recent that verifies counts:
+        /// "An implementation that encounters multiple self-signatures on the same object MUST
+        /// select the most recent valid self-signature and ignore all other self-signatures"
+        /// (§5.2.3.10) - what somebody else added to
+        /// the ring says nothing.
+        /// </summary>
+        /// <param name="PublicKey">A key.</param>
+        /// <param name="Primary">The primary key of its ring - the key itself, when it is that.</param>
+        /// <param name="At">When the key was, or will be, used.</param>
+        /// <param name="Flags">What for: one of these key flags has to be set, where the key has any.</param>
+        /// <returns>Valid, KeyRevoked, KeyExpired, WeakAlgorithm - or Invalid, for a key that is not for this, or no key of this ring.</returns>
+        public static PgpVerificationStatus KeyStatus(PgpPublicKey  PublicKey,
+                                                      PgpPublicKey  Primary,
+                                                      DateTime      At,
+                                                      Int32         Flags)
+        {
+
+            // Nothing is verified with a weak key - not that a subkey is its own either.
+            if (IsWeak(Primary) || IsWeak(PublicKey))
+                return PgpVerificationStatus.WeakAlgorithm;
+
+            // A subkey goes with its primary key.
+            var status = SelfSigned(Primary, Primary, At, out var flags, out _);
+
+            if (status == PgpVerificationStatus.Valid && PublicKey.KeyId != Primary.KeyId)
+            {
+
+                status = SelfSigned(PublicKey, Primary, At, out flags, out var binding);
+
+                // The primary key says that the subkey is its own. Of one that signs, the subkey has
+                // to say so, too - or anybody takes the key of somebody else for a subkey, and that
+                // one's signatures for theirs.
+                if (status == PgpVerificationStatus.Valid &&
+                    (Flags & PgpKeyFlags.CanSign) != 0    &&
+                    !IsBackSigned(binding, PublicKey, Primary))
+                {
+                    status = PgpVerificationStatus.Invalid;
+                }
+
+            }
+
+            return status != PgpVerificationStatus.Valid
+                       ? status
+                       : flags is null || (flags.Value & Flags) != 0
+                             ? PgpVerificationStatus.Valid
+                             : PgpVerificationStatus.Invalid;
+
+        }
+
+        /// <summary>
+        /// Whether the binding signature of a subkey holds one of the subkey itself: "A signature
+        /// that binds a signing subkey MUST have an Embedded Signature subpacket in this binding
+        /// signature that contains a 0x19 signature made by the signing subkey on the primary key
+        /// and subkey" (RFC 9580 §5.2.1.8). It proves itself, and GnuPG leaves it unhashed.
+        /// </summary>
+        private static Boolean IsBackSigned(PgpSignature?  Binding,
+                                            PgpPublicKey   Subkey,
+                                            PgpPublicKey   Primary)
+        {
+
+            foreach (var packets in new[] { Binding?.GetHashedSubPackets(), Binding?.GetUnhashedSubPackets() })
+            {
+
+                if (packets?.HasSubpacket(SignatureSubpacketTag.EmbeddedSignature) != true)
+                    continue;
+
+                try
+                {
+
+                    foreach (var embedded in Of(packets.GetEmbeddedSignatures()))
+                    {
+
+                        if (embedded.SignatureType != PgpSignature.PrimaryKeyBinding)
+                            continue;
+
+                        embedded.InitVerify(Subkey);
+
+                        if (embedded.VerifyCertification(Primary, Subkey))
+                            return true;
+
+                    }
+
+                }
+                catch (Exception e) when (e is IOException or PgpException or ArgumentException or InvalidOperationException)
+                {
+                    // None that holds.
+                }
+
+            }
+
+            return false;
+
+        }
+
+        /// <summary>
+        /// Whether a key is too weak to be used: "An implementation MUST NOT encrypt, sign, or verify
+        /// using RSA keys of a size less than 2048 bits" (RFC 9580 §12.4), "MUST NOT sign or verify
+        /// using DSA keys" (§12.5), "MUST NOT encrypt using Elgamal keys" (§12.6). To decrypt with
+        /// one what was sent long ago is none of this.
+        /// </summary>
+        public static Boolean IsWeak(PgpPublicKey PublicKey)
+
+            => PublicKey.Algorithm switch {
+
+                   PublicKeyAlgorithmTag.RsaGeneral or
+                   PublicKeyAlgorithmTag.RsaSign    or
+                   PublicKeyAlgorithmTag.RsaEncrypt      => PublicKey.BitStrength < 2048,
+
+                   PublicKeyAlgorithmTag.Dsa            or
+                   PublicKeyAlgorithmTag.ElGamalEncrypt or
+                   PublicKeyAlgorithmTag.ElGamalGeneral  => true,
+
+                   _                                     => false
+
+               };
+
+        /// <summary>
+        /// Whether a hash algorithm is broken: "Implementations MUST NOT generate signatures with
+        /// MD5, SHA-1, or RIPEMD-160", and "MUST NOT validate any recent signature that depends on"
+        /// one (RFC 9580 §9.5). Nor is an old one to be relied on, unless the message "has been in
+        /// the secure custody of the user the whole time" - which nobody knows of a mail.
+        /// </summary>
+        public static Boolean IsWeak(HashAlgorithmTag HashAlgorithm)
+
+            => HashAlgorithm is HashAlgorithmTag.MD2 or HashAlgorithmTag.MD5 or HashAlgorithmTag.Sha1 or HashAlgorithmTag.RipeMD160;
+
+        /// <summary>
+        /// Whether a signature asks for something nobody here knows: "If a subpacket is encountered
+        /// that is marked critical but is unknown to the evaluating implementation, the evaluator
+        /// SHOULD consider the signature to be in error" (RFC 9580 §5.2.3.7). Of notations, none is
+        /// known, and "the criticality applies to that specific notation" (§5.2.3.24).
+        /// </summary>
+        private static Boolean AsksForTheUnknown(PgpSignature Signature)
+
+            => Signature.GetHashedSubPackets()?.GetCriticalTags().Any(tag => tag == SignatureSubpacketTag.NotationData || !Enum.IsDefined(tag)) == true;
+
+        /// <summary>
+        /// What the primary key says of itself, or of a subkey: whether it is revoked or has
+        /// expired, and the key flags of its most recent self-signature, null without any.
+        /// </summary>
+        private static PgpVerificationStatus SelfSigned(PgpPublicKey  PublicKey,
+                                                        PgpPublicKey  Primary,
+                                                        DateTime      At,
+                                                        out Int32?    Flags,
+                                                        out PgpSignature?  Latest)
+        {
+
+            var isPrimary       = PublicKey.KeyId == Primary.KeyId;
+            var selfSignatures  = new List<PgpSignature>();
+
+            Flags  = null;
+            Latest = null;
+
+            foreach (var signature in PublicKey.GetSignatures().Cast<PgpSignature>())
+            {
+
+                if (signature.KeyId != Primary.KeyId)
+                    continue;
+
+                switch (signature.SignatureType)
+                {
+
+                    case PgpSignature.KeyRevocation    when  isPrimary:
+                    case PgpSignature.SubkeyRevocation when !isPrimary:
+
+                        // "if it was merely superseded or retired, old signatures are still valid", and
+                        // "If a key has been revoked because of a compromise, all signatures created by
+                        // that key are suspect" (RFC 9580 §5.2.3.31) - as they are without a reason.
+                        if (Verifies(signature, PublicKey, Primary, null) &&
+                            (signature.CreationTime <= At ||
+                             signature.GetHashedSubPackets()?.GetSubpackets(SignatureSubpacketTag.RevocationReason).OfType<RevocationReason>().FirstOrDefault()?.GetRevocationReason()
+                                 is not (RevocationReasonTag.KeySuperseded or RevocationReasonTag.KeyRetired)))
+                        {
+                            return PgpVerificationStatus.KeyRevoked;
+                        }
+
+                        break;
+
+                    case PgpSignature.DirectKey        when  isPrimary:
+                    case PgpSignature.SubkeyBinding    when !isPrimary:
+
+                        if (!AsksForTheUnknown(signature) && Verifies(signature, PublicKey, Primary, null))
+                            selfSignatures.Add(signature);
+
+                        break;
+
+                }
+
+            }
+
+            // For a primary key its certifications, by user ID: what each says of the key.
+            if (isPrimary)
+                foreach (var userId in PublicKey.GetUserIds())
+                    foreach (var signature in PublicKey.GetSignaturesForId(userId).Cast<PgpSignature>())
+                        if (Certifies(signature, PublicKey, userId))
+                            selfSignatures.Add(signature);
+
+            // The most recent - before one without key flags, such as a direct key signature that
+            // only names who else may revoke the key.
+            var latest = selfSignatures.OrderByDescending(signature => signature.GetHashedSubPackets()?.HasSubpacket(SignatureSubpacketTag.KeyFlags) == true).
+                                        ThenByDescending (signature => signature.CreationTime).
+                                        FirstOrDefault();
+
+            // "A subkey always has at least one Subkey Binding signature after it that is issued
+            // using the primary key to tie the two keys together" (RFC 9580 §10.1.3). A primary key
+            // without any self-signature says nothing against its use.
+            if (latest is null)
+                return isPrimary
+                           ? PgpVerificationStatus.Valid
+                           : PgpVerificationStatus.Invalid;
+
+            Latest     = latest;
+            var hashed = latest.GetHashedSubPackets();
+
+            if (hashed?.HasSubpacket(SignatureSubpacketTag.KeyFlags) == true)
+                Flags = hashed.GetKeyFlags();
+
+            return hashed?.GetKeyExpirationTime() is > 0 and var seconds && PublicKey.CreationTime.AddSeconds(seconds) <= At
+                       ? PgpVerificationStatus.KeyExpired
+                       : PgpVerificationStatus.Valid;
+
+        }
+
+        /// <summary>
+        /// Whether a signature is the primary key's own certification of one of its user IDs.
+        /// </summary>
+        private static Boolean Certifies(PgpSignature Signature, PgpPublicKey Primary, String UserId)
+
+            => Signature.KeyId == Primary.KeyId &&
+               Signature.SignatureType is PgpSignature.DefaultCertification or PgpSignature.NoCertification or PgpSignature.CasualCertification or PgpSignature.PositiveCertification &&
+               !AsksForTheUnknown(Signature) &&
+               Verifies(Signature, Primary, Primary, UserId);
+
+        private static Boolean Verifies(PgpSignature Signature, PgpPublicKey PublicKey, PgpPublicKey Primary, String? UserId)
+        {
+            try
+            {
+
+                Signature.InitVerify(Primary);
+
+                return UserId is not null
+                           ? Signature.VerifyCertification(UserId, PublicKey)
+                           : PublicKey.KeyId == Primary.KeyId
+                                 ? Signature.VerifyCertification(PublicKey)
+                                 : Signature.VerifyCertification(Primary, PublicKey);
+
+            }
+            catch (Exception e) when (e is IOException or PgpException or ArgumentException or InvalidOperationException)
+            {
+                return false;
+            }
+        }
+
+        #endregion
+
+        #region EncryptionKeyOf(KeyRing), SigningKeyOf(KeyRing)
+
+        /// <summary>
+        /// The key of a recipient's ring a message is to be encrypted to: the newest that is meant
+        /// for communications, can, and is neither revoked nor expired - a subkey before the primary
+        /// key. Null when the ring has none: then there is no message to be encrypted to it.
+        /// </summary>
+        public static PgpPublicKey? EncryptionKeyOf(PgpPublicKeyRing KeyRing)
+
+            => KeyRing.GetPublicKeys().Cast<PgpPublicKey>().
+                   Where            (key => key.IsEncryptionKey && KeyStatus(key, KeyRing.GetPublicKey(), DateTime.UtcNow, PgpKeyFlags.CanEncryptCommunications) == PgpVerificationStatus.Valid).
+                   OrderBy          (key => key.KeyId == KeyRing.GetPublicKey().KeyId).
+                   ThenByDescending (key => key.CreationTime).
+                   FirstOrDefault();
+
+        /// <summary>
+        /// The key of a sender's ring to sign with: the primary key where it is for that, or else
+        /// the newest subkey that is - neither revoked nor expired. Null when the ring has none.
+        /// </summary>
+        public static PgpSecretKey? SigningKeyOf(PgpSecretKeyRing KeyRing)
+
+            => KeyRing.GetSecretKeys().Cast<PgpSecretKey>().
+                   Where            (key => key.IsSigningKey && !key.IsPrivateKeyEmpty && KeyStatus(key.PublicKey, KeyRing.GetPublicKey(), DateTime.UtcNow, PgpKeyFlags.CanSign) == PgpVerificationStatus.Valid).
+                   OrderByDescending(key => key.KeyId == KeyRing.GetPublicKey().KeyId).
+                   ThenByDescending (key => key.PublicKey.CreationTime).
+                   FirstOrDefault();
+
+        #endregion
+
+        #endregion
+
+
+        #region CipherFor(Recipients, Wanted), CompressionFor(Recipients, Wanted)
+
+        /// <summary>
+        /// The ciphers a message is encrypted with, the strongest first - when its recipients take
+        /// another than the one wanted.
+        /// </summary>
+        private static readonly SymmetricKeyAlgorithmTag[] Ciphers = [
+            SymmetricKeyAlgorithmTag.Aes256,
+            SymmetricKeyAlgorithmTag.Aes192,
+            SymmetricKeyAlgorithmTag.Camellia256,
+            SymmetricKeyAlgorithmTag.Camellia192,
+            SymmetricKeyAlgorithmTag.Twofish,
+            SymmetricKeyAlgorithmTag.Aes128,
+            SymmetricKeyAlgorithmTag.Camellia128
+        ];
+
+        /// <summary>
+        /// Whether nothing is to be encrypted with a cipher any more: "Implementations MUST NOT
+        /// encrypt data with IDEA, TripleDES, or CAST5" (RFC 9580 §9.3), nor with none at all (§12.2.1).
+        /// </summary>
+        public static Boolean IsWeak(SymmetricKeyAlgorithmTag Cipher)
+
+            => Cipher is SymmetricKeyAlgorithmTag.Null or
+                         SymmetricKeyAlgorithmTag.Idea or
+                         SymmetricKeyAlgorithmTag.TripleDes or
+                         SymmetricKeyAlgorithmTag.Cast5 or
+                         SymmetricKeyAlgorithmTag.Des;
+
+        /// <summary>
+        /// The cipher for a message to several recipients: "An implementation MUST NOT use a
+        /// symmetric algorithm that is not in the recipient's preference list. When encrypting to
+        /// more than one recipient, the implementation finds a suitable algorithm by taking the
+        /// intersection of the preferences of the recipients" (RFC 9580 §12.2). AES-128 is in every
+        /// list, said or not.
+        /// </summary>
+        /// <param name="Recipients">The rings of the recipients, each with the address it is used for.</param>
+        /// <param name="Wanted">The cipher to use when all of them take it.</param>
+        public static SymmetricKeyAlgorithmTag CipherFor(IEnumerable<(PgpPublicKeyRing KeyRing, String? Address)>  Recipients,
+                                                         SymmetricKeyAlgorithmTag                                  Wanted)
+        {
+
+            var taken = Recipients.Select(recipient => PreferencesOf(recipient.KeyRing, recipient.Address)?.GetPreferredSymmetricAlgorithms() ?? []).
+                                   ToList();
+
+            return Ciphers.Prepend(Wanted).
+                           Where  (cipher => !IsWeak(cipher)).
+                           Append (SymmetricKeyAlgorithmTag.Aes128).
+                           First  (cipher => cipher == SymmetricKeyAlgorithmTag.Aes128 || taken.All(list => list.Contains((Int32) cipher)));
+
+        }
+
+        /// <summary>
+        /// The compression for a message to several recipients: the one wanted when all of them take
+        /// it, or else none - "an implementation MUST NOT use an algorithm that is not in the
+        /// preference vector", and "uncompressed messages may always be sent" (RFC 9580 §12.3.1). Of
+        /// a key that says nothing, implementations assume ZIP.
+        /// </summary>
+        /// <param name="Recipients">The rings of the recipients, each with the address it is used for.</param>
+        /// <param name="Wanted">The compression to use when all of them take it.</param>
+        public static CompressionAlgorithmTag CompressionFor(IEnumerable<(PgpPublicKeyRing KeyRing, String? Address)>  Recipients,
+                                                             CompressionAlgorithmTag                                   Wanted)
+
+            => Recipients.All(recipient => (PreferencesOf(recipient.KeyRing, recipient.Address)?.GetPreferredCompressionAlgorithms() ?? [ (Int32) CompressionAlgorithmTag.Zip ]).
+                                               Contains((Int32) Wanted))
+                   ? Wanted
+                   : CompressionAlgorithmTag.Uncompressed;
+
+        /// <summary>
+        /// What the keyholder prefers: the self-signature of the user ID with the address, or else
+        /// of the primary one - "If the implementation locates this key via Alice's name, then the
+        /// preferred AEAD ciphersuite is" the one of Alice's (RFC 9580 §5.2.3.10).
+        /// </summary>
+        private static PgpSignatureSubpacketVector? PreferencesOf(PgpPublicKeyRing KeyRing, String? Address)
+        {
+
+            var primary = KeyRing.GetPublicKey();
+
+            return primary.GetUserIds().
+                           Select           (userId => (UserId:   userId,
+                                                        Says:     primary.GetSignaturesForId(userId).
+                                                                          Where            (signature => Certifies(signature, primary, userId)).
+                                                                          OrderByDescending(signature => signature.CreationTime).
+                                                                          FirstOrDefault()?.
+                                                                          GetHashedSubPackets())).
+                           Where            (user => user.Says is not null).
+                           OrderByDescending(user => Address is not null && user.UserId.Contains(Address, StringComparison.OrdinalIgnoreCase)).
+                           ThenByDescending (user => user.Says!.IsPrimaryUserId()).
+                           Select           (user => user.Says).
+                           FirstOrDefault();
+
+        }
+
         #endregion
 
 
         #region CreateSignature(InputStream, SecretKey, Passphrase, HashAlgorithm = HashAlgorithms.Sha512, BufferSize = 2 MByte)
+
+        /// <summary>
+        /// "Implementations MUST NOT generate signatures with MD5, SHA-1, or RIPEMD-160" (RFC 9580
+        /// §9.5), nor with a weak key (§12.4, §12.5).
+        /// </summary>
+        /// <exception cref="ArgumentException">The signature would be none to rely on.</exception>
+        private static void CheckSigning(PgpSecretKey SecretKey, HashAlgorithmTag HashAlgorithm)
+        {
+
+            if (IsWeak(HashAlgorithm))
+                throw new ArgumentException($"Nothing is signed with {HashAlgorithm} any more!", nameof(HashAlgorithm));
+
+            if (IsWeak(SecretKey.PublicKey))
+                throw new ArgumentException($"Nothing is signed with a {SecretKey.PublicKey.BitStrength} bit key of {SecretKey.PublicKey.Algorithm} any more!", nameof(SecretKey));
+
+        }
 
         public static PgpSignature CreateSignature(Stream            InputStream,
                                                    PgpSecretKey      SecretKey,
@@ -286,6 +697,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod
                                                    HashAlgorithmTag  HashAlgorithm      = HashAlgorithmTag.Sha512,
                                                    UInt32            BufferSize         = 2*1024*1024) // Bytes
         {
+
+            CheckSigning(SecretKey, HashAlgorithm);
 
             #region Init signature generator
 
@@ -326,6 +739,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod
         /// Verify a detached OpenPGP signature (as used by multipart/signed, RFC 3156) over the given
         /// signed data, using the signer's public key looked up from <paramref name="PublicKeys"/>.
         /// </summary>
+        /// <remarks>
+        /// "These detached signatures are simply one or more Signature packets" (RFC 9580 §10.4): one
+        /// by any of the keys given that holds is enough, whoever else signed before. It holds when
+        /// it verifies, has not expired, and its key was to be used when it was made.
+        /// </remarks>
         /// <param name="SignedData">The exact bytes that were signed.</param>
         /// <param name="ArmoredSignature">The armored (or binary) detached signature stream.</param>
         /// <param name="PublicKeys">A bundle of candidate signer public keys.</param>
@@ -334,7 +752,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod
                                                                        PgpPublicKeyRingBundle  PublicKeys)
         {
 
-            PgpSignature? signature = null;
+            PgpSignatureVerification? found = null;
 
             // The signature comes from whoever sent the message: armor around no base64 or around a
             // broken packet is a signature that does not verify - a result, not an exception for the
@@ -343,46 +761,166 @@ namespace org.GraphDefined.Vanaheimr.Hermod
             try
             {
 
-                using var decoder = PgpUtilities.GetDecoderStream(ArmoredSignature);
+                // A signature that cannot be read is passed over, and is none that holds.
+                using var decoder = PgpPackets.Decode(ArmoredSignature, out var malformed);
 
-                var factory   = new PgpObjectFactory(decoder);
-                var pgpObject = factory.NextPgpObject();
+                var factory = new PgpObjectFactory(decoder);
+                var layers  = 0;
 
-                // Signatures may be wrapped in a compressed-data packet.
-                if (pgpObject is PgpCompressedData compressed)
+                while (factory.NextPgpObject() is { } pgpObject)
                 {
-                    factory   = new PgpObjectFactory(compressed.GetDataStream());
-                    pgpObject = factory.NextPgpObject();
+
+                    // Signatures may be wrapped in a compressed-data packet. What is in it may be one
+                    // again, and one that unpacks to itself has no end: "An OpenPGP implementation
+                    // SHOULD limit the number of layers of compression it is willing to decompress in a
+                    // single message" (RFC 9580 §13.14).
+                    if (pgpObject is PgpCompressedData compressed)
+                    {
+
+                        if (++layers > MaxCompressionLayers)
+                        {
+                            malformed = true;
+                            break;
+                        }
+
+                        factory    = new PgpObjectFactory(PgpPackets.Decode(compressed.GetDataStream(), out var inside));
+                        malformed |= inside;
+                    }
+
+                    else if (pgpObject is PgpSignatureList signatures)
+                        foreach (var signature in Of(signatures))
+                        {
+
+                            var verification = Verify(signature, PublicKeys, () => {
+                                                                                 signature.Update(SignedData);
+                                                                                 return signature.Verify();
+                                                                             });
+
+                            if (verification.IsValid)
+                                return verification;
+
+                            found = Better(found, verification);
+
+                        }
+
                 }
 
-                if (pgpObject is not PgpSignatureList signatureList || signatureList.Count == 0)
-                    return PgpSignatureVerification.NoSignature;
-
-                signature     = signatureList[0];
-                var publicKey = PublicKeys.GetPublicKey(signature.KeyId);
-
-                if (publicKey is null)
-                    return PgpSignatureVerification.NoMatchingKey(signature.KeyId);
-
-                signature.InitVerify(publicKey);
-                signature.Update(SignedData);
-
-                return new PgpSignatureVerification(
-                           signature.Verify()
-                               ? PgpVerificationStatus.Valid
-                               : PgpVerificationStatus.Invalid,
-                           signature.KeyId,
-                           signature.HashAlgorithm,
-                           signature.CreationTime
-                       );
+                if (malformed)
+                    found = Better(found, new PgpSignatureVerification(PgpVerificationStatus.Invalid));
 
             }
             catch (Exception e) when (e is IOException or PgpException)
             {
-                return new PgpSignatureVerification(PgpVerificationStatus.Invalid,
-                                                    signature?.KeyId,
-                                                    signature?.HashAlgorithm);
+                found = Better(found, new PgpSignatureVerification(PgpVerificationStatus.Invalid));
             }
+
+            return found ?? PgpSignatureVerification.NoSignature;
+
+        }
+
+        /// <summary>
+        /// What one signature is worth: whether a key is given for it, it verifies, and both it and
+        /// its key are to be relied on.
+        /// </summary>
+        /// <param name="Signature">The signature.</param>
+        /// <param name="PublicKeys">The candidate signer public keys.</param>
+        /// <param name="Holds">Whether it verifies. The signature is ready to be updated with the data by then.</param>
+        private static PgpSignatureVerification Verify(PgpSignature            Signature,
+                                                       PgpPublicKeyRingBundle  PublicKeys,
+                                                       Func<Boolean>           Holds)
+        {
+
+            var publicKey = PublicKeys.GetPublicKey(Signature.KeyId);
+
+            if (publicKey is null)
+                return PgpSignatureVerification.NoMatchingKey(Signature.KeyId);
+
+            PgpVerificationStatus status;
+
+            try
+            {
+
+                Signature.InitVerify(publicKey);
+
+                status = Holds() && !AsksForTheUnknown(Signature)
+                             ? KeyStatus(publicKey, PublicKeys.GetPublicKeyRing(Signature.KeyId).GetPublicKey(), Signature.CreationTime, PgpKeyFlags.CanSign)
+                             : PgpVerificationStatus.Invalid;
+
+                if (status == PgpVerificationStatus.Valid && IsWeak(Signature.HashAlgorithm))
+                    status = PgpVerificationStatus.WeakAlgorithm;
+
+                // RFC 9580 §5.2.3.18: "The validity period of the signature. This is the number of
+                // seconds after the Signature Creation Time that the signature expires."
+                if (status == PgpVerificationStatus.Valid &&
+                    Signature.GetHashedSubPackets()?.GetSignatureExpirationTime() is > 0 and var seconds &&
+                    Signature.CreationTime.AddSeconds(seconds) <= DateTime.UtcNow)
+                {
+                    status = PgpVerificationStatus.SignatureExpired;
+                }
+
+            }
+            catch (Exception e) when (e is IOException or PgpException)
+            {
+                status = PgpVerificationStatus.Invalid;
+            }
+
+            return new PgpSignatureVerification(status,
+                                                Signature.KeyId,
+                                                Signature.HashAlgorithm,
+                                                Signature.CreationTime);
+
+        }
+
+        /// <summary>
+        /// Of two signatures that do not hold, the one to report: one by a key that was given before
+        /// one by a key nobody gave.
+        /// </summary>
+        private static PgpSignatureVerification Better(PgpSignatureVerification?  Found,
+                                                       PgpSignatureVerification   Another)
+
+            => Found is null || Found.Status == PgpVerificationStatus.NoMatchingKey
+                   ? Another.Status == PgpVerificationStatus.NoMatchingKey && Found is not null
+                         ? Found
+                         : Another
+                   : Found;
+
+        #endregion
+
+        #region (private) AnonymousRecipient(EncryptedData, SecretKeys, Passphrase)
+
+        /// <summary>
+        /// The one of the keys that opens a session key which does not say whose it is, or null.
+        /// </summary>
+        private static PgpPrivateKey? AnonymousRecipient(PgpPublicKeyEncryptedData  EncryptedData,
+                                                         PgpSecretKeyRingBundle     SecretKeys,
+                                                         String                     Passphrase)
+        {
+
+            foreach (var secretKey in SecretKeys.GetKeyRings().SelectMany(ring => ring.GetSecretKeys()))
+            {
+
+                if (!secretKey.PublicKey.IsEncryptionKey || secretKey.IsPrivateKeyEmpty)
+                    continue;
+
+                try
+                {
+
+                    var privateKey = secretKey.ExtractPrivateKey(Passphrase.ToCharArray());
+
+                    // Opens the session key, whose checksum is checked.
+                    EncryptedData.GetSymmetricAlgorithm(privateKey);
+
+                    return privateKey;
+
+                }
+                catch (Exception e) when (e is PgpException or IOException or ArgumentException or Org.BouncyCastle.Crypto.CryptoException or InvalidCastException or Org.BouncyCastle.Security.GeneralSecurityException)
+                {
+                    // Not this one - of another algorithm, or with another passphrase.
+                }
+
+            }
+
+            return null;
 
         }
 
@@ -426,14 +964,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod
                                                                                               PgpPublicKeyRingBundle?  SenderPublicKeys)
         {
 
-            using var decoder = PgpUtilities.GetDecoderStream(ArmoredCiphertext);
+            using var decoder = PgpPackets.Decode(ArmoredCiphertext);
 
-            var factory   = new PgpObjectFactory(decoder);
-            var pgpObject = factory.NextPgpObject();
-
-            // Skip a leading PGP marker packet, if any.
-            var encryptedList = pgpObject as PgpEncryptedDataList
-                                    ?? factory.NextPgpObject() as PgpEncryptedDataList;
+            var factory       = new PgpObjectFactory(decoder);
+            var encryptedList = factory.NextPgpObject() as PgpEncryptedDataList;
 
             if (encryptedList is null)
                 throw new PgpException("The message does not begin with an encrypted-data list!");
@@ -442,7 +976,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod
             PgpPublicKeyEncryptedData?  encrypted   = null;
             PgpPrivateKey?              privateKey  = null;
 
-            foreach (PgpPublicKeyEncryptedData candidate in encryptedList.GetEncryptedDataObjects())
+            // "Zero or more PKESK packets and/or SKESK packets" (RFC 9580 §5.1): a passphrase may open
+            // the message as well.
+            foreach (var candidate in encryptedList.GetEncryptedDataObjects().OfType<PgpPublicKeyEncryptedData>())
             {
                 var secretKey = SecretKeys.GetSecretKey(candidate.KeyId);
                 if (secretKey is not null)
@@ -453,6 +989,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod
                 }
             }
 
+            // "An implementation MAY accept or use a Key ID of all zeros ... to hide the intended
+            // decryption key. In this case, the receiving implementation would try all available
+            // private keys, checking for a valid decrypted session key" (RFC 9580 §5.1.8).
+            if (encrypted is null)
+                foreach (var candidate in encryptedList.GetEncryptedDataObjects().OfType<PgpPublicKeyEncryptedData>().Where(candidate => candidate.KeyId == 0))
+                {
+                    if ((privateKey = AnonymousRecipient(candidate, SecretKeys, Passphrase)) is not null)
+                    {
+                        encrypted = candidate;
+                        break;
+                    }
+                }
+
             if (encrypted is null || privateKey is null)
                 throw new PgpException("No matching secret key for any of the message's recipients!");
 
@@ -462,33 +1011,34 @@ namespace org.GraphDefined.Vanaheimr.Hermod
             if (!encrypted.IsIntegrityProtected())
                 throw new PgpException("The message is not integrity protected (no MDC): it is not decrypted!");
 
-            var clearFactory = new PgpObjectFactory(encrypted.GetDataStream(privateKey));
+            var clearFactory = new PgpObjectFactory(PgpPackets.Decode(encrypted.GetDataStream(privateKey), out var malformed));
             var message      = clearFactory.NextPgpObject();
 
             // The payload is compressed (EncryptSignAndZip zips it).
             if (message is PgpCompressedData compressed)
             {
-                clearFactory = new PgpObjectFactory(compressed.GetDataStream());
+                clearFactory = new PgpObjectFactory(PgpPackets.Decode(compressed.GetDataStream(), out var inside));
                 message      = clearFactory.NextPgpObject();
+                malformed   |= inside;
             }
 
-            // A one-pass signature precedes the literal data (the message is signed as well as encrypted).
-            // Initialise it for verification if the signer's public key was supplied.
-            PgpOnePassSignature?  onePass      = null;
-            Int64?                signerKeyId  = null;
+            // One-pass signatures precede the literal data (the message is signed as well as encrypted),
+            // and their signatures follow it: "the first Signature packet after the message corresponds
+            // to the last One-Pass Signature packet and the final Signature packet corresponds to the
+            // first One-Pass Signature packet" (RFC 9580 §5.4). Or the signatures precede it themselves
+            // (§10.3: "Signature Packet, OpenPGP Message").
+            var onePasses   = new List<PgpOnePassSignature>();
+            var signatures  = new List<PgpSignature>();
 
-            if (message is PgpOnePassSignatureList onePassList && onePassList.Count > 0)
+            while (message is PgpOnePassSignatureList or PgpSignatureList)
             {
 
-                var candidate = onePassList[0];
-                signerKeyId   = candidate.KeyId;
+                if (message is PgpOnePassSignatureList onePassList)
+                    for (var i = 0; i < onePassList.Count; i++)
+                        onePasses.Add(onePassList[i]);
 
-                var signerKey = SenderPublicKeys?.GetPublicKey(candidate.KeyId);
-                if (signerKey is not null)
-                {
-                    candidate.InitVerify(signerKey);
-                    onePass = candidate;
-                }
+                if (message is PgpSignatureList signatureList)
+                    signatures.AddRange(Of(signatureList));
 
                 message = clearFactory.NextPgpObject();
 
@@ -500,43 +1050,41 @@ namespace org.GraphDefined.Vanaheimr.Hermod
             using var literalStream = literal.GetInputStream();
             using var output        = new MemoryStream();
 
-            // Copy the plaintext, feeding the one-pass signature (if we are verifying) as we go.
-            var buffer = new Byte[0x10000];
-            int read;
-            while ((read = literalStream.Read(buffer, 0, buffer.Length)) > 0)
-            {
-                output.Write(buffer, 0, read);
-                onePass?.Update(buffer, 0, read);
-            }
+            literalStream.CopyTo(output);
 
             var plaintext = output.ToArray();
 
-            // Determine the signature verification result.
-            PgpSignatureVerification signature;
+            while (onePasses.Count > 0 && clearFactory.NextPgpObject() is PgpSignatureList trailer)
+                signatures.AddRange(Of(trailer));
 
-            if (signerKeyId is null)
-                signature = PgpSignatureVerification.NoSignature;
+            // Determine the signature verification result: one by a key of the sender that holds is
+            // enough, whoever else signed.
+            PgpSignatureVerification? found = null;
 
-            else if (onePass is null)
-                signature = PgpSignatureVerification.NoMatchingKey(signerKeyId.Value);
-
-            else
+            foreach (var candidate in signatures)
             {
 
-                var signatureTrailer = clearFactory.NextPgpObject() as PgpSignatureList;
+                var verification = SenderPublicKeys is null
+                                       ? PgpSignatureVerification.NoMatchingKey(candidate.KeyId)
+                                       : Verify(candidate, SenderPublicKeys, () => {
+                                                                                 candidate.Update(plaintext);
+                                                                                 return candidate.Verify();
+                                                                             });
 
-                signature = signatureTrailer is null || signatureTrailer.Count == 0
-                                ? PgpSignatureVerification.NoSignature
-                                : new PgpSignatureVerification(
-                                      onePass.Verify(signatureTrailer[0])
-                                          ? PgpVerificationStatus.Valid
-                                          : PgpVerificationStatus.Invalid,
-                                      signatureTrailer[0].KeyId,
-                                      signatureTrailer[0].HashAlgorithm,
-                                      signatureTrailer[0].CreationTime
-                                  );
+                if (verification.IsValid)
+                {
+                    found = verification;
+                    break;
+                }
+
+                found = Better(found, verification);
 
             }
+
+            if (malformed && found?.IsValid != true)
+                found = Better(found, new PgpSignatureVerification(PgpVerificationStatus.Invalid));
+
+            var signature = found ?? PgpSignatureVerification.NoSignature;
 
             // The MDC, once all of the decrypted data has been read: "A mismatch of the hash indicates
             // that the message has been modified and MUST be treated as a security problem" (RFC 9580
@@ -547,6 +1095,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod
             return (plaintext, signature);
 
         }
+
+        #endregion
+
+        #region (private) Of(Signatures)
+
+        private static IEnumerable<PgpSignature> Of(PgpSignatureList Signatures)
+            => Enumerable.Range(0, Signatures.Count).Select(i => Signatures[i]);
+
 
         #endregion
 
@@ -602,6 +1158,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod
                                                                        HashAlgorithmTag  HashAlgorithm)
         {
 
+            CheckSigning(SecretKey, HashAlgorithm);
+
             var SignatureGenerator = new PgpSignatureGenerator(SecretKey.PublicKey.Algorithm, HashAlgorithm);
             SignatureGenerator.InitSign(PgpSignature.CanonicalTextDocument, SecretKey.ExtractPrivateKey(Passphrase.ToCharArray()));
 
@@ -638,12 +1196,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod
                                            UInt32                     BufferSize = 0x10000)
         {
 
+            if (IsWeak(SymmetricKeyAlgorithm))
+                throw new ArgumentException($"Nothing is encrypted with {SymmetricKeyAlgorithm} any more (RFC 9580 §9.3)!", nameof(SymmetricKeyAlgorithm));
+
             var EncryptedDataGenerator = new PgpEncryptedDataGenerator(SymmetricKeyAlgorithm, true, new SecureRandom());
 
             // Add one public-key encrypted session-key packet per recipient, so any single
             // recipient's private key can recover the (shared) symmetric session key.
             foreach (var publicKey in PublicKeys)
-                EncryptedDataGenerator.AddMethod(publicKey);
+                EncryptedDataGenerator.AddMethod(!IsWeak(publicKey)
+                                                     ? publicKey
+                                                     : throw new ArgumentException($"Nothing is encrypted to a {publicKey.BitStrength} bit key of {publicKey.Algorithm} any more (RFC 9580 §12.4, §12.6)!", nameof(PublicKeys)));
 
             return EncryptedDataGenerator.Open(InputStream, new Byte[BufferSize]);
 
@@ -792,9 +1355,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod
 
             var InternalOutputStream = ArmoredOutput ? new ArmoredOutputStream(OutputStream) : OutputStream;
 
-            using (var EncryptionPipe          = InternalOutputStream.EncryptWith(publicKeys, SymmetricKeyAlgorithm))
-            using (var CompressAndEncryptPipe  = EncryptionPipe.CompressWith(CompressionAlgorithm))
+            using (var EncryptionPipe   = InternalOutputStream.EncryptWith(publicKeys, SymmetricKeyAlgorithm))
+            using (var CompressionPipe  = CompressionAlgorithm != CompressionAlgorithmTag.Uncompressed
+                                              ? EncryptionPipe.CompressWith(CompressionAlgorithm)
+                                              : null)
             {
+
+                // "An implementation MUST NOT use algorithm 0 as the indicated compression algorithm in
+                // a Compressed Data packet" (RFC 9580 §12.3.1.1): what is not compressed is in no such
+                // packet.
+                var CompressAndEncryptPipe = CompressionPipe ?? EncryptionPipe;
 
                 // Create signature generator...
                 var SignatureGenerator = CreateSignatureGenerator(SecretKey,

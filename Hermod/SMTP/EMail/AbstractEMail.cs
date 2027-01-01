@@ -49,7 +49,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
         /// <summary>
         /// The E-Mail header as enumeration of strings.
         /// </summary>
-        public ConcurrentDictionary<String, String>  MailHeaders    { get; } = [];
+        public ConcurrentDictionary<String, String>  MailHeaders    { get; } = new (StringComparer.OrdinalIgnoreCase);
 
         #endregion
 
@@ -138,20 +138,27 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
         #region ContentDescription
 
         /// <summary>
-        /// A short text to decripte the content of the e-mail body(part).
+        /// A short text to describe the content of the e-mail body(part).
         /// </summary>
+        /// <remarks>
+        /// RFC 2045 §8: "The description is presumed to be given in the US-ASCII character set,
+        /// although the mechanism specified in RFC 2047 may be used for non-US-ASCII
+        /// Content-Description values" - written so, and read decoded.
+        /// </remarks>
+        /// <exception cref="ArgumentException">It has a line break, which would end the field and begin another.</exception>
         public String? ContentDescription
         {
 
             get
             {
-                return this.GetEMailHeader("Content-Description");
+                return EncodedWords.Decode(this.GetEMailHeader("Content-Description").Replace("\r\n", ""));
             }
 
             set
             {
                 if (value.IsNotNullOrEmpty())
-                    this.SetEMailHeader("Content-Description", value);
+                    this.SetEMailHeader("Content-Description",
+                                        MimeEncoding.UnstructuredHeader("Content-Description", value)["Content-Description: ".Length..]);
             }
 
         }
@@ -222,7 +229,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
 
             if (MailTextFilter is not null)
                 MailHeaders = new ConcurrentDictionary<String, String>(
-                                  MailHeaders.Where(header => MailTextFilter(header.Key.ToLowerInvariant()))
+                                  MailHeaders.Where(header => MailTextFilter(header.Key.ToLowerInvariant())),
+                                  StringComparer.OrdinalIgnoreCase
                               );
 
         }
@@ -256,7 +264,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
 
             if (MailTextFilter is not null)
                 MailHeaders = new ConcurrentDictionary<String, String>(
-                                  MailHeaders.Where(header => MailTextFilter(header.Key.ToLowerInvariant()))
+                                  MailHeaders.Where(header => MailTextFilter(header.Key.ToLowerInvariant())),
+                                  StringComparer.OrdinalIgnoreCase
                               );
 
         }
@@ -283,6 +292,42 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
         #endregion
 
 
+        #region (internal static) FieldValue(Name, Value)
+
+        /// <summary>
+        /// The value of a header field as it can be written: as it is given, folded or not, and
+        /// where it is not US-ASCII in encoded words (RFC 2047), where a line of it is too long
+        /// folded.
+        /// </summary>
+        /// <remarks>
+        /// RFC 5322 §2.2: "A field body MUST NOT include CR and LF except when used in "folding"
+        /// and "unfolding"" - any other line break would end the field, and begin one that whoever
+        /// wrote the value chose: a Bcc:, a second From:.
+        /// </remarks>
+        /// <param name="Name">The name of the field.</param>
+        /// <param name="Value">The value of the field.</param>
+        /// <exception cref="ArgumentException">The value has a line break that folds no line.</exception>
+        internal static String FieldValue(String Name, String Value)
+        {
+
+            var lines = Value.Split("\r\n");
+
+            if (lines.Any(line => line.AsSpan().IndexOfAny('\r', '\n', '\0') >= 0) ||
+                lines.Skip(1).Any(line => String.IsNullOrWhiteSpace(line) || line[0] is not (' ' or '\t')))
+            {
+                throw new ArgumentException($"The value of {Name} holds a line break.", nameof(Value));
+            }
+
+            // RFC 5322 §2.1.1: "Each line of characters MUST be no more than 998 characters".
+            return lines.All(line => line.All(Char.IsAscii) && Name.Length + 2 + line.Length <= 998)
+                       ? Value
+                       : MimeEncoding.FurtherHeader(Name, String.Concat(lines))[(Name.Length + 2)..];
+
+        }
+
+        #endregion
+
+
         #region AddEMailHeader(Key, Value)
 
         /// <summary>
@@ -292,8 +337,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
         /// <remarks>For an e-mail the order of the header lines is often important! Keys are NOT unique, e.g. RECEIVED!</remarks>
         /// <param name="Key">The property key.</param>
         /// <param name="Value">The property value.</param>
+        /// <exception cref="ArgumentException">The value has a line break that folds no line.</exception>
         public AbstractEMail AddEMailHeader(String Key, String Value)
         {
+
+            Value = FieldValue(Key, Value);
 
             switch (Key.ToLowerInvariant())
             {

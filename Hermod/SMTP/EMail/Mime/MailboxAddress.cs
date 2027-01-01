@@ -101,6 +101,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
 
         #endregion
 
+        #region (internal static) HasGroup(Element)
+
+        /// <summary>
+        /// Whether an element of an address-list begins a group: a display-name, and a colon.
+        /// </summary>
+        internal static Boolean HasGroup(String Element)
+            => FirstTopLevel(Element, ':') >= 0;
+
+        #endregion
+
         #region (static) Parse(Mailbox)
 
         /// <summary>
@@ -147,7 +157,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
 
             // The old form "joerg@example.org (Jörg Müller)" names its mailbox in the
             // comment - but a comment that holds an address does not name this one.
-            return new MailboxAddress(comment is not null && !comment.Contains('@') ? DisplayName(comment) : null, bare);
+            return new MailboxAddress(comment is not null && !comment.Contains('@') ? Collapsed(comment) : null, bare);
 
         }
 
@@ -171,7 +181,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
 
             // Encoded words are decoded inside quotes too: RFC 2047 §5 forbids them
             // there, and mail programs write them there anyway.
-            var name = Whitespace.Replace(EncodedWords.Decode(Unquote(MailAddressParser.StripComments(Phrase))), " ").Trim();
+            return Collapsed(Unquote(MailAddressParser.StripComments(Phrase)));
+
+        }
+
+        // Its encoded words decoded, its white space collapsed - or null when nothing is left.
+        private static String? Collapsed(String Text)
+        {
+
+            var name = Whitespace.Replace(EncodedWords.Decode(Text), " ").Trim();
 
             return name.Length > 0
                        ? name
@@ -282,18 +300,46 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
 
         #region (private static) FirstComment(Text) / LastTopLevel(Text, Character)
 
+        /// <summary>
+        /// The text of the first comment, or null when there is none.
+        /// </summary>
+        /// <remarks>
+        /// RFC 5322 §3.2.2: "the comment is what is contained between the two parentheses", a
+        /// comment in it with its own; the backslash of a quoted-pair is no part of it, a
+        /// quotation mark is - (6'2" tall) - and what stands in a quoted-string, the local-part
+        /// "a(b)c", is no comment.
+        /// </remarks>
         private static String? FirstComment(String Text)
         {
 
-            var start = -1;
-            var depth = 0;
+            var comment = new StringBuilder();
+            var inQuote = false;
+            var depth   = 0;
 
             for (var i = 0; i < Text.Length; i++)
             {
-                if (Text[i] == '(' && depth++ == 0)
-                    start = i + 1;
-                else if (Text[i] == ')' && depth > 0 && --depth == 0)
-                    return Text[start..i];
+
+                var c = Text[i];
+
+                if (depth == 0)
+                {
+                    if      (inQuote && c == '\\') i++;
+                    else if (c == '"')             inQuote = !inQuote;
+                    else if (c == '(' && !inQuote) depth++;
+                    continue;
+                }
+
+                if (c == '\\' && i + 1 < Text.Length)
+                {
+                    comment.Append(Text[++i]);
+                    continue;
+                }
+
+                if      (c == '(')                 depth++;
+                else if (c == ')' && --depth == 0) return comment.ToString();
+
+                comment.Append(c);
+
             }
 
             return null;

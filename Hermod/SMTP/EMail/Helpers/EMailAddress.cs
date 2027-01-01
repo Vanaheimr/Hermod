@@ -158,6 +158,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
         /// <summary>
         /// Parse the given e-mail address.
         /// </summary>
+        /// <remarks>
+        /// A mailbox of RFC 5322 §3.4, read as in a header field: the quotation marks of a
+        /// quoted-string are no part of the name ("Semantically, neither the optional CFWS outside of
+        /// the quote characters nor the quote characters themselves are part of the quoted-string",
+        /// §3.2.4), nor are comments, and an encoded word is the text it encodes (RFC 2047).
+        /// </remarks>
         /// <param name="EMailAddressString">A text representation of an e-mail address.</param>
         public static EMailAddress? Parse(String EMailAddressString)
         {
@@ -167,19 +173,39 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
             if (EMailAddressString.IsNullOrEmpty())
                 return null;
 
-            var b      = EMailAddressString.IndexOf('<');
-            var c      = EMailAddressString.IndexOf('>');
-            var name   = (b >= 0 && c > b)
-                             ? EMailAddressString.Remove(b, c - b + 1).Trim()
-                             : null;
-            var email  = (b >= 0 && c > b)
-                             ? EMailAddressString.Substring(b + 1, c - b - 1).Trim()
-                             : EMailAddressString.Trim();
-
-            return new EMailAddress(SimpleEMailAddress.Parse(email),
-                                    name);
+            // What is no mailbox at all throws, and says what it was.
+            return MailboxAddress.Parse(EMailAddressString) is { } mailbox
+                       ? From(mailbox)
+                       : new EMailAddress(SimpleEMailAddress.Parse(EMailAddressString));
 
         }
+
+        #endregion
+
+        #region (internal static) From(Mailbox), ParseList(EMailAddressListString)
+
+        private static EMailAddress From(MailboxAddress Mailbox)
+            => new (SimpleEMailAddress.Parse(Mailbox.Address),
+                    Mailbox.Name);
+
+        /// <summary>
+        /// The mailboxes of an address-list (RFC 5322 §3.4), those of a group among them. A comma in a
+        /// quoted-string or a comment separates nothing. Mail programs let a semicolon separate
+        /// addresses as well, and so does this - where it ends no group.
+        /// </summary>
+        /// <param name="EMailAddressListString">A text representation of a list of e-mail addresses.</param>
+        internal static EMailAddress[] ParseList(String EMailAddressListString)
+
+            => [.. SMTP.MailAddressParser.SplitTopLevel(EMailAddressListString, ',').
+                       SelectMany(element   => MailboxAddress.HasGroup(element)
+                                                   ? [ element ]
+                                                   : SMTP.MailAddressParser.SplitTopLevel(element, ';')).
+                       Where     (element   => element.Trim().Trim(';').Length > 0).
+                       SelectMany(element   => MailboxAddress.ParseList(element) is { Count: > 0 } mailboxes
+                                                   ? mailboxes.Select(From)
+                                                   : MailboxAddress.HasGroup(element)
+                                                         ? []
+                                                         : [ new EMailAddress(SimpleEMailAddress.Parse(element.Trim())) ]) ];
 
         #endregion
 

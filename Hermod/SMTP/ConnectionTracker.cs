@@ -57,6 +57,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
             _cleanupTimer = new Timer(_ => Cleanup(), null, TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(5));
         }
 
+        /// <summary>
+        /// Whether a list of the configuration names an address - as an address: an IPv6 address has
+        /// many texts, and "all implementations must accept and be able to handle any legitimate RFC
+        /// 4291 format" (RFC 5952).
+        /// </summary>
+        private static Boolean Names(IReadOnlySet<String> Addresses, System.Net.IPAddress Address)
+
+            => Addresses.Contains(Address.ToString()) ||
+               Addresses.Any(text => System.Net.IPAddress.TryParse(text, out var address) && address.Equals(Address));
+
         public int TotalConnections => _totalConnections;
         public int GetConnectionCount(System.Net.IPAddress ip) => _connectionsPerIp.GetValueOrDefault(ip.ToString(), 0);
 
@@ -69,14 +79,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
             var ipStr = ip.ToString();
 
             // Check blacklist
-            if (_config.BlacklistedIps.Contains(ipStr))
+            if (Names(_config.BlacklistedIps, ip))
             {
                 _logger.Log(LogLevel.Warning, $"Blacklisted IP rejected: {ipStr}");
                 return RateLimitResult.Blacklisted;
             }
 
             // Check whitelist (bypass all limits)
-            if (_config.WhitelistedIps.Contains(ipStr))
+            if (Names(_config.WhitelistedIps, ip))
             {
                 return RateLimitResult.Allowed;
             }
@@ -145,7 +155,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
 
             var ipStr = ip.ToString();
 
-            if (_config.WhitelistedIps.Contains(ipStr))
+            if (Names(_config.WhitelistedIps, ip))
                 return true;
 
             var window = _authAttempts.GetOrAdd(ipStr, _ => new SlidingWindow(TimeSpan.FromHours(1)));
@@ -178,7 +188,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
 
             var ipStr = ip.ToString();
 
-            if (_config.WhitelistedIps.Contains(ipStr))
+            if (Names(_config.WhitelistedIps, ip))
                 return true;
 
             var window = _messageRates.GetOrAdd(ipStr, _ => new SlidingWindow(TimeSpan.FromHours(1)));

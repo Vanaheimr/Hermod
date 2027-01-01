@@ -49,7 +49,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
         /// a restart, and deliver it to the smart host "localhost", which has an MTA-STS policy in
         /// enforce mode and a certificate nobody vouches for.
         /// </summary>
-        private static async Task<TlsRptEvent[]> DeliverTlsReport(NextHop NextHop)
+        private static async Task<TlsRptEvent[]> DeliverTlsReport(NextHop NextHop, Boolean Signed = true)
         {
 
             var directory = Directory.CreateTempSubdirectory("hermod-tlsrpt-session-").FullName;
@@ -87,7 +87,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
                                                         WriteTimeoutMs     = 3_000,
                                                         MtaStsHttpHandler  = new PolicyHost { Domain = "localhost", Policy = StsPolicyText("enforce") }
                                                     },
-                                                    null,
+                                                    // Unsigned it would not go out (RFC 8460 §3).
+                                                    Signed ? Key.Make("relay.hermod.test").Signer : null,
                                                     new PolicyDns { Domain = "localhost", Txt = [ "v=STSv1; id=20261231;" ] },
                                                     logger,
                                                     events.Enqueue);

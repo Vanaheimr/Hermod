@@ -47,6 +47,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
 
         private readonly IReadOnlyList<String>?  rawContent;
 
+        // The header fields as they were read: written back as they were while they are the same.
+        private readonly KeyValuePair<String, String>[]?  readHeaders;
+
         /// <summary>
         /// The verbatim lines of this body part exactly as they appeared on the wire (the raw content
         /// between the enclosing MIME boundaries), captured only when this part was parsed from text.
@@ -159,6 +162,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
         /// <param name="MailText">The E-Mail as an enumeration of strings.</param>
         public EMailBodypart(IEnumerable<String> MailText)
 
+            : this(MailText, null, 0)
+
+        { }
+
+        /// <param name="MailText">The E-Mail as an enumeration of strings.</param>
+        /// <param name="DefaultContentType">What the part is when it says nothing of it, where that is not text/plain.</param>
+        /// <param name="Depth">How many multiparts the part is in. No deeper than MimeMessage reads: this constructor calls itself once per level, a stack that overflows ends the process and cannot be caught, and how deep the multiparts of a message are nested is up to whoever sent it. A multipart at that depth keeps its body in one piece.</param>
+        private EMailBodypart(IEnumerable<String>  MailText,
+                              String?              DefaultContentType,
+                              Int32                Depth)
+
             : base(MailText,
                    header => header.StartsWith("content", StringComparison.OrdinalIgnoreCase))
 
@@ -168,21 +182,30 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
             // what was actually received, independent of how we would re-serialize this part.
             this.rawContent = MailText as IReadOnlyList<String> ?? MailText.ToList();
 
+            if (DefaultContentType is not null && GetEMailHeader("Content-Type").IsNullOrEmpty())
+                ContentType   = MailContentType.Parse(DefaultContentType);
+
             ContentType ??= MailContentType.Parse(GetEMailHeader("Content-Type"));
 
             // A body is split into parts when it is a multipart with a boundary - not when the
             // text of its Content-Type happens to hold "boundary=" (RFC 2045 §5.1: parameters
             // are "modifiers of the media subtype").
-            if (ContentType!.IsMultipart && ContentType.MIMEBoundary is not null)
+            if (ContentType!.IsMultipart && ContentType.MIMEBoundary is not null && Depth < MimeMessage.MaxDepth)
             {
 
                 var mimeBoundaryCheck     = "--" + ContentType.MIMEBoundary;
                 var mimeBoundaryCheckEnd  = "--" + ContentType.MIMEBoundary + "--";
                 var listOfList            = new List<List<String>>();
                 var list                  = new List<String>();
+                var closed                = false;
 
                 foreach (var line in MailBody)
                 {
+
+                    // RFC 2046 §5.1.1: the delimiter line with two more hyphens "indicates that no
+                    // further body parts will follow", and what follows it is to be ignored.
+                    if (closed)
+                        break;
 
                     // RFC 2046 §5.1.1: transport-padding := *LWSP-char - "receivers MUST be
                     // able to handle padding added by message transports"; "If a boundary
@@ -194,7 +217,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
                         delimiter == mimeBoundaryCheckEnd)
                     {
                         listOfList.Add(list);
-                        list = [];
+                        list    = [];
+                        closed  = delimiter == mimeBoundaryCheckEnd;
                     }
 
                     else
@@ -202,12 +226,26 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
 
                 }
 
+                // RFC 2046 §5.1.2: a truncated multipart "may not have any terminating boundary
+                // marker", and is to be "handled correctly" inside another one - what follows its
+                // last delimiter line is its last part.
+                if (!closed && listOfList.Count > 0)
+                    listOfList.Add(list);
+
                 // Without a single delimiter line there are no parts: the body is all
                 // there is.
                 if (listOfList.Count > 0)
                 {
+
+                    // RFC 2046 §5.1.5: "in a digest, the default Content-Type value for a body part
+                    // is changed from "text/plain" to "message/rfc822"".
+                    var defaultType       = MimeContentType.Parse(GetEMailHeader("Content-Type"), MimeContentType.TextPlain).Is("multipart/digest")
+                                                ? "message/rfc822"
+                                                : null;
+
                     this.MailBody         = listOfList[0];
-                    this.NestedBodyparts  = [.. listOfList.Skip(1).Select(list => new EMailBodypart(list))];
+                    this.NestedBodyparts  = [.. listOfList.Skip(1).Select(list => new EMailBodypart(list, defaultType, Depth + 1))];
+
                 }
 
                 else
@@ -224,6 +262,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
 
             }
 
+            this.readHeaders = [.. MailHeaders];
+
         }
 
         #endregion
@@ -231,13 +271,44 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
         #endregion
 
 
+        #region (internal) IsAsItWasRead
+
+        /// <summary>
+        /// Whether the part was read, and none of its header fields was changed since - nor one of
+        /// a part in it.
+        /// </summary>
+        internal Boolean IsAsItWasRead
+
+            => rawContent  is not null &&
+               readHeaders is not null &&
+               readHeaders.Length == MailHeaders.Count &&
+               readHeaders.All    (header => MailHeaders.TryGetValue(header.Key, out var value) && value == header.Value) &&
+               NestedBodyparts.All(bodypart => bodypart.IsAsItWasRead);
+
+        #endregion
+
         #region ToText(IncludeHeaders = true)
 
         /// <summary>
         /// Return a text-serialization of this e-mail body part.
         /// </summary>
+        /// <remarks>
+        /// A part that was read is written as it was: with the header fields that are no Content-
+        /// fields, folded as they were, in their order, and with what follows the last part. RFC
+        /// 1847 §2.1: "The entire contents of the multipart/signed container must be treated as
+        /// opaque while it is in transit" - with a header field of the signed part on another line
+        /// its signature is none any more.
+        /// </remarks>
         /// <param name="IncludeHeaders">Whether to include the e-mail headers.</param>
         public IEnumerable<String> ToText(Boolean IncludeHeaders = true)
+
+            => IsAsItWasRead
+                   ? IncludeHeaders
+                         ? rawContent!
+                         : rawContent!.SkipWhile(line => line.IsNeitherNullNorEmpty()).Skip(1)
+                   : Written(IncludeHeaders);
+
+        private IEnumerable<String> Written(Boolean IncludeHeaders)
 
             => (IncludeHeaders
                     ? MailHeaders.

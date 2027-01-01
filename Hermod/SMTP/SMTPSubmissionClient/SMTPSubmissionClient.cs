@@ -1414,7 +1414,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                                     }
 
                                     // Serialize once, so we can declare/verify SIZE (RFC 1870) and send the body.
-                                    var messageLines  = WireLines(EMailEnvelop.Mail?.ToText(IncludeBcc: false) ?? []);
+                                    // RFC 5321 §4.4: "A message-originating SMTP system SHOULD NOT send a message
+                                    // that already contains a Return-path header field".
+                                    var messageLines  = EMailEnvelop.Mail is not null
+                                                            ? WireLines([ SMTP.Server.SMTPSession.WithoutReturnPath(String.Join("\r\n", EMailEnvelop.Mail.ToText(IncludeBcc: false))) ])
+                                                            : [];
                                     var messageBytes  = MessageSize(messageLines);
 
                                     if (serverMaxSize > 0 && messageBytes > serverMaxSize)

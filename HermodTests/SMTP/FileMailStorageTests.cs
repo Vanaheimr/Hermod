@@ -201,6 +201,126 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
         #endregion
 
+        #region S-99: a message is in the mailbox as a whole, or not at all
+
+        [Test(Description = "S-99 - RFC 5321 §6.1, §4.2.5: until the 250 the client has the message, and sends it again - a storing that was broken off leaves nothing behind")]
+        public void A_message_that_was_not_stored_leaves_no_file_behind()
+        {
+
+            using var cts = new CancellationTokenSource();
+            cts.Cancel();
+
+            Assert.Multiple(() => {
+                Assert.That(async () => await new FileMailStorage(directory, new QuietLogger()).StoreAsync(EMailMessage.Parse(Message), "sender@client.example", [ "alice@hermod.test" ], cts.Token),
+                            Throws.InstanceOf<OperationCanceledException>());
+                Assert.That(Directory.GetFileSystemEntries(directory), Is.Empty);
+            });
+
+        }
+
+
+        [Test(Description = "S-99 - whoever looks into the mailbox while messages are stored finds each of them whole, and no other file when all are")]
+        public async Task A_message_is_in_the_mailbox_as_a_whole_or_not_at_all()
+        {
+
+            var storage  = new FileMailStorage(directory, new QuietLogger());
+            var message  = Message + String.Concat(Enumerable.Repeat(new String('x', 76) + "\r\n", 200_000)) + "the end\r\n";
+            var partial  = new List<String>();
+            var done     = false;
+
+            var looking  = Task.Run(() => {
+                while (!Volatile.Read(ref done))
+                    foreach (var file in Directory.GetFiles(directory, "*.eml"))
+                    {
+                        using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                        if (stream.Length < message.Length)
+                            partial.Add($"{Path.GetFileName(file)}: {stream.Length} octets");
+                    }
+            });
+
+            for (var i = 0; i < 5; i++)
+                await storage.StoreAsync(EMailMessage.Parse(message), "sender@client.example", [ "alice@hermod.test" ]);
+
+            Volatile.Write(ref done, true);
+            await looking;
+
+            Assert.Multiple(() => {
+                Assert.That(partial.Distinct(),                                                      Is.Empty);
+                Assert.That(Directory.GetFileSystemEntries(directory).Select(Path.GetExtension),     Is.EqualTo(Enumerable.Repeat(".eml", 5)));
+            });
+
+        }
+
+        #endregion
+
+        #region S-100: the blind copies in the stored message
+
+        private const String Letter = "Return-Path: <mary@example.net>\r\nFrom: mary@example.net\r\nTo: john@example.org\r\nMessage-ID: <1@example.net>\r\nSubject: Hello\r\n\r\nHello.\r\n";
+
+        private static String HeaderOf(String File)
+            => System.IO.File.ReadAllText(File).Split("\r\n\r\n")[0].Replace("\r\n ", " ");
+
+        [TestCase("bcc@example.org", TestName = "A stored message names a blind recipient to nobody else: one")]
+        [TestCase("bcc@example.org hidden@example.org", TestName = "A stored message names a blind recipient to nobody else: two")]
+        [Description("RFC 5321 §7.2: \"Especially when more than one RCPT command is present, and in order to avoid defeating some of the purpose of these mechanisms, SMTP clients and servers SHOULD NOT copy the full set of RCPT command arguments into the header section, either as part of trace header fields or as informational or private-extension header fields\" - a SHOULD NOT. Whoever the message is for reads its header: a file that names a blind recipient names no other one")]
+        public async Task A_stored_message_names_a_blind_recipient_to_nobody_else(String Blind)
+        {
+
+            var blind       = Blind.Split(' ');
+            var recipients  = blind.Prepend("john@example.org").ToArray();
+
+            await new FileMailStorage(directory, new QuietLogger()).StoreAsync(EMailMessage.Parse(Letter), "mary@example.net", recipients);
+
+            var stored      = Directory.GetFiles(directory).Select(HeaderOf).ToArray();
+
+            Assert.That(stored, Is.Not.Empty);
+            Assert.Multiple(() => {
+                foreach (var header in stored)
+                {
+                    // The To of the message names john@example.org to everybody, and is the sender's.
+                    var fields = header.Split("\r\n").Where(line => !line.StartsWith("To:")).ToArray();
+                    var named  = recipients.Where(recipient => fields.Any(line => line.Contains(recipient))).ToArray();
+                    Assert.That(named.Length > 1 && named.Any(blind.Contains), Is.False, header);
+                }
+            });
+
+        }
+
+        [TestCase("john@example.org",                    TestName = "A stored message says whom it is for: the recipient of its To (a guard)")]
+        [TestCase("bcc@example.org",                     TestName = "A stored message says whom it is for: a blind one alone (a guard)")]
+        [TestCase("john@example.org bcc@example.org",    TestName = "A stored message says whom it is for: both (a guard)")]
+        [Description("No requirement: for a recipient whom no field of the message names, the store's own field is all that says whose mailbox the message belongs in")]
+        public async Task A_stored_message_says_whom_it_is_for(String Recipients)
+        {
+
+            await new FileMailStorage(directory, new QuietLogger()).StoreAsync(EMailMessage.Parse(Letter), "mary@example.net", Recipients.Split(' '));
+
+            var stored = Directory.GetFiles(directory).Select(HeaderOf).ToArray();
+
+            Assert.Multiple(() => {
+                foreach (var recipient in Recipients.Split(' '))
+                    Assert.That(stored.Any(header => header.Split("\r\n").Any(line => line.StartsWith("X-Envelope-To:") && line.Contains(recipient))), Is.True, recipient);
+            });
+
+        }
+
+
+        [Test(Description = "S-100 - the recipients that To and Cc name know of each other, and share one file; the domain is the same in any case, the local-part is not")]
+        public async Task The_recipients_a_message_names_share_one_file()
+        {
+
+            var letter = Letter.Replace("To: john@example.org", "To: John <john@example.org>\r\nCc: staff: mary@example.org, \"O'Neill, Pat\" <pat@Example.ORG>;");
+
+            await new FileMailStorage(directory, new QuietLogger()).StoreAsync(EMailMessage.Parse(letter), "mary@example.net",
+                                                                               [ "john@example.org", "mary@EXAMPLE.org", "pat@example.org", "John@example.org" ]);
+
+            Assert.That(Directory.GetFiles(directory).Select(HeaderOf).Select(header => header.Split("\r\n").Single(line => line.StartsWith("X-Envelope-To:"))),
+                        Is.EquivalentTo(new[] { "X-Envelope-To: john@example.org, mary@EXAMPLE.org, pat@example.org", "X-Envelope-To: John@example.org" }));
+
+        }
+
+        #endregion
+
     }
 
 }

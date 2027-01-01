@@ -2092,9 +2092,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                 logger.Log(LogLevel.Info, $"Stored locally: {Path.GetFileName(filePath)}");
 
                 // TLS-RPT (RFC 8460) inbound: if this is a TLS report delivered to our rua
-                // mailbox, decompress + parse it and record a summary (best-effort side effect).
+                // mailbox, decompress + parse it and record a summary (best-effort side effect) -
+                // where its reporter signed it: anybody can send a report with any numbers in it,
+                // and one without that signature "MUST be ignored by the recipient" (§3).
                 if (tlsRptIngestor is not null && TlsRptIngestor.IsTlsRptReport(stampedMessage))
-                    tlsRptIngestor.Ingest(stampedMessage);
+                {
+                    if (await dnsVerifier.IsSignedTlsReportAsync(message, ct))
+                        tlsRptIngestor.Ingest(stampedMessage);
+                    else
+                        logger.Log(LogLevel.Warning, $"TLS-RPT ingest: the report from {_mailFrom} has no valid DKIM signature of its From domain, and is ignored (RFC 8460 §3)");
+                }
 
                 // Positive delivery DSN (RFC 3461): the message reached a local mailbox, so issue an
                 // Action: delivered notification for every local recipient that requested NOTIFY=SUCCESS.
@@ -2597,16 +2604,32 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
         /// <summary>
         /// The octets of a message without the Return-Path fields of its header section - the
         /// octets as they are, the fields as they are, but for those. Also for the final delivery
-        /// of a queued message (LocalDelivery).
+        /// of a queued message (LocalDelivery), and for a message that is sent (MailSender).
         /// </summary>
         internal static Byte[] WithoutReturnPath(Byte[] Message)
         {
 
             var text      = Encoding.Latin1.GetString(Message);
+            var without   = WithoutReturnPath(text);
+
+            return ReferenceEquals(text, without)
+                       ? Message
+                       : Encoding.Latin1.GetBytes(without);
+
+        }
+
+        /// <summary>
+        /// A message without the Return-Path fields of its header section, and the message itself when
+        /// it has none.
+        /// </summary>
+        internal static String WithoutReturnPath(String Message)
+        {
+
+            var text      = Message;
             var headerEnd = text.StartsWith("\r\n", StringComparison.Ordinal) ? 0 : text.IndexOf("\r\n\r\n", StringComparison.Ordinal);
 
             if (headerEnd <= 0 || text.IndexOf("Return-Path", 0, headerEnd, StringComparison.OrdinalIgnoreCase) < 0)
-                return Message;
+                return text;
 
             var kept      = new StringBuilder();
             var dropping  = false;
@@ -2626,7 +2649,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
 
             }
 
-            return Encoding.Latin1.GetBytes(kept + text[(headerEnd + 2)..]);
+            return kept + text[(headerEnd + 2)..];
 
         }
 

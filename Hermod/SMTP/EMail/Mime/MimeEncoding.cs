@@ -82,7 +82,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
         // RFC 2045 §5.1 tspecials: what makes a parameter value a quoted string.
         private const String TSpecials      = "()<>@,;:\\\"/[]?=";
 
-        private static readonly Regex AddrSpec  = new (@"^[^\s<>()\[\]\\,;:""@]+@[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$", RegexOptions.CultureInvariant);
+        // The domain without an empty label: RFC 5322 §3.2.3, dot-atom-text = 1*atext *("." 1*atext).
+        private static readonly Regex AddrSpec  = new (@"^[^\s<>()\[\]\\,;:""@]+@[A-Za-z0-9](?:(?:[A-Za-z0-9-]|\.(?!\.))*[A-Za-z0-9])?$", RegexOptions.CultureInvariant);
+
+        // An addr-spec whose local part is a quoted-string (RFC 5322 §3.2.4), of printable
+        // US-ASCII: '"john..doe"@example.org', as MailboxPieces writes john..doe@example.org.
+        private static readonly Regex QuotedAddrSpec  = new (@"^""(?:[ !#-\[\]-~]|\\[ -~])+""@[A-Za-z0-9](?:(?:[A-Za-z0-9-]|\.(?!\.))*[A-Za-z0-9])?\z", RegexOptions.CultureInvariant);
 
         #endregion
 
@@ -129,7 +134,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
 
         /// <summary>
         /// Whether the text is an address as this writer writes one: local@domain,
-        /// with neither a quoted local part nor an address literal.
+        /// with neither a quoted local part nor an address literal. A local part whose
+        /// dots are not where a dot-atom has them - "john..doe", "john." - is one, and
+        /// written in quotes (<see cref="MailboxPieces"/>).
         /// </summary>
         public static Boolean IsAddress(String Address)
 
@@ -264,6 +271,76 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
 
         #endregion
 
+        #region (private) LooksEncoded(Text) / Words(Text)
+
+        /// <summary>
+        /// Whether a reader would take a piece of the text for an encoded word, or a word of it
+        /// looks like one: "=?UTF-8?Q?=C3=A4?=" in a subject about encoded words.
+        /// </summary>
+        /// <remarks>
+        /// RFC 2047 §7: a program that composes mail "MUST ensure that any string of
+        /// non-white-space printable ASCII characters within a '*text' or '*ctext' that begins
+        /// with "=?" and ends with "?=" be a valid 'encoded-word'", and likewise a word of a
+        /// phrase. Such text is written in encoded words itself, and read back as it was. Readers
+        /// decode in the middle of a word, too (<see cref="Mail.EncodedWords.Decode"/>) - so what
+        /// ours would decode is not written as it is either.
+        /// </remarks>
+        private static Boolean LooksEncoded(String Text)
+
+            => Text.Contains("=?", StringComparison.Ordinal) &&
+               (Text.Split(' ', '\t').Any(word => word.StartsWith("=?", StringComparison.Ordinal) && word.EndsWith("?=", StringComparison.Ordinal)) ||
+                Mail.EncodedWords.Decode(Text) != Text);
+
+
+        /// <summary>
+        /// The words of the text, a line may be folded before each of them: separated by one
+        /// space, any further white space at the beginning of the word after it - at the end of
+        /// the text, at the end of the last word.
+        /// </summary>
+        /// <remarks>
+        /// A piece of white space alone would be a line of white space alone, where it does not
+        /// fit the line before: obs-FWS (RFC 5322 §4.2), and §4 has obsolete forms that "MUST NOT
+        /// be generated". A reader that trims its lines takes such a line for the end of the header.
+        /// </remarks>
+        private static List<String> Words(String Text)
+        {
+
+            var words  = new List<String>();
+            var spaces = new StringBuilder();
+
+            foreach (var word in Text.Split(' '))
+            {
+
+                if (word.AsSpan().Trim('\t').IsEmpty)
+                {
+                    spaces.Append(word).Append(' ');
+                    continue;
+                }
+
+                words.Add(spaces.Append(word).ToString());
+                spaces.Clear();
+
+            }
+
+            if (spaces.Length > 0)
+            {
+
+                // One space separates two words, and is no part of either.
+                spaces.Length--;
+
+                if (words.Count > 0)
+                    words[^1] += " " + spaces;
+                else
+                    words.Add(spaces.ToString());
+
+            }
+
+            return words;
+
+        }
+
+        #endregion
+
         #region UnstructuredHeader(Name, Text)
 
         /// <summary>
@@ -283,9 +360,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
 
             CheckHeaderValue(Name, Text);
 
-            var words = Text.Split(' ');
+            var words = Words(Text);
 
-            return IsPrintableAscii(Text) && words.All(word => word.Length <= LongestPiece)
+            return IsPrintableAscii(Text) && !LooksEncoded(Text) && words.All(word => word.Length <= LongestPiece)
                        ? Fold(Name, words.Select(word => (word, false)))
                        : Fold(Name, EncodedWords(Text, EncodedLineLength - Name.Length - 2).Select(word => (word, false)), EncodedLineLength);
 
@@ -325,13 +402,22 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
             if (!IsPrintableAscii(Value))
                 return UnstructuredHeader(Name, Value);
 
+            // White space before the word - Words(...) - stays with the first chunk of it.
             static IEnumerable<String> Chunks(String Word)
             {
-                for (var i = 0; i < Word.Length; i += HeaderLineLength - 2)
-                    yield return Word.Substring(i, Math.Min(HeaderLineLength - 2, Word.Length - i));
+
+                var spaces = Word.Length - Word.AsSpan().TrimStart(" \t").Length;
+
+                for (var i = 0; i < Word.Length; )
+                {
+                    var length = Math.Min((i == 0 ? spaces : 0) + HeaderLineLength - 2, Word.Length - i);
+                    yield return Word.Substring(i, length);
+                    i += length;
+                }
+
             }
 
-            return Fold(Name, Value.Split(' ').
+            return Fold(Name, Words(Value).
                                     SelectMany(word => word.Length <= LongestPiece ? [ word ] : Chunks(word)).
                                     Select(word => (word, false)));
 
@@ -346,29 +432,40 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
         /// quoted string or encoded words - and the address in angle brackets; or
         /// the address alone.
         /// </summary>
+        /// <remarks>
+        /// RFC 5322 §3.4.1: local-part = dot-atom / quoted-string / obs-local-part - one with
+        /// a dot at its beginning or its end, or two in a row, which there are ("john..doe"), is
+        /// no dot-atom (§3.2.3) and goes in quotes. They are no part of it (§3.2.4): the
+        /// mailbox is the same one.
+        /// </remarks>
         /// <exception cref="ArgumentException">The address is none this writer writes.</exception>
         public static IEnumerable<String> MailboxPieces(MailboxAddress  Mailbox,
                                                         Int32           FirstMaximum = 75)
         {
 
-            if (!IsAddress(Mailbox.Address))
+            if (!IsAddress(Mailbox.Address) && !QuotedAddrSpec.IsMatch(Mailbox.Address))
                 throw new ArgumentException($"'{Mailbox.Address}' is no address that can be written.");
 
             CheckHeaderValue("a display name", Mailbox.Name ?? "");
 
-            var name = Mailbox.Name?.Trim();
+            var name     = Mailbox.Name?.Trim();
+            var at       = Mailbox.Address.LastIndexOf('@');
+            var local    = Mailbox.Address[..at];
+            var address  = local[0] != '"' && (local.StartsWith('.') || local.EndsWith('.') || local.Contains(".."))
+                               ? $"\"{local}\"{Mailbox.Address[at..]}"
+                               : Mailbox.Address;
 
             if (String.IsNullOrEmpty(name))
-                return [ Mailbox.Address ];
+                return [ address ];
 
-            return [ .. Phrase(name, FirstMaximum), $"<{Mailbox.Address}>" ];
+            return [ .. Phrase(name, FirstMaximum), $"<{address}>" ];
 
         }
 
         /// <summary>
         /// A name as an RFC 5322 phrase of ASCII, in pieces: its words, a quoted
-        /// string when it holds specials, or encoded words when it is not ASCII or
-        /// a piece of it is too long for a line - the display name of a mailbox, the
+        /// string when it holds specials, or encoded words when it is not ASCII, looks
+        /// like one, or a piece of it is too long for a line - the display name of a mailbox, the
         /// description of a list (RFC 2919 §3).
         /// </summary>
         public static IEnumerable<String> Phrase(String  Name,
@@ -380,7 +477,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
             var name = Name.Trim();
 
             IReadOnlyList<String> phrase =
-                !IsPrintableAscii(name)
+                !IsPrintableAscii(name) || LooksEncoded(name)
                     ? [ .. EncodedWords(name, FirstMaximum) ]
                     : name.Any(Specials.Contains) || name.Contains("  ") || name.Contains('\t')
                           ? [ "\"" + name.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"" ]

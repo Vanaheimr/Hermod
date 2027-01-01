@@ -42,14 +42,42 @@ namespace org.GraphDefined.Vanaheimr.Hermod
         NoMatchingKey,
 
         /// <summary>
-        /// The signature is present and cryptographically valid.
+        /// The signature is present and cryptographically valid, and its key was to be used when it
+        /// was made.
         /// </summary>
         Valid,
 
         /// <summary>
-        /// The signature is present but does not validate (wrong key, tampered content, ...).
+        /// The signature is present but does not validate (wrong key, tampered content, a key that
+        /// is not one to sign with, ...).
         /// </summary>
-        Invalid
+        Invalid,
+
+        /// <summary>
+        /// The signature verifies, but it had a validity period of its own, which is over
+        /// (RFC 9580 §5.2.3.18).
+        /// </summary>
+        SignatureExpired,
+
+        /// <summary>
+        /// The signature depends on an algorithm that is not to be trusted any more: on MD5, SHA-1
+        /// or RIPEMD-160 (RFC 9580 §9.5), or on a key of DSA, Elgamal or RSA with less than 2048
+        /// bits (§12.4 to §12.6).
+        /// </summary>
+        WeakAlgorithm,
+
+        /// <summary>
+        /// The signature verifies, but its key - or the primary key of its key - had expired when it
+        /// was made (RFC 9580 §5.2.3.13).
+        /// </summary>
+        KeyExpired,
+
+        /// <summary>
+        /// The signature verifies, but its key - or the primary key of its key - is revoked: before
+        /// the signature was made, or for a reason that makes every signature of it suspect
+        /// (RFC 9580 §5.2.1.11, §5.2.3.31).
+        /// </summary>
+        KeyRevoked
 
     }
 

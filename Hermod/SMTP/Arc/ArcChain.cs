@@ -156,16 +156,26 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         #region Tag parsing
 
         /// <summary>
-        /// Parse a header value's "k=v; k=v" tag list (shared shape with DKIM/DMARC).
+        /// Parse the "k=v; k=v" tag list of an ARC-Message-Signature or ARC-Seal (shared shape with
+        /// DKIM/DMARC) - not an ARC-Authentication-Results, which is none.
         /// </summary>
+        /// <remarks>
+        /// RFC 6376 §3.2: "Tags MUST be interpreted in a case-sensitive manner" - "H=" is a tag nobody
+        /// knows, no second "h=". RFC 8617 §3.9: the instance may have comments around its name and
+        /// its number, which the tags of RFC 6376 may not.
+        /// </remarks>
         /// <exception cref="FormatException">A tag occurs twice: "Tags with duplicate names
         /// MUST NOT occur within a single tag-list; if a tag name does occur more than once,
         /// the entire tag-list is invalid" (RFC 6376 §3.2, whose tag-lists ARC uses).</exception>
         public static Dictionary<String, String> ParseTags(String value)
         {
-            var tags = new Dictionary<String, String>(StringComparer.OrdinalIgnoreCase);
-            var normalized = value.Replace("\r\n", "").Replace("\n", "").Replace("\t", " ");
-            foreach (var part in normalized.Split(';', StringSplitOptions.RemoveEmptyEntries))
+            var tags            = new Dictionary<String, String>(StringComparer.Ordinal);
+            var (instance, tagList) = SplitInstance(value);
+
+            if (instance is not null)
+                tags.Add("i", instance);
+
+            foreach (var part in tagList.Split(';', StringSplitOptions.RemoveEmptyEntries))
             {
                 var eq = part.IndexOf('=');
                 if (eq > 0 && !tags.TryAdd(part[..eq].Trim(), part[(eq + 1)..].Trim()))
@@ -175,8 +185,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         }
 
         /// <summary>
-        /// The i= instance number of an ARC header value, or 0 if absent/invalid - also when
-        /// the tag-list itself is invalid.
+        /// The i= instance number of the value of an ARC-Message-Signature or ARC-Seal, or 0 if
+        /// absent/invalid - also when the tag-list itself is invalid.
         /// </summary>
         /// <remarks>
         /// RFC 8617 §3.9: position = 1*2DIGIT, instance = [CFWS] %s"i" [CFWS] "=" [CFWS]
@@ -189,16 +199,67 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         {
             try
             {
-                return ParseTags(value).TryGetValue("i", out var s) && s.Length > 0 && s.All(Char.IsAsciiDigit)
-                           ? s.Length <= 2
-                                 ? Int32.Parse(s, NumberStyles.None, CultureInfo.InvariantCulture)
-                                 : Int32.MaxValue
-                           : 0;
+                return Position(ParseTags(value).GetValueOrDefault("i"));
             }
             catch (FormatException)
             {
                 return 0;
             }
+        }
+
+        /// <summary>
+        /// The instance number of an ARC header field, or 0 if absent/invalid.
+        /// </summary>
+        /// <remarks>
+        /// RFC 8617 §4.1.1: arc-info = instance [CFWS] ";" authres-payload - what follows the
+        /// instance of an ARC-Authentication-Results is no tag-list, but the results of RFC 8601:
+        /// "dkim=" stands there once for each signature, and a comment or a quoted reason may hold
+        /// whatever it likes.
+        /// </remarks>
+        internal static Int32 InstanceOf(DkimHeaderField field)
+
+            => field.Name.Equals("ARC-Authentication-Results", StringComparison.OrdinalIgnoreCase)
+                   ? Position(SplitInstance(field.RawValue).Instance)
+                   : InstanceOf(field.RawValue);
+
+        // position = 1*2DIGIT
+        private static Int32 Position(String? text)
+
+            => text is { Length: > 0 } && text.All(Char.IsAsciiDigit)
+                   ? text.Length <= 2
+                         ? Int32.Parse(text, NumberStyles.None, CultureInfo.InvariantCulture)
+                         : Int32.MaxValue
+                   : 0;
+
+        /// <summary>
+        /// The instance an ARC header field begins with (RFC 8617 §3.9: instance = [CFWS] %s"i"
+        /// [CFWS] "=" [CFWS] position, then [CFWS] ";"), without its comments, and what follows its
+        /// semicolon - or null and the whole value, when it begins with something else.
+        /// </summary>
+        private static (String? Instance, String AfterIt) SplitInstance(String value)
+        {
+
+            var text  = value.Replace("\r\n", "").Replace("\n", "").Replace("\t", " ");
+            var depth = 0;
+            var end   = 0;
+
+            // The first semicolon that is in no comment.
+            for (; end < text.Length && (depth > 0 || text[end] != ';'); end++)
+            {
+                if      (text[end] == '\\' && depth > 0) end++;
+                else if (text[end] == '(')               depth++;
+                else if (text[end] == ')' && depth > 0)  depth--;
+            }
+
+            end = Math.Min(end, text.Length);
+
+            var first  = MailAddressParser.StripComments(text[..end]);
+            var equals = first.IndexOf('=');
+
+            return equals > 0 && first[..equals].Trim() == "i"
+                       ? (first[(equals + 1)..].Trim(), end < text.Length ? text[(end + 1)..] : "")
+                       : (null, text);
+
         }
 
         #endregion
@@ -211,7 +272,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             foreach (var f in fields.Where(f => f.Name.Equals(name, StringComparison.OrdinalIgnoreCase)))
             {
                 // Without a valid instance - none, or a tag-list that is invalid - under 0.
-                var i = Math.Max(InstanceOf(f.RawValue), 0);
+                var i = Math.Max(InstanceOf(f), 0);
                 if (!map.TryGetValue(i, out var list))
                     map[i] = list = [];
                 list.Add(f);

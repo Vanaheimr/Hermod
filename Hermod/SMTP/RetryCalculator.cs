@@ -104,7 +104,18 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         /// <param name="GiveUpAfter">The time in the queue after which it is given up on.</param>
         public static Boolean ShouldGiveUp(QueuedMail Mail, UInt16 MaxRetries, TimeSpan GiveUpAfter)
             => Mail.RetryCount >= MaxRetries ||
-               Timestamp.Now - Mail.QueuedAt >= GiveUpAfter;
+               Timestamp.Now - Mail.QueuedAt >= GiveUpTimeOf(Mail, GiveUpAfter);
+
+        /// <summary>
+        /// How long a message is tried: GiveUpAfter, and a TLS report a day at most. RFC 8460 §5.5: "a
+        /// sender SHOULD attempt redelivery for up to 24 hours after the initial attempt".
+        /// </summary>
+        /// <param name="Mail">The message.</param>
+        /// <param name="GiveUpAfter">The time in the queue after which any other message is given up on.</param>
+        public static TimeSpan GiveUpTimeOf(QueuedMail Mail, TimeSpan GiveUpAfter)
+            => Mail.IsTlsReport && GiveUpAfter > TimeSpan.FromDays(1)
+                   ? TimeSpan.FromDays(1)
+                   : GiveUpAfter;
 
     }
 

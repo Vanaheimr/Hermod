@@ -71,12 +71,67 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         /// <summary>
         /// A record SMTP can use (RFC 7672 §3.1): DANE-TA(2) or DANE-EE(3), a full certificate or a
         /// SubjectPublicKeyInfo, as they are or as SHA-256 or SHA-512. PKIX-TA(0) and PKIX-EE(1) are
-        /// not used for SMTP (§3.1.3).
+        /// not used for SMTP (§3.1.3). Nor is a record whose association data cannot be what it says
+        /// it is - RFC 6698 §4.1: "If the comparison data for a certificate is malformed, the
+        /// certificate association MUST be considered unusable".
         /// </summary>
         public static Boolean IsUsableRecord(TLSA Record)
             => (TLSA_CertificateUsage) Record.CertificateUsage is TLSA_CertificateUsage.DANE_TA or TLSA_CertificateUsage.DANE_EE &&
                (TLSA_Selector)         Record.Selector         is TLSA_Selector.FullCertificate or TLSA_Selector.SubjectPublicKeyInfo &&
-               (TLSA_MatchingType)     Record.MatchingType     is TLSA_MatchingType.Full or TLSA_MatchingType.SHA256 or TLSA_MatchingType.SHA512;
+               (TLSA_MatchingType)     Record.MatchingType switch {
+                                           TLSA_MatchingType.Full    => IsCertificateOrKey(Record),
+                                           TLSA_MatchingType.SHA256  => Record.CertificateAssociationData.Length == SHA256.HashSizeInBytes,
+                                           TLSA_MatchingType.SHA512  => Record.CertificateAssociationData.Length == SHA512.HashSizeInBytes,
+                                           _                         => false
+                                       };
+
+        // The data of a full record: a certificate, or a SubjectPublicKeyInfo.
+        private static Boolean IsCertificateOrKey(TLSA Record)
+        {
+            try
+            {
+
+                if ((TLSA_Selector) Record.Selector == TLSA_Selector.FullCertificate)
+                {
+                    using var certificate = X509CertificateLoader.LoadCertificate(Record.CertificateAssociationData);
+                    return true;
+                }
+
+                PublicKey.CreateFromSubjectPublicKeyInfo(Record.CertificateAssociationData, out var read);
+                return read == Record.CertificateAssociationData.Length;
+
+            }
+            catch (CryptographicException)
+            {
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// The records of a TLSA RRset a server is authenticated by: of those SMTP can use, the full
+        /// ones and, for each usage and selector, those with the strongest digest.
+        /// </summary>
+        /// <remarks>
+        /// RFC 7672 §5: "SMTP clients and servers that implement this specification MUST comply with
+        /// the requirements outlined in Section 9 of [RFC7671]" - "For each usage and selector, the
+        /// client SHOULD process only any usable records with a matching type of Full(0) and the
+        /// usable records whose digest algorithm is considered by the client to be the strongest among
+        /// usable records with the given usage and selector", after the unusable and malformed ones
+        /// were discarded. Else whoever breaks the weaker digest gets by the stronger one beside it.
+        /// </remarks>
+        /// <param name="Records">The records of the RRset.</param>
+        public static IReadOnlyList<TLSA> RecordsToMatch(IEnumerable<TLSA> Records)
+
+            => [.. Records.Where  (IsUsableRecord).
+                           GroupBy(record => (record.CertificateUsage, record.Selector)).
+                           SelectMany(ofOneKind => {
+
+                               var strongest = ofOneKind.Max(record => record.MatchingType);
+
+                               return ofOneKind.Where(record => record.MatchingType == (Byte) TLSA_MatchingType.Full ||
+                                                                record.MatchingType == strongest);
+
+                           })];
 
         public static DaneResult None(String? Detail = null)
             => new (DaneStatus.NoRecord, [], Detail);

@@ -187,6 +187,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
 
             var encoding = Find(Charset);
 
+            // "UTF-16" does not say its byte order, the first two octets do: big-endian after
+            // 0xFE 0xFF, and without either of them - and little-endian, as .NET has it, after
+            // 0xFF 0xFE (RFC 2781 §4.3). They are a byte order mark, no part of the text.
+            if (encoding?.CodePage == Encoding.Unicode.CodePage && !Charset!.Contains("utf-16le", StringComparison.OrdinalIgnoreCase))
+                return Octets.StartsWith((ReadOnlySpan<Byte>) [ 0xFF, 0xFE ])
+                           ? Encoding.Unicode.         GetString(Octets[2..])
+                           : Encoding.BigEndianUnicode.GetString(Octets.StartsWith((ReadOnlySpan<Byte>) [ 0xFE, 0xFF ])
+                                                                     ? Octets[2..]
+                                                                     : Octets);
+
             if (encoding is null || encoding.CodePage == Encoding.UTF8.CodePage)
                 return DecodeUnknown(Octets);
 

@@ -49,6 +49,50 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
         #endregion
 
 
+        #region (internal) TransferEncodingOfPart / DomainOf(Octets)
+
+        /// <summary>
+        /// What the octets of the entity are, as RFC 2045 §2.7 to §2.9 tell them apart: "7bit",
+        /// "8bit" or "binary" - as they are written, encoded ones 7bit.
+        /// </summary>
+        internal virtual String TransferEncodingOfPart
+            => "7bit";
+
+        // RFC 2045 §2.7: 7bit data is "relatively short lines with 998 octets or less between
+        // CRLF line separation sequences", no octet above 127 and no NUL; §2.8: 8bit data the
+        // same, octets above 127 allowed; §2.9: binary data "any sequence of octets whatsoever".
+        private protected static String DomainOf(ReadOnlySpan<Byte> Octets)
+        {
+
+            var eightBit = false;
+            var length   = 0;
+
+            for (var i = 0; i < Octets.Length; i++)
+            {
+
+                var octet = Octets[i];
+
+                if (octet == '\r' && i + 1 < Octets.Length && Octets[i + 1] == '\n')
+                {
+                    length = 0;
+                    i++;
+                    continue;
+                }
+
+                if (octet == 0 || octet == '\r' || octet == '\n' || ++length > 998)
+                    return "binary";
+
+                if (octet > 127)
+                    eightBit = true;
+
+            }
+
+            return eightBit ? "8bit" : "7bit";
+
+        }
+
+        #endregion
+
         #region (internal) EntityType / ContentIdOfPart
 
         /// <summary>
@@ -368,10 +412,32 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
         internal override String EntityType
             => $"multipart/{SubType}";
 
+        // What the most demanding of its parts is - a multipart is never encoded itself (RFC 2045
+        // §6.4), and its own lines are 7bit.
+        internal override String TransferEncodingOfPart
+        {
+            get
+            {
+                var encodings = Parts.Select(part => part.TransferEncodingOfPart).ToHashSet();
+                return encodings.Contains("binary") ? "binary"
+                     : encodings.Contains("8bit")   ? "8bit"
+                     :                                "7bit";
+            }
+        }
+
         protected override IEnumerable<String> ContentHeaders()
         {
+
             // The boundary last: a reader that is lazy about parameters finds it at the end.
             yield return MimeEncoding.ParameterizedHeader("Content-Type", $"multipart/{SubType}", [ .. Parameters, ("boundary", Boundary) ]);
+
+            // RFC 2045 §6.1: '"Content-Transfer-Encoding: 7BIT" is assumed if the
+            // Content-Transfer-Encoding header field is not present' - and §6.2: "Labelling
+            // unencoded data containing 8bit characters as "7bit" is not allowed", of the
+            // multipart an attached 8-bit message is in as of the message.
+            if (TransferEncodingOfPart is var encoding and not "7bit")
+                yield return $"Content-Transfer-Encoding: {encoding}";
+
         }
 
         protected override Byte[] Body()
@@ -423,6 +489,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
         internal override String? ContentIdOfPart
             => MimeMessage.Parse(Octets).Root.ContentId;
 
+        internal override String TransferEncodingOfPart
+            => DomainOf(Octets.Span);
+
         protected override IEnumerable<String> ContentHeaders()
             => [];
 
@@ -473,13 +542,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
         {
             this.Message           = Message;
             this.FileName          = String.IsNullOrWhiteSpace(FileName) ? null : MimeEncoding.CheckHeaderValue("a file name", FileName.Trim());
-            this.IsGlobal          = HasEightBitHeader(Message);
+            this.IsGlobal          = MimeMessage.HasUtf8InHeader(Message) || MimeMessage.HasUtf8InPartHeaders(Message);
             this.TransferEncoding  = DomainOf(Body());
         }
 
         /// <summary>
         /// Whether the message has 8-bit UTF-8 in its header or in the header of one of its
-        /// parts - a "message/global message" (RFC 6532 §3.7).
+        /// parts - a "message/global message" (RFC 6532 §3.7). Octets above 127 that are no
+        /// UTF-8 - a subject in ISO-8859-1 - are wrong in either, and make it none.
         /// </summary>
         public Boolean IsGlobal { get; }
 
@@ -493,50 +563,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
         internal override String EntityType
             => IsGlobal ? "message/global" : "message/rfc822";
 
+        internal override String TransferEncodingOfPart
+            => TransferEncoding;
+
         /// <summary>
         /// Whether the message is 7-bit - and so the mail that carries it.
         /// </summary>
         public Boolean IsSevenBit
             => TransferEncoding == "7bit";
-
-        // RFC 6532 §3.7: "it contains 8-bit UTF-8 header values", or "8-bit UTF-8 values in
-        // the header fields of body parts".
-        private static Boolean HasEightBitHeader(ReadOnlyMemory<Byte> Message)
-            => MimeMessage.Parse(Message).Root.Descendants().Any(part => part.Headers.Any(header => header.Name. Any(character => character > 127) ||
-                                                                                                     header.Value.Any(character => character > 127)));
-
-        // RFC 2045 §2.7: 7bit data is "relatively short lines with 998 octets or less between
-        // CRLF line separation sequences", no octet above 127 and no NUL; §2.8: 8bit data the
-        // same, octets above 127 allowed; §2.9: binary data "any sequence of octets whatsoever".
-        private static String DomainOf(ReadOnlySpan<Byte> Octets)
-        {
-
-            var eightBit = false;
-            var length   = 0;
-
-            for (var i = 0; i < Octets.Length; i++)
-            {
-
-                var octet = Octets[i];
-
-                if (octet == '\r' && i + 1 < Octets.Length && Octets[i + 1] == '\n')
-                {
-                    length = 0;
-                    i++;
-                    continue;
-                }
-
-                if (octet == 0 || octet == '\r' || octet == '\n' || ++length > 998)
-                    return "binary";
-
-                if (octet > 127)
-                    eightBit = true;
-
-            }
-
-            return eightBit ? "8bit" : "7bit";
-
-        }
 
         protected override IEnumerable<String> ContentHeaders()
         {

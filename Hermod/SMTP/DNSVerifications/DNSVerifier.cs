@@ -1136,6 +1136,55 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             return (result, details, domain);
         }
 
+        /// <summary>
+        /// Whether a TLS report is signed as RFC 8460 §3 requires it: "Reports sent via SMTP MUST
+        /// contain a valid DomainKeys Identified Mail (DKIM) [RFC6376] signature by the reporting
+        /// domain. Reports lacking such a signature MUST be ignored by the recipient. DKIM
+        /// signatures MUST NOT use the "l=" attribute to limit the body length used in the
+        /// signature."
+        /// </summary>
+        /// <remarks>
+        /// The reporting domain is the one of From, or its organizational domain, as DMARC aligns
+        /// them (RFC 7489 §3.1.1). The key may be one for TLS reports alone - "s=tlsrpt" -, which
+        /// signs no other mail.
+        /// </remarks>
+        /// <param name="Message">The report.</param>
+        /// <param name="CancellationToken">An optional cancellation token.</param>
+        public async Task<Boolean> IsSignedTlsReportAsync(EMailMessage       Message,
+                                                          CancellationToken  CancellationToken = default)
+        {
+            try
+            {
+
+                var (headerBlock, body) = DkimCanonicalization.Split(MessageOctets.ToText(Message.GetBytes()));
+                var fields              = DkimCanonicalization.ParseFields(headerBlock);
+                var fromDomain          = DomainOf(Message.From);
+
+                foreach (var dkimField in fields.Where(field => field.Name.Equals("DKIM-Signature", StringComparison.OrdinalIgnoreCase)).
+                                                 Take (MaxDkimSignatures))
+                {
+
+                    var tags = ParseDkimHeader(dkimField.RawValue);
+
+                    if (!tags.ContainsKey("l") &&
+                         IsAligned(tags.GetValueOrDefault("d"), fromDomain, strict: false) &&
+                         (await VerifySingleDkimSignature(dkimField, fields, body, CancellationToken, "tlsrpt")).Result == DkimResult.Pass)
+                    {
+                        return true;
+                    }
+
+                }
+
+            }
+            catch (Exception ex) when (!(ex is OperationCanceledException && CancellationToken.IsCancellationRequested))
+            {
+                Logger.Log(LogLevel.Warning, $"DKIM verification error: {ex.Message}");
+            }
+
+            return false;
+
+        }
+
         // RFC 6376 §6.1 lets a verifier limit the signatures it tries; each costs a DNS query.
         private const Int32 MaxDkimSignatures = 10;
 
@@ -1222,7 +1271,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             DkimHeaderField        dkimField,
             List<DkimHeaderField>  fields,
             string                 body,
-            CancellationToken      ct)
+            CancellationToken      ct,
+            String                 service = "email")
         {
             var dkimParams = ParseDkimHeader(dkimField.RawValue, out var duplicateTag);
 
@@ -1349,9 +1399,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                 return (DkimResult.Fail, $"The key allows h={keyHashes}, not sha256 (RFC 6376 §6.1.2)");
 
             // §3.6.1, s=: "Verifiers for a given service type MUST ignore this record if the
-            // appropriate type is not listed" - "*" or "email".
+            // appropriate type is not listed" - "*" or "email", and "tlsrpt" for a TLS report.
             if (dkimRecordParams.TryGetValue("s", out var services) &&
-                !services.Split(':').Any(service => service.Trim() == "*" || service.Trim().Equals("email", StringComparison.OrdinalIgnoreCase)))
+                !services.Split(':').Select(type => type.Trim()).
+                                     Any   (type => type == "*" ||
+                                                    type.Equals("email", StringComparison.OrdinalIgnoreCase) ||
+                                                    type.Equals(service, StringComparison.OrdinalIgnoreCase)))
                 return (DkimResult.Fail, $"The key is for s={services}, not email (RFC 6376 §3.6.1)");
 
             // §3.6.1, t=s: "the "i=" domain MUST NOT be a subdomain of "d="".

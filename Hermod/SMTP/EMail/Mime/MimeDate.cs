@@ -50,6 +50,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
         private static readonly Regex Time     = new (@"^([0-9]{1,2}):([0-9]{2})(?::([0-9]{2}))?$", RegexOptions.CultureInvariant);
         private static readonly Regex Offset   = new (@"^([+-])([0-9]{2}):?([0-9]{2})$", RegexOptions.CultureInvariant);
 
+        // The largest offset a DateTimeOffset has.
+        private static readonly TimeSpan MaximumOffset = TimeSpan.FromHours(14);
+
         private static readonly String[] Months = [ "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec" ];
 
         private static readonly Dictionary<String, Int32> Zones = new (StringComparer.OrdinalIgnoreCase) {
@@ -146,8 +149,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
 
             try
             {
-                Date = new DateTimeOffset(year.Value, month.Value, day.Value, 0, 0, 0, offset) + (time ?? TimeSpan.Zero);
+
+                // RFC 5322 §3.3: zone = (FWS ( "+" / "-" ) 4DIGIT) / obs-zone, and of the hours it
+                // says no more - .NET has no offset of more than 14 of them. The time is the same
+                // in UTC.
+                Date = offset.Duration() > MaximumOffset
+                           ? new DateTimeOffset(year.Value, month.Value, day.Value, 0, 0, 0, TimeSpan.Zero) + (time ?? TimeSpan.Zero) - offset
+                           : new DateTimeOffset(year.Value, month.Value, day.Value, 0, 0, 0, offset)        + (time ?? TimeSpan.Zero);
+
                 return true;
+
             }
             catch (ArgumentOutOfRangeException)
             {

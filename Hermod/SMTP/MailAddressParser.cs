@@ -175,7 +175,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         #region (private) Scanning helpers
 
         // Split at the separator only at the top level (not inside quotes, angle brackets,
-        // parentheses, or domain-literal brackets).
+        // parentheses, or domain-literal brackets). RFC 5322 §3.2.2: in a comment a quotation
+        // mark is ctext - (6'2" tall) opens no quoted-string - and a quoted-pair one character,
+        // "\(" no comment in the comment; as StripComments has it.
         internal static List<String> SplitTopLevel(String s, Char sep)
         {
 
@@ -196,17 +198,25 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                     continue;
                 }
 
+                if (paren > 0)
+                {
+                    sb.Append(c);
+                    if      (c == '\\' && i + 1 < s.Length) sb.Append(s[++i]);
+                    else if (c == '(')  paren++;
+                    else if (c == ')')  paren--;
+                    continue;
+                }
+
                 switch (c)
                 {
                     case '"': inQuote = true;                sb.Append(c); break;
                     case '(': paren++;                       sb.Append(c); break;
-                    case ')': if (paren   > 0) paren--;      sb.Append(c); break;
                     case '<': angle++;                       sb.Append(c); break;
                     case '>': if (angle   > 0) angle--;      sb.Append(c); break;
                     case '[': bracket++;                     sb.Append(c); break;
                     case ']': if (bracket > 0) bracket--;    sb.Append(c); break;
                     default:
-                        if (c == sep && paren == 0 && angle == 0 && bracket == 0)
+                        if (c == sep && angle == 0 && bracket == 0)
                         {
                             parts.Add(sb.ToString());
                             sb.Clear();

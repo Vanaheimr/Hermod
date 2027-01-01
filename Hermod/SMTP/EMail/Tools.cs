@@ -55,7 +55,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
             try
             {
 
-                MailHeaders     = [];
+                MailHeaders     = new ConcurrentDictionary<String, String>(StringComparer.OrdinalIgnoreCase);
                 var MailHeader  = MailText.TakeWhile(line => line.IsNeitherNullNorEmpty()).ToList();
 
                 var Key         = "";
@@ -74,7 +74,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
                     if (mailHeaderLine.StartsWith(space) ||
                         mailHeaderLine.StartsWith(tab))
                     {
-                        Value.Append(' ').Append(mailHeaderLine.Trim());
+                        if (Key != "")
+                            Value.Append(' ').Append(mailHeaderLine.Trim());
                     }
 
                     else
@@ -88,6 +89,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
                         }
 
                         Splitted = mailHeaderLine.Split(splitter, 2);
+
+                        // A line that is no field - the "From " line of a mailbox file, a field a
+                        // gateway broke in two - is passed over, and the lines that continue it: the
+                        // fields beside it are what they are, and so is the body.
+                        if (Splitted.Length < 2)
+                            continue;
+
                         Key      = Splitted[0].Trim();
                         Value.Append(Splitted[1].Trim());
 
