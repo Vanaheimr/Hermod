@@ -76,15 +76,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
 
         private static async Task<Byte[]> RoundTripAsync(SshTransportCipher WriteCipher,
                                                          SshTransportCipher ReadCipher,
-                                                         Byte[]             Payload)
+                                                         Byte[]             Payload,
+                                                         CancellationToken  CancellationToken = default)
         {
 
             var pipe = new Pipe();
 
             SshPacketFraming.WritePacket(pipe.Writer, WriteCipher, Payload);
-            await pipe.Writer.FlushAsync();
+            await pipe.Writer.FlushAsync(CancellationToken);
 
-            return await SshPacketFraming.ReadPacketAsync(pipe.Reader, ReadCipher);
+            return await SshPacketFraming.ReadPacketAsync(pipe.Reader, ReadCipher, CancellationToken: CancellationToken);
 
         }
 
@@ -94,12 +95,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
 
         [Test]
         [CancelAfter(5000)]
-        public async Task NullCipher_RoundTrip_VariousSizes()
+        public async Task NullCipher_RoundTrip_VariousSizes(CancellationToken CancellationToken)
         {
             foreach (var size in new[] { 0, 1, 5, 16, 255, 4096 })
             {
                 var payload = RandomNumberGenerator.GetBytes(size);
-                var result  = await RoundTripAsync(NullTransportCipher.Instance, NullTransportCipher.Instance, payload);
+                var result  = await RoundTripAsync(NullTransportCipher.Instance, NullTransportCipher.Instance, payload, CancellationToken);
                 Assert.That(result, Is.EqualTo(payload), $"size={size}");
             }
         }
@@ -110,7 +111,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
 
         [Test]
         [CancelAfter(5000)]
-        public async Task AesGcm_RoundTrip_SinglePacket()
+        public async Task AesGcm_RoundTrip_SinglePacket(CancellationToken CancellationToken)
         {
 
             var key    = RandomNumberGenerator.GetBytes(32);
@@ -120,7 +121,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
             using var recv = new AesGcmTransportCipher(key, iv);
 
             var payload = "SSH_MSG_KEXINIT and friends"u8.ToArray();
-            var result  = await RoundTripAsync(send, recv, payload);
+            var result  = await RoundTripAsync(send, recv, payload, CancellationToken);
 
             Assert.That(result, Is.EqualTo(payload));
 
@@ -128,7 +129,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
 
         [Test]
         [CancelAfter(5000)]
-        public async Task AesGcm_NonceCounter_StaysInSyncAcrossManyPackets()
+        public async Task AesGcm_NonceCounter_StaysInSyncAcrossManyPackets(CancellationToken CancellationToken)
         {
 
             var key    = RandomNumberGenerator.GetBytes(32);
@@ -147,11 +148,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
                 expected.Add(payload);
                 SshPacketFraming.WritePacket(pipe.Writer, send, payload);
             }
-            await pipe.Writer.FlushAsync();
+            await pipe.Writer.FlushAsync(CancellationToken);
 
             for (var i = 0; i < 10; i++)
             {
-                var got = await SshPacketFraming.ReadPacketAsync(pipe.Reader, recv);
+                var got = await SshPacketFraming.ReadPacketAsync(pipe.Reader, recv, CancellationToken: CancellationToken);
                 Assert.That(got, Is.EqualTo(expected[i]), $"packet {i}");
             }
 
@@ -159,7 +160,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
 
         [Test]
         [CancelAfter(5000)]
-        public async Task AesGcm_TamperedCiphertext_FailsAuthentication()
+        public async Task AesGcm_TamperedCiphertext_FailsAuthentication(CancellationToken CancellationToken)
         {
 
             var key = RandomNumberGenerator.GetBytes(32);
@@ -176,10 +177,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
             wire[8] ^= 0x01;
 
             var pipe = new Pipe();
-            await pipe.Writer.WriteAsync(wire);
-            await pipe.Writer.FlushAsync();
+            await pipe.Writer.WriteAsync(wire, CancellationToken);
+            await pipe.Writer.FlushAsync(CancellationToken);
 
-            Assert.That(async () => await SshPacketFraming.ReadPacketAsync(pipe.Reader, recv),
+            Assert.That(async () => await SshPacketFraming.ReadPacketAsync(pipe.Reader, recv, CancellationToken: CancellationToken),
                         Throws.TypeOf<SshWireException>());
 
         }
@@ -190,15 +191,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
 
         [Test]
         [CancelAfter(5000)]
-        public async Task Read_OversizedLength_Throws()
+        public async Task Read_OversizedLength_Throws(CancellationToken CancellationToken)
         {
 
             var pipe = new Pipe();
             // packet_length = 0x00FFFFFF (> MaxPacketLength) — must be rejected before allocation.
-            await pipe.Writer.WriteAsync(new Byte[] { 0x00, 0xFF, 0xFF, 0xFF });
-            await pipe.Writer.FlushAsync();
+            await pipe.Writer.WriteAsync(new Byte[] { 0x00, 0xFF, 0xFF, 0xFF }, CancellationToken);
+            await pipe.Writer.FlushAsync(CancellationToken);
 
-            Assert.That(async () => await SshPacketFraming.ReadPacketAsync(pipe.Reader, NullTransportCipher.Instance),
+            Assert.That(async () => await SshPacketFraming.ReadPacketAsync(pipe.Reader, NullTransportCipher.Instance, CancellationToken: CancellationToken),
                         Throws.TypeOf<SshWireException>());
 
         }

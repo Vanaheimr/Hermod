@@ -280,13 +280,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
         /// </summary>
         [Test]
         [CancelAfter(60000)]
-        public void Fuzz_SshPacketReader_Primitives()
+        public void Fuzz_SshPacketReader_Primitives(CancellationToken CancellationToken)
         {
 
             var random = new Random(Seed);
 
             foreach (var input in Noise(random, 512).Concat(HostileLengths(new Byte[64])))
             {
+
+                CancellationToken.ThrowIfCancellationRequested();
 
                 MustNotCrash("ReadBinaryString", input, () => {
                     var reader = new SshPacketReader(input);
@@ -356,22 +358,28 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
 
         [Test]
         [CancelAfter(60000)]
-        public void Fuzz_KexInitMessage_Decode()
+        public void Fuzz_KexInitMessage_Decode(CancellationToken CancellationToken)
         {
             var random = new Random(Seed);
             foreach (var input in Corpus(ValidKexInit(), random))
+            {
+                CancellationToken.ThrowIfCancellationRequested();
                 MustNotCrash("KexInitMessage.Decode", input, () => _ = KexInitMessage.Decode(input));
+            }
             ExercisedAtLeast(200);
 
         }
 
         [Test]
         [CancelAfter(60000)]
-        public void Fuzz_ExtInfoMessage_Decode()
+        public void Fuzz_ExtInfoMessage_Decode(CancellationToken CancellationToken)
         {
             var random = new Random(Seed);
             foreach (var input in Corpus(ValidExtInfo(), random))
+            {
+                CancellationToken.ThrowIfCancellationRequested();
                 MustNotCrash("ExtInfoMessage.Decode", input, () => _ = ExtInfoMessage.Decode(input));
+            }
             ExercisedAtLeast(100);
 
         }
@@ -385,7 +393,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
         /// </summary>
         [Test]
         [CancelAfter(60000)]
-        public void Fuzz_IdentificationString()
+        public void Fuzz_IdentificationString(CancellationToken CancellationToken)
         {
 
             var random = new Random(Seed);
@@ -401,12 +409,18 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
             ];
 
             foreach (var seed in seeds)
+            {
+                CancellationToken.ThrowIfCancellationRequested();
                 MustNotCrash("SshIdentificationString.TryParse", seed,
                              () => _ = SshIdentificationString.TryParse(seed, out _, out _));
+            }
 
             foreach (var input in Noise(random, 256))
+            {
+                CancellationToken.ThrowIfCancellationRequested();
                 MustNotCrash("SshIdentificationString.TryParse(bytes)", input,
                              () => _ = SshIdentificationString.TryParse(Encoding.UTF8.GetString(input), out _, out _));
+            }
 
             ExercisedAtLeast(200);
 
@@ -418,7 +432,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
 
         [Test]
         [CancelAfter(60000)]
-        public void Fuzz_PublicKeyBlob_And_Signature()
+        public void Fuzz_PublicKeyBlob_And_Signature(CancellationToken CancellationToken)
         {
 
             var random = new Random(Seed);
@@ -430,13 +444,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
             // come off the wire, so both are attacker-controlled.
             foreach (var input in Corpus(key.PublicKeyBlob, random))
             {
+                CancellationToken.ThrowIfCancellationRequested();
                 MustNotCrash("SshSignature.Verify(blob)",      input, () => _ = SshSignature.Verify(input, data, good));
                 MustNotCrash("SshfpRecord.FromBlob",           input, () => _ = SshfpRecord.FromBlob(input));
                 MustNotCrash("SshHostKeyRotation.DecodeKeyList", input, () => _ = SshHostKeyRotation.DecodeKeyList(input));
             }
 
             foreach (var input in Corpus(good, random))
+            {
+                CancellationToken.ThrowIfCancellationRequested();
                 MustNotCrash("SshSignature.Verify(signature)", input, () => _ = SshSignature.Verify(key.PublicKeyBlob, data, input));
+            }
 
             ExercisedAtLeast(500);
 
@@ -447,11 +465,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
         /// </summary>
         [Test]
         [CancelAfter(120000)]
-        public void Fuzz_Certificate_Parsing()
+        public void Fuzz_Certificate_Parsing(CancellationToken CancellationToken)
         {
             var random = new Random(Seed);
             foreach (var input in Corpus(ValidCertificate(), random))
             {
+                CancellationToken.ThrowIfCancellationRequested();
                 MustNotCrash("SshCertificate.TryParse", input, () => _ = SshCertificate.TryParse(input, out _));
                 MustNotCrash("SshSignature.Verify(cert)", input, () => _ = SshSignature.Verify(input, [ 1, 2, 3 ], [ 4, 5, 6 ]));
             }
@@ -464,7 +483,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
         /// </summary>
         [Test]
         [CancelAfter(60000)]
-        public void Fuzz_HostKeyRotation_Proofs()
+        public void Fuzz_HostKeyRotation_Proofs(CancellationToken CancellationToken)
         {
 
             var random    = new Random(Seed);
@@ -475,8 +494,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
             var proofs = SshHostKeyRotation.SignProofs([ key.PublicKeyBlob ], [ key ], sessionId)!;
 
             foreach (var input in Corpus(proofs, random))
+            {
+                CancellationToken.ThrowIfCancellationRequested();
                 MustNotCrash("SshHostKeyRotation.VerifyProofs", input,
                              () => _ = SshHostKeyRotation.VerifyProofs([ key.PublicKeyBlob ], input, sessionId));
+            }
 
             ExercisedAtLeast(200);
 
@@ -488,7 +510,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
 
         [Test]
         [CancelAfter(60000)]
-        public void Fuzz_TextFormats()
+        public void Fuzz_TextFormats(CancellationToken CancellationToken)
         {
 
             var random = new Random(Seed);
@@ -514,6 +536,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
 
             foreach (var seed in seeds.Concat(TextMutations(seeds, random)))
             {
+                CancellationToken.ThrowIfCancellationRequested();
                 MustNotCrash("SshPublicKey.TryParse",      seed, () => _ = SshPublicKey.TryParse(seed, out _));
                 MustNotCrash("SshPublicKey.ParseRfc4716",  seed, () => _ = SshPublicKey.ParseRfc4716(seed));
                 MustNotCrash("OpenSshPrivateKey.Parse",    seed, () => _ = OpenSshPrivateKey.Parse(seed));
@@ -560,7 +583,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
 
         [Test]
         [CancelAfter(60000)]
-        public void Fuzz_AsciicastReader()
+        public void Fuzz_AsciicastReader(CancellationToken CancellationToken)
         {
 
             var random = new Random(Seed);
@@ -576,7 +599,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
             ];
 
             foreach (var seed in seeds.Concat(TextMutations(seeds, random)))
+            {
+                CancellationToken.ThrowIfCancellationRequested();
                 MustNotCrash("AsciicastReader.Parse", seed, () => _ = AsciicastReader.Parse(seed));
+            }
 
             ExercisedAtLeast(100);
 

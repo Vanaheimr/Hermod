@@ -113,8 +113,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.Resolving
 
             }
 
-            public async Task<Boolean> WasConnectedToAsync()
-                => await Task.WhenAny(Received, Task.Delay(TestPatience.ForAnAnswer)) == Received;
+            public async Task<Boolean> WasConnectedToAsync(CancellationToken CancellationToken = default)
+                => await Task.WhenAny(Received, Task.Delay(TestPatience.ForAnAnswer, CancellationToken)) == Received;
 
             public void Dispose()
                 => listener.Stop();
@@ -434,9 +434,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.Resolving
                                                 dnsClient,
                                                 new QuietSMTPLogger());
 
-            await relay.SendAsync("mx.test", "sender@client.example", [ "you@mx.test" ], "Subject: here\r\n\r\nhello\r\n");
+            await relay.SendAsync("mx.test", "sender@client.example", [ "you@mx.test" ], "Subject: here\r\n\r\nhello\r\n").
+                        WaitAsync(CancellationToken);
 
-            Assert.That(await server.WasConnectedToAsync(), Is.True, "The MX host was not reached through the DNS client.");
+            Assert.That(await server.WasConnectedToAsync(CancellationToken), Is.True, "The MX host was not reached through the DNS client.");
             Assert.That(AskedFor(dnsClient),                Does.Contain("mx.test"));
 
         }

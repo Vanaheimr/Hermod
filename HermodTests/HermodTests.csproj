@@ -7,10 +7,6 @@
     <Nullable>enable</Nullable>
     <RootNamespace>org.GraphDefined.Vanaheimr.Hermod.Tests</RootNamespace>
     <AssemblyName>org.GraphDefined.Vanaheimr.Hermod.Tests</AssemblyName>
-    <!-- NUnit1040: a test with CancelAfter that never looks at its token is not
-         stopped by it. 46 tests are like that since before the rule was there.
-         They are to be seen, and not to fail a build that makes errors of warnings. -->
-    <WarningsNotAsErrors>$(WarningsNotAsErrors);NUnit1040</WarningsNotAsErrors>
   </PropertyGroup>
 
   <ItemGroup>

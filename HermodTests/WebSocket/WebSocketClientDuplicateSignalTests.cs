@@ -178,8 +178,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.WebSockets
 
         #region (private static) Eventually(Condition, Within)
 
-        private static async Task<Boolean> Eventually(Func<Boolean>  Condition,
-                                                      TimeSpan       Within)
+        private static async Task<Boolean> Eventually(Func<Boolean>      Condition,
+                                                      TimeSpan           Within,
+                                                      CancellationToken  CancellationToken = default)
         {
 
             var until = DateTimeOffset.UtcNow + Within;
@@ -190,7 +191,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.WebSockets
                 if (Condition())
                     return true;
 
-                await Task.Delay(20);
+                await Task.Delay(20, CancellationToken);
 
             }
 
@@ -211,7 +212,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.WebSockets
         /// </summary>
         [Test]
         [CancelAfter(60_000)]
-        public async Task ARefusedClient_TriesAgainAfterTheRetryAfter_AndGetsInOnceTheOtherIsGone()
+        public async Task ARefusedClient_TriesAgainAfterTheRetryAfter_AndGetsInOnceTheOtherIsGone(CancellationToken CancellationToken)
         {
 
             var byPath          = Serve(WebSocketDuplicatePolicy.Probe, RetryAfter: TimeSpan.FromSeconds(1));
@@ -231,7 +232,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.WebSockets
 
             var (_, secondResponse) = await second.Connect();
 
-            Assert.That(await Eventually(() => secondTold.Count >= 2, TimeSpan.FromSeconds(15)), Is.True,
+            Assert.That(await Eventually(() => secondTold.Count >= 2, TimeSpan.FromSeconds(15), CancellationToken), Is.True,
                         $"The refused client was told {secondTold.Count} time(s) of a 409, and stopped trying: {String.Join(", ", secondTold)}.");
 
             var refusals        = decisions.Where(decision => decision.Decision == WebSocketDuplicateDecision.Refused).ToArray();
@@ -261,10 +262,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.WebSockets
 
             await first.Close();
 
-            Assert.That(await Eventually(() => Volatile.Read(ref secondAccepted) == 1, TimeSpan.FromSeconds(15)), Is.True,
+            Assert.That(await Eventually(() => Volatile.Read(ref secondAccepted) == 1, TimeSpan.FromSeconds(15), CancellationToken), Is.True,
                         "The refused client did not get in once the other one was gone.");
 
-            Assert.That(await Eventually(() => second.DuplicateRefusalsInARow == 0, TimeSpan.FromSeconds(5)), Is.True,
+            Assert.That(await Eventually(() => second.DuplicateRefusalsInARow == 0, TimeSpan.FromSeconds(5), CancellationToken), Is.True,
                         "The refusals in a row were not forgotten once the client was let in.");
 
         }
@@ -280,7 +281,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.WebSockets
         /// </summary>
         [Test]
         [CancelAfter(60_000)]
-        public async Task TwoClientsOfOneIdentity_NoLongerAlternate_UnderReplace()
+        public async Task TwoClientsOfOneIdentity_NoLongerAlternate_UnderReplace(CancellationToken CancellationToken)
         {
 
             var byPath          = Serve(WebSocketDuplicatePolicy.Replace);
@@ -294,13 +295,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.WebSockets
             Assert.That((await first. Connect()).Item2.HTTPStatusCode, Is.EqualTo(HTTPStatusCode.SwitchingProtocols));
             Assert.That((await second.Connect()).Item2.HTTPStatusCode, Is.EqualTo(HTTPStatusCode.SwitchingProtocols));
 
-            Assert.That(await Eventually(() => !firstTold.IsEmpty, TimeSpan.FromSeconds(10)), Is.True,
+            Assert.That(await Eventually(() => !firstTold.IsEmpty, TimeSpan.FromSeconds(10), CancellationToken), Is.True,
                         "The superseded client was not told so.");
 
             var served          = byPath.ConnectionsOf("cp1");
 
             // Long enough for a dozen takeovers at the clients' own pace.
-            await Task.Delay(TimeSpan.FromSeconds(3));
+            await Task.Delay(TimeSpan.FromSeconds(3), CancellationToken);
 
             Assert.Multiple(() => {
 
@@ -328,7 +329,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.WebSockets
         /// </summary>
         [Test]
         [CancelAfter(60_000)]
-        public async Task AClientClosedAsUnresponsive_ComesBackAtItsUsualPace()
+        public async Task AClientClosedAsUnresponsive_ComesBackAtItsUsualPace(CancellationToken CancellationToken)
         {
 
             var byPath    = Serve(WebSocketDuplicatePolicy.Probe);
@@ -341,7 +342,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.WebSockets
 
             await byPath.ConnectionsOf("cp1").Single().Close(WebSocketFrame.ClosingStatusCode.Unresponsive);
 
-            Assert.That(await Eventually(() => Volatile.Read(ref accepted) == 2, TimeSpan.FromSeconds(10)), Is.True,
+            Assert.That(await Eventually(() => Volatile.Read(ref accepted) == 2, TimeSpan.FromSeconds(10), CancellationToken), Is.True,
                         "The client closed as unresponsive did not come back.");
 
             Assert.Multiple(() => {
@@ -361,7 +362,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.WebSockets
         /// </summary>
         [Test]
         [CancelAfter(60_000)]
-        public async Task ARefusedClientWithoutAPolicy_StopsAndSaysSo()
+        public async Task ARefusedClientWithoutAPolicy_StopsAndSaysSo(CancellationToken CancellationToken)
         {
 
             Serve(WebSocketDuplicatePolicy.Probe);
@@ -375,7 +376,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.WebSockets
 
             Assert.That((await second.Connect()).Item2.HTTPStatusCode, Is.EqualTo(HTTPStatusCode.Conflict));
 
-            Assert.That(await Eventually(() => !told.IsEmpty && !second.KeepsTrying, TimeSpan.FromSeconds(10)), Is.True,
+            Assert.That(await Eventually(() => !told.IsEmpty && !second.KeepsTrying, TimeSpan.FromSeconds(10), CancellationToken), Is.True,
                         $"The refused client was told {told.Count} time(s), and keeps trying: {second.KeepsTrying}.");
 
             Assert.That(told.Single(), Is.EqualTo(new Told(WebSocketDuplicateSignal.Refused, 1, null)));

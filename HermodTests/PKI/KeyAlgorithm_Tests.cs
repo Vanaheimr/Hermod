@@ -447,7 +447,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.PKI
         /// </remarks>
         [Test]
         [CancelAfter(60_000)]
-        public async Task NoAnswerInTime_IsNoForTheOneWhoAsked_AndNotKept()
+        public async Task NoAnswerInTime_IsNoForTheOneWhoAsked_AndNotKept(CancellationToken CancellationToken)
         {
 
             var id           = "probe-test-" + Guid.NewGuid().ToString("N")[..12];
@@ -455,13 +455,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.PKI
 
             using var certificate = AServerCertificate("ecdsa-p256");
 
-            var noTime       = KeyAlgorithm.CanBePresented     (id, certificate, TimeSpan.Zero);
-            var noTimeAsync  = await KeyAlgorithm.CanBePresentedAsync(id, certificate, TimeSpan.Zero);
+            var noTime       = await Task.Run(() => KeyAlgorithm.CanBePresented(id, certificate, TimeSpan.Zero)).WaitAsync(CancellationToken);
+            var noTimeAsync  = await KeyAlgorithm.CanBePresentedAsync(id, certificate, TimeSpan.Zero).WaitAsync(CancellationToken);
             var keptAfter    = asKnown.KnownToBePresentable;
 
             // How long that is, is not asked here, and the default was too short for a machine
             // busy with other test runs.
-            var inTime       = KeyAlgorithm.CanBePresented     (id, certificate, TimeSpan.FromSeconds(50));
+            var inTime       = await Task.Run(() => KeyAlgorithm.CanBePresented(id, certificate, TimeSpan.FromSeconds(50))).WaitAsync(CancellationToken);
             var keptThen     = asKnown.KnownToBePresentable;
 
             Assert.Multiple(() => {
@@ -486,7 +486,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.PKI
         /// </summary>
         [Test]
         [CancelAfter(60_000)]
-        public void ARefusal_IsKept()
+        public async Task ARefusal_IsKept(CancellationToken CancellationToken)
         {
 
             var id                  = "probe-test-" + Guid.NewGuid().ToString("N")[..12];
@@ -495,9 +495,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.PKI
             using var withoutItsKey = AServerCertificate("ecdsa-p256", WithItsKey: false);
             using var withItsKey    = AServerCertificate("ecdsa-p256");
 
-            var refused             = KeyAlgorithm.CanBePresented(id, withoutItsKey, TimeSpan.FromMinutes(1));
+            var refused             = await Task.Run(() => KeyAlgorithm.CanBePresented(id, withoutItsKey, TimeSpan.FromMinutes(1))).WaitAsync(CancellationToken);
             var kept                = asKnown.KnownToBePresentable;
-            var askedAgain          = KeyAlgorithm.CanBePresented(id, withItsKey);
+            var askedAgain          = await Task.Run(() => KeyAlgorithm.CanBePresented(id, withItsKey)).WaitAsync(CancellationToken);
 
             Assert.Multiple(() => {
                 Assert.That(refused,     Is.False, "a certificate without its key");
