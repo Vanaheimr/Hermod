@@ -119,7 +119,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
 
         private readonly SftpLimits                                limits;
         private readonly Lock                                      gate          = new ();
-        private readonly Dictionary<String, (String Path, Int64 HighWater)> writeHandles = [];
+        private readonly Dictionary<String, (String Path, Int64 HighWater, Boolean Remove)> writeHandles = [];
 
         private Int64  sessionBytes;
         private Int32  filesCreated;
@@ -181,18 +181,25 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
 
         #endregion
 
-        #region RegisterWritable(Handle, Path, WasCreated)
+        #region RegisterWritable(Handle, Path, WasCreated, RemoveOnOverrun = null)
 
         /// <summary>
         /// Register a writable handle (counting a creation, if any) so later writes can be metered.
         /// </summary>
-        public void RegisterWritable(String Handle, String Path, Boolean WasCreated)
+        /// <param name="Handle">The handle.</param>
+        /// <param name="Path">The path of the file.</param>
+        /// <param name="WasCreated">Whether opening it created the file.</param>
+        /// <param name="RemoveOnOverrun">
+        /// Whether a write that exceeds a quota names the file to be removed: one that was created, by default.
+        /// What was there before is not ours to take away.
+        /// </param>
+        public void RegisterWritable(String Handle, String Path, Boolean WasCreated, Boolean? RemoveOnOverrun = null)
         {
             lock (gate)
             {
                 if (WasCreated)
                     filesCreated++;
-                writeHandles[Handle] = (Path, 0);
+                writeHandles[Handle] = (Path, 0, RemoveOnOverrun ?? WasCreated);
             }
         }
 
@@ -208,7 +215,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
             lock (gate)
             {
 
-                var path = writeHandles.TryGetValue(Handle, out var e) ? e.Path : null;
+                var path = writeHandles.TryGetValue(Handle, out var e) && e.Remove ? e.Path : null;
                 var end  = Offset + Length;
 
                 if (limits.MaxFileSize is { } maxFile && end > maxFile)
@@ -220,7 +227,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
                 sessionBytes += Length;
 
                 if (writeHandles.TryGetValue(Handle, out var cur) && end > cur.HighWater)
-                    writeHandles[Handle] = (cur.Path, end);
+                    writeHandles[Handle] = cur with { HighWater = end };
 
             }
         }

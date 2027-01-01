@@ -77,7 +77,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
         public async Task Extensions_AreAdvertised_AndLimitsReported(CancellationToken CancellationToken)
         {
 
-            var (sftp, client, server) = await ConnectAsync(new InMemorySftpFileSystem(), new SftpLimits { MaxFileCount = 42 }, CancellationToken);
+            var (sftp, client, server) = await ConnectAsync(new InMemorySftpFileSystem(), new SftpLimits { MaxFileCount = 7, MaxOpenHandles = 42 }, CancellationToken);
 
             var limits = await sftp.LimitsAsync(CancellationToken);
 
@@ -90,7 +90,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
                 // honours the advertisement — the only thing it can go by — would never have asked.
                 Assert.That(sftp.Supports("fstatvfs@openssh.com"),     Is.True);
                 Assert.That(limits.MaxWriteLength,  Is.GreaterThan(0));
-                Assert.That(limits.MaxOpenHandles,  Is.EqualTo(42), "open-handle limit reflects the file-count quota");
+                Assert.That(limits.MaxOpenHandles,  Is.EqualTo(42), "what is enforced, and not how many files may be created");
             });
 
             await sftp.DisposeAsync();

@@ -142,7 +142,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
 
             await sftp.UploadAsync("/first.txt", [ 1, 2, 3 ], CancellationToken);
 
-            var upload = await Assert.CatchAsync<SftpException>(async () => await sftp.UploadAsync            ("/kept.txt", new Byte[] { 4 }, CancellationToken));
+            var upload = await Assert.CatchAsync<SftpException>(async () => await sftp.UploadAsync            ("/second.txt", new Byte[] { 4 }, CancellationToken));
             var link   = await Assert.CatchAsync<SftpException>(async () => await sftp.CreateSymbolicLinkAsync("/kept.txt", "/first.txt",     CancellationToken));
 
             Assert.That(upload!.Message, Does.Contain("File-count quota"));

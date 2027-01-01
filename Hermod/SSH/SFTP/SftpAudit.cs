@@ -30,6 +30,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
         public Int64    BytesWritten  { get; set; }
 
         /// <summary>
+        /// Whether what is written goes to the end of the file (SSH_FXF_APPEND).
+        /// </summary>
+        public Boolean  Appends       { get; init; }
+
+        /// <summary>
         /// The first read, write or flush that failed.
         /// </summary>
         public (SftpStatusCode Code, String Reason)? Failure { get; set; }
