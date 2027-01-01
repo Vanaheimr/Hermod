@@ -1519,12 +1519,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.WebSockets
         /// asks for the certificate to show a new client, so that the port is
         /// still taken for certain when HTTP/3 is switched on again.
         /// </summary>
-        /// <param name="Then">What happens before the port is let go of: nothing, "off" again, "off and on" again, or the server is stopped ("stop").</param>
+        /// <param name="Then">What happens before the port is let go of: nothing, "off" again, "off and on" again, or the server is stopped ("stop"), and told to take HTTP/3 while it stops ("stop and on").</param>
         /// <param name="TakesHTTP3">Whether the server takes HTTP/3 in the end.</param>
         [TestCase("",            true)]
         [TestCase("off",         false)]
         [TestCase("off and on",  true)]
         [TestCase("stop",        false)]
+        [TestCase("stop and on", false)]
         public async Task SwitchedOffAndOnAtOnceHTTP3IsTakenOnceThePortIsLetGoOf(String Then, Boolean TakesHTTP3)
         {
 
@@ -1606,6 +1607,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.WebSockets
                         stopping = server.Stop();
                         break;
 
+                    case "stop and on":
+                        stopping = server.Stop();
+                        server.AcceptHTTP3 = false;
+                        server.AcceptHTTP3 = true;
+                        break;
+
                 }
 
             }
@@ -1643,6 +1650,59 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.WebSockets
                 Assert.That(response.HTTPStatusCode,  Is.EqualTo(HTTPStatusCode.SwitchingProtocols));
                 Assert.That(again.HTTPVersionInUse,   Is.EqualTo(HTTPVersion.HTTP_3_0));
             });
+
+        }
+
+        #endregion
+
+        #region AListenerThatTellsOfItsStartLateStartsNoHTTP3()
+
+        /// <summary>
+        /// The listener tells of its start on a thread of its own, which on a
+        /// busy machine gets going only while the server is being stopped. The
+        /// server took that for a start, and held its UDP port from then on.
+        /// Here it is told so for certain between its HTTP/3 having ended and
+        /// its Stop() having returned. Started again, it takes HTTP/3 as before.
+        /// </summary>
+        [Test]
+        public async Task AListenerThatTellsOfItsStartLateStartsNoHTTP3()
+        {
+
+            await using var server = new WebSocketMirrorServer(
+                                         HTTPPort:                    APortFreeForBoth(),
+                                         RequireAuthentication:       false,
+                                         ServerCertificateSelector:   (tcpServer, tcpClient) => serverCertificate!,
+                                         SecWebSocketProtocols:       [ "ocpp2.1" ],
+                                         AutoStart:                   true
+                                     ) {
+                                         AcceptHTTP3 = true
+                                     };
+
+            Assert.That(server.HTTP3Port, Is.EqualTo(server.IPPort), server.WhyNoHTTP3);
+
+            var told = 0;
+
+            server.OnTCPServerStopped += (tcpServer, timestamp, eventTrackingId, message) => {
+                told++;
+                server.ListenerStarted();
+                return Task.CompletedTask;
+            };
+
+            await server.Stop();
+
+            Assert.Multiple(() => {
+                Assert.That(told,               Is.EqualTo(1));
+                Assert.That(server.HTTP3Port,   Is.Null,  "a server that was stopped takes HTTP/3");
+                Assert.That(server.WhyNoHTTP3,  Is.Null);
+            });
+
+            // The port is anybody's: nothing of this server holds it.
+            using (new System.Net.Sockets.UdpClient(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, server.IPPort.ToInt32())))
+            { }
+
+            await server.Start();
+
+            Assert.That(server.HTTP3Port, Is.EqualTo(server.IPPort), "started again, it takes no HTTP/3: " + server.WhyNoHTTP3);
 
         }
 
