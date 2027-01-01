@@ -593,6 +593,21 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             if (zone.Origin is null)
                 return ExactMatchOnly(Question, DNSSECOK);
 
+            // "The domain database is partitioned in two ways: by class, and by 'cuts'
+            // made in the name space between nodes" (RFC 1034 §4.2): a zone of class IN
+            // says nothing about what is at its names in another class.
+            if (Question.QueryClass != DNSQueryClasses.ANY &&
+                Question.QueryClass != zone.StartOfAuthority?.Class)
+            {
+
+                var otherClass = ExactMatchOnly(Question, DNSSECOK);
+
+                return otherClass.Status == DNSZoneLookupStatus.Found
+                           ? otherClass
+                           : DNSZoneLookupResult.NotAuthoritative();
+
+            }
+
             // A name outside the apex is still served when this store actually
             // holds it — the fixtures rely on that to keep a reverse-lookup PTR
             // beside a forward zone — but only then. Falling through to an exact
@@ -713,7 +728,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 DNSServiceName.TryParse(wildcard) is { } wildcardName)
             {
 
-                if (TryGetRecords(wildcardName, out var atWildcard))
+                // RFC 4592 §4.9: "If a source of synthesis is an empty non-terminal, then the
+                // response will be one of no error in the return code and no RRSet in the
+                // answer section." A name below the asterisk is what makes it one.
+                if (TryGetRecords(wildcardName, out var atWildcard) ||
+                    Zone.Names.Contains(ZoneDenialOfExistence.Normalize(wildcard)))
                 {
 
                     var matches = SelectByType(atWildcard, Question);
@@ -737,6 +756,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                         return DNSZoneLookupResult.Found(synthesized, authority);
 
                     }
+
+                    // A name covered by a wildcard that is an alias is one itself, and no
+                    // more NODATA than the alias at a name of its own above.
+                    if (atWildcard.Any(resourceRecord => resourceRecord.Type == DNSResourceRecordTypes.CNAME))
+                        return DNSZoneLookupResult.NoData();
 
                     // The wildcard matched the name but holds no such type.
                     var wildcardNoData = new List<IDNSResourceRecord>();
@@ -900,7 +924,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                                       ToHashSet();
 
             var signatures  = AtName.OfType<RRSIG>().
-                                     Where(signature => covered.Contains(signature.TypeCovered)).
+                                     Where(signature => covered.Contains(signature.TypeCovered) &&
+
+                                                        // ANY has selected them already.
+                                                        !Answers.Contains(signature)).
                                      ToArray();
 
             return signatures.Length == 0
@@ -914,6 +941,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// RFC 2308 §3 — a negative answer carries the zone's SOA so the resolver
         /// knows how long it may remember the "no".
         /// </summary>
+        /// <remarks>
+        /// "The TTL of this record is set from the minimum of the MINIMUM field of the SOA
+        /// record and the TTL of the SOA itself, and indicates how long a resolver may cache
+        /// the negative answer." Its RRSIG goes with it: "The TTL value of an RRSIG RR MUST
+        /// match the TTL value of the RRset it covers" (RFC 4034 §3).
+        /// </remarks>
         private void AddStartOfAuthority(List<IDNSResourceRecord>  Authority,
                                          ZoneIndex                 Zone,
                                          Boolean                   DNSSECOK)
@@ -922,10 +955,18 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             if (Zone.StartOfAuthority is null)
                 return;
 
-            Authority.Add(Zone.StartOfAuthority);
+            var startOfAuthority = Zone.StartOfAuthority;
+            var timeToLive       = startOfAuthority.Minimum < startOfAuthority.TimeToLive
+                                       ? startOfAuthority.Minimum
+                                       : startOfAuthority.TimeToLive;
+
+            Authority.Add(ADNSResourceRecord.WithTimeToLive(startOfAuthority, timeToLive));
 
             if (DNSSECOK)
-                Authority.AddRange(SignaturesOf(Zone.StartOfAuthority));
+                Authority.AddRange(
+                    SignaturesOf(startOfAuthority).
+                        Select(signature => ADNSResourceRecord.WithTimeToLive(signature, timeToLive))
+                );
 
         }
 
@@ -962,10 +1003,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         #region (private) FindDelegation(QName, Zone) / ClosestEncloser(QName, Zone) / IsAtOrBelow(...)
 
         /// <summary>
-        /// The nearest zone cut strictly between the apex and QNAME, or null when
+        /// The topmost zone cut strictly between the apex and QNAME, or null when
         /// QNAME is served from this zone directly.
         /// </summary>
         /// <remarks>
+        /// <para>
+        /// Topmost, because RFC 1034 §4.3.2 step 3 matches down, "label by label", and ends
+        /// at the first cut: what this zone holds below it, another NS RRset included, is
+        /// glue at most and belongs to the child.
+        /// </para>
         /// <para>
         /// The apex is excluded on purpose: every zone has NS records at its own
         /// apex, and treating those as a delegation would turn the zone into a
@@ -997,15 +1043,26 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             // name is genuinely in the child's half of the tree.
             var firstLabel = QueryType == DNSResourceRecordTypes.DS ? 1 : 0;
 
-            for (var skip = firstLabel; labels.Length - skip > apexDepth; skip++)
+            for (var skip = labels.Length - apexDepth; skip >= firstLabel; skip--)
             {
 
                 var candidate = DNSServiceName.Parse(ZoneDenialOfExistence.Join(labels, skip));
 
-                if (TryGetRecords(candidate, out var atCandidate) &&
+                if (!TryGetRecords(candidate, out var atCandidate))
+                    continue;
+
+                if (labels.Length - skip > apexDepth &&
                     atCandidate.Any(resourceRecord => resourceRecord.Type == DNSResourceRecordTypes.NS))
                 {
                     return candidate;
+                }
+
+                // A DNAME above QNAME redirects it, and a zone cut below the DNAME is
+                // occluded (RFC 6672 §2.4) like everything else there.
+                if (skip > 0 &&
+                    atCandidate.Any(resourceRecord => resourceRecord.Type == DNSResourceRecordTypes.DNAME))
+                {
+                    return null;
                 }
 
             }
@@ -1016,17 +1073,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
 
         /// <summary>
-        /// The closest strict ancestor of QNAME holding a DNAME, or null.
+        /// The topmost strict ancestor of QNAME holding a DNAME, or null.
         /// </summary>
         /// <remarks>
         /// <para>
-        /// Closest rather than highest, because that is where RFC 1034's descent
-        /// stops: labels are matched downward from the apex until one cannot be,
-        /// and RFC 6672 §3.2 step 3c then looks for a DNAME at the last name that
-        /// did match. In a zone that obeys §2.4 there is only ever one candidate
-        /// anyway — nothing may exist below a DNAME owner, so DNAMEs cannot nest
-        /// within one zone — and picking the closest is what makes a zone that
-        /// breaks the rule behave predictably rather than by dictionary order.
+        /// In a zone that obeys RFC 6672 §2.4 there is only ever one candidate:
+        /// "Resource records MUST NOT exist at any subdomain of the owner of a
+        /// DNAME RR". Where a zone breaks that, "those names below the DNAME RR
+        /// will be occluded", a second DNAME among them, and so the descent from
+        /// the apex ends at the first one.
         /// </para>
         /// <para>
         /// The search starts one label below QNAME, never at QNAME: §2.3 leaves
@@ -1043,7 +1098,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             var labels    = ZoneDenialOfExistence.LabelsOf(QName);
             var apexDepth = ZoneDenialOfExistence.LabelsOf(Zone.Origin.FullName).Length;
 
-            for (var skip = 1; labels.Length - skip >= apexDepth; skip++)
+            for (var skip = labels.Length - apexDepth; skip >= 1; skip--)
             {
 
                 var candidate = DNSServiceName.Parse(ZoneDenialOfExistence.Join(labels, skip));
@@ -1088,9 +1143,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         private static Boolean IsAtOrBelow(String Name, String Ancestor)
 
-            => Name.Equals(Ancestor, StringComparison.OrdinalIgnoreCase) ||
-               Name.EndsWith("." + Ancestor.TrimStart('.'), StringComparison.OrdinalIgnoreCase) ||
-               Ancestor == ".";
+            => DNSNameComparer.IsAtOrBelow(Name, Ancestor);
 
         #endregion
 

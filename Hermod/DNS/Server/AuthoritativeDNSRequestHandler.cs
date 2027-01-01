@@ -229,33 +229,28 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         #endregion
 
 
-        #region (private) FollowCanonicalNames(Question, Answers, CancellationToken)
+        #region (private) CanonicalNameAt(Question, DNSSECOK, CancellationToken) / AddNew(Section, Records)
 
         /// <summary>
-        /// Apply the CNAME rule: if the queried node holds a CNAME and QTYPE is not
-        /// CNAME, copy the CNAME into the answer section and restart the query at
-        /// the canonical name.
+        /// The CNAME at the name of a question whose type the name does not hold, or null.
         /// </summary>
         /// <remarks>
-        /// RFC 1034 §4.3.2 step 3a. A CNAME answers a query of *any* type at that
-        /// name — the rule is about the node, not about which types it happens to
-        /// hold. Without it an alias answers only QTYPE=CNAME and everything else
-        /// returns NOERROR with an empty answer section, which a resolver reads as
-        /// "this name definitively has no such record" and caches. The alias then
-        /// silently stops working for every client that does not already know it is
-        /// one.
-        ///
-        /// The chase stops at the zone edge: when the canonical name is not held
-        /// here, the CNAMEs gathered so far are returned and the resolver continues
-        /// from them, which is what RFC 1034 expects of an authoritative server.
+        /// <para>
+        /// RFC 1034 §4.3.2 step 3a: "If the data at the node is a CNAME, and QTYPE doesn't
+        /// match CNAME, copy the CNAME RR into the answer section of the response, change
+        /// QNAME to the canonical name in the CNAME RR, and go back to step 1." The rule is
+        /// about the node, not about which types it happens to hold. Without it an alias
+        /// answers only QTYPE=CNAME, and everything else returns an empty answer, which a
+        /// resolver reads as "this name has no such record" and caches.
+        /// </para>
+        /// <para>
+        /// The result has the RRSIG beside the CNAME and, for one a wildcard gave, the proof
+        /// that the name itself does not exist (RFC 4035 §3.1.1, §3.1.3.3).
+        /// </para>
         /// </remarks>
-        /// <param name="Question">The original question.</param>
-        /// <param name="Answers">The answer section being assembled.</param>
-        /// <param name="CancellationToken">An optional cancellation token.</param>
-        private async Task FollowCanonicalNames(DNSQuestion               Question,
-                                                List<IDNSResourceRecord>  Answers,
-                                                Boolean                   DNSSECOK,
-                                                CancellationToken         CancellationToken)
+        private async Task<DNSZoneLookupResult?> CanonicalNameAt(DNSQuestion        Question,
+                                                                 Boolean            DNSSECOK,
+                                                                 CancellationToken  CancellationToken)
         {
 
             // A CNAME query is answered directly by the store, and ANY already
@@ -264,68 +259,36 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             if (Question.QueryType == DNSResourceRecordTypes.CNAME ||
                 Question.QueryType == DNSResourceRecordTypes.Any)
             {
-                return;
+                return null;
             }
 
-            var currentName = Question.DomainName;
+            var alias = await zoneStore.Lookup(
+                                  new DNSQuestion(
+                                      Question.DomainName,
+                                      DNSResourceRecordTypes.CNAME,
+                                      Question.QueryClass
+                                  ),
+                                  DNSSECOK,
+                                  CancellationToken
+                              ).ConfigureAwait(false);
 
-            // RFC 1034 §4.3.2 warns that a chain may loop. Track the names already
-            // visited rather than relying on the depth limit alone — a two-element
-            // cycle would otherwise be walked sixteen times before stopping, and the
-            // same CNAME would be added to the answer section on every pass.
-            var visited     = new HashSet<DNSServiceName> { currentName };
+            return alias.Status == DNSZoneLookupStatus.Found && alias.AnswerRRs.OfType<CNAME>().Any()
+                       ? alias
+                       : null;
 
-            for (var depth = 0; depth < MaxCanonicalNameChainLength; depth++)
-            {
+        }
 
-                var aliasResult = await zoneStore.Lookup(
-                                            new DNSQuestion(
-                                                currentName,
-                                                DNSResourceRecordTypes.CNAME,
-                                                Question.QueryClass
-                                            ),
-                                            DNSSECOK,
-                                            CancellationToken
-                                        ).ConfigureAwait(false);
 
-                if (aliasResult.Status != DNSZoneLookupStatus.Found)
-                    return;
-
-                var alias = aliasResult.AnswerRRs.OfType<CNAME>().FirstOrDefault();
-
-                if (alias is null)
-                    return;
-
-                Answers.Add(alias);
-
-                var target = DNSServiceName.Parse(alias.CName.FullName);
-
-                if (!visited.Add(target))
-                    return;
-
-                // Restart the original query at the canonical name.
-                var targetResult = await zoneStore.Lookup(
-                                             new DNSQuestion(
-                                                 target,
-                                                 Question.QueryType,
-                                                 Question.QueryClass
-                                             ),
-                                             DNSSECOK,
-                                             CancellationToken
-                                         ).ConfigureAwait(false);
-
-                if (targetResult.Status == DNSZoneLookupStatus.Found)
-                {
-                    Answers.AddRange(targetResult.AnswerRRs);
-                    return;
-                }
-
-                // NoData at the target means it may itself be an alias; NameError
-                // means the chain leaves this zone and the next pass will stop.
-                currentName = target;
-
-            }
-
+        /// <summary>
+        /// Add the records a section does not have yet: the steps of a chain can use the same
+        /// DNAME or the same proof more than once, and a message holds an RRset once.
+        /// </summary>
+        private static void AddNew(List<IDNSResourceRecord>         Section,
+                                   IEnumerable<IDNSResourceRecord>  Records)
+        {
+            foreach (var record in Records)
+                if (!Section.Any(present => ReferenceEquals(present, record)))
+                    Section.Add(record);
         }
 
         #endregion
@@ -369,7 +332,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                                      Where   (kx => kx.UnparsedRData is null &&
                                                     kx.Exchanger.FullName.TrimEnd('.').Length > 0).
                                      Select  (kx => (Name: kx.Exchanger, kx.Class)).
-                                     DistinctBy(exchanger => exchanger.Name.FullName.ToLowerInvariant()).
+                                     DistinctBy(exchanger => exchanger.Name.FullName, DNSNameComparer.Instance).
                                      ToArray ();
 
             foreach (var (exchanger, queryClass) in exchangers)
@@ -384,9 +347,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 {
 
                     if (Answers.Concat(AdditionalRecords).Any(record => record.Type == type &&
-                                                                        String.Equals(record.DomainName.FullName.TrimEnd('.'),
-                                                                                      exchanger.FullName.TrimEnd('.'),
-                                                                                      StringComparison.OrdinalIgnoreCase)))
+                                                                        DNSNameComparer.Instance.Equals(record.DomainName.FullName.TrimEnd('.'),
+                                                                                                        exchanger.FullName.TrimEnd('.'))))
                     {
                         continue;
                     }
@@ -455,6 +417,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
             }
 
+            if (OPT.CannotBeProcessed(Request))
+                return Error(DNSResponseCodes.FormatError);
+
             // RFC 6891 §6.1.3: "If a responder does not implement the VERSION
             // level of the request, then it MUST respond with RCODE=BADVERS."
             // Only EDNS version 0 is defined today.
@@ -479,9 +444,20 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 return Error(DNSResponseCodes.BadCookie);
             }
 
+            // "A DNS message with OPCODE = 0 and QDCOUNT > 1 MUST be treated as an
+            // incorrectly formatted message" (RFC 9619 §4). Multicast DNS is not that
+            // protocol, and asks several at once (RFC 6762 §5.3).
             var questions = Request.Questions.ToArray();
-            if (questions.Length == 0)
+            if (questions.Length == 0 || (questions.Length > 1 && !Request.ReceivedViaMulticast))
                 return Error(DNSResponseCodes.FormatError);
+
+            // This server hands out no zones. That a name has no records of the "type"
+            // AXFR is no answer to somebody who asks for one.
+            if (questions.Any(question => question.QueryType is DNSResourceRecordTypes.AXFR or
+                                                                DNSResourceRecordTypes.IXFR))
+            {
+                return Error(DNSResponseCodes.Refused);
+            }
 
             var answers            = new List<IDNSResourceRecord>();
             var authorities        = new List<IDNSResourceRecord>();
@@ -505,7 +481,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 // necessarily the one that was asked.
                 var currentQuestion = question;
 
-                for (var redirection = 0; ; redirection++)
+                // A chain of CNAMEs may loop (RFC 1034 §3.6.2). The names already asked
+                // for end one, and the limit ends a chain that grows instead.
+                var aliased         = false;
+                var aliases         = 0;
+                var visited         = new HashSet<DNSServiceName> { currentQuestion.DomainName };
+                var redirection     = 0;
+
+                while (true)
                 {
 
                     // RFC 6761 §6.3 and §6.4, items 5 and 6: a localhost name and
@@ -514,10 +497,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                     // asked. So has a .onion name (RFC 7686 §2, items 5 and 6),
                     // and a link-local name asked by unicast unless this server
                     // was told to serve those (RFC 6762 §22.1, item 5).
-                    var lookupResult = SpecialUseZones.FixedBySpecification(
-                                           currentQuestion,
-                                           AnswerLinkLocalNames: !ServeLinkLocalNames && !Request.ReceivedViaMulticast
-                                       );
+                    //
+                    // The target of an alias the zone holds is asked of the zone alone.
+                    var lookupResult = aliased
+                                           ? null
+                                           : SpecialUseZones.FixedBySpecification(
+                                                 currentQuestion,
+                                                 AnswerLinkLocalNames: !ServeLinkLocalNames && !Request.ReceivedViaMulticast
+                                             );
                     var specialUse   = lookupResult is not null;
 
                     if (lookupResult is null)
@@ -532,7 +519,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                         // answers". What the zone serves is that configuration;
                         // what it is not authoritative for gets the negative
                         // answer, and not the REFUSED any other such name gets.
-                        if (lookupResult.Status == DNSZoneLookupStatus.NotAuthoritative &&
+                        if (!aliased &&
+                            lookupResult.Status == DNSZoneLookupStatus.NotAuthoritative &&
                             SpecialUseZones.NegativeUnlessServed(currentQuestion, lookupResult.HoldsNamesBelow) is { } negative)
                         {
                             lookupResult = negative;
@@ -541,8 +529,40 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
                     }
 
-                    authorities.      AddRange(lookupResult.AuthorityRRs);
-                    additionalRecords.AddRange(lookupResult.AdditionalRRs);
+                    // The type is not at this name. An alias may be, and then the query
+                    // restarts at the canonical name. A special-use answer is no node of the
+                    // zone's, and an alias the zone holds at a localhost name is
+                    // configuration RFC 6761 sets aside.
+                    if (lookupResult.Status == DNSZoneLookupStatus.NoData && !specialUse &&
+                        await CanonicalNameAt(currentQuestion, dnssecOK, CancellationToken).ConfigureAwait(false) is { } alias)
+                    {
+
+                        foundName = true;
+
+                        if (aliases++ >= MaxCanonicalNameChainLength)
+                            break;
+
+                        AddNew(answers,     alias.AnswerRRs);
+                        AddNew(authorities, alias.AuthorityRRs);
+
+                        var canonicalName = DNSServiceName.Parse(alias.AnswerRRs.OfType<CNAME>().First().CName.FullName);
+
+                        if (!visited.Add(canonicalName))
+                            break;
+
+                        aliased          = true;
+                        currentQuestion  = new DNSQuestion(
+                                               canonicalName,
+                                               currentQuestion.QueryType,
+                                               currentQuestion.QueryClass
+                                           );
+
+                        continue;
+
+                    }
+
+                    AddNew(authorities,       lookupResult.AuthorityRRs);
+                    AddNew(additionalRecords, lookupResult.AdditionalRRs);
 
                     if (lookupResult.Status == DNSZoneLookupStatus.Redirect)
                     {
@@ -553,11 +573,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                         // before the substitution is attempted, because §2.2 wants
                         // it there as the proof even when the substitution is what
                         // fails.
-                        answers.AddRange(lookupResult.AnswerRRs);
+                        AddNew(answers, lookupResult.AnswerRRs);
 
                         var dname = lookupResult.AnswerRRs.OfType<DNAME>().FirstOrDefault();
 
-                        if (dname is null || redirection >= MaxRedirectionChainLength)
+                        if (dname is null || redirection++ >= MaxRedirectionChainLength)
                             break;
 
                         var substitution = DNAME.TrySubstitute(
@@ -598,38 +618,36 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                                               currentQuestion.QueryClass
                                           );
 
+                        // A DNAME and a CNAME can send a name round in a circle too.
+                        if (!visited.Add(currentQuestion.DomainName))
+                            break;
+
                         continue;
 
                     }
 
+                    // RFC 6604 §3: "When an xNAME chain is followed, all but the last query
+                    // cycle necessarily had no error. The RCODE in the ultimate DNS response
+                    // MUST BE set based on the final query cycle leading to that response."
+                    var followed = foundName;
+
                     if (lookupResult.Status == DNSZoneLookupStatus.Found)
                     {
                         foundName = true;
-                        answers.AddRange(lookupResult.AnswerRRs);
+                        AddNew(answers, lookupResult.AnswerRRs);
                     }
                     else if (lookupResult.Status == DNSZoneLookupStatus.NoData)
                     {
 
                         foundName = true;
-
-                        // The name exists but holds nothing of the requested type. That is
-                        // NODATA — unless the node is an alias, in which case RFC 1034
-                        // §4.3.2 requires the CNAME to be returned instead. A special-use
-                        // answer is no node of the zone's, and an alias the zone holds at
-                        // a localhost name is configuration RFC 6761 sets aside.
-                        if (!specialUse)
-                            await FollowCanonicalNames(
-                                      currentQuestion,
-                                      answers,
-                                      dnssecOK,
-                                      CancellationToken
-                                  ).ConfigureAwait(false);
-
                     }
                     else if (lookupResult.Status == DNSZoneLookupStatus.Referral)
                     {
+                        // AA "corresponds to the name which matches the query name, or the
+                        // first owner name in the answer section" (RFC 1035 §4.1.1), and that
+                        // one this server has, when an alias led to the zone cut.
                         foundName = true;
-                        referred  = true;
+                        referred  = !followed;
                     }
                     else if (lookupResult.Status == DNSZoneLookupStatus.NotAuthoritative)
                     {
@@ -638,6 +656,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                     else if (lookupResult.Status == DNSZoneLookupStatus.ServerFailure)
                     {
                         zoneFailed = true;
+
+                        if (followed)
+                            responseCode = DNSResponseCodes.ServerFailure;
+                    }
+
+                    // The end of the chain does not exist. Without a start of authority this
+                    // is a store that is no zone, and it cannot say so about a name it does
+                    // not hold.
+                    else if (lookupResult.Status == DNSZoneLookupStatus.NameError &&
+                             followed &&
+                             lookupResult.AuthorityRRs.OfType<SOA>().Any())
+                    {
+                        responseCode = DNSResponseCodes.NameError;
                     }
 
                     break;
@@ -698,7 +729,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                        // referral is precisely the case where this server does not
                        // own it — the NS records in the authority section are a
                        // pointer somewhere else, not an authoritative answer.
-                       AuthoritativeAnswer:  !referred && !refused && !serverFailed
+                       // Nor can a server "know if it is authoritative for all classes.
+                       // Hence responses to QCLASS=* queries can never be authoritative"
+                       // (RFC 1034 §3.7.1). Of Multicast DNS, every response is (RFC 6762
+                       // §18.4).
+                       AuthoritativeAnswer:  !referred && !refused && !serverFailed &&
+                                             (Request.ReceivedViaMulticast ||
+                                              questions.All(question => question.QueryClass != DNSQueryClasses.ANY))
                    );
 
         }

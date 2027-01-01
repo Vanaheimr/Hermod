@@ -173,6 +173,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             if (Request.QueryOrResponse != DNSQueryResponse.Query)
                 return null;
 
+            if (OPT.CannotBeProcessed(Request))
+                return Answer(Request, DNSResponseCodes.FormatError);
+
             // RFC 6891 §6.1.3: only EDNS version 0 is defined.
             var requestOPT = Request.AdditionalRRs.OfType<OPT>().FirstOrDefault();
 

@@ -142,6 +142,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// readable however mangled the rest of the message is. Answering lets a
         /// client tell "malformed request" from "server unreachable" instead of
         /// retrying blindly.
+        ///
+        /// What can be found of the question and of an OPT record goes back with it. The
+        /// OPT is there "to allow the requestor to distinguish between servers that do not
+        /// implement EDNS and format errors within EDNS" (RFC 6891 §7), and a COOKIE option
+        /// of a length there is not is such an error (RFC 7873 §5.2.2).
         /// </remarks>
         public static Byte[]? BuildFormatErrorResponse(Byte[] RequestBytes)
         {
@@ -155,7 +160,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             if ((RequestBytes[2] & 0x80) != 0)
                 return null;
 
-            var opcode = (Byte) ((RequestBytes[2] >> 3) & 0x0F);
+            var opcode    = (Byte) ((RequestBytes[2] >> 3) & 0x0F);
+            var question  = FindQuestionAndOPT(RequestBytes, out var hasOPT);
 
             return [
 
@@ -168,13 +174,100 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
                        (Byte) DNSResponseCodes.FormatError,      // RCODE = 1
 
-                       // The question could not be parsed, so no section is echoed.
-                       0, 0,                                     // QDCOUNT
+                       0, (Byte) (question.Length > 0 ? 1 : 0),  // QDCOUNT
                        0, 0,                                     // ANCOUNT
                        0, 0,                                     // NSCOUNT
-                       0, 0                                      // ARCOUNT
+                       0, (Byte) (hasOPT ? 1 : 0),               // ARCOUNT
+
+                       .. question,
+
+                       .. hasOPT
+                              ? [ 0,                             // the root
+                                  0, (Byte) DNSResourceRecordTypes.OPT,
+                                  (Byte) (ForwardingDNSRequestHandler.DefaultUDPPayloadSize >> 8),
+                                  (Byte) (ForwardingDNSRequestHandler.DefaultUDPPayloadSize & Byte.MaxValue),
+                                  0, 0, 0, 0,                    // extended RCODE, version, flags
+                                  0, 0 ]                         // RDLENGTH
+                              : (Byte[]) []
 
                    ];
+
+        }
+
+
+        /// <summary>
+        /// The octets of the one question of a request that cannot be parsed, as far as there
+        /// is one, and whether an OPT record is among its additional records.
+        /// </summary>
+        private static Byte[] FindQuestionAndOPT(Byte[] RequestBytes, out Boolean HasOPT)
+        {
+
+            HasOPT = false;
+            Byte[] question = [];
+
+            try
+            {
+
+                using var stream = new MemoryStream(RequestBytes) {
+                                       Position = 4
+                                   };
+
+                var questions    = stream.ReadUInt16BE();
+                var records      = stream.ReadUInt16BE() + stream.ReadUInt16BE();
+                var additionals  = stream.ReadUInt16BE();
+
+                for (var i = 0; i < questions; i++)
+                {
+                    DNSTools.ExtractName(stream);
+                    stream.ReadUInt32BE();               // QTYPE and QCLASS
+                }
+
+                // A name that is none is not sent back, nor is one with a pointer: there is
+                // nothing before the question that it could mean.
+                if (questions == 1 && IsPlainName(RequestBytes.AsSpan(12..((Int32) stream.Position - 4))))
+                    question = RequestBytes[12..(Int32) stream.Position];
+
+                for (var i = 0; i < records + additionals; i++)
+                {
+
+                    DNSTools.ExtractName(stream);
+
+                    if (i >= records && stream.ReadUInt16BE() == (UInt16) DNSResourceRecordTypes.OPT)
+                    {
+                        HasOPT = true;
+                        break;
+                    }
+
+                    if (i < records)
+                        stream.ReadUInt16BE();
+
+                    stream.Position += 6;                // CLASS and TTL
+                    stream.Position += stream.ReadUInt16BE();
+
+                }
+
+            }
+            catch (Exception)
+            {
+                // What was found until here is all there is.
+            }
+
+            return question;
+
+        }
+
+
+        private static Boolean IsPlainName(ReadOnlySpan<Byte> Name)
+        {
+
+            var position = 0;
+
+            while (position < Name.Length && Name[position] is > 0 and < 64)
+                position += 1 + Name[position];
+
+            return position == Name.Length - 1 &&
+                   Name[position] == 0         &&
+                   Name.Length <= 255;
 
         }
 
@@ -428,9 +521,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 // §5.2: answer NOTAUTH and report why in the TSIG error field, so
                 // the sender can tell a wrong key from a wrong clock. Silence
                 // would leave it retrying forever.
-                var key        = keys.FirstOrDefault(k => k.Name.FullName.TrimEnd('.').
-                                                            Equals(tsig.DomainName.ToString().TrimEnd('.'),
-                                                                   StringComparison.OrdinalIgnoreCase));
+                var key        = keys.FirstOrDefault(k => DNSNameComparer.Instance.Equals(k.Name.FullName.           TrimEnd('.'),
+                                                                                   tsig.DomainName.ToString().TrimEnd('.')));
 
                 ErrorResponse  = TSIGSigner.BuildErrorResponse(
                                      Buffer,
@@ -444,9 +536,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
             Message  = unsigned;
             Context  = new DNSTransactionSecurityContext {
-                           TSIGKey     = keys.First(k => k.Name.FullName.TrimEnd('.').
-                                                           Equals(tsig.DomainName.ToString().TrimEnd('.'),
-                                                                  StringComparison.OrdinalIgnoreCase)),
+                           TSIGKey     = keys.First(k => DNSNameComparer.Instance.Equals(k.Name.FullName.           TrimEnd('.'),
+                                                                                tsig.DomainName.ToString().TrimEnd('.'))),
                            RequestMAC  = result.MAC!
                        };
 
@@ -707,7 +798,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
             // Drop answer records from the end until the message fits. Authority
             // and additional sections go entirely, except for the OPT record.
-            for (var count = answers.Length - 1; count >= 0; count--)
+            //
+            // What is left in the end is the header, the question and the OPT, also where
+            // there was no answer record to drop, as in a denial: "The minimal response
+            // MUST be the DNS header, question section, and an OPT record. This MUST also
+            // occur when a truncated response (using the DNS header's TC bit) is returned"
+            // (RFC 6891 §7). The cookie and the upper half of the RCODE are in it.
+            for (var count = Math.Max(answers.Length - 1, 0); count >= 0; count--)
             {
 
                 var truncated = new DNSResponse(
@@ -789,7 +886,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             foreach (var record in Records)
             {
 
-                var key = (record.DomainName.FullName.TrimEnd('.').ToLowerInvariant(),
+                var key = (DNSServiceName.ASCIICaseFold(record.DomainName.FullName.TrimEnd('.')),
                            record is RRSIG signature ? signature.TypeCovered : record.Type,
                            record.Class);
 

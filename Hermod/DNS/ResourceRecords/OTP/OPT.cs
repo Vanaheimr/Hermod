@@ -88,6 +88,33 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         public TimeSpan                 TimeToLive        { get; }
 
+        /// <summary>
+        /// Whether this OPT record came as it has to: at the root, and with options that end
+        /// where its RDATA does.
+        /// </summary>
+        internal Boolean                IsWellFormed      { get; } = true;
+
+        #endregion
+
+        #region (static) CannotBeProcessed(Request)
+
+        /// <summary>
+        /// Whether a request is to be answered FORMERR because of its OPT record: "If there is a
+        /// problem with processing the OPT record itself, such as an option value that is badly
+        /// formatted or that includes out-of-range values, a FORMERR MUST be returned. If this
+        /// occurs, the response MUST include an OPT record" (RFC 6891 §7). So it is for "a query
+        /// message with more than one OPT RR" (§6.1.1).
+        /// </summary>
+        internal static Boolean CannotBeProcessed(DNSPacket Request)
+        {
+
+            var records = Request.AdditionalRRs.OfType<OPT>().ToArray();
+
+            return records.Length > 1 ||
+                   records.Any(record => !record.IsWellFormed);
+
+        }
+
         #endregion
 
         #region Constructor
@@ -116,6 +143,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                    Stream          Stream)
         {
 
+            // "MUST be 0 (root domain)" (RFC 6891 §6.1.2)
+            this.IsWellFormed    = DomainName.FullName == ".";
+
             // CLASS = UDP payload size
             this.UDPPayloadSize  = Stream.ReadUInt16BE();
             this.Class           = (DNSQueryClasses) UDPPayloadSize;
@@ -141,6 +171,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 if (rdLength - bytesRead < 4)
                 {
                     // Remaining bytes too short for another option header — skip
+                    this.IsWellFormed = false;
                     Stream.Seek(rdLength - bytesRead, SeekOrigin.Current);
                     break;
                 }
@@ -152,6 +183,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 if (optionLength > rdLength - bytesRead)
                 {
                     // Malformed: option claims more data than available — skip rest
+                    this.IsWellFormed = false;
                     Stream.Seek(rdLength - bytesRead, SeekOrigin.Current);
                     break;
                 }

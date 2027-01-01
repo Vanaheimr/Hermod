@@ -227,6 +227,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
             #region NOTIMP, FORMERR, zone transfers, refusals
 
+            if (OPT.CannotBeProcessed(request))
+                return Serialize(Answer(request, DNSResponseCodes.FormatError), request);
+
             if (request.Opcode != 0)
                 return Serialize(Answer(request, DNSResponseCodes.NotImplemented), request);
 

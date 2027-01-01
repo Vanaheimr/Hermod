@@ -196,8 +196,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
             }
 
+            // An empty non-terminal has no NSEC of its own, and the one that covers it names a
+            // descendant as the next name, which proves it: RFC 4035 §3.1.3.2, last note.
             else
-                Collect(proof, MatchingNSEC(QName));
+                Collect(proof, MatchingNSEC(QName) ?? CoveringNSEC(QName));
 
             return proof;
 
@@ -268,7 +270,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
             else
             {
-                Collect(proof, MatchingNSEC(Wildcard));
+                Collect(proof, MatchingNSEC(Wildcard) ?? CoveringNSEC(Wildcard));
                 Collect(proof, CoveringNSEC(QName));
             }
 
@@ -421,7 +423,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         private static Byte[]? OwnerHashOf(NSEC3 Record)
         {
 
-            var label = Record.DomainName.FullName.TrimEnd('.').Split('.').FirstOrDefault();
+            var label = DNSServiceName.PresentationLabelsOf(Record.DomainName.FullName).FirstOrDefault();
 
             if (label is null || label.Length == 0)
                 return null;
@@ -552,15 +554,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         }
 
         internal static String[] LabelsOf(String Name)
-        {
 
-            var trimmed = Name.TrimEnd('.');
-
-            return trimmed.Length == 0
-                       ? []
-                       : trimmed.Split('.');
-
-        }
+            => DNSServiceName.PresentationLabelsOf(Name);
 
         internal static String Join(String[] Labels, Int32 Skip)
 
@@ -571,7 +566,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         internal static String Normalize(String Name)
         {
 
-            var lower = Name.ToLowerInvariant();
+            var lower = DNSServiceName.ASCIICaseFold(Name);
 
             return lower.EndsWith('.')
                        ? lower
