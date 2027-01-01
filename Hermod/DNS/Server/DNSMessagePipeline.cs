@@ -727,8 +727,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// does not fit into the requestor's buffer.
         /// </summary>
         /// <remarks>
-        /// RFC 1035 §4.2.1: "Messages carried by UDP are restricted to 512 bytes.
-        /// Longer messages are truncated and the TC bit is set in the header."
+        /// RFC 1035 §4.2.1: "Messages carried by UDP are restricted to 512 bytes (not
+        /// counting the IP or UDP headers). Longer messages are truncated and the TC bit is
+        /// set in the header."
         /// RFC 6891 §6.2.3 raises that ceiling to whatever the requestor advertises
         /// in its OPT record (values below 512 are treated as 512), and §6.2.5
         /// forbids exceeding it. Answer records are shed until the message fits;

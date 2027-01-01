@@ -287,8 +287,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// SIG(0). Null leaves replies unsigned.
         /// </summary>
         /// <remarks>
-        /// Off by default because RFC 2931 §3.1 makes response signing optional —
-        /// "a DNS reply may be optionally signed" — where RFC 8945 §5.2 makes
+        /// Off by default because RFC 2931 §2.1 has servers sign by "optionally adding" a
+        /// SIG(0) "at the end of the response", where RFC 8945 §5.2 makes
         /// TSIG's mandatory. The asymmetry is not an oversight in either
         /// specification: a public-key signature per reply is the expensive
         /// operation §2.4 warns about spending freely, and a client that cannot

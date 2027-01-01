@@ -143,9 +143,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// <param name="PublicValue">This party's public value, g^x mod p.</param>
         /// <remarks>
         /// Each of the three values is length-prefixed with two octets. A prime
-        /// length of 1 or 2 does not mean a one- or two-octet prime: §2 reserves
-        /// those to mean "the prime field is an index into a table of well-known
-        /// prime/generator pairs". This encoder always writes the prime out in
+        /// length of 1 or 2 does not mean a one- or two-octet prime: with those, §2 says,
+        /// the field "is actually an unsigned index into a table of 65,536 prime/generator
+        /// pairs". This encoder always writes the prime out in
         /// full, so it never produces that form — but the decoder has to
         /// recognise it, or it would read a table index as a modulus.
         /// </remarks>

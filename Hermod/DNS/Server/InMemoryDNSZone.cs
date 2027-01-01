@@ -1019,9 +1019,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// the delegated name is answered with the referral, not from the parent.
         /// </para>
         /// <para>
-        /// DS is the exception, and RFC 4035 §3.1.4.1 is explicit about it: "The
-        /// DS RRset and its associated RRSIG RRs are authoritative data in the
-        /// parent zone." So a DS query *at* a zone cut is the one question about
+        /// DS is the exception, and RFC 4035 §3.1.4.1 is explicit about it: "The DS resource
+        /// record type is unusual in that it appears only on the parent zone's side of a
+        /// zone cut." So a DS query *at* a zone cut is the one question about
         /// that name the parent must answer itself. Referring it downwards would
         /// send a validator to ask the child whether the child is signed — the
         /// one party whose answer cannot be trusted for it — and the chain of

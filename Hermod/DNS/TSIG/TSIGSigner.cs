@@ -32,8 +32,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
     /// <remarks>
     /// <para>
     /// This works on serialized messages rather than on <c>DNSPacket</c>, because
-    /// that is what TSIG actually authenticates. §4.3.2 signs "the DNS message in
-    /// wire format, before the TSIG RR has been added" — the exact octets, not a
+    /// that is what TSIG actually authenticates. §4.3.2 signs the "DNS message in wire
+    /// format", and that is "before the TSIG RR has been added to the additional section" —
+    /// the exact octets, not a
     /// re-serialization of an object graph, which could differ in compression or
     /// record order and would then authenticate something the peer never saw.
     /// </para>

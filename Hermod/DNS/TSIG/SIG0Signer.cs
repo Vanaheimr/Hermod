@@ -173,8 +173,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             Buffer.BlockCopy(Message, 0, signed, 0,              Message.Length);
             Buffer.BlockCopy(record,  0, signed, Message.Length, record.Length);
 
-            // §3.1 signs the message "before the reply RR counts have been changed
-            // for the inclusion of the SIG(0)" — so the count goes up afterwards,
+            // §3.1 signs the message "before the reply RR counts have been adjusted for the
+            // inclusion of the SIG(0)" — so the count goes up afterwards,
             // and a verifier has to put it back before checking.
             var arCount     = BinaryPrimitives.ReadUInt16BigEndian(signed.AsSpan(10, 2));
             BinaryPrimitives.WriteUInt16BigEndian(signed.AsSpan(10, 2), (UInt16) (arCount + 1));

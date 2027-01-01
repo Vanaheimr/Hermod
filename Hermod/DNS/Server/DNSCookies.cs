@@ -166,9 +166,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             var now       = (UInt32) (Now ?? DateTimeOffset.UtcNow).ToUnixTimeSeconds();
             var issued    = BinaryPrimitives.ReadUInt32BigEndian(ServerCookie.AsSpan(4, 4));
 
-            // RFC 9018 §4.3: "the Timestamp value prevents Replay Attacks ...
-            // Note that, since the Timestamp is a 32-bit field, comparisons must
-            // use serial number arithmetic [RFC1982]."
+            // RFC 9018 §4.3: the Timestamp value "prevents Replay Attacks", and "All
+            // comparisons involving these fields MUST use "Serial number arithmetic", as
+            // defined in [RFC1982]".
             //
             // A wrapping subtraction read as signed *is* that arithmetic for
             // 32 bits: it gives the shorter of the two distances round the

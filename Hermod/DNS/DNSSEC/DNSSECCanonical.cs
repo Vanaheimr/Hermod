@@ -341,8 +341,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         /// <summary>
         /// The labels field of an RRSIG over this owner name (RFC 4034 §3.1.3):
-        /// the number of labels, "not counting the null label for the root and
-        /// not counting any leading asterisk label".
+        /// the number of labels, which "MUST NOT count either the null (root) label that
+        /// terminates the owner name or the wildcard label (if present)".
         /// </summary>
         /// <param name="OwnerName">An owner name.</param>
         public static Byte LabelCount(String OwnerName)

@@ -1014,8 +1014,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                     if (nextPoll is null || Environment.TickCount64 >= nextPoll)
                     {
 
-                        // §6.8: "the client should first make a new attempt to establish
-                        // a DNS Push subscription" before every query.
+                        // §6.8: the client "should first make a new attempt to establish a
+                        // DNS Push Notification subscription" before every query.
                         if (Watch.subscription is null &&
                             await TrySubscribeAsync(Watch, token).ConfigureAwait(false))
                         {

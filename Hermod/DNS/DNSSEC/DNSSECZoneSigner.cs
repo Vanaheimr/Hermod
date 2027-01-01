@@ -467,7 +467,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
                 var types = typesOf[name].ToList();
 
-                // §7.1: "NSEC3 RRs are not present in the bitmap" — the record does
+                // §7.1: all types are in the bitmap, "except for the types solely
+                // contributed by an NSEC3 RR itself" — the record does
                 // not announce itself, which is the opposite of NSEC. An empty
                 // non-terminal has nothing at all and keeps an empty bitmap.
                 //

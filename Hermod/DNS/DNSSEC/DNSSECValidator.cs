@@ -1208,9 +1208,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// <remarks>
         /// <para>
         /// Every link of the chain is a signature, and every one of them is
-        /// checked. RFC 4035 §5.2: the child's DNSKEY RRset is authenticated by
-        /// "an RRSIG RR ... that covers the child zone's DNSKEY RRset" made with a
-        /// key that an authenticated DS names, and the DS RRset is authenticated
+        /// checked. RFC 4035 §5.2: the child's DNSKEY RRset is authenticated by an RRSIG
+        /// record over it, made with a key that an authenticated DS names, and the DS RRset
+        /// is authenticated
         /// in the parent — by the parent's keys, which are authenticated the same
         /// way one step further up, until a trust anchor stands in for the DS.
         /// </para>

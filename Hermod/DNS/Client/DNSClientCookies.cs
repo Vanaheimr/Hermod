@@ -57,8 +57,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
     /// <para>
     /// The <b>client address</b> is the one that is easy to leave out, and it is
     /// there for privacy rather than for correctness. §4.1 gives both reasons:
-    /// so that the cookie "cannot be used to track a client if the Client IP
-    /// Address changes due to privacy mechanisms", and so that a network device
+    /// so that the cookie "cannot be used to (1) track a client if the Client IP Address
+    /// changes due to privacy mechanisms", and so that a network device
     /// "formerly on path but ... no longer on path" cannot impersonate the client
     /// afterwards. Deriving the cookie rather than storing one gets that for
     /// free: change address and the cookie changes with it, with nothing to

@@ -435,8 +435,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// <remarks>
         /// The two variable-length fields are spelled differently on purpose,
         /// and RFC 5155 §3.3 is explicit about both: the salt is hexadecimal,
-        /// the next hashed owner name is "an unpadded sequence of
-        /// case-insensitive base32 digits, with the extended hex alphabet".
+        /// the next hashed owner name is "an unpadded sequence of case-insensitive base32
+        /// digits, without whitespace", in the extended hex alphabet of §1.3.
         /// Hex for the hash is wrong in a way that still looks plausible — it
         /// renders, it round-trips through itself, and it is 40 characters where
         /// every signer writes 32.
