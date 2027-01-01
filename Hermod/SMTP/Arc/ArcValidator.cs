@@ -126,6 +126,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             if (!signedFields.Split(':').Any(name => name.Trim().Equals("from", StringComparison.OrdinalIgnoreCase)))
                 return false;
 
+            // RFC 8617 §4.1.2: the ARC fields "MUST NOT be included in the list of header fields
+            // covered by the signature of the AMS header field" - what a validator does with an AMS
+            // that covers an ARC-Seal the RFC leaves open; the ARC test suite has it fail. One that
+            // covers an ARC-Authentication-Results passes: the sealers of the drafts did that.
+            if (signedFields.Split(':').Any(name => name.Trim().Equals("arc-seal", StringComparison.OrdinalIgnoreCase)))
+            {
+                logger.Log(LogLevel.Debug, "ARC: the newest ARC-Message-Signature covers an ARC-Seal");
+                return false;
+            }
+
             // RFC 6376 §6.1.1: "any inconsistency or unexpected values MUST cause the header field
             // to be completely ignored and the Verifier to return PERMFAIL (signature syntax
             // error)" - the t=, x=, l= and q= of the AMS, as the DKIM verifier reads them.

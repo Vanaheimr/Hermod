@@ -32,11 +32,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
     /// not match", "revoked" - "The DKIM key referenced by the signature on the message has been
     /// revoked", or "signature" for any other failure; null for a signature that holds, or where
     /// it is not known.</param>
+    /// <param name="Signature">The b= tag without its white space: what tells one signature from another
+    /// (RFC 6008 §4, header.b).</param>
     public sealed record DkimSignatureOutcome(String      Domain,
                                               String?     Identity,
                                               String?     Selector,
                                               DkimResult  Result,
-                                              String?     AuthFailure  = null)
+                                              String?     AuthFailure  = null,
+                                              String?     Signature    = null)
     {
 
         /// <summary>

@@ -115,6 +115,36 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
         }
 
+
+        [Test(Description = "No requirement of an RFC: a server runs for months, and keeps nothing of a session that is over")]
+        public async Task A_session_that_is_over_is_forgotten()
+        {
+
+            await using var server = new Server();
+
+            for (var i = 0; i < 5; i++)
+            {
+                using var wire = await server.ConnectAsync();
+                Assert.That(await wire.CommandAsync("QUIT"), Is.EqualTo(221));
+            }
+
+            using var open         = await server.ConnectAsync();
+
+            for (var i = 0; i < 100 && server.SessionsUnderWay > 1; i++)
+                await Task.Delay(50);
+
+            Assert.That(server.SessionsUnderWay, Is.EqualTo(1), "the one that is open");
+
+        }
+
+
+        [TestCase("fe80::1%3",     "fe80::1")]
+        [TestCase("2001:db8::25",  "2001:db8::25")]
+        [Test(Description = "RFC 5321 §4.1.3: an IPv6 address literal has no zone - in the TCP-info of a Received field neither")]
+        public void The_address_literal_of_a_client_has_no_zone(String Address, String Text)
+
+            => Assert.That(Hermod.SMTP.Server.SMTPSession.AddressLiteralText(System.Net.IPAddress.Parse(Address)), Is.EqualTo(Text));
+
     }
 
 }

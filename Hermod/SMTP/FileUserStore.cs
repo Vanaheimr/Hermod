@@ -41,9 +41,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
     public sealed class FileUserStore : IUserStore
     {
         private readonly string _usersFilePath;
-        private readonly Dictionary<string, UserCredentials> _users = new(StringComparer.OrdinalIgnoreCase);
-        private readonly Dictionary<string, UserCredentials> _certThumbprints = new(StringComparer.OrdinalIgnoreCase);
-        private DateTimeOffset _lastLoad;
+        private readonly object _loading = new();
+
+        // The accounts of the file as it was read last: replaced as a whole, never changed. They used
+        // to be cleared and filled again in place, and whoever signed in meanwhile was unknown.
+        private volatile Accounts _accounts = new(DateTime.MinValue, [], []);
+
+        private sealed record Accounts(
+            DateTime                             FileTime,
+            Dictionary<string, UserCredentials>  Users,
+            Dictionary<string, UserCredentials>  CertThumbprints);
 
         public FileUserStore(string usersFilePath)
         {
@@ -69,6 +76,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                 # Generate the SCRAM columns with ScramCredentialGenerator.Generate(password); a
                 # password is then checked against them. password_sha256 (hex SHA-256 of the
                 # password) is only used for accounts without SCRAM columns, and may stay empty.
+                # A password that is not ASCII is hashed as SASLprep (RFC 4013) has it.
                 #
                 # cert_thumbprints: comma-separated SHA-1 or SHA-256 thumbprints (hex) of the
                 # client certificates that authenticate this account via SASL EXTERNAL.
@@ -81,17 +89,29 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
             File.WriteAllText(_usersFilePath, template);
         }
 
-        private void LoadUsers()
+        /// <summary>
+        /// The accounts of the file, read again when it changed.
+        /// </summary>
+        private Accounts LoadUsers()
         {
-            if (!File.Exists(_usersFilePath))
-                return;
+            lock (_loading)
+            {
+                if (File.Exists(_usersFilePath))
+                {
+                    // Another time, not only a later one: a file put back from a copy has its old one.
+                    var fileTime = File.GetLastWriteTimeUtc(_usersFilePath);
+                    if (fileTime != _accounts.FileTime)
+                        _accounts = ReadUsers(fileTime);
+                }
 
-            var fileTime = File.GetLastWriteTimeUtc(_usersFilePath);
-            if (fileTime <= _lastLoad)
-                return;
+                return _accounts;
+            }
+        }
 
-            _users.Clear();
-            _certThumbprints.Clear();
+        private Accounts ReadUsers(DateTime fileTime)
+        {
+            var users           = new Dictionary<string, UserCredentials>(StringComparer.OrdinalIgnoreCase);
+            var certThumbprints = new Dictionary<string, UserCredentials>(StringComparer.OrdinalIgnoreCase);
 
             foreach (var line in File.ReadAllLines(_usersFilePath))
             {
@@ -102,7 +122,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                 if (parts.Length < 7)
                     continue;
 
-                var username = parts[0];
+                // RFC 4616 §2: "The presented authentication identity and password strings, as well as
+                // the database authentication identity and password strings, are to be prepared before
+                // being used in the verification process" - the name a client sends is looked up as
+                // SASLprep has it, so it has to be kept as SASLprep has it.
+                var username = SaslPrep.Normalize(parts[0]);
                 var creds = new UserCredentials(
                     Username: username,
                     PasswordHash: string.IsNullOrEmpty(parts[1]) ? null : parts[1],
@@ -115,24 +139,23 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                         : parts[6].Split(',', StringSplitOptions.RemoveEmptyEntries)
                 );
 
-                _users[username] = creds;
+                users[username] = creds;
 
                 // Index by certificate thumbprints. A thumbprint names one certificate; anything
                 // else ("*" for any certificate) would let a self-made certificate in.
                 foreach (var thumbprint in creds.AllowedCertThumbprints)
                 {
                     if (IsThumbprint(thumbprint))
-                        _certThumbprints[thumbprint] = creds;
+                        certThumbprints[thumbprint] = creds;
                 }
             }
 
-            _lastLoad = fileTime;
+            return new Accounts(fileTime, users, certThumbprints);
         }
 
         public Task<UserCredentials?> GetUserAsync(string username, CancellationToken ct = default)
         {
-            LoadUsers(); // Reload if changed
-            return Task.FromResult(_users.GetValueOrDefault(username));
+            return Task.FromResult(LoadUsers().Users.GetValueOrDefault(SaslPrep.Normalize(username)));
         }
 
         /// <summary>
@@ -143,10 +166,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
         /// </summary>
         public Task<UserCredentials?> GetUserByCertificateAsync(X509Certificate2 cert, CancellationToken ct = default)
         {
-            LoadUsers();
+            var certThumbprints = LoadUsers().CertThumbprints;
 
-            if (_certThumbprints.TryGetValue(cert.Thumbprint, out var user) ||
-                _certThumbprints.TryGetValue(cert.GetCertHashString(HashAlgorithmName.SHA256), out user))
+            if (certThumbprints.TryGetValue(cert.Thumbprint, out var user) ||
+                certThumbprints.TryGetValue(cert.GetCertHashString(HashAlgorithmName.SHA256), out user))
                 return Task.FromResult<UserCredentials?>(user);
 
             return Task.FromResult<UserCredentials?>(null);
@@ -156,6 +179,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
         {
             var user = await GetUserAsync(username, ct);
             if (user is null)
+                return false;
+
+            // RFC 4616 §2: "if preparation fails or results in an empty string, verification SHALL
+            // fail". (One that SASLprep refuses is compared as it is, see SaslPrep.Normalize.)
+            if (SaslPrep.Prepare(password) is "")
                 return false;
 
             // Salted and iterated: StoredKey = SHA-256(HMAC(PBKDF2(password, salt, i), "Client Key"))
@@ -182,10 +210,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
             if (user.PasswordHash is null)
                 return false;
 
-            var inputHash = SHA256.HashData(Encoding.UTF8.GetBytes(password));
+            // RFC 4616 §2: the string a hash is stored of "MUST be prepared before input to that
+            // function", and so is the one it is compared with. A hash that was stored of a password
+            // as it was typed still takes that password.
             try
             {
-                return CryptographicOperations.FixedTimeEquals(inputHash, Convert.FromHexString(user.PasswordHash));
+                var expected = Convert.FromHexString(user.PasswordHash);
+
+                return CryptographicOperations.FixedTimeEquals(SHA256.HashData(Encoding.UTF8.GetBytes(SaslPrep.Normalize(password))), expected) |
+                       CryptographicOperations.FixedTimeEquals(SHA256.HashData(Encoding.UTF8.GetBytes(password)),                     expected);
             }
             catch (FormatException)
             {

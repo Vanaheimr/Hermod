@@ -18,7 +18,9 @@
 #region Usings
 
 using org.GraphDefined.Vanaheimr.Illias;
+using System.Globalization;
 using System.Text;
+using System.Text.RegularExpressions;
 
 #endregion
 
@@ -29,7 +31,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
     /// Builds RFC 3461 MAIL FROM / RCPT TO parameter strings for outbound DSN requests. Parameters are
     /// only appended when the remote server advertised the DSN extension and a request is present.
     /// </summary>
-    public static class DsnCommands
+    public static partial class DsnCommands
     {
 
         /// <summary>
@@ -138,6 +140,25 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         // two for what is below 0x100, no leading zero above.
         internal static string EmbeddedUnicodeChar(int codePoint)
             => codePoint < 0x100 ? $"\\x{{{codePoint:X2}}}" : $"\\x{{{codePoint:X}}}";
+
+        /// <summary>
+        /// The utf-8-address form of an address of the UTF-8 address type (RFC 6533 §3), "by removing
+        /// the unitext encoding": each "\x{HEXPOINT}" is the character it stands for. What names no
+        /// character - a surrogate, a number beyond U+10FFFF - stays as it is.
+        /// </summary>
+        internal static String Utf8AddressOf(String Unitext)
+
+            => !Unitext.Contains('\\')
+                   ? Unitext
+                   : EmbeddedUnicodeChars().Replace(
+                         Unitext,
+                         match => Rune.TryCreate(Int32.Parse(match.Groups[1].ValueSpan, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture), out var rune)
+                                      ? rune.ToString()
+                                      : match.Value
+                     );
+
+        [GeneratedRegex(@"\\x\{([0-9A-Fa-f]{2,6})\}", RegexOptions.CultureInvariant)]
+        private static partial Regex EmbeddedUnicodeChars();
 
         /// <summary>
         /// A received ORCPT as it may go to this next hop: as it came (RFC 3461 §5.2.1 (d): "an

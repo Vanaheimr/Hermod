@@ -32,9 +32,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
     internal static partial class AuthenticationResultsFields
     {
 
-        // authserv-id = value = token / quoted-string (RFC 8601 §2.2, RFC 2045 §5.1), then
-        // [ CFWS authres-version ] - authres-version = 1*DIGIT - and ";" or the end (no-result: "none").
-        [GeneratedRegex(@"^(?<id>""(?:[^""\\]|\\.)*""|[^\s;""]+)(?:\s+(?<version>\d+))?\s*(?:;|$)")]
+        // authserv-id = value = token / quoted-string (RFC 8601 §2.2, RFC 2045 §5.1) - a token has
+        // none of the tspecials -, then [ CFWS authres-version ] - authres-version = 1*DIGIT. What
+        // follows is not asked: a field claims to be this server's "by virtue of its authentication
+        // service identifier" (§5), well-formed behind it or not, and a filter that looks for
+        // "mx.example.org ... dmarc=pass" does not ask for the semicolon either.
+        [GeneratedRegex(@"^(?<id>""(?:[^""\\]|\\.)*""|[^\s()<>@,;:\\""/\[\]?=]+)(?:\s+(?<version>[0-9]+)(?=\s|;|$))?")]
         private static partial Regex AuthServIdAndVersion();
 
         // Domain = sub-domain *("." sub-domain), sub-domain = Let-dig [Ldh-str] (RFC 5321 §4.1.2):
@@ -61,6 +64,38 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             => Domain is not null && DomainName().IsMatch(Domain)
                    ? Domain
                    : null;
+
+
+        /// <summary>
+        /// The header.b of one of several signatures (RFC 6008 §4): "the value associated with this
+        /// item in the header field MUST be at least the first eight characters of the digital
+        /// signature (the "b=" tag from a DKIM-Signature) for which a result is being relayed, and
+        /// MUST be long enough to be unique among the results being reported" - or null for a
+        /// signature without one. A quoted-string where the characters of base64 are none of a token
+        /// (RFC 2045 §5.1: "/" and "=" are tspecials).
+        /// </summary>
+        /// <param name="Signature">The signature.</param>
+        /// <param name="Signatures">All signatures the field tells of, this one among them.</param>
+        public static String? SignaturePvalue(DkimSignatureOutcome                 Signature,
+                                              IReadOnlyCollection<DkimSignatureOutcome>  Signatures)
+        {
+
+            if (Signature.Signature is not { Length: > 0 } value || !value.All(c => Char.IsAsciiLetterOrDigit(c) || c is '+' or '/' or '='))
+                return null;
+
+            var length = Math.Min(8, value.Length);
+
+            while (length < value.Length &&
+                   Signatures.Any(other => !ReferenceEquals(other, Signature) &&
+                                            other.Signature is { } another &&
+                                            another.StartsWith(value[..length], StringComparison.Ordinal)))
+                length++;
+
+            return value[..length].All(c => c is not ('/' or '='))
+                       ? value[..length]
+                       : $"\"{value[..length]}\"";
+
+        }
 
 
         /// <summary>

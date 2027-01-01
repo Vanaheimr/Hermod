@@ -54,6 +54,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         public DateTimeOffset?    DeliveredAt       { get; set;  }
         public String?            RemoteMx          { get; set;  }
         public String?            RemoteResponse    { get; set;  }
+        /// <summary>
+        /// When its sender was told that it is late (RFC 3461 §5.2.5) - once, whoever keeps the
+        /// queue by then. Null: not yet.
+        /// </summary>
+        public DateTimeOffset?    DelayReportedAt   { get; set;  }
         public Boolean            RequireTls        { get; init; } = false;  // RFC 8689
 
         // Whether its sender said that it needs SMTPUTF8 (RFC 6531 §3.6: the parameter "asserts that a

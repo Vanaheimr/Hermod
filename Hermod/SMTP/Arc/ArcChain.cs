@@ -166,7 +166,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         /// </remarks>
         /// <exception cref="FormatException">A tag occurs twice: "Tags with duplicate names
         /// MUST NOT occur within a single tag-list; if a tag name does occur more than once,
-        /// the entire tag-list is invalid" (RFC 6376 §3.2, whose tag-lists ARC uses).</exception>
+        /// the entire tag-list is invalid" (RFC 6376 §3.2, whose tag-lists ARC uses) - or it is none:
+        /// a tag is empty, has no "=" or a name that is none.</exception>
         public static Dictionary<String, String> ParseTags(String value)
         {
             var tags            = new Dictionary<String, String>(StringComparer.Ordinal);
@@ -174,6 +175,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
             if (instance is not null)
                 tags.Add("i", instance);
+
+            // RFC 8617 §4.1.3: arc-as-info = instance [CFWS] ";" tag-list, and the AMS has "the same
+            // syntax and semantics as the DKIM-Signature" (§4.1.2).
+            if (tagList.Trim().Length > 0 && DNSVerifier.TagListError(tagList) is { } error)
+                throw new FormatException($"The tag-list has {error} (RFC 6376 §3.2)");
 
             foreach (var part in tagList.Split(';', StringSplitOptions.RemoveEmptyEntries))
             {

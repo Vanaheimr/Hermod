@@ -252,6 +252,25 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
         }
 
+        [TestCase("554 5.7.1 no SMTP service for you")]
+        [TestCase("550 5.7.1 your name is on a list")]
+        [TestCase("421 4.3.2 busy, try again later")]
+        [Test(Description = "RFC 5321 §5.1: \"the SMTP client MUST be able to try (and retry) each of the relevant addresses in this list in order, until a delivery attempt succeeds\" - a server that refuses EHLO, and HELO, says nothing of the message or of the other MX hosts")]
+        public async Task O56_EHLO_refused_by_the_first_MX_host_goes_to_the_next(String Refusal)
+        {
+
+            using var first  = new NextHop(line => line.StartsWith("EHLO") || line.StartsWith("HELO") ? Refusal : null);
+            using var second = new Greeter(SecondLoopback, first.Port, "220 second.hop ESMTP");
+
+            var result = await SendThrough(new HostsDns([ ("127.0.0.1", 10), ("127.0.0.2", 20) ], new Dictionary<String, System.Net.IPAddress[]>()),
+                                           first.Port);
+
+            Assert.That(first.Commands,   Has.Some.StartsWith("EHLO "),   "the first MX host is tried first");
+            Assert.That(result.Status,    Is.EqualTo(SendStatus.Success), $"{result.ResponseCode} {result.ResponseText}");
+            Assert.That(second.Commands,  Has.Some.StartsWith("RCPT TO:<you@next.example>"));
+
+        }
+
         [Test]
         public async Task A_message_refused_by_the_first_MX_host_is_not_offered_to_the_next()
         {

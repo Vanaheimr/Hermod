@@ -128,7 +128,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                 arcTask.Result,
                 aligned,
                 HeloSpf:        heloTask.Result.Result,
-                HeloSpfDomain:  heloDomain
+                HeloSpfDomain:  heloDomain,
+                DkimSignatures: checkDkim ? dkim.Signatures : null
             );
 
         }
@@ -566,37 +567,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         }
 
         /// <summary>
-        /// Where the dual-cidr-length of an "a" or "mx" argument begins: at the first "/" outside
-        /// the braces of a macro, -1 without one. RFC 7208 §7.1: "/" is a delimiter too, and
-        /// "a:%{d/}.example.com" has no prefix length.
+        /// Where the dual-cidr-length of an "a" or "mx" argument begins, -1 without one: RFC 7208
+        /// §5.3, [ ":" domain-spec ] [ dual-cidr-length ] - "/" and digits, at the end. A "/" before
+        /// that is one of the name: macro-literal = %x21-24 / %x26-7E (§7.1), and a delimiter of a
+        /// macro as well - "a:%{d/}.example.com" has no prefix length.
         /// </summary>
         private static Int32 CidrStart(String Argument)
-        {
 
-            for (var i = 0; i < Argument.Length; i++)
-            {
-
-                if (Argument[i] == '/')
-                    return i;
-
-                if (Argument[i] == '%' && i + 1 < Argument.Length)
-                {
-                    if (Argument[i + 1] == '{')
-                    {
-                        var end = Argument.IndexOf('}', i + 2);
-                        if (end < 0)
-                            return -1;
-                        i = end;
-                    }
-                    else
-                        i++;   // "%%", "%_", "%-"
-                }
-
-            }
-
-            return -1;
-
-        }
+            => SpfCidrAtTheEnd.Match(Argument) is { Success: true } cidr
+                   ? cidr.Index
+                   : -1;
 
         private static bool Matches(System.Net.IPAddress clientIp, IEnumerable<System.Net.IPAddress> addresses, int ip4Cidr, int ip6Cidr)
         {
@@ -814,6 +794,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         private static readonly Regex SpfModifierName  = new (@"^[A-Za-z][A-Za-z0-9\-_.]*$",  RegexOptions.CultureInvariant);
         private static readonly Regex SpfIp4Network    = new (@"^(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}$", RegexOptions.CultureInvariant);
         private static readonly Regex SpfDualCidr      = new (@"^(?:/(0|[1-9][0-9]?))?(?://(0|[1-9][0-9]{0,2}))?$", RegexOptions.CultureInvariant);
+        private static readonly Regex SpfCidrAtTheEnd  = new (@"(?:/[0-9]+(?://[0-9]+)?|//[0-9]+)\z", RegexOptions.CultureInvariant);
         private static readonly Regex SpfTopLabel      = new (@"^(?:[A-Za-z0-9]*[A-Za-z][A-Za-z0-9]*|[A-Za-z0-9]+-[A-Za-z0-9\-]*[A-Za-z0-9])$", RegexOptions.CultureInvariant);
 
         /// <summary>
@@ -1229,7 +1210,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
                     if (!String.IsNullOrEmpty(domain))
                         signatures.Add(new DkimSignatureOutcome(domain, tags.GetValueOrDefault("i"), tags.GetValueOrDefault("s"), result.Result,
-                                                                result.Result == DkimResult.Pass ? null : result.AuthFailure ?? "signature"));
+                                                                result.Result == DkimResult.Pass ? null : result.AuthFailure ?? "signature",
+                                                                tags.TryGetValue("b", out var value) ? new String([ .. value.Where(c => !Char.IsWhiteSpace(c)) ]) : null));
 
                     if (result.Result == DkimResult.Pass)
                     {
@@ -1288,6 +1270,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             if (duplicateTag is not null)
                 return (DkimResult.PermError, $"The DKIM-Signature names {duplicateTag}= more than once (RFC 6376 §3.2)");
 
+            // §6.1.1: "Implementers MUST meticulously validate the format and values in the
+            // DKIM-Signature header field" - what is no tag-list is no signature.
+            if (TagListError(Utf8OfOctets(dkimField.RawValue)) is { } tagListError)
+                return (DkimResult.PermError, $"The DKIM-Signature has {tagListError} (RFC 6376 §3.2)");
+
             // RFC 6376 §6.1.1: "If any tag listed as "required" in Section 3.5 is omitted from the
             // DKIM-Signature header field, the Verifier MUST ignore the DKIM-Signature header field
             // and return PERMFAIL" - v=, a=, b=, bh=, d=, h= and s=.
@@ -1325,7 +1312,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             // "@d""; "Verifiers MUST confirm that the domain specified in the "d=" tag is the same
             // as or a parent domain of the domain part of the "i=" tag. If not, the DKIM-Signature
             // header field MUST be ignored".
-            var identity        = dkimParams.GetValueOrDefault("i", "@" + domain);
+            // i= is in dkim-quoted-printable (§3.5): compared is what it says, not how it is written.
+            var identity        = dkimParams.TryGetValue("i", out var writtenIdentity)
+                                      ? DkimQuotedPrintable(writtenIdentity)
+                                      : "@" + domain;
             var at              = identity.LastIndexOf('@');
             var identityDomain  = at < 0 ? "" : Idna.ToAscii(identity[(at + 1)..].Trim().TrimEnd('.'));
             var signingDomain   = Idna.ToAscii(domain.Trim().TrimEnd('.'));
@@ -1367,6 +1357,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             // (§3.6.1: "This tag MUST be the first tag in the record").
             if (duplicateKeyTag is not null)
                 return (DkimResult.PermError, $"The DKIM key record names {duplicateKeyTag}= more than once (RFC 6376 §3.2)");
+
+            // "Verifiers are urged to validate the syntax of key records carefully to avoid attempted
+            // attacks."
+            if (TagListError(dkimRecord) is { } keySyntaxError)
+                return (DkimResult.PermError, $"The DKIM key record has {keySyntaxError} (RFC 6376 §3.2)");
 
             if (dkimRecordParams.ContainsKey("v") && FirstTagName(dkimRecord) != "v")
                 return (DkimResult.PermError, "The v= tag of the DKIM key record is not its first (RFC 6376 §3.6.1)");
@@ -1607,6 +1602,77 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             }
 
             return result;
+
+        }
+
+        /// <summary>
+        /// What makes a text no tag-list (RFC 6376 §3.2), or null: tag-list = tag-spec *( ";"
+        /// tag-spec ) [ ";" ], tag-spec = [FWS] tag-name [FWS] "=" [FWS] tag-value [FWS], tag-name =
+        /// ALPHA *ALNUMPUNC, ALNUMPUNC = ALPHA / DIGIT / "_" - no tag-spec is empty, only the end may
+        /// be, and none is without its name or its "=". A tag nobody knows is a tag.
+        /// </summary>
+        internal static String? TagListError(String TagList)
+        {
+
+            var specs = TagList.Split(';');
+
+            for (var i = 0; i < specs.Length; i++)
+            {
+
+                var spec   = specs[i].Trim();
+
+                if (spec.Length == 0)
+                {
+                    if (i > 0 && i == specs.Length - 1)
+                        break;
+                    return "an empty tag";
+                }
+
+                var equals = spec.IndexOf('=');
+
+                if (equals < 0)
+                    return "a tag without \"=\"";
+
+                if (!TagName.IsMatch(spec[..equals].TrimEnd()))
+                    return "a tag whose name is none";
+
+            }
+
+            return null;
+
+        }
+
+        private static readonly Regex TagName = new (@"\A[A-Za-z][A-Za-z0-9_]*\z", RegexOptions.CultureInvariant);
+
+        /// <summary>
+        /// A value in dkim-quoted-printable (RFC 6376 §2.11): "=" and two hexadecimal digits are an
+        /// octet, here one of UTF-8, and white space is none of the value.
+        /// </summary>
+        internal static String DkimQuotedPrintable(String Value)
+        {
+
+            var octets = new List<Byte>(Value.Length);
+
+            for (var i = 0; i < Value.Length; i++)
+            {
+
+                if (Value[i] is ' ' or '\t' or '\r' or '\n')
+                    continue;
+
+                if (Value[i] == '=' && i + 2 < Value.Length && Char.IsAsciiHexDigit(Value[i + 1]) && Char.IsAsciiHexDigit(Value[i + 2]))
+                {
+                    octets.Add(Convert.ToByte(Value.Substring(i + 1, 2), 16));
+                    i += 2;
+                    continue;
+                }
+
+                var length = Char.IsHighSurrogate(Value[i]) && i + 1 < Value.Length ? 2 : 1;
+                octets.AddRange(Encoding.UTF8.GetBytes(Value.Substring(i, length)));
+                i += length - 1;
+
+            }
+
+            return Encoding.UTF8.GetString([ .. octets ]);
 
         }
 
@@ -1981,13 +2047,22 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
         private static DmarcRecord ParseDmarcRecord(string record)
         {
-            var tags = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var tags  = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var twice = new HashSet<String>(StringComparer.OrdinalIgnoreCase);
+
             foreach (var part in record.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
             {
                 var eq = part.IndexOf('=');
-                if (eq > 0)
-                    tags[part[..eq].Trim()] = part[(eq + 1)..].Trim();
+                if (eq > 0 && !tags.TryAdd(part[..eq].Trim(), part[(eq + 1)..].Trim()))
+                    twice.Add(part[..eq].Trim());
             }
+
+            // RFC 6376 §3.2: "Tags with duplicate names MUST NOT occur within a single tag-list", and
+            // of a DMARC record RFC 9989 §4.8: "Syntax errors in the remainder of the record MUST be
+            // discarded in favor of default values (if any) or ignored outright" - a tag that is there
+            // twice says nothing: not its first value, and not the one that was written last.
+            foreach (var name in twice)
+                tags.Remove(name);
 
             // RFC 9989 §4.7, §4.8: p=, sp= and np= are "none", "quarantine" or "reject"
             // (dmarc-request).

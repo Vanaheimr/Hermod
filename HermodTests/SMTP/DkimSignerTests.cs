@@ -157,6 +157,33 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
         }
 
+
+        [TestCase("Reply-To: <support@hermod.test>",                         "reply-to",               true)]
+        [TestCase("Cc: <another@outbound.test>",                             "cc",                     true)]
+        [TestCase("In-Reply-To: <1@outbound.test>",                          "in-reply-to",            true)]
+        [TestCase("References: <1@outbound.test>",                           "references",             true)]
+        [TestCase("List-Id: News <news.hermod.test>",                        "list-id",                true)]
+        [TestCase("List-Unsubscribe: <https://hermod.test/u/1>",             "list-unsubscribe",       true)]
+        [TestCase("List-Unsubscribe-Post: List-Unsubscribe=One-Click",       "list-unsubscribe-post",  true)]
+        [TestCase("Received: from a by b; Thu, 19 Nov 2026 10:00:00 +0000",  "received",               false)]
+        [TestCase("Comments: none",                                          "comments",               false)]
+        [Description("RFC 6376 §5.4.1: signed are \"those fields that constitute the \"core\" of the message content\", not \"fields that are modified in transit\"; RFC 8058 §4: List-Unsubscribe and List-Unsubscribe-Post \"MUST be covered by the signature and included in the \"h=\" tag\" - with the fields an operator who names none has")]
+        public void The_fields_signed_by_default(String Field, String Name, Boolean Signed)
+        {
+
+            using var rsa = RSA.Create(2048);
+
+            var signer    = new DkimSigner(new DkimConfig { Domain = "hermod.test", Selector = "test", PrivateKeyPem = rsa.ExportPkcs8PrivateKeyPem() }, new QuietLogger());
+            var without   = TagOf(signer.SignMessage(Message("Hello.\r\n")), "h").Split(':');
+            var with      = TagOf(signer.SignMessage(Message("Hello.\r\n").Replace("MIME-Version:", Field + "\r\nMIME-Version:")), "h").Split(':');
+
+            Assert.Multiple(() => {
+                Assert.That(without,  Is.SupersetOf(new[] { "from", "to", "subject" }).And.Not.Contain(Name),  "a field that is not there is not named");
+                Assert.That(with.Contains(Name), Is.EqualTo(Signed),                                           String.Join(":", with));
+            });
+
+        }
+
         #endregion
 
     }

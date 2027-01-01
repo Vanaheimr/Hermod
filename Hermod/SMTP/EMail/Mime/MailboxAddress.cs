@@ -138,9 +138,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
                 var address  = MailAddressParser.NormalizeAddrSpec(gt > lt ? Mailbox[(lt + 1)..gt] : Mailbox[(lt + 1)..]);
 
                 // A source route ("<@relay:joe@example.org>") is obsolete and means
-                // only the part after the colon.
+                // only the part after the colon - with the white space around it, as any
+                // (§4.4: obs-angle-addr = [CFWS] "<" obs-route addr-spec ">" [CFWS]).
                 if (address.StartsWith('@') && address.IndexOf(':') is var routeEnd and > 0)
-                    address = address[(routeEnd + 1)..];
+                    address = address[(routeEnd + 1)..].Trim();
 
                 if (address.Length == 0)
                     return null;
@@ -174,14 +175,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
         /// The comments go first, while the quotes still say where they cannot be: RFC
         /// 5322 §3.2.2, "Strings of characters enclosed in parentheses are considered
         /// comments so long as they do not appear within a "quoted-string"" -
-        /// "Smith (Sales)" is Smith (Sales), and Smith (Sales) is Smith.
+        /// "Smith (Sales)" is Smith (Sales), and Smith (Sales) is Smith. Each leaves a space: a
+        /// comment is CFWS, and what stands on both sides of it are two words (§3.2.3, atom).
         /// </remarks>
         private static String? DisplayName(String Phrase)
         {
 
             // Encoded words are decoded inside quotes too: RFC 2047 §5 forbids them
             // there, and mail programs write them there anyway.
-            return Collapsed(Unquote(MailAddressParser.StripComments(Phrase)));
+            return Collapsed(Unquote(MailAddressParser.StripComments(Phrase, ASpaceForEach: true)));
 
         }
 

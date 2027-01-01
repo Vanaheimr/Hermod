@@ -55,12 +55,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         /// that; one that says "5.5.3 Too many recipients", or nothing, is the limit.
         /// </summary>
         public SendStatus Status
-            => Code switch {
+            => StatusOfTheMessage ?? Code switch {
                    >= 200 and < 300                 => SendStatus.Success,
                    552 when IsTooManyRecipients()   => SendStatus.TempFail,
                    >= 500 and < 600                 => SendStatus.PermFail,
                    _                                => SendStatus.TempFail
                };
+
+        /// <summary>
+        /// For a recipient that was accepted, when the next hop refused the message afterwards: what
+        /// became of the message, whose reply this is - and none to RCPT, where a 552 is a limit
+        /// and a 250 an acceptance.
+        /// </summary>
+        public SendStatus? StatusOfTheMessage { get; init; }
 
         /// <summary>
         /// Whether the next hop did not refuse the recipient, but one more recipient in this
@@ -70,6 +77,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         /// </summary>
         public Boolean IsOverTheLimit
             => Status == SendStatus.TempFail &&
+               StatusOfTheMessage is null &&
                (Code is 452 or 552
                     ? IsTooManyRecipients()
                     : Code is >= 400 and < 500 && EnhancedStatus() is [ _, "5", "3" ]);
@@ -113,6 +121,31 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         /// refused are bounced, those refused for now tried again - each on its own.
         /// </summary>
         public IReadOnlyList<RecipientOutcome> Recipients { get; init; } = [];
+
+        /// <summary>
+        /// Whether recipients were accepted, and what was refused is the message - the reply to DATA
+        /// or to the end of the data - and the session may have ended with it (421).
+        /// </summary>
+        public Boolean MessageRefused { get; init; }
+
+        /// <summary>
+        /// This refusal of the message, with what the next hop had said to the recipients before.
+        /// RFC 5321 §3.3: every RCPT has a reply of its own - one that was refused for good is not
+        /// asked for again because the others failed for now, nor is one that was refused for now
+        /// given up on because the message was refused. Where all of them were accepted the refusal
+        /// is that of every recipient, and says all there is to say.
+        /// </summary>
+        /// <param name="Outcomes">The replies to RCPT.</param>
+        internal SendResult After(IReadOnlyList<RecipientOutcome> Outcomes)
+
+            => Outcomes.All(outcome => outcome.Status == SendStatus.Success)
+                   ? this
+                   : this with {
+                         MessageRefused  = true,
+                         Recipients      = [ .. Outcomes.Select(outcome => outcome.Status == SendStatus.Success
+                                                                                ? new RecipientOutcome(outcome.Recipient, ResponseCode, ResponseText, ResponseText) { StatusOfTheMessage = Status }
+                                                                                : outcome) ]
+                     };
 
         /// <summary>
         /// Whether the next hop refused the session itself: its greeting was no 2yz - a 554 that

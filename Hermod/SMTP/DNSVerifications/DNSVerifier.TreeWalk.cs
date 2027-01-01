@@ -198,8 +198,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         private async Task<Boolean?> DomainExistsAsync(String Domain, CancellationToken ct)
         {
 
+            // A name the DNS has no room for - a label of 64 octets, 256 in all (RFC 1035 §2.3.4) - is the
+            // name of nothing. It is an author domain all the same (RFC 5322 §3.4.1).
             if (DNSServiceName.TryParse(Domain) is not { } name)
-                return null;
+                return false;
 
             try
             {

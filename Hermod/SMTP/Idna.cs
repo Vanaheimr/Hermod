@@ -160,6 +160,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         /// RFC 5891 §5.4 has a label "not in NFC" or "containing prohibited code points" "rejected
         /// prior to DNS lookup". The capitals of ASCII alone are taken as their small letters -
         /// "München": a domain of the DNS is not case sensitive in them (RFC 5321 §2.4, RFC 4343).
+        /// UTS #46 lets in what IDNA2003 had let in and IDNA2008 has not - symbols, emoji and
+        /// punctuation -; RFC 5892 has those DISALLOWED, see <see cref="IsDisallowed"/>.
         /// </summary>
         /// <param name="Label">One label of a domain name, without a dot.</param>
         public static Boolean IsULabel(String Label)
@@ -171,7 +173,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             try
             {
 
-                if (!Label.IsNormalized(NormalizationForm.FormC))
+                if (!Label.IsNormalized(NormalizationForm.FormC) || Label.EnumerateRunes().Any(IsDisallowed))
                     return false;
 
                 var aLabel = idn.GetAscii(Label);
@@ -187,6 +189,32 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             }
 
         }
+
+        /// <summary>
+        /// Whether RFC 5892 §3 derives DISALLOWED or UNASSIGNED for a code point that is not ASCII, as
+        /// far as its general category says: PVALID are letters, digits and marks (§2.1, LetterDigits)
+        /// - which of the letters are changed by the mapping is for the caller - and the exceptions of
+        /// §2.6; a code point with a contextual rule (§2.6 CONTEXTO, §2.8 CONTEXTJ) is let in, its
+        /// rule for the conversion to judge.
+        /// </summary>
+        private static Boolean IsDisallowed(Rune CodePoint)
+
+            => CodePoint.Value switch {
+                   <= 0x7F                                                       => false,
+                   // §2.6, Exceptions: PVALID that would be DISALLOWED, and CONTEXTO.
+                   0x06FD or 0x06FE or 0x0F0B or 0x3007                          => false,
+                   0x00B7 or 0x0375 or 0x05F3 or 0x05F4 or 0x30FB                => false,
+                   // §2.8, JoinControl: CONTEXTJ.
+                   0x200C or 0x200D                                              => false,
+                   // §2.6, Exceptions: DISALLOWED that would be PVALID.
+                   0x0640 or 0x07FA or 0x302E or 0x302F or >= 0x3031 and <= 0x3035 or 0x303B => true,
+                   // §2.9, OldHangulJamo.
+                   >= 0x1100 and <= 0x11FF or >= 0xA960 and <= 0xA97C or >= 0xD7B0 and <= 0xD7FB => true,
+                   _ => Rune.GetUnicodeCategory(CodePoint) is not (
+                            UnicodeCategory.UppercaseLetter     or UnicodeCategory.LowercaseLetter or UnicodeCategory.OtherLetter          or
+                            UnicodeCategory.ModifierLetter      or UnicodeCategory.DecimalDigitNumber or
+                            UnicodeCategory.NonSpacingMark      or UnicodeCategory.SpacingCombiningMark)
+               };
 
         // The capitals of ASCII in small letters, and nothing else.
         private static String AsciiLowerCase(String Text)

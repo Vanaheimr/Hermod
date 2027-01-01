@@ -86,9 +86,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                 return new AuthResponse(AuthResult.Fail, ErrorCode: "535 5.7.8 Certificate not authorized");
             }
 
-            // If authzid was requested, verify it matches
-            if (!string.IsNullOrEmpty(requestedAuthzid) && 
-                !requestedAuthzid.Equals(user.Username, StringComparison.OrdinalIgnoreCase))
+            // If authzid was requested, verify it matches - both as SASLprep has them (RFC 4954 §4),
+            // as PLAIN and SCRAM compare them.
+            if (!string.IsNullOrEmpty(requestedAuthzid) &&
+                !String.Equals(SaslPrep.Prepare(requestedAuthzid), SaslPrep.Normalize(user.Username), StringComparison.OrdinalIgnoreCase))
             {
                 logger.Log(LogLevel.Warning, $"EXTERNAL auth: Requested authzid '{requestedAuthzid}' doesn't match certificate user '{user.Username}'");
                 return new AuthResponse(AuthResult.Fail, ErrorCode: "535 5.7.8 Authorization identity mismatch");

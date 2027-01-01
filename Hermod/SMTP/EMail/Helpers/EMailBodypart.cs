@@ -63,17 +63,25 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
 
 
         /// <summary>
-        /// Whether this body part is an OpenPGP/MIME signed message (multipart/signed, RFC 3156).
+        /// Whether this body part is an OpenPGP/MIME signed message: multipart/signed "with a
+        /// "protocol" parameter which MUST have a value of "application/pgp-signature"" (RFC 3156
+        /// §5) - with another it is signed some other way, with S/MIME (RFC 8551 §3.5.3).
         /// This only reflects the MIME structure — use OpenPGP verification to check the signature itself.
         /// </summary>
         public Boolean IsPgpSigned
-            => ContentType?.ContentType == MailContentTypes.multipart_signed;
+            => ContentType?.ContentType == MailContentTypes.multipart_signed &&
+               HasProtocol("application/pgp-signature");
 
         /// <summary>
-        /// Whether this body part is an OpenPGP/MIME encrypted message (multipart/encrypted, RFC 3156).
+        /// Whether this body part is an OpenPGP/MIME encrypted message: multipart/encrypted with
+        /// "a "protocol" parameter value of "application/pgp-encrypted"" (RFC 3156 §4).
         /// </summary>
         public Boolean IsPgpEncrypted
-            => ContentType?.ContentType == MailContentTypes.multipart_encrypted;
+            => ContentType?.ContentType == MailContentTypes.multipart_encrypted &&
+               HasProtocol("application/pgp-encrypted");
+
+        private Boolean HasProtocol(String Protocol)
+            => String.Equals(ContentType?.Protocol?.Trim(), Protocol, StringComparison.OrdinalIgnoreCase);
 
         #endregion
 

@@ -71,6 +71,53 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
         }
 
+
+        [Test(Description = "RFC 6533 §5: an Original-Recipient written into a UTF-8 header message \"SHOULD\" have the utf-8-address form, whichever form the ORCPT had - and the 7-bit form in a message that is not SMTPUTF8 (§3)")]
+        public async Task The_Original_Recipient_is_in_UTF_8_when_the_message_is()
+        {
+
+            await using var server = new Server();
+
+            foreach (var (parameter, field) in new[] { (" SMTPUTF8", "jörg+a@example.net"), ("", "j\\x{F6}rg\\x{2B}a@example.net") })
+            {
+
+                using var wire = await server.ConnectAsync();
+
+                Assert.That(await wire.CommandAsync("EHLO client.example"),                                                     Is.EqualTo(250));
+                Assert.That(await wire.CommandAsync($"MAIL FROM:<sender@client.example>{parameter}"),                           Is.EqualTo(250));
+                Assert.That(await wire.CommandAsync("RCPT TO:<alice@hermod.test> ORCPT=utf-8;j\\x{F6}rg\\x{2B}a@example.net"), Is.EqualTo(250));
+                Assert.That(await wire.CommandAsync("DATA"),                                                                    Is.EqualTo(354));
+
+                await wire.SendAsync("Subject: test\r\n\r\nbody\r\n.\r\n");
+                Assert.That((await wire.ReplyAsync()).Code, Is.EqualTo(250));
+
+                Assert.That(server.Storage.Messages.Last(), Does.Contain($"Original-Recipient: utf-8;{field}\r\n"));
+
+            }
+
+        }
+
+
+        [TestCase("RCPT TO:<alice@hermod.test> GRÖßE=1",  501)]
+        [TestCase("RCPT TO:<jörg@elsewhere.example>",     550)]
+        [Description("RFC 6531 §3.7.4.2: \"SMTPUTF8-aware SMTP servers MUST NOT include non-ASCII characters in replies except in the limited cases specifically permitted in this section\" - RFC 5321 §4.2: textstring = 1*(%d09 / %d32-126)")]
+        public async Task A_reply_is_ASCII(String Command, Int32 Code)
+        {
+
+            await using var server = new Server();
+            using var wire         = await server.ConnectAsync();
+
+            Assert.That(await wire.CommandAsync("EHLO client.example"),                        Is.EqualTo(250));
+            Assert.That(await wire.CommandAsync("MAIL FROM:<sender@client.example> SMTPUTF8"), Is.EqualTo(250));
+
+            await wire.SendAsync(Encoding.UTF8.GetBytes(Command + "\r\n"));
+            var reply = await wire.ReplyAsync();
+
+            Assert.That(reply.Code,                                     Is.EqualTo(Code));
+            Assert.That(reply.Text.All(c => c is >= ' ' and <= '~' or '\t' or '\r' or '\n'),  Is.True, reply.Text);
+
+        }
+
     }
 
 }

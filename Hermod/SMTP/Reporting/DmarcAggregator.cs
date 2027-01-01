@@ -159,7 +159,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
                 var row = new RowState
                 {
-                    SourceIp       = sourceIp.ToString(),
+                    // RFC 9990 §3.1.1.8: "IPv4address or IPv6address as defined in Section 3.2.2 of
+                    // [RFC3986]", which has no zone in it.
+                    SourceIp       = Server.SMTPSession.Plain(sourceIp).ToString(),
                     Disposition    = Disp(eval),
                     DkimAligned    = eval.DkimAligned ? "pass" : "fail",
                     SpfAligned     = eval.SpfAligned  ? "pass" : "fail",
