@@ -112,11 +112,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
             var rdLength = Stream.ReadUInt16BE();
 
-            this.Mailbox        = DNS.DomainName.Parse(
+            this.Mailbox        = DNS.DomainName.FromWire(
                                       DNSTools.ExtractName(Stream)
                                   );
 
-            this.TxtDomainName  = DNS.DomainName.Parse(
+            this.TxtDomainName  = DNS.DomainName.FromWire(
                                       DNSTools.ExtractName(Stream)
                                   );
 
@@ -186,7 +186,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         /// <inheritdoc/>
         protected override String ZoneFileRData()
-            => $"{Mailbox} {TxtDomainName}";
+            => $"{DNSServiceName.ToZoneFileName(Mailbox.FullName)} {DNSServiceName.ToZoneFileName(TxtDomainName.FullName)}";
 
         #endregion
 

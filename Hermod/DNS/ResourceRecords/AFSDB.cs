@@ -114,7 +114,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
             this.Subtype   = Stream.ReadUInt16BE();
 
-            this.Hostname  = DNS.DomainName.Parse(
+            this.Hostname  = DNS.DomainName.FromWire(
                                  DNSTools.ExtractName(Stream)
                              );
 
@@ -183,7 +183,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         /// <inheritdoc/>
         protected override String ZoneFileRData()
-            => $"{Subtype} {Hostname}";
+            => $"{Subtype} {DNSServiceName.ToZoneFileName(Hostname.FullName)}";
 
         #endregion
 

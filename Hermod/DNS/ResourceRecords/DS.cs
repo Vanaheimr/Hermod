@@ -129,8 +129,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             var rdLength = Stream.ReadUInt16BE();
 
             this.KeyTag      = Stream.ReadUInt16BE();
-            this.Algorithm   = (Byte) (Stream.ReadByte() & Byte.MaxValue);
-            this.DigestType  = (Byte) (Stream.ReadByte() & Byte.MaxValue);
+            this.Algorithm   = Stream.ReadOctet();
+            this.DigestType  = Stream.ReadOctet();
             this.Digest      = DNSTools.ExtractByteArray(Stream, (UInt32)(rdLength - 4));
 
         }
@@ -193,7 +193,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 var parts = Data.Split(' ', 4);
                 if (parts.Length < 4) return null;
                 return new DS(Name, DNSQueryClasses.IN, TimeToLive,
-                              UInt16.Parse(parts[0]), Byte.Parse(parts[1]), Byte.Parse(parts[2]),
+                              UInt16.Parse(parts[0]), DNSSECAlgorithmNumbers.Parse(parts[1]), Byte.Parse(parts[2]),
                               Convert.FromHexString(parts[3].Replace(" ", "")));
             }
             catch { return null; }

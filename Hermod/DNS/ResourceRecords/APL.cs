@@ -79,12 +79,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// <summary>
         /// Whether RFC 3123 gives this address family a text form. It names only
         /// two, so an item in any other family has to be written in the RFC 3597
-        /// §5 generic form instead of being given invented syntax.
+        /// §5 generic form instead of being given invented syntax. So has one whose
+        /// prefix is longer than an address of its family, which no reader would take.
         /// </summary>
         public Boolean  HasTextForm
 
-            => AddressFamily == IPv4 ||
-               AddressFamily == IPv6;
+            => (AddressFamily == IPv4 && Prefix <=  32) ||
+               (AddressFamily == IPv6 && Prefix <= 128);
 
         #endregion
 

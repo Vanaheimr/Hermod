@@ -114,6 +114,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// </summary>
         public const DNSResourceRecordTypes TypeId = DNSResourceRecordTypes.URI;
 
+        private readonly Byte[] target;
+
         #endregion
 
         #region Properties
@@ -172,7 +174,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             // They are kept as they are. A URL reader put "https://" in front
             // of every target without "://", mailto: and urn: among them, and
             // refused the ones it could then not take apart.
-            this.Target    = ReadTarget(Stream, rdLength);
+            this.target    = ReadTarget(Stream, rdLength);
+            this.Target    = CharacterStrings.Decode(this.target);
 
         }
 
@@ -196,21 +199,41 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                    UInt16           Weight,
                    String           Target)
 
+            : this(DNSServiceName,
+                   Class,
+                   TimeToLive,
+                   Priority,
+                   Weight,
+                   CharacterStrings.Encode(Target ?? ""))
+
+        { }
+
+        /// <summary>
+        /// Create a new DNS URI record from the octets of its target.
+        /// </summary>
+        internal URI(DNSServiceName   DNSServiceName,
+                     DNSQueryClasses  Class,
+                     TimeSpan         TimeToLive,
+                     UInt16           Priority,
+                     UInt16           Weight,
+                     Byte[]           Target)
+
             : base(DNSServiceName,
                    TypeId,
                    Class,
                    TimeToLive,
-                   $"{Priority} {Weight} {Target}")
+                   $"{Priority} {Weight} {CharacterStrings.Decode(Target)}")
 
         {
 
             // RFC 7553 §4.4: "The Target MUST NOT be an empty URI ("")."
-            if (String.IsNullOrEmpty(Target))
+            if (Target.Length == 0)
                 throw new ArgumentException("The target of a URI record must not be empty (RFC 7553 §4.4)!", nameof(Target));
 
             this.Priority  = Priority;
             this.Weight    = Weight;
-            this.Target    = Target;
+            this.target    = Target;
+            this.Target    = CharacterStrings.Decode(Target);
 
         }
 
@@ -255,7 +278,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// Read the URI Target: the RDATA octets remaining after the 2-byte
         /// Priority and 2-byte Weight fields (RFC 7553 §4.5).
         /// </summary>
-        private static String ReadTarget(Stream  Stream,
+        private static Byte[] ReadTarget(Stream  Stream,
                                          UInt16  RDLength)
         {
 
@@ -271,7 +294,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             var buffer = new Byte[RDLength - 4];
             Stream.ReadExactly(buffer, 0, buffer.Length);
 
-            return Encoding.ASCII.GetString(buffer);
+            return buffer;
 
         }
 
@@ -293,9 +316,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             {
                 var parts = Data.Split(' ', 3);
                 if (parts.Length < 3) return null;
-                return new URI(Name, DNSQueryClasses.IN, TimeToLive,
-                               UInt16.Parse(parts[0]), UInt16.Parse(parts[1]),
-                               parts[2].Trim('"'));
+                return CharacterStrings.TryParseOne(parts[2], out var target)
+                           ? new URI(Name, DNSQueryClasses.IN, TimeToLive,
+                                     UInt16.Parse(parts[0]), UInt16.Parse(parts[1]),
+                                     target)
+                           : null;
             }
             catch { return null; }
         }
@@ -306,7 +331,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         /// <inheritdoc/>
         protected override String ZoneFileRData()
-            => $"{Priority} {Weight} \"{Target}\"";
+            => $"{Priority} {Weight} {CharacterStrings.ToPresentation(target)}";
 
         #endregion
 
@@ -327,8 +352,6 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             // — plain octets, NOT a domain name and NOT a character-string, so
             // it carries neither a length prefix nor label encoding, and name
             // compression MUST NOT be applied to it.
-            var target   = Encoding.ASCII.GetBytes(Target);
-
             var dataLen  = 2 + 2 + target.Length;
 
             if (dataLen > UInt16.MaxValue)

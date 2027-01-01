@@ -165,18 +165,25 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             var rdLength  = Stream.ReadUInt16BE();
             var startPos  = Stream.Position;
 
-            this.HashAlgorithm        = (Byte) (Stream.ReadByte() & Byte.MaxValue);
-            this.Flags                = (Byte) (Stream.ReadByte() & Byte.MaxValue);
+            this.HashAlgorithm        = Stream.ReadOctet();
+            this.Flags                = Stream.ReadOctet();
             this.Iterations           = Stream.ReadUInt16BE();
 
-            var saltLength            = (Byte) (Stream.ReadByte() & Byte.MaxValue);
+            var saltLength            = Stream.ReadOctet();
             this.Salt                 = DNSTools.ExtractByteArray(Stream, saltLength);
 
-            var hashLength            = (Byte) (Stream.ReadByte() & Byte.MaxValue);
+            var hashLength            = Stream.ReadOctet();
             this.NextHashedOwnerName  = DNSTools.ExtractByteArray(Stream, hashLength);
 
+            // "ranging in value from 1 to 255 octets" (RFC 5155 §3.1.6)
+            if (hashLength == 0)
+                throw new InvalidDataException("An NSEC3 record needs a next hashed owner name!");
+
+            if (Salt.Length != saltLength || NextHashedOwnerName.Length != hashLength)
+                throw new InvalidDataException("The salt or the hash of an NSEC3 record is shorter than it says!");
+
             var bytesRead             = (Int32) (Stream.Position - startPos);
-            this.TypeBitMaps          = DNSTools.ExtractByteArray(Stream, (UInt32)(rdLength - bytesRead));
+            this.TypeBitMaps          = ReadTypeBitMaps(Stream, rdLength - bytesRead);
 
         }
 

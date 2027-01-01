@@ -313,7 +313,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         /// <inheritdoc/>
         protected override String ZoneFileRData()
-            => SVCParameterPresentation.Write(Priority, TargetName.ToString(), SVCParameters);
+            => SVCParameterPresentation.Write(Priority, DNSServiceName.ToZoneFileName(TargetName.FullName), SVCParameters);
 
         #endregion
 

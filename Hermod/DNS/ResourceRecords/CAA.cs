@@ -86,6 +86,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// </summary>
         public const DNSResourceRecordTypes TypeId = DNSResourceRecordTypes.CAA;
 
+        private readonly Byte[] value;
+
         #endregion
 
         #region Properties
@@ -104,6 +106,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// The CAA property value.
         /// </summary>
         public String  Value    { get; }
+
+        /// <summary>
+        /// Whether the tag consists of ASCII letters and digits, at least one and no more than
+        /// 255, as RFC 8659 §4.1 has it, and so can be written down.
+        /// </summary>
+        internal Boolean  HasTextForm
+            => Tag.Length is > 0 and <= 255 && Tag.All(Char.IsAsciiLetterOrDigit);
 
         #endregion
 
@@ -127,11 +136,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
             var rdLength  = Stream.ReadUInt16BE();
 
-            this.Flags    = (Byte) (Stream.ReadByte() & Byte.MaxValue);
+            this.Flags    = Stream.ReadOctet();
 
-            var tagLength = (Byte) (Stream.ReadByte() & Byte.MaxValue);
-            this.Tag      = Encoding.ASCII.GetString(DNSTools.ExtractByteArray(Stream, tagLength));
-            this.Value    = Encoding.ASCII.GetString(DNSTools.ExtractByteArray(Stream, (UInt32)(rdLength - 2 - tagLength)));
+            var tagLength = Stream.ReadOctet();
+            this.Tag      = Encoding.Latin1.GetString(DNSTools.ExtractByteArray(Stream, tagLength));
+            this.value    = DNSTools.ExtractByteArray(Stream, (UInt32)(rdLength - 2 - tagLength));
+            this.Value    = CharacterStrings.Decode(this.value);
 
         }
 
@@ -155,6 +165,26 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                    String           Tag,
                    String           Value)
 
+            : this(DomainName,
+                   Class,
+                   TimeToLive,
+                   Flags,
+                   Tag,
+                   CharacterStrings.Encode(Value))
+
+        { }
+
+        /// <summary>
+        /// Create a new DNS CAA resource record from the octets of its value, which
+        /// is "A sequence of octets representing the Property Value" (RFC 8659 §4.1).
+        /// </summary>
+        internal CAA(DomainName       DomainName,
+                     DNSQueryClasses  Class,
+                     TimeSpan         TimeToLive,
+                     Byte             Flags,
+                     String           Tag,
+                     Byte[]           Value)
+
             : base(DomainName,
                    TypeId,
                    Class,
@@ -164,7 +194,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
             this.Flags  = Flags;
             this.Tag    = Tag;
-            this.Value  = Value;
+            this.value  = Value;
+            this.Value  = CharacterStrings.Decode(Value);
 
         }
 
@@ -189,8 +220,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             {
                 var parts = Data.Split(' ', 3);
                 if (parts.Length < 3) return null;
-                return new CAA(Name, DNSQueryClasses.IN, TimeToLive,
-                               Byte.Parse(parts[0]), parts[1], parts[2].Trim('"'));
+                return CharacterStrings.TryParseOne(parts[2], out var value)
+                           ? new CAA(Name, DNSQueryClasses.IN, TimeToLive,
+                                     Byte.Parse(parts[0]), parts[1], value)
+                           : null;
             }
             catch { return null; }
         }
@@ -200,8 +233,22 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         #region (protected override) ZoneFileRData()
 
         /// <inheritdoc/>
+        /// <remarks>
+        /// A tag of other characters would be read back as something else, so that such a record
+        /// is written in the generic form of RFC 3597 §5. To refuse it when it arrives would cost the other
+        /// CAA records of the name, and they say who may issue a certificate.
+        /// </remarks>
         protected override String ZoneFileRData()
-            => $"{Flags} {Tag} \"{Value}\"";
+        {
+
+            if (HasTextForm)
+                return $"{Flags} {Tag} {CharacterStrings.ToPresentation(value)}";
+
+            Byte[] rdata = [ Flags, (Byte) Tag.Length, .. Encoding.Latin1.GetBytes(Tag), .. value ];
+
+            return $"\\# {rdata.Length} {Convert.ToHexString(rdata).ToLowerInvariant()}";
+
+        }
 
         #endregion
 
@@ -218,8 +265,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                                                 Dictionary<String, Int32>?  CompressionOffsets   = null)
         {
 
-            var tagBytes   = Encoding.ASCII.GetBytes(Tag);
-            var valueBytes = Encoding.ASCII.GetBytes(Value);
+            var tagBytes   = Encoding.Latin1.GetBytes(Tag);
+            var valueBytes = value;
 
             // RDLENGTH (2 bytes): 1 (Flags) + 1 (TagLength) + tagBytes.Length + valueBytes.Length
             Stream.WriteUInt16BE(2 + tagBytes.Length + valueBytes.Length);

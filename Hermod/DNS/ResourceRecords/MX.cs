@@ -112,7 +112,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
             var rdLength     = Stream.ReadUInt16BE();
 
-            this.Preference  = (UInt16) ((Stream.ReadByte() << 8) | (Stream.ReadByte() & Byte.MaxValue));
+            this.Preference  = Stream.ReadUInt16BE();
 
             this.Exchange    = DNSTools.ExtractDomainName(Stream);
 
@@ -182,7 +182,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         /// <inheritdoc/>
         protected override String ZoneFileRData()
-            => $"{Preference} {Exchange}";
+            => $"{Preference} {DNSServiceName.ToZoneFileName(Exchange.FullName)}";
 
         #endregion
 

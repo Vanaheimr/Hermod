@@ -103,8 +103,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             var lastExplicitTTL  = (TimeSpan?) null;
             var lastOwner        = (String?)   null;
 
-            foreach (var (line, ownerOmitted, number) in LogicalLines(Text))
+            foreach (var (line, ownerOmitted, number, defect) in LogicalLines(Text))
             {
+
+                if (defect is not null)
+                {
+                    ErrorResponse = $"Line {number}: {defect}";
+                    return false;
+                }
 
                 #region $ORIGIN, $TTL — and the two that are refused by name
 
@@ -123,7 +129,20 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                             return false;
                         }
 
-                        if (!DomainName.TryParseLenient(directive[1], out var newOrigin, out var originError))
+                        // A relative name here is completed like every other one in the
+                        // file, with the origin there is so far.
+                        if (origin is null && !DNSServiceName.IsAbsolute(directive[1]))
+                        {
+                            ErrorResponse = $"Line {number}: the $ORIGIN '{directive[1]}' is relative (RFC 1035 §5.1), and there is no origin yet to complete it with!";
+                            return false;
+                        }
+
+                        if (!DomainName.TryParseLenient(
+                                 origin is null
+                                     ? directive[1]
+                                     : DomainName.Complete(directive[1], origin),
+                                 out var newOrigin,
+                                 out var originError))
                         {
                             ErrorResponse = $"Line {number}: $ORIGIN '{directive[1]}' is not a domain name: {originError}";
                             return false;
@@ -163,14 +182,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
                 #endregion
 
-                var tokens = line.Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
-
-                if (tokens.Length == 0)
-                    continue;
-
                 #region The owner name: stated, or repeated from the record before
 
+                // Nothing but the owner is cut off here. What is left goes to the record
+                // parser as it was written: between quotes every blank counts.
                 String owner;
+                var    rest = line;
 
                 if (ownerOmitted)
                 {
@@ -186,21 +203,27 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 }
                 else
                 {
-                    owner   = tokens[0];
-                    tokens  = tokens[1..];
+                    var length  = LengthOfFirstItem(line);
+                    owner       = line[..length];
+                    rest        = line[length..];
                 }
 
                 // The one place where guessing is worse than failing. A relative
                 // name needs an origin; with none, the older readers took it as
                 // complete, which put "ns1" at the top level and said nothing.
                 // A file has no way to be right about this, so it says so.
-                if (origin is null && owner != "@" && !owner.EndsWith('.'))
+                if (origin is null && owner != "@" && !DNSServiceName.IsAbsolute(owner))
                 {
                     ErrorResponse = $"Line {number}: the owner name '{owner}' is relative (RFC 1035 §5.1), " +
                                     "but the file declares no $ORIGIN and none was given. Taking it as complete " +
                                     "would put the record at the top level instead of in the zone.";
                     return false;
                 }
+
+                // Completed now, for a record further down that omits its owner: that is
+                // the last stated one, whatever a $ORIGIN between them says.
+                if (origin is not null)
+                    owner = DomainName.Complete(owner, origin);
 
                 lastOwner = owner;
 
@@ -212,14 +235,26 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 // stated value"; RFC 2308 §4 added $TTL, which takes precedence
                 // where it is present — so a file with a $TTL does not drift when
                 // one record states a TTL of its own.
-                if (tokens.Length > 0 && ADNSResourceRecord.TryParseZoneFileTimeToLive(tokens[0], out var explicitTTL))
-                    lastExplicitTTL = explicitTTL;
+                // The class may come before the TTL as well as after it.
+                foreach (var item in rest.Split([' ', '\t'], 3, StringSplitOptions.RemoveEmptyEntries).Take(2))
+                {
+
+                    if (ADNSResourceRecord.TryParseZoneFileTimeToLive(item, out var explicitTTL))
+                    {
+                        lastExplicitTTL = explicitTTL;
+                        break;
+                    }
+
+                    if (!ADNSResourceRecord.TryParseDNSQueryClass(item, out _))
+                        break;
+
+                }
 
                 var defaultTTL = dollarTTL ?? lastExplicitTTL ?? DefaultTimeToLive;
 
                 #endregion
 
-                if (!ADNSResourceRecord.TryParseZoneFileString($"{owner} {String.Join(' ', tokens)}",
+                if (!ADNSResourceRecord.TryParseZoneFileString($"{owner} {rest}",
                                                                out var record,
                                                                out var recordError,
                                                                defaultTTL,
@@ -242,115 +277,142 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         #region (private static) LogicalLines(Text)
 
         /// <summary>
-        /// The physical lines of a zone file, with comments removed and records
-        /// that parentheses spread across several lines joined back into one.
+        /// The entries of a zone file, with comments removed and what parentheses or
+        /// quotes spread across several lines joined into one.
         /// </summary>
         /// <remarks>
+        /// <para>
         /// Whether the owner name was omitted has to be decided here and carried
-        /// out, because it is a property of the *physical* line — "if a line begins
-        /// with a blank, then the owner is assumed to be the same as that of the
-        /// previous RR" — and joining lines destroys the evidence.
+        /// out, because it is a property of the *physical* line - "If an entry for an
+        /// RR begins with a blank, then the RR is assumed to be owned by the last
+        /// stated owner" - and joining lines destroys the evidence.
+        /// </para>
+        /// <para>
+        /// Inside quotes nothing has a meaning but the closing one and the backslash
+        /// (RFC 1035 §5.1): not a semicolon, and not the end of a line either, for
+        /// "text literals can contain CRLF within the text". Everything else is left
+        /// as it was written.
+        /// </para>
         /// </remarks>
-        private static IEnumerable<(String Line, Boolean OwnerOmitted, Int32 Number)> LogicalLines(String Text)
+        private static IEnumerable<(String Line, Boolean OwnerOmitted, Int32 Number, String? Defect)> LogicalLines(String Text)
         {
 
-            var joined        = new StringBuilder();
+            var text          = Text ?? "";
+            var entry         = new StringBuilder();
             var depth         = 0;
+            var inQuote       = false;
+            var inComment     = false;
             var ownerOmitted  = false;
-            var startedAt     = 0;
-            var number        = 0;
+            var atStart       = true;
+            var number        = 1;
+            var startedAt     = 1;
 
-            foreach (var physical in (Text ?? "").Split('\n'))
+            for (var i = 0; i <= text.Length; i++)
             {
 
-                number++;
+                var atEnd = i == text.Length;
+                var c     = atEnd ? '\n' : text[i];
 
-                var line = StripComment(physical.TrimEnd('\r'), ref depth);
-
-                if (depth == 0 && joined.Length == 0 && line.Trim().Length == 0)
-                    continue;
-
-                if (joined.Length == 0)
+                if (atStart)
                 {
-                    ownerOmitted  = line.Length > 0 && (line[0] == ' ' || line[0] == '\t');
+                    ownerOmitted  = c is ' ' or '\t';
                     startedAt     = number;
-                }
-                else
-                    joined.Append(' ');
-
-                joined.Append(line.Trim());
-
-                if (depth > 0)
-                    continue;
-
-                var complete = joined.ToString().Trim();
-                joined.Clear();
-
-                if (complete.Length > 0)
-                    yield return (complete, ownerOmitted, startedAt);
-
-            }
-
-            if (joined.Length > 0)
-                yield return (joined.ToString().Trim(), ownerOmitted, startedAt);
-
-        }
-
-        #endregion
-
-        #region (private static) StripComment(Line, ref Depth)
-
-        /// <summary>
-        /// Remove a <c>;</c> comment and track the parenthesis depth, both of which
-        /// stop mattering inside a quoted string — a TXT record is entitled to hold
-        /// a semicolon, and several do.
-        /// </summary>
-        private static String StripComment(String Line, ref Int32 Depth)
-        {
-
-            var result     = new StringBuilder(Line.Length);
-            var inQuote    = false;
-            var isEscaped  = false;
-
-            foreach (var c in Line)
-            {
-
-                if (isEscaped)
-                {
-                    result.Append(c);
-                    isEscaped = false;
-                    continue;
+                    atStart       = false;
                 }
 
-                if (c == '\\')
+                if (c == '\n' && (atEnd || !inQuote))
                 {
-                    result.Append(c);
-                    isEscaped = true;
+
+                    inComment = false;
+
+                    if (!atEnd && depth > 0)
+                    {
+                        entry.Append(' ');
+                        number++;
+                        continue;
+                    }
+
+                    var line = entry.ToString().TrimStart();
+
+                    if (inQuote || depth > 0)
+                        yield return (line, ownerOmitted, startedAt, $"the {(inQuote ? "quotation mark" : "parenthesis")} is never closed!");
+
+                    else if (line.Trim().Length > 0)
+                        yield return (line, ownerOmitted, startedAt, null);
+
+                    entry.Clear();
+                    atStart = true;
+                    number++;
+                    continue;
+
+                }
+
+                if (c == '\n')
+                    number++;
+
+                // The end of a line is CRLF as often as LF.
+                if (inComment || (c == '\r' && !inQuote && (i + 1 == text.Length || text[i + 1] == '\n')))
+                    continue;
+
+                if (c == '\\' && i + 1 < text.Length && text[i + 1] is not ('\r' or '\n'))
+                {
+                    entry.Append(c).Append(text[++i]);
                     continue;
                 }
 
                 if (c == '"')
                     inQuote = !inQuote;
 
-                if (!inQuote)
+                else if (!inQuote)
                 {
 
                     if (c == ';')
-                        break;
+                    {
+                        inComment = true;
+                        continue;
+                    }
 
-                    if (c == '(')
-                        Depth++;
+                    if (c is '(' or ')')
+                    {
 
-                    else if (c == ')')
-                        Depth = Math.Max(0, Depth - 1);
+                        depth += c == '(' ? 1 : -1;
+
+                        if (depth < 0)
+                        {
+                            yield return (entry.ToString(), ownerOmitted, number, "there is a closing parenthesis without an opening one!");
+                            yield break;
+                        }
+
+                        entry.Append(' ');
+                        continue;
+
+                    }
 
                 }
 
-                result.Append(c);
+                entry.Append(c);
 
             }
 
-            return result.ToString();
+        }
+
+        #endregion
+
+        #region (private static) LengthOfFirstItem(Line)
+
+        /// <summary>
+        /// The length of the first item of an entry. A blank behind a backslash is
+        /// part of it: a label may hold one.
+        /// </summary>
+        private static Int32 LengthOfFirstItem(String Line)
+        {
+
+            var index = 0;
+
+            while (index < Line.Length && !Char.IsWhiteSpace(Line[index]))
+                index += Line[index] == '\\' ? 2 : 1;
+
+            return Math.Min(index, Line.Length);
 
         }
 

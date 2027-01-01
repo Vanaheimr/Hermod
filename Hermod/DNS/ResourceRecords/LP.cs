@@ -201,9 +201,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             // §2.4.1.2: "This field MUST NOT have the same value as the owner name
             // of the LP RR instance." The same value in the sense of RFC 4343,
             // which makes two names that differ only in case one name.
-            if (String.Equals(fqdn.FullName.TrimEnd('.'),
-                              Name.FullName.TrimEnd('.'),
-                              StringComparison.OrdinalIgnoreCase))
+            if (DNSNameComparer.Instance.Equals(fqdn.FullName.TrimEnd('.'),
+                                                Name.FullName.TrimEnd('.')))
             {
                 return null;
             }
@@ -227,7 +226,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
             => UnparsedRData is not null
                    ? UnknownRecord.GenericRData(UnparsedRData)
-                   : $"{Preference} {FQDN.FullName}";
+                   : $"{Preference} {DNSServiceName.ToZoneFileName(FQDN.FullName)}";
 
         #endregion
 

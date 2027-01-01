@@ -49,7 +49,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         private const UInt16 NoDefaultALPN  = 2;
         private const UInt16 Port           = 3;
         private const UInt16 IPv4Hint       = 4;
+        private const UInt16 ECH            = 5;
         private const UInt16 IPv6Hint       = 6;
+        private const UInt16 DoHPath        = 7;   // RFC 9461 §5
+        private const UInt16 OHTTP          = 8;   // RFC 9540 §4
 
 
         /// <summary>
@@ -63,7 +66,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                    NoDefaultALPN  => "no-default-alpn",
                    Port           => "port",
                    IPv4Hint       => "ipv4hint",
+                   ECH            => "ech",
                    IPv6Hint       => "ipv6hint",
+                   DoHPath        => "dohpath",
+                   OHTTP          => "ohttp",
                    _              => "key" + Key
                };
 
@@ -80,8 +86,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                    "no-default-alpn"  => NoDefaultALPN,
                    "port"             => Port,
                    "ipv4hint"         => IPv4Hint,
-                   "ech"              => 5,
+                   "ech"              => ECH,
                    "ipv6hint"         => IPv6Hint,
+                   "dohpath"          => DoHPath,
+                   "ohttp"            => OHTTP,
                    _ when KeyName.StartsWith("key", StringComparison.OrdinalIgnoreCase) &&
                           UInt16.TryParse(KeyName[3..], out var keyNum)
                        => keyNum,
@@ -150,12 +158,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                     value = ReadCharacterString(SvcParams, ref i);
                 }
 
-                // A name that is neither registered nor keyNNNNN is passed over,
-                // as it always was.
-                var key = TryParseKey(keyName);
-
-                if (key is null)
-                    continue;
+                // A name that is neither registered nor keyNNNNN stands for no number,
+                // and the record cannot be written. Passed over, it would be another
+                // record than the one that was asked for, with nobody told.
+                var key = TryParseKey(keyName) ?? throw new FormatException($"'{keyName}' is not a SvcParamKey!");
 
                 // The unknown-key form is opaque whatever the number: "the decoded
                 // value SHALL be used as its wire-format encoding" (§2.1), which is
@@ -165,7 +171,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                              keyName.StartsWith("key", StringComparison.OrdinalIgnoreCase) &&
                              Char.IsAsciiDigit(keyName[3]);
 
-                parameters.Add(new SVCParameter(key.Value, opaque ? value : ToWireFormat(key.Value, value, hasValue)));
+                parameters.Add(new SVCParameter(key, opaque ? value : ToWireFormat(key, value, hasValue)));
 
             }
 
@@ -475,6 +481,24 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
                 }
 
+                case OHTTP:
+
+                    // RFC 9540 §4: "Both the presentation and wire-format values for
+                    // the "ohttp" parameter MUST be empty."
+                    if (Value.Length > 0)
+                        throw new FormatException("\"ohttp\" takes no value!");
+
+                    return Value;
+
+                case ECH:
+
+                    // RFC 9848 §3: "In presentation format, the value is the
+                    // ECHConfigList in Base 64 encoding".
+                    if (Value.Length == 0)
+                        throw new FormatException("\"ech\" needs a value!");
+
+                    return Convert.FromBase64String(Encoding.ASCII.GetString(Value));
+
                 default:
                     return Value;
 
@@ -679,7 +703,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 }
 
                 case NoDefaultALPN:
+                case OHTTP:
                     return Wire.Length == 0 ? "" : null;
+
+                case DoHPath:
+                    return Wire.Length > 0
+                               ? "\"" + EscapeValue(Wire) + "\""
+                               : null;
 
                 case Port:
                     return Wire.Length == 2
@@ -703,6 +733,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                     return String.Join(",", addresses);
 
                 }
+
+                case ECH:
+                    return Wire.Length > 0
+                               ? Convert.ToBase64String(Wire)
+                               : null;
 
                 default:
                     return null;

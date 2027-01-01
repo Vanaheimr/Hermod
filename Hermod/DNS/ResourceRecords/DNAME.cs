@@ -143,7 +143,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
             var rdLength = Stream.ReadUInt16BE();
 
-            this.Target = DomainName.Parse(
+            this.Target = DNS.DomainName.FromWire(
                               DNSTools.ExtractName(Stream)
                           );
 
@@ -243,9 +243,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
             Rewritten = null;
 
-            var qnameLabels  = Labels(QName.FullName);
-            var ownerLabels  = Labels(Owner.FullName);
-            var targetLabels = Labels(Target.FullName);
+            var qnameLabels  = QName. Labels.Where(label => label.Length > 0).ToArray();
+            var ownerLabels  = Owner. Labels.Where(label => label.Length > 0).ToArray();
+            var targetLabels = Target.Labels.Where(label => label.Length > 0).ToArray();
 
             // Strictly subordinate: the owner has to be a proper suffix, so a
             // QNAME equal to the owner has no prefix to carry over and is not
@@ -257,7 +257,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
             for (var i = 0; i < ownerLabels.Length; i++)
             {
-                if (!String.Equals(qnameLabels[prefixLength + i], ownerLabels[i], StringComparison.OrdinalIgnoreCase))
+                if (!DNSNameComparer.Instance.Equals(qnameLabels[prefixLength + i], ownerLabels[i]))
                     return DNAMESubstitution.NotSubordinate;
             }
 
@@ -272,26 +272,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             var wireLength = 1;
 
             foreach (var label in result)
-                wireLength += 1 + Encoding.ASCII.GetByteCount(label);
+                wireLength += 1 + DNSLabelText.Encode(label).Length;
 
             if (wireLength > 255)
                 return DNAMESubstitution.ExceedsNameLimit;
 
-            Rewritten = DNSServiceName.Parse(String.Join('.', result) + ".");
+            Rewritten = DNSServiceName.FromLabels(result);
 
             return DNAMESubstitution.Redirected;
 
         }
-
-
-        /// <summary>
-        /// The labels of a name, without the empty one a trailing dot leaves behind.
-        /// </summary>
-        private static String[] Labels(String Name)
-
-            => Name.TrimEnd('.').Length == 0
-                   ? []
-                   : Name.TrimEnd('.').Split('.');
 
         #endregion
 
@@ -341,7 +331,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         /// <inheritdoc/>
         protected override String ZoneFileRData()
-            => Target.ToString();
+            => DNSServiceName.ToZoneFileName(Target.FullName);
 
         #endregion
 

@@ -270,25 +270,35 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS
         }
 
         /// <summary>
-        /// An unassigned fingerprint type cannot be length-checked, so it must be refused.
+        /// Both numbers are registries that grow (RFC 4255 §3.1.1, §3.1.2). One that is not
+        /// known here is kept as the number it is, its fingerprint as long as RDLENGTH says.
+        /// To refuse it would cost the answer, and the fingerprints in it that are known.
         /// </summary>
-        [Test]
-        public void Rejects_UnknownFingerprintTypeOnTheWire()
+        [TestCase((Byte) SSHFP_Algorithm.Ed25519, (Byte) 99,                           48)]
+        [TestCase((Byte) 99,                      (Byte) SSHFP_FingerprintType.SHA256, 32)]
+        public void Keeps_UnknownNumbersOnTheWire(Byte Algorithm, Byte Type, Int32 Length)
         {
-            using var stream = WireStream((Byte) SSHFP_Algorithm.Ed25519, 99, new Byte[32]);
-            Assert.That(() => _ = new SSHFP(DomainName.Parse("host.example.com."), stream),
-                        Throws.Exception);
+
+            using var stream = WireStream(Algorithm, Type, new Byte[Length]);
+
+            var sshfp = new SSHFP(DomainName.Parse("host.example.com."), stream);
+
+            Assert.That((Byte) sshfp.FingerprintAlgorithm,  Is.EqualTo(Algorithm));
+            Assert.That((Byte) sshfp.FingerprintType,       Is.EqualTo(Type));
+            Assert.That(sshfp.Fingerprint,                  Has.Length.EqualTo(Length));
+
         }
 
         /// <summary>
-        /// An algorithm number that is not assigned is refused rather than silently mis-typed.
+        /// What is known has one length only, on the wire as well.
         /// </summary>
-        [Test]
-        public void Rejects_UnknownAlgorithmOnTheWire()
+        [TestCase(SSHFP_FingerprintType.SHA1,   32)]
+        [TestCase(SSHFP_FingerprintType.SHA256, 20)]
+        public void Rejects_WrongFingerprintLengthOnTheWire(SSHFP_FingerprintType Type, Int32 WrongLength)
         {
-            using var stream = WireStream(99, (Byte) SSHFP_FingerprintType.SHA256, new Byte[32]);
+            using var stream = WireStream((Byte) SSHFP_Algorithm.Ed25519, (Byte) Type, new Byte[WrongLength]);
             Assert.That(() => _ = new SSHFP(DomainName.Parse("host.example.com."), stream),
-                        Throws.Exception);
+                        Throws.ArgumentException);
         }
 
         #endregion

@@ -104,7 +104,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
             var rdLength = Stream.ReadUInt16BE();
 
-            this.CName = DomainName.Parse(
+            this.CName = DNS.DomainName.FromWire(
                              DNSTools.ExtractName(Stream)
                          );
 
@@ -168,7 +168,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         /// <inheritdoc/>
         protected override String ZoneFileRData()
-            => CName.ToString();
+            => DNSServiceName.ToZoneFileName(CName.FullName);
 
         #endregion
 

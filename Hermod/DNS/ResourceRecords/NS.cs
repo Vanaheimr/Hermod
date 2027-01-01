@@ -166,7 +166,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         /// <inheritdoc/>
         protected override String ZoneFileRData()
-            => NameServer.ToString();
+            => DNSServiceName.ToZoneFileName(NameServer.FullName);
 
         #endregion
 

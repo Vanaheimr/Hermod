@@ -143,8 +143,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             var rdLength = Stream.ReadUInt16BE();
 
             this.Flags      = Stream.ReadUInt16BE();
-            this.Protocol   = (Byte) (Stream.ReadByte() & Byte.MaxValue);
-            this.Algorithm  = (Byte) (Stream.ReadByte() & Byte.MaxValue);
+            this.Protocol   = Stream.ReadOctet();
+            this.Algorithm  = Stream.ReadOctet();
             this.PublicKey  = DNSTools.ExtractByteArray(Stream, (UInt32) (rdLength - 4));
 
         }
@@ -170,8 +170,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             var rdLength = Stream.ReadUInt16BE();
 
             this.Flags      = Stream.ReadUInt16BE();
-            this.Protocol   = (Byte) (Stream.ReadByte() & Byte.MaxValue);
-            this.Algorithm  = (Byte) (Stream.ReadByte() & Byte.MaxValue);
+            this.Protocol   = Stream.ReadOctet();
+            this.Algorithm  = Stream.ReadOctet();
             this.PublicKey  = DNSTools.ExtractByteArray(Stream, (UInt32) (rdLength - 4));
 
         }
@@ -299,7 +299,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                            TimeToLive,
                            UInt16.Parse(parts[0]),
                            Byte.  Parse(parts[1]),
-                           Byte.  Parse(parts[2]),
+                           DNSSECAlgorithmNumbers.Parse(parts[2]),
                            Convert.FromBase64String(String.Concat(parts[3..]))
                        );
 

@@ -508,59 +508,56 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             var records = new List<IDNSResourceRecord>();
 
             for (var i = 0; i < Count; i++)
+                records.Add(DNSInfo.ReadWithinRDLength(Stream, ParseResourceRecord));
+
+            return records;
+
+        }
+
+        private static IDNSResourceRecord ParseResourceRecord(Stream Stream)
+        {
+
+            var name         = DNSTools.ExtractName(Stream);
+
+            var recordType   = (DNSResourceRecordTypes) Stream.ReadUInt16BE(); //((packet[position++] <<  8) |  packet[position++]);
+            //var queryClass   = (DNSQueryClasses)        stream.ReadUInt16BE(); //((packet[position++] <<  8) |  packet[position++]);
+            //var rawTTL       =                          stream.ReadUInt32BE(); //((packet[position++] << 24) | (packet[position++] << 16) | (packet[position++] << 8) | packet[position++]);
+            //var timeToLive   = TimeSpan.FromSeconds     (rawTTL);
+            //var rdataLength  =                          stream.ReadUInt32BE(); //(UInt16) ((packet[position++] <<  8) |  packet[position++]);
+            //var rdataOffset  = position;
+
+            // RFC 3597 §2: a type this parser has no case for is opaque data,
+            // not a malformed message. Reading it by its outer shape — CLASS,
+            // TTL, RDLENGTH, then RDLENGTH octets — keeps the stream aligned
+            // for whatever follows; throwing here made the server answer
+            // FORMERR to a query whose question it could read perfectly well,
+            // and any record it did not happen to know — a TSIG, a future
+            // type — was enough to trigger it.
+            //
+            // Keeping the record rather than skipping past it is the other
+            // half of §2: "opaque" is a statement about the RDATA, not a
+            // licence to drop the record. The type stays deliberately narrow
+            // here — this is the request path, and a request that carries an
+            // SSHFP has no business making the server run the SSHFP parser.
+            if (recordType is not DNSResourceRecordTypes.A and
+                              not DNSResourceRecordTypes.OPT)
             {
 
-                var name         = DNSTools.ExtractName(Stream);
-
-                var recordType   = (DNSResourceRecordTypes) Stream.ReadUInt16BE(); //((packet[position++] <<  8) |  packet[position++]);
-                //var queryClass   = (DNSQueryClasses)        stream.ReadUInt16BE(); //((packet[position++] <<  8) |  packet[position++]);
-                //var rawTTL       =                          stream.ReadUInt32BE(); //((packet[position++] << 24) | (packet[position++] << 16) | (packet[position++] << 8) | packet[position++]);
-                //var timeToLive   = TimeSpan.FromSeconds     (rawTTL);
-                //var rdataLength  =                          stream.ReadUInt32BE(); //(UInt16) ((packet[position++] <<  8) |  packet[position++]);
-                //var rdataOffset  = position;
-
-                // RFC 3597 §2: a type this parser has no case for is opaque data,
-                // not a malformed message. Reading it by its outer shape — CLASS,
-                // TTL, RDLENGTH, then RDLENGTH octets — keeps the stream aligned
-                // for whatever follows; throwing here made the server answer
-                // FORMERR to a query whose question it could read perfectly well,
-                // and any record it did not happen to know — a TSIG, a future
-                // type — was enough to trigger it.
-                //
-                // Keeping the record rather than skipping past it is the other
-                // half of §2: "opaque" is a statement about the RDATA, not a
-                // licence to drop the record. The type stays deliberately narrow
-                // here — this is the request path, and a request that carries an
-                // SSHFP has no business making the server run the SSHFP parser.
-                if (recordType is not DNSResourceRecordTypes.A and
-                                  not DNSResourceRecordTypes.OPT)
-                {
-
-                    records.Add(
-                        new UnknownRecord(
-                            // ExtractName gives the root name as the empty string,
-                            // which is not a name any parser will take.
-                            DNSServiceName.Parse(name == "" ? "." : name),
-                            recordType,
-                            Stream
-                        )
-                    );
-
-                    continue;
-
-                }
-
-                IDNSResourceRecord record = recordType switch {
-                    DNSResourceRecordTypes.A     => new A      (DNSServiceName.Parse(name), Stream),
-                    DNSResourceRecordTypes.OPT   => new OPT    (DNSServiceName.Parse(name), Stream),
-                    _                            => throw new InvalidDataException($"Unreachable: {recordType}")
-                };
-
-                records.Add(record);
+                return new UnknownRecord(
+                           // ExtractName gives the root name as the empty string,
+                           // which is not a name any parser will take.
+                           DNSServiceName.Parse(name == "" ? "." : name),
+                           recordType,
+                           Stream
+                       );
 
             }
 
-            return records;
+            return recordType switch {
+                DNSResourceRecordTypes.A     => new A      (DNSServiceName.Parse(name), Stream),
+                DNSResourceRecordTypes.OPT   => new OPT    (DNSServiceName.Parse(name), Stream),
+                _                            => throw new InvalidDataException($"Unreachable: {recordType}")
+            };
 
         }
 

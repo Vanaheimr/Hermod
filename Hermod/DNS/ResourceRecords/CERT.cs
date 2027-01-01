@@ -131,7 +131,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
             this.CertType     = Stream.ReadUInt16BE();
             this.KeyTag       = Stream.ReadUInt16BE();
-            this.Algorithm    = (Byte) (Stream.ReadByte() & Byte.MaxValue);
+            this.Algorithm    = Stream.ReadOctet();
             this.Certificate  = DNSTools.ExtractByteArray(Stream, (UInt32)(rdLength - 5));
 
         }
@@ -194,13 +194,37 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 var parts = Data.Split(' ', 4);
                 if (parts.Length < 4) return null;
                 return new CERT(Name, DNSQueryClasses.IN, TimeToLive,
-                                UInt16.Parse(parts[0]),
+                                ParseType(parts[0]),
                                 UInt16.Parse(parts[1]),
-                                Byte.Parse(parts[2]),
+                                DNSSECAlgorithmNumbers.Parse(parts[2]),
                                 Convert.FromBase64String(parts[3]));
             }
             catch { return null; }
         }
+
+        #endregion
+
+        #region (private static) ParseType(Text)
+
+        /// <summary>
+        /// RFC 4398 §2.2: "the type field as an unsigned decimal integer or as a
+        /// mnemonic symbol as listed in Section 2.1".
+        /// </summary>
+        private static UInt16 ParseType(String Text)
+
+            => Text.ToUpperInvariant() switch {
+                   "PKIX"     =>   1,
+                   "SPKI"     =>   2,
+                   "PGP"      =>   3,
+                   "IPKIX"    =>   4,
+                   "ISPKI"    =>   5,
+                   "IPGP"     =>   6,
+                   "ACPKIX"   =>   7,
+                   "IACPKIX"  =>   8,
+                   "URI"      => 253,
+                   "OID"      => 254,
+                   _          => UInt16.Parse(Text)
+               };
 
         #endregion
 

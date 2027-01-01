@@ -15,6 +15,12 @@
  * limitations under the License.
  */
 
+#region Usings
+
+using System.Globalization;
+
+#endregion
+
 namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 {
 
@@ -369,10 +375,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
             var rdLength = Stream.ReadUInt16BE();
 
-            this.Version         = (Byte) (Stream.ReadByte() & Byte.MaxValue);
-            this.Size            = (Byte) (Stream.ReadByte() & Byte.MaxValue);
-            this.HorizPrecision  = (Byte) (Stream.ReadByte() & Byte.MaxValue);
-            this.VertPrecision   = (Byte) (Stream.ReadByte() & Byte.MaxValue);
+            this.Version         = Stream.ReadOctet();
+            this.Size            = Stream.ReadOctet();
+            this.HorizPrecision  = Stream.ReadOctet();
+            this.VertPrecision   = Stream.ReadOctet();
             this.Latitude        = Stream.ReadUInt32BE();
             this.Longitude       = Stream.ReadUInt32BE();
             this.Altitude        = Stream.ReadUInt32BE();
@@ -572,12 +578,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 var mantissa = (encoded >> 4) & 0x0F;
                 var exponent = encoded & 0x0F;
                 var cm       = mantissa * Math.Pow(10, exponent);
-                return (cm / 100.0).ToString("0.##") + "m";
+                return (cm / 100.0).ToString("0.##", CultureInfo.InvariantCulture) + "m";
             }
 
             var latStr  = $"{latDeg} {latMin} {latSecWhole}.{latSecFrac:D3} {(latNorth ? "N" : "S")}";
             var lonStr  = $"{lonDeg} {lonMin} {lonSecWhole}.{lonSecFrac:D3} {(lonEast  ? "E" : "W")}";
-            var altStr  = $"{altM:0.##}m";
+            var altStr  = altM.ToString("0.##", CultureInfo.InvariantCulture) + "m";
 
             return $"{latStr} {lonStr} {altStr} {DecodePrecision(Size)} {DecodePrecision(HorizPrecision)} {DecodePrecision(VertPrecision)}";
 

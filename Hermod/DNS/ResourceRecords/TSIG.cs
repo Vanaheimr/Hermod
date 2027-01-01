@@ -152,7 +152,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
             var rdLength = Stream.ReadUInt16BE();
 
-            this.AlgorithmName  = DNS.DomainName.Parse(
+            this.AlgorithmName  = DNS.DomainName.FromWire(
                                       DNSTools.ExtractName(Stream)
                                   );
 

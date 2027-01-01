@@ -98,6 +98,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// </summary>
         public const Int32                   MaxCharacterStringLength    = 255;
 
+        private readonly Byte[][]                                octets;
         private readonly String[]                                strings;
         private          IReadOnlyDictionary<String, String?>?  keyValues;
 
@@ -148,7 +149,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         {
 
-            this.strings  = ReadStrings(Stream);
+            // RFC 1035 §3.3.14: TXT-DATA is "one or more <character-string>s"; RFC 6763 §6.5
+            // reads them as UTF-8. What goes back on the wire are the octets that came.
+            this.octets   = CharacterStrings.ReadAll(Stream, Stream.ReadUInt16BE());
+            this.strings  = [.. this.octets.Select(CharacterStrings.Decode)];
             this.Text     = String.Concat(this.strings);
 
         }
@@ -171,7 +175,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         {
 
-            this.strings  = ReadStrings(Stream);
+            // RFC 1035 §3.3.14: TXT-DATA is "one or more <character-string>s"; RFC 6763 §6.5
+            // reads them as UTF-8. What goes back on the wire are the octets that came.
+            this.octets   = CharacterStrings.ReadAll(Stream, Stream.ReadUInt16BE());
+            this.strings  = [.. this.octets.Select(CharacterStrings.Decode)];
             this.Text     = String.Concat(this.strings);
 
         }
@@ -204,6 +211,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             ArgumentNullException.ThrowIfNull(RText);
 
             this.strings  = SplitText(RText);
+            this.octets   = [.. this.strings.Select(CharacterStrings.Encode)];
             this.Text     = RText;
 
         }
@@ -236,6 +244,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             ArgumentNullException.ThrowIfNull(RText);
 
             this.strings  = SplitText(RText);
+            this.octets   = [.. this.strings.Select(CharacterStrings.Encode)];
             this.Text     = RText;
 
         }
@@ -266,6 +275,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         {
 
             this.strings  = ValidateStrings(Strings);
+            this.octets   = [.. this.strings.Select(CharacterStrings.Encode)];
             this.Text     = String.Concat(this.strings);
 
         }
@@ -296,6 +306,36 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         {
 
             this.strings  = ValidateStrings(Strings);
+            this.octets   = [.. this.strings.Select(CharacterStrings.Encode)];
+            this.Text     = String.Concat(this.strings);
+
+        }
+
+        #endregion
+
+        #region (internal) TXT(DomainName,     Class, TimeToLive, Octets)
+
+        /// <summary>
+        /// Create a new DNS TXT resource record from the octets of its character-strings.
+        /// </summary>
+        internal TXT(DomainName           DomainName,
+                     DNSQueryClasses      Class,
+                     TimeSpan             TimeToLive,
+                     IEnumerable<Byte[]>  Octets)
+
+            : base(DomainName,
+                   TypeId,
+                   Class,
+                   TimeToLive)
+
+        {
+
+            this.octets   = [.. Octets];
+
+            if (this.octets.Any(text => text.Length > MaxCharacterStringLength))
+                throw new ArgumentException($"A character-string must not exceed {MaxCharacterStringLength} octets!", nameof(Octets));
+
+            this.strings  = [.. this.octets.Select(CharacterStrings.Decode)];
             this.Text     = String.Concat(this.strings);
 
         }
@@ -395,7 +435,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             try
             {
 
-                return IsPresentationFormat(Data, out var strings)
+                return TryReadPresentation(Data, out var strings)
                            ? new TXT(Name, DNSQueryClasses.IN, TimeToLive, strings)
                            : new TXT(Name, DNSQueryClasses.IN, TimeToLive, Data);
 
@@ -426,7 +466,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 // line that was not quoted strings only, and keep the text as it
                 // lay between the outer quotes: "a b" for two strings, a\;b with
                 // its backslash, "a\256b" as six characters.
-                return TryParseCharacterStrings(RData, out var strings)
+                return CharacterStrings.TryParse(RData, out var strings)
                            ? new TXT(Name, DNSQueryClasses.IN, TimeToLive, strings)
                            : null;
 
@@ -455,10 +495,22 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                                                    [NotNullWhen(true)] out List<String>?  Strings)
         {
 
+            Strings = TryReadPresentation(Data, out var octets)
+                          ? [.. octets.Select(CharacterStrings.Decode)]
+                          : null;
+
+            return Strings is not null;
+
+        }
+
+        internal static Boolean TryReadPresentation(String                                 Data,
+                                                    [NotNullWhen(true)] out List<Byte[]>?  Strings)
+        {
+
             Strings = null;
 
             return Data.TrimStart().StartsWith('"') &&
-                   TryParseCharacterStrings(Data, out Strings);
+                   CharacterStrings.TryParse(Data, out Strings);
 
         }
 
@@ -474,25 +526,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         public static String PresentationOf(String Text)
 
             => String.Join(' ',
-                           SplitText(Text).Select(text => $"\"{text.Replace("\\", "\\\\").Replace("\"", "\\\"")}\""));
+                           SplitText(Text).Select(text => CharacterStrings.ToPresentation(CharacterStrings.Encode(text))));
 
         #endregion
 
-
-        #region (private static) ReadStrings(Stream)
-
-        private static String[] ReadStrings(Stream Stream)
-        {
-
-            var rdLength = Stream.ReadUInt16BE();
-
-            // RFC 1035 §3.3.14: TXT-DATA is "one or more <character-string>s";
-            // RFC 6763 §6.5 reads them as UTF-8.
-            return [.. DNSTools.ExtractCharacterStrings(Stream, rdLength, Encoding.UTF8)];
-
-        }
-
-        #endregion
 
         #region (private static) SplitText(Text)
 
@@ -599,171 +636,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         #endregion
 
-        #region (internal static) TryParseCharacterStrings(Text, out Strings)
-
-        /// <summary>
-        /// Read the character-strings of a TXT-shaped RDATA in presentation
-        /// format, each written either way RFC 1035 §5.1 allows.
-        /// </summary>
-        /// <remarks>
-        /// RFC 1035 §5.1: a character-string "is expressed in one or two ways:
-        /// as a contiguous set of characters without interior spaces, or as a
-        /// string beginning with a " and ending with a "". The two may be mixed
-        /// on one line, and the file's two escapes hold in both. A quote ends a
-        /// string written without quotes and starts the next, as it does in
-        /// BIND. Whatever this reader refuses is not read some other way: a
-        /// fallback that took the text as it lay kept backslashes and quotes
-        /// the record never had.
-        /// </remarks>
-        /// <param name="Text">The RDATA as written.</param>
-        /// <param name="Strings">The character-strings, unescaped.</param>
-        internal static Boolean TryParseCharacterStrings(String                                 Text,
-                                                         [NotNullWhen(true)] out List<String>?  Strings)
-        {
-
-            Strings = null;
-
-            var strings  = new List<String>();
-            var current  = new StringBuilder();
-            var i        = 0;
-
-            while (i < Text.Length)
-            {
-
-                if (Char.IsWhiteSpace(Text[i]))
-                {
-                    i++;
-                    continue;
-                }
-
-                var quoted = Text[i] == '"';
-
-                if (quoted)
-                    i++;
-
-                current.Clear();
-
-                while (true)
-                {
-
-                    if (i >= Text.Length)
-                    {
-
-                        // A quoted string ends in a quote, and one that runs out
-                        // first is not one.
-                        if (quoted)
-                            return false;
-
-                        break;
-
-                    }
-
-                    var character = Text[i];
-
-                    if (character == '"')
-                    {
-
-                        // The closing quote of this string, or the opening quote
-                        // of the next one after a string without quotes.
-                        if (quoted)
-                            i++;
-
-                        break;
-
-                    }
-
-                    if (!quoted && Char.IsWhiteSpace(character))
-                        break;
-
-                    if (character == '\\')
-                    {
-
-                        if (!TryParseEscape(Text, ref i, current))
-                            return false;
-
-                        continue;
-
-                    }
-
-                    current.Append(character);
-                    i++;
-
-                }
-
-                strings.Add(current.ToString());
-
-            }
-
-            Strings = strings;
-            return true;
-
-        }
-
-        #endregion
-
-        #region (private static) TryParseEscape(Text, ref Index, Builder)
-
-        /// <summary>
-        /// Read the escape at Text[Index], which is a backslash, append what it
-        /// stands for, and move Index past it.
-        /// </summary>
-        private static Boolean TryParseEscape(String         Text,
-                                              ref Int32      Index,
-                                              StringBuilder  Builder)
-        {
-
-            // A backslash at the very end quotes nothing.
-            if (Index + 1 >= Text.Length)
-                return false;
-
-            var next = Text[Index + 1];
-
-            // RFC 1035 §5.1: "\X where X is any character other than a digit
-            // (0-9), is used to quote that character so that its special
-            // meaning does not apply."
-            if (!Char.IsAsciiDigit(next))
-            {
-                Builder.Append(next);
-                Index += 2;
-                return true;
-            }
-
-            // "\DDD where each D is a digit is the octet corresponding to the
-            // decimal number described by DDD." A digit after the backslash
-            // makes this form, and it has three of them: one or two are neither
-            // form, and a number past 255 is no octet.
-            if (Index + 3 >= Text.Length ||
-                !Char.IsAsciiDigit(Text[Index + 2]) ||
-                !Char.IsAsciiDigit(Text[Index + 3]))
-            {
-                return false;
-            }
-
-            var value = (next           - '0') * 100 +
-                        (Text[Index + 2] - '0') *  10 +
-                        (Text[Index + 3] - '0');
-
-            if (value > 255)
-                return false;
-
-            Builder.Append((Char) value);
-            Index += 4;
-            return true;
-
-        }
-
-        #endregion
-
-
         #region (protected override) ZoneFileRData()
 
         /// <inheritdoc/>
         protected override String ZoneFileRData()
 
-            => String.Join(
-                   ' ',
-                   strings.Select(text => $"\"{text.Replace("\\", "\\\\").Replace("\"", "\\\"")}\"")
-               );
+            => String.Join(' ', octets.Select(CharacterStrings.ToPresentation));
 
         #endregion
 
@@ -780,15 +658,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                                                 Dictionary<String, Int32>?  CompressionOffsets   = null)
         {
 
-            var dataLen = strings.Sum(text => 1 + Encoding.UTF8.GetByteCount(text));
+            var dataLen = octets.Sum(text => 1 + text.Length);
             if (dataLen > UInt16.MaxValue)
                 throw new InvalidOperationException("RDATA exceeds maximum UInt16 length (65535 bytes)!");
 
             // RDLENGTH
             Stream.WriteUInt16BE(dataLen);
 
-            foreach (var text in strings)
-                Stream.WriteUTF8Max255(text);
+            foreach (var text in octets)
+                CharacterStrings.Write(Stream, text);
 
         }
 

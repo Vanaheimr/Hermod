@@ -31,8 +31,6 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
     public static class DNSTools
     {
 
-        private static readonly UTF8Encoding strictUTF8 = new(false, true);
-
         #region (static) SerializeCanonicalName(Name)
 
         /// <summary>
@@ -48,18 +46,24 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         public static Byte[] SerializeCanonicalName(String Name)
         {
 
-            var normalized = Name.ToLowerInvariant().TrimEnd('.');
-
-            if (normalized.Length == 0)
+            if (Name.Length == 0 || Name == ".")
                 return [ 0x00 ];
+
+            if (!DNSServiceName.TryParseLabels(Name, out var labels, out var errorResponse))
+                throw new ArgumentException($"'{Name}' is not a domain name: {errorResponse}", nameof(Name));
 
             using var stream = new MemoryStream();
 
-            foreach (var label in normalized.Split('.'))
+            foreach (var label in labels)
             {
-                var labelBytes = Encoding.ASCII.GetBytes(label);
+
+                // "all uppercase US-ASCII letters [...] are replaced by the
+                // corresponding lowercase US-ASCII letters", and no others
+                // (RFC 4034 §6.2).
+                var labelBytes = DNSLabelText.Encode(DNSServiceName.ASCIICaseFold(label));
                 stream.WriteByte((Byte) labelBytes.Length);
                 stream.Write(labelBytes, 0, labelBytes.Length);
+
             }
 
             // The root label terminates the name.
@@ -144,6 +148,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             if (LengthOfSegment == 0)
                 return [];
 
+            // What is left of an RDLENGTH that is shorter than the fields before it.
+            if (LengthOfSegment > UInt16.MaxValue)
+                throw new InvalidDataException("The RDATA ends within its fixed fields!");
+
             var buffer = new Byte[LengthOfSegment];
             var total  = 0;
 
@@ -179,7 +187,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
 
         public static DomainName     ExtractDomainName    (Stream           DNSStream)
-            => DomainName.    Parse(ExtractName(DNSStream));
+            => DomainName.    FromWire(ExtractName(DNSStream));
 
         public static DNSServiceName ExtractDNSServiceName(Stream           DNSStream)
             => DNSServiceName.Parse(ExtractName(DNSStream));
@@ -252,7 +260,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 if (DNSStream.Read(buffer, 0, lengthByte) != lengthByte)
                     throw new IOException("Unexpected end of stream while reading DNS label");
 
-                dnsNameBuilder.Append(DNSServiceName.EscapeLabel(strictUTF8.GetString(buffer, 0, lengthByte)));
+                dnsNameBuilder.Append(DNSServiceName.EscapeLabel(DNSLabelText.Decode(buffer.AsSpan(0, lengthByte))));
 
             }
 
@@ -446,6 +454,21 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         }
 
 
+
+        /// <summary>
+        /// Read one octet. Stream.ReadByte() says with -1 that there is none, and the low eight
+        /// bits of that are 255: a value nobody sent.
+        /// </summary>
+        public static Byte ReadOctet(this Stream stream)
+        {
+
+            var octet = stream.ReadByte();
+
+            return octet >= 0
+                       ? (Byte) octet
+                       : throw new EndOfStreamException("Unable to read an octet");
+
+        }
 
         public static UInt16 ReadUInt16BE(this Stream stream)
         {

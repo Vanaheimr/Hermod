@@ -131,10 +131,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
             var rdLength = Stream.ReadUInt16BE();
 
-            this.Priority  = (UInt16)            ((Stream.ReadByte() & Byte.MaxValue) << 8 | Stream.ReadByte() & Byte.MaxValue);
-            this.Weight    = (UInt16)            ((Stream.ReadByte() & Byte.MaxValue) << 8 | Stream.ReadByte() & Byte.MaxValue);
-            this.Port      = IPPort.        Parse((Stream.ReadByte() & Byte.MaxValue) << 8 | Stream.ReadByte() & Byte.MaxValue);
-            this.Target    = DNS.DomainName.Parse(DNSTools.ExtractName(Stream));
+            this.Priority  = Stream.ReadUInt16BE();
+            this.Weight    = Stream.ReadUInt16BE();
+            this.Port      = IPPort.        Parse(Stream.ReadUInt16BE());
+            this.Target    = DNS.DomainName.FromWire(DNSTools.ExtractName(Stream));
 
         }
 
@@ -160,10 +160,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
             var rdLength = Stream.ReadUInt16BE();
 
-            this.Priority  = (UInt16)            ((Stream.ReadByte() & Byte.MaxValue) << 8 | Stream.ReadByte() & Byte.MaxValue);
-            this.Weight    = (UInt16)            ((Stream.ReadByte() & Byte.MaxValue) << 8 | Stream.ReadByte() & Byte.MaxValue);
-            this.Port      = IPPort.        Parse((Stream.ReadByte() & Byte.MaxValue) << 8 | Stream.ReadByte() & Byte.MaxValue);
-            this.Target    = DNS.DomainName.Parse(DNSTools.ExtractName(Stream));
+            this.Priority  = Stream.ReadUInt16BE();
+            this.Weight    = Stream.ReadUInt16BE();
+            this.Port      = IPPort.        Parse(Stream.ReadUInt16BE());
+            this.Target    = DNS.DomainName.FromWire(DNSTools.ExtractName(Stream));
 
         }
 
@@ -237,7 +237,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         /// <inheritdoc/>
         protected override String ZoneFileRData()
-            => $"{Priority} {Weight} {Port} {Target}";
+            => $"{Priority} {Weight} {Port} {DNSServiceName.ToZoneFileName(Target.FullName)}";
 
         #endregion
 

@@ -178,8 +178,6 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         #region DNS label presentation helpers
 
-        private static readonly UTF8Encoding strictUTF8 = new(false, true);
-
         internal static Boolean TryParseLabels(String?                              Text,
                                                [NotNullWhen(true)]  out String[]?   Labels,
                                                [NotNullWhen(false)] out String?      ErrorResponse)
@@ -216,6 +214,47 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                     {
                         ErrorResponse = "The DNS service name ends with an incomplete escape sequence!";
                         return false;
+                    }
+
+                    // RFC 1035 §5.1: "\DDD where each D is a digit is the octet
+                    // corresponding to the decimal number described by DDD." More
+                    // than one in a row may be one character, since the octets of
+                    // a label are read as UTF-8.
+                    if (Char.IsAsciiDigit(presentation[i]))
+                    {
+
+                        var octets = new List<Byte>();
+
+                        while (true)
+                        {
+
+                            if (i + 2 >= presentation.Length               ||
+                                !Char.IsAsciiDigit(presentation[i + 1])    ||
+                                !Char.IsAsciiDigit(presentation[i + 2])    ||
+                                !Byte.TryParse(presentation.AsSpan(i, 3), out var octet))
+                            {
+                                ErrorResponse = "An escape sequence of digits in a DNS name must be three digits from 000 to 255!";
+                                return false;
+                            }
+
+                            octets.Add(octet);
+                            i += 2;
+
+                            if (i + 2 < presentation.Length    &&
+                                presentation[i + 1] == '\\'    &&
+                                Char.IsAsciiDigit(presentation[i + 2]))
+                            {
+                                i += 2;
+                                continue;
+                            }
+
+                            break;
+
+                        }
+
+                        label.Append(DNSLabelText.Decode([.. octets]));
+                        continue;
+
                     }
 
                     label.Append(presentation[i]);
@@ -275,7 +314,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
                 try
                 {
-                    labelLength = strictUTF8.GetByteCount(label);
+                    labelLength = DNSLabelText.Encode(label).Length;
                 }
                 catch (EncoderFallbackException)
                 {
@@ -303,7 +342,64 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         }
 
-        private static Boolean IsEscaped(String Text, Int32 Index)
+        /// <summary>
+        /// The labels of a name in its presentation form, as they are written there: an
+        /// escaped dot is part of its label and does not end it. None for the root.
+        /// </summary>
+        /// <remarks>
+        /// For comparing names and for taking labels off one or putting labels before it,
+        /// where the result is a name in the presentation form again. What the labels hold
+        /// is for <see cref="TryParseLabels"/> to say.
+        /// </remarks>
+        /// <param name="Name">A name, with or without the dot of the root.</param>
+        internal static String[] PresentationLabelsOf(String Name)
+        {
+
+            if (Name.Length == 0 || Name == ".")
+                return [];
+
+            // Almost no name has an escape in it, and this is on the way of every query.
+            if (!Name.Contains('\\'))
+                return (Name[^1] == '.' ? Name[..^1] : Name).Split('.');
+
+            var labels = new List<String>();
+            var start  = 0;
+
+            for (var i = 0; i < Name.Length; i++)
+            {
+
+                if (Name[i] == '\\')
+                {
+                    i++;
+                    continue;
+                }
+
+                if (Name[i] == '.')
+                {
+                    labels.Add(Name[start..i]);
+                    start = i + 1;
+                }
+
+            }
+
+            if (start < Name.Length)
+                labels.Add(Name[start..]);
+
+            return [.. labels];
+
+        }
+
+        /// <summary>
+        /// Whether a name is written with the dot of the root at its end: "Domain names
+        /// that end in a dot are called absolute" (RFC 1035 §5.1), and an escaped dot is a
+        /// character of the last label.
+        /// </summary>
+        internal static Boolean IsAbsolute(String Name)
+
+            => Name.Length > 0 && Name[^1] == '.' && !IsEscaped(Name, Name.Length - 1);
+
+
+        internal static Boolean IsEscaped(ReadOnlySpan<Char> Text, Int32 Index)
         {
 
             var slashCount = 0;
@@ -316,9 +412,38 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         }
 
         internal static String EscapeLabel(String Label)
+        {
 
-            => Label.Replace("\\", "\\\\", StringComparison.Ordinal).
-                     Replace(".",  "\\.",   StringComparison.Ordinal);
+            var text = Label.Replace("\\", "\\\\", StringComparison.Ordinal).
+                             Replace(".",  "\\.",   StringComparison.Ordinal);
+
+            if (!text.Any(DNSLabelText.IsOctet))
+                return text;
+
+            // What is not UTF-8 is written as the octets it is. The second half of a
+            // surrogate pair looks the same and belongs to the character before it.
+            var result = new StringBuilder();
+
+            for (var i = 0; i < text.Length; i++)
+            {
+
+                if (Rune.TryGetRuneAt(text, i, out var rune))
+                {
+                    result.Append(rune.ToString());
+                    i += rune.Utf16SequenceLength - 1;
+                }
+
+                else if (DNSLabelText.IsOctet(text[i]))
+                    result.Append('\\').Append(((Int32) text[i] - 0xDC00).ToString("D3"));
+
+                else
+                    result.Append(text[i]);
+
+            }
+
+            return result.ToString();
+
+        }
 
         internal static String ToPresentationName(IEnumerable<String> Labels)
         {
@@ -328,6 +453,42 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             return escapedLabels.Length == 0
                        ? "."
                        : $"{String.Join('.', escapedLabels)}.";
+
+        }
+
+        /// <summary>
+        /// A name as a zone file has to write it, so that reading the file gives the same
+        /// labels again: a space, a quotation mark or a semicolon would end or change what
+        /// stands there, and only ASCII is portable (RFC 1035 §5.1).
+        /// </summary>
+        /// <param name="Name">A name in its presentation form, in which dots and backslashes within a label are escaped already.</param>
+        internal static String ToZoneFileName(String Name)
+        {
+
+            if (Name.All(static character => Char.IsAsciiLetterOrDigit(character) || character is '.' or '-' or '_' or '*' or '/' or '\\'))
+                return Name;
+
+            var text = new StringBuilder();
+
+            foreach (var octet in Encoding.UTF8.GetBytes(Name))
+            {
+
+                if (octet is <= 0x20 or >= 0x7F)
+                    text.Append('\\').Append(octet.ToString("D3"));
+
+                else
+                {
+
+                    if ((Char) octet is '"' or '(' or ')' or ';' or '@' or '$')
+                        text.Append('\\');
+
+                    text.Append((Char) octet);
+
+                }
+
+            }
+
+            return text.ToString();
 
         }
 
@@ -353,7 +514,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// without folding them: a lookup in a cache compares a name with every one in it,
         /// and two new strings each time were most of its cost.
         /// </summary>
-        private static Boolean EqualsASCIICaseFolded(String Text1, String Text2)
+        internal static Boolean EqualsASCIICaseFolded(ReadOnlySpan<Char> Text1, ReadOnlySpan<Char> Text2)
         {
 
             if (Text1.Length != Text2.Length)
@@ -448,7 +609,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             for (var i = 0; i < labels.Length; i++)
             {
 
-                var labelBytes = strictUTF8.GetBytes(labels[i]);
+                var labelBytes = DNSLabelText.Encode(labels[i]);
                 if (labelBytes.Length > 63)
                     throw new ArgumentException("Label too long");
 

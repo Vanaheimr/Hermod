@@ -175,9 +175,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
             var rdLength = Stream.ReadUInt16BE();
 
-            this.CertificateUsage            = (Byte) (Stream.ReadByte() & Byte.MaxValue);
-            this.Selector                    = (Byte) (Stream.ReadByte() & Byte.MaxValue);
-            this.MatchingType                = (Byte) (Stream.ReadByte() & Byte.MaxValue);
+            this.CertificateUsage            = Stream.ReadOctet();
+            this.Selector                    = Stream.ReadOctet();
+            this.MatchingType                = Stream.ReadOctet();
             this.CertificateAssociationData  = DNSTools.ExtractByteArray(Stream, (UInt32)(rdLength - 3));
 
         }

@@ -190,7 +190,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 try
                 {
                     using var stream = new MemoryStream(Gateway);
-                    return DNS.DomainName.ParseLenient(DNSTools.ExtractName(stream));
+                    return DNS.DomainName.FromWire(DNSTools.ExtractName(stream));
                 }
                 catch
                 {
@@ -475,7 +475,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                                                   ? DNSTools.ToZoneFileText(GatewayIPv6.Value)
                                                   : ".",
 
-                              NameGateway  => GatewayName?.FullName                    ?? ".",
+                              NameGateway  => DNSServiceName.ToZoneFileName(GatewayName?.FullName ?? "."),
 
                               _            => "."
 

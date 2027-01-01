@@ -108,9 +108,18 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         public DomainName          Server     { get; }
 
         /// <summary>
-        /// The email address of the person responsible for the domain.
+        /// The mailbox of the person responsible for the domain, as the record holds it:
+        /// "A &lt;domain-name&gt; which specifies the mailbox" (RFC 1035 §3.3.13).
         /// </summary>
-        public SimpleEMailAddress  EMail      { get; }
+        public DomainName          ResponsibleName    { get; }
+
+        /// <summary>
+        /// The email address of the person responsible for the domain: the first label
+        /// of the <see cref="ResponsibleName"/> is its local part, and a dot within that
+        /// label one of the local part's (RFC 1035 §8). Null for a name that is none,
+        /// as the root is, which says that there is nobody to write to.
+        /// </summary>
+        public SimpleEMailAddress? EMail      { get; }
 
         /// <summary>
         /// The serial number of the zone file, which is incremented each time the zone file is updated.
@@ -161,13 +170,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
             //var ss = (Stream as MemoryStream).ToArray().ToHexString();
 
-            this.Server   = DomainName.        Parse(DNSTools.ExtractName(Stream));
-            this.EMail    = SimpleEMailAddress.Parse(DNSTools.ReplaceFirstDotWithAt(DNSTools.ExtractName(Stream)));
-            this.Serial   = (UInt32) ((Stream.ReadByte() & Byte.MaxValue) << 24 | (Stream.ReadByte() & Byte.MaxValue) << 16 | (Stream.ReadByte() & Byte.MaxValue) << 8 | Stream.ReadByte() & Byte.MaxValue);
-            this.Refresh  = TimeSpan.FromSeconds((Stream.ReadByte() & Byte.MaxValue) << 24 | (Stream.ReadByte() & Byte.MaxValue) << 16 | (Stream.ReadByte() & Byte.MaxValue) << 8 | Stream.ReadByte() & Byte.MaxValue);
-            this.Retry    = TimeSpan.FromSeconds((Stream.ReadByte() & Byte.MaxValue) << 24 | (Stream.ReadByte() & Byte.MaxValue) << 16 | (Stream.ReadByte() & Byte.MaxValue) << 8 | Stream.ReadByte() & Byte.MaxValue);
-            this.Expire   = TimeSpan.FromSeconds((Stream.ReadByte() & Byte.MaxValue) << 24 | (Stream.ReadByte() & Byte.MaxValue) << 16 | (Stream.ReadByte() & Byte.MaxValue) << 8 | Stream.ReadByte() & Byte.MaxValue);
-            this.Minimum  = TimeSpan.FromSeconds((Stream.ReadByte() & Byte.MaxValue) << 24 | (Stream.ReadByte() & Byte.MaxValue) << 16 | (Stream.ReadByte() & Byte.MaxValue) << 8 | Stream.ReadByte() & Byte.MaxValue);
+            this.Server           = DNS.DomainName.FromWire(DNSTools.ExtractName(Stream));
+            this.ResponsibleName  = DNS.DomainName.FromWire(DNSTools.ExtractName(Stream));
+            this.EMail            = MailboxOf(ResponsibleName);
+            this.Serial   = Stream.ReadUInt32BE();
+            this.Refresh  = TimeSpan.FromSeconds(Stream.ReadUInt32BE());
+            this.Retry    = TimeSpan.FromSeconds(Stream.ReadUInt32BE());
+            this.Expire   = TimeSpan.FromSeconds(Stream.ReadUInt32BE());
+            this.Minimum  = TimeSpan.FromSeconds(Stream.ReadUInt32BE());
 
         }
 
@@ -206,8 +216,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         {
 
-            this.Server   = Server;
-            this.EMail    = EMail;
+            this.Server           = Server;
+            this.EMail            = EMail;
+            this.ResponsibleName  = NameOf(EMail);
             this.Serial   = Serial;
             this.Refresh  = Refresh;
             this.Retry    = Retry;
@@ -218,8 +229,63 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         #endregion
 
+        #region (private) SOA(DomainName, Class, TimeToLive, Server, ResponsibleName, ...)
+
+        private SOA(DomainName       DomainName,
+                    DNSQueryClasses  Class,
+                    TimeSpan         TimeToLive,
+                    DomainName       Server,
+                    DomainName       ResponsibleName,
+                    UInt32           Serial,
+                    TimeSpan         Refresh,
+                    TimeSpan         Retry,
+                    TimeSpan         Expire,
+                    TimeSpan         Minimum)
+
+            : base(DomainName,
+                   TypeId,
+                   Class,
+                   TimeToLive)
+
+        {
+
+            this.Server           = Server;
+            this.ResponsibleName  = ResponsibleName;
+            this.EMail            = MailboxOf(ResponsibleName);
+            this.Serial           = Serial;
+            this.Refresh          = Refresh;
+            this.Retry            = Retry;
+            this.Expire           = Expire;
+            this.Minimum          = Minimum;
+
+        }
+
         #endregion
 
+        #endregion
+
+
+        #region (private static) MailboxOf(Name) / NameOf(EMail)
+
+        /// <summary>
+        /// The mailbox a domain name encodes: "The DNS encodes the &lt;local-part&gt; as a
+        /// single label, and encodes the &lt;mail-domain&gt; as a domain name" (RFC 1035 §8).
+        /// </summary>
+        private static SimpleEMailAddress? MailboxOf(DomainName Name)
+
+            => Name.Labels.Count > 1
+                   ? SimpleEMailAddress.TryParse($"{Name.Labels[0]}@{String.Join('.', Name.Labels.Skip(1))}")
+                   : null;
+
+
+        /// <summary>
+        /// The domain name that encodes a mailbox: see <see cref="MailboxOf"/>.
+        /// </summary>
+        private static DomainName NameOf(SimpleEMailAddress EMail)
+
+            => DNS.DomainName.ParseLenient($"{DNSServiceName.EscapeLabel(EMail.User)}.{EMail.Domain.TrimEnd('.')}.");
+
+        #endregion
 
         #region (static) TryParseFromJSON(Name, TimeToLive, Data)
 
@@ -238,15 +304,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 var parts = Data.Split(' ');
                 return new SOA(Name, DNSQueryClasses.IN, TimeToLive,
                                DNS.DomainName.ParseLenient(parts[0], Origin),
-                               // The RNAME is a domain name like any other — RFC 1035 §3.3.13 — and
-                               // so it may be relative. It becomes a mailbox only after the
-                               // origin has had its say; the other order turns "hostmaster"
-                               // into a name with no dot to put the @ in.
-                               SimpleEMailAddress.Parse(
-                                   DNSTools.ReplaceFirstDotWithAt(
-                                       DNS.DomainName.ParseLenient(parts[1], Origin).FullName.TrimEnd('.')
-                                   )
-                               ),
+                               // The RNAME is a domain name like any other (RFC 1035 §3.3.13), and
+                               // so it may be relative, and the root when there is nobody to name.
+                               DNS.DomainName.ParseLenient(parts[1], Origin),
                                // The serial is a number and the four after it are
                                // durations, which is why only the four take units.
                                UInt32.Parse(parts[2]),
@@ -270,7 +330,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         /// <inheritdoc/>
         protected override String ZoneFileRData()
-            => $"{Server} {EMail.ToString().Replace("@", ".")}. {Serial} {(Int32) Refresh.TotalSeconds} {(Int32) Retry.TotalSeconds} {(Int32) Expire.TotalSeconds} {(Int32) Minimum.TotalSeconds}";
+            => $"{DNSServiceName.ToZoneFileName(Server.FullName)} {DNSServiceName.ToZoneFileName(ResponsibleName.FullName)} {Serial} {(UInt32) Refresh.TotalSeconds} {(UInt32) Retry.TotalSeconds} {(UInt32) Expire.TotalSeconds} {(UInt32) Minimum.TotalSeconds}";
 
         #endregion
 
@@ -300,7 +360,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
             // RNAME (responsible person's mailbox, domain-name with compression)
             var rnameOffset = (Int32) Stream.Position + 2 + (Int32) tempStream.Position;  // Update offset
-            EMail.ToString().Replace("@", ".").Serialize(
+            ResponsibleName.Serialize(
                 tempStream,
                 rnameOffset,
                 UseCompression,
@@ -338,7 +398,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             => String.Concat(
                    $"SOA({DomainName}, ",
                    $"Server: {Server}, ",
-                   $"Email: {EMail}, ",
+                   $"Email: {EMail?.ToString() ?? ResponsibleName.FullName}, ",
                    $"Serial: {Serial}, ",
                    $"Refresh: {Refresh}, ",
                    $"Retry: {Retry}, ",

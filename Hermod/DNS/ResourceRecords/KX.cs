@@ -255,7 +255,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
             => UnparsedRData is not null
                    ? UnknownRecord.GenericRData(UnparsedRData)
-                   : $"{Preference} {Exchanger.FullName}";
+                   : $"{Preference} {DNSServiceName.ToZoneFileName(Exchanger.FullName)}";
 
         #endregion
 

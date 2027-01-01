@@ -129,8 +129,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             var rdLength = Stream.ReadUInt16BE();
 
             this.Serial         = Stream.ReadUInt32BE();
-            this.Scheme         = (Byte) (Stream.ReadByte() & Byte.MaxValue);
-            this.HashAlgorithm  = (Byte) (Stream.ReadByte() & Byte.MaxValue);
+            this.Scheme         = Stream.ReadOctet();
+            this.HashAlgorithm  = Stream.ReadOctet();
             this.Digest         = DNSTools.ExtractByteArray(Stream, (UInt32)(rdLength - 6));
 
         }

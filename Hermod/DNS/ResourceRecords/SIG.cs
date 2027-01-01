@@ -134,8 +134,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             var startPos = Stream.Position;
 
             this.TypeCovered          = (DNSResourceRecordTypes) Stream.ReadUInt16BE();
-            this.Algorithm            = (Byte) (Stream.ReadByte() & Byte.MaxValue);
-            this.Labels               = (Byte) (Stream.ReadByte() & Byte.MaxValue);
+            this.Algorithm            = Stream.ReadOctet();
+            this.Labels               = Stream.ReadOctet();
             this.OriginalTTL          = Stream.ReadUInt32BE();
             this.SignatureExpiration  = Stream.ReadUInt32BE();
             this.SignatureInception   = Stream.ReadUInt32BE();
@@ -172,8 +172,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             var startPos = Stream.Position;
 
             this.TypeCovered          = (DNSResourceRecordTypes) Stream.ReadUInt16BE();
-            this.Algorithm            = (Byte) (Stream.ReadByte() & Byte.MaxValue);
-            this.Labels               = (Byte) (Stream.ReadByte() & Byte.MaxValue);
+            this.Algorithm            = Stream.ReadOctet();
+            this.Labels               = Stream.ReadOctet();
             this.OriginalTTL          = Stream.ReadUInt32BE();
             this.SignatureExpiration  = Stream.ReadUInt32BE();
             this.SignatureInception   = Stream.ReadUInt32BE();
@@ -320,7 +320,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             // comes out as TYPE0 without needing a case of its own.
             var covered    = TypeName(TypeCovered);
 
-            return $"{covered} {Algorithm} {Labels} {OriginalTTL} {expiration} {inception} {KeyTag} {SignerName} {Convert.ToBase64String(Signature)}";
+            return $"{covered} {Algorithm} {Labels} {OriginalTTL} {expiration} {inception} {KeyTag} {DNSServiceName.ToZoneFileName(SignerName.FullName)} {Convert.ToBase64String(Signature)}";
 
         }
 

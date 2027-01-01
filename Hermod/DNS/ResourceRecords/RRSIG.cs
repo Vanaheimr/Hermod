@@ -170,14 +170,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             var startPos  = Stream.Position;
 
             this.TypeCovered          = (DNSResourceRecordTypes) Stream.ReadUInt16BE();
-            this.Algorithm            = (Byte) (Stream.ReadByte() & Byte.MaxValue);
-            this.Labels               = (Byte) (Stream.ReadByte() & Byte.MaxValue);
+            this.Algorithm            = Stream.ReadOctet();
+            this.Labels               = Stream.ReadOctet();
             this.OriginalTTL          = Stream.ReadUInt32BE();
             this.SignatureExpiration   = Stream.ReadUInt32BE();
             this.SignatureInception    = Stream.ReadUInt32BE();
             this.KeyTag               = Stream.ReadUInt16BE();
 
-            this.SignerName           = DNS.DomainName.Parse(
+            this.SignerName           = DNS.DomainName.FromWire(
                                            DNSTools.ExtractName(Stream)
                                        );
 
@@ -271,7 +271,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 var signerName = parts[7];
                 return new RRSIG(Name, DNSQueryClasses.IN, TimeToLive,
                                  typeCovered,
-                                 Byte.Parse(parts[1]), Byte.Parse(parts[2]),
+                                 DNSSECAlgorithmNumbers.Parse(parts[1]), Byte.Parse(parts[2]),
                                  UInt32.Parse(parts[3]), signatureExpiration, signatureInception,
                                  UInt16.Parse(parts[6]),
                                  DNS.DomainName.ParseLenient(signerName, Origin),
@@ -324,7 +324,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             // mnemonic. When the mnemonic is not known, the TYPE representation as
             // described in [RFC3597], Section 5, MUST be used." TypeName is that
             // rule, and the record header two lines up has always used it.
-            return $"{TypeName(TypeCovered)} {Algorithm} {Labels} {OriginalTTL} {expiration} {inception} {KeyTag} {SignerName} {Convert.ToBase64String(Signature)}";
+            return $"{TypeName(TypeCovered)} {Algorithm} {Labels} {OriginalTTL} {expiration} {inception} {KeyTag} {DNSServiceName.ToZoneFileName(SignerName.FullName)} {Convert.ToBase64String(Signature)}";
         }
 
         #endregion

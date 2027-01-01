@@ -115,7 +115,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// (e.g. "www" for "www.example.com.")
         /// </summary>
         public String                 ShortName
-            => FullName.Substring(0, FullName.IndexOf('.'));
+            => DNSServiceName.PresentationLabelsOf(FullName).FirstOrDefault() ?? "";
 
         /// <summary>
         /// The labels of this domain.
@@ -213,7 +213,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         protected DomainName(params String[] DomainLabels)
         {
 
-            this.FullName  = DomainLabels.AggregateWith('.') + ".";
+            this.FullName  = DNSServiceName.ToPresentationName(DomainLabels);
             this.labels    = DomainLabels;
 
         }
@@ -243,10 +243,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         #region ParseLenient(Text)
 
         /// <summary>
-        /// Parse the given text as a resource record owner name read from a DNS
-        /// response, tolerating the two label forms a hostname never has: underscore
-        /// labels (e.g. "_dmarc.example.com") and a leading wildcard
-        /// (e.g. "*.example.com").
+        /// Parse the given text as the name of a resource record, whose labels may hold
+        /// anything (RFC 2181 §11): "_dmarc.example.com", "*.example.com", and
+        /// "0/25.2.0.192.in-addr.arpa" (RFC 2317 §4). A dot or a backslash within a label
+        /// is written with a backslash before it, and any octet as \DDD (RFC 1035 §5.1).
         /// </summary>
         /// <param name="Text">The text representation of a domain name.</param>
         public static DomainName ParseLenient(String Text)
@@ -255,8 +255,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             if (TryParse(Text,
                          out var domainName,
                          out var errorResponse,
-                         AllowUnderscoreLabels:  true,
-                         AllowWildcardLabel:     true))
+                         AnyLabels:  true))
             {
                 return domainName;
             }
@@ -323,22 +322,35 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         public static DomainName ParseLenient(String Text, DomainName? Origin)
         {
 
-            if (Origin is null)
-                return ParseLenient(Text);
+            return Origin is null
+                       ? ParseLenient(Text)
+                       : ParseLenient(Complete(Text, Origin));
+
+        }
+
+        #endregion
+
+        #region (internal) Complete(Text, Origin)
+
+        /// <summary>
+        /// The text of a name completed with the current origin where it is relative
+        /// (RFC 1035 §5.1). Whether the result is a name is for the parser to say:
+        /// one that fits by itself can be too long with the origin.
+        /// </summary>
+        internal static String Complete(String Text, DomainName Origin)
+        {
 
             var text = Text?.Trim() ?? "";
 
             if (text == "@")
-                return Origin;
+                return Origin.FullName;
 
-            if (text.EndsWith('.'))
-                return ParseLenient(text);
+            if (DNSServiceName.IsAbsolute(text))
+                return text;
 
-            var origin = Origin.FullName;
-
-            return ParseLenient(origin == "."
-                                    ? $"{text}."
-                                    : $"{text}.{origin}");
+            return Origin.FullName == "."
+                       ? $"{text}."
+                       : $"{text}.{Origin.FullName}";
 
         }
 
@@ -347,10 +359,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         #region TryParseLenient(Text, out DomainName, out ErrorResponse)
 
         /// <summary>
-        /// Try to parse the given text as a resource record name, tolerating the
-        /// two label forms a hostname never has: underscore labels
-        /// (e.g. "_dmarc.example.com") and a leading wildcard
-        /// (e.g. "*.example.com").
+        /// Try to parse the given text as the name of a resource record, whose labels
+        /// may hold anything (RFC 2181 §11): see <see cref="ParseLenient(String)"/>.
         /// </summary>
         /// <remarks>
         /// The non-throwing half of <see cref="ParseLenient(String)"/>, and the
@@ -368,8 +378,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             => TryParse(Text,
                         out DomainName,
                         out ErrorResponse,
-                        AllowUnderscoreLabels:  true,
-                        AllowWildcardLabel:     true);
+                        AnyLabels:  true);
 
         #endregion
 
@@ -406,31 +415,52 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             => TryParse(Text,
                         out DomainName,
                         out ErrorResponse,
-                        AllowUnderscoreLabels:  false,
-                        AllowWildcardLabel:     false);
+                        AnyLabels:  false);
 
         #endregion
 
-        #region (private) TryParse(Text, out DomainName, out ErrorResponse, AllowUnderscoreLabels)
+        #region (private) TryParse(Text, out DomainName, out ErrorResponse, AnyLabels)
 
         /// <summary>
-        /// Parse the given string as a domain name (RFC 1035), optionally tolerating underscore
-        /// labels for resource record owner names read from the wire (e.g. "_dmarc.example.com").
+        /// Parse the given string as a hostname (RFC 1035 §2.3.1, RFC 1123 §2.1), or as the
+        /// name of a resource record (RFC 2181 §11).
         /// </summary>
         /// <param name="Text">The text representation of a domain name.</param>
         /// <param name="DomainName">The parsed domain name.</param>
         /// <param name="ErrorResponse">An optional error response in case the parsing fails.</param>
-        /// <param name="AllowUnderscoreLabels">Whether to tolerate underscore ('_') labels.</param>
-        /// <param name="AllowWildcardLabel">Whether to tolerate a leading wildcard ('*') label.</param>
+        /// <param name="AnyLabels">Whether the labels are those of a resource record name, which may hold anything (RFC 2181 §11), rather than those of a hostname.</param>
         private static Boolean TryParse(String                                Text,
                                         [NotNullWhen(true)]  out DomainName?  DomainName,
                                         [NotNullWhen(false)] out String?      ErrorResponse,
-                                        Boolean                               AllowUnderscoreLabels,
-                                        Boolean                               AllowWildcardLabel)
+                                        Boolean                               AnyLabels)
         {
 
             DomainName     = null;
             ErrorResponse  = null;
+
+            // A resource record name, and not a hostname. RFC 2181 §11: "any binary
+            // string whatever can be used as the label of any resource record", and
+            // "Implementations of the DNS protocols must not place any restrictions on
+            // the labels that can be used". What is left to check is what the wire format
+            // can hold: labels of 1 to 63 octets, 255 octets in all.
+            if (AnyLabels)
+            {
+
+                Text = Text?.Trim() ?? "";
+
+                if (Text == ".")
+                {
+                    DomainName = new DomainName(".");
+                    return true;
+                }
+
+                if (!DNSServiceName.TryParseLabels(Text, out var anyLabels, out ErrorResponse))
+                    return false;
+
+                DomainName = new DomainName(anyLabels);
+                return true;
+
+            }
 
             // RFC 1035 §2.3.3: "When you receive a domain name or label, you should
             // preserve its case." The case of a name is therefore carried through
@@ -455,49 +485,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             // length octet and the wire form is exactly one octet longer than the text:
             // the octet the root contributes. Labels are ASCII here, because the regex
             // below accepts nothing else, so a character is an octet.
-            //
-            // The regex carries a length lookahead of its own, but it is applied to the
-            // name with a leading wildcard label already removed, and so measures two
-            // octets too few for exactly the names TryParseLenient exists to accept.
             if (Text.Length + 1 > 255)
             {
                 ErrorResponse = "The given domain name exceeds the maximum wire length of 255 octets!";
                 return false;
             }
 
-            // RFC 4592 §2.1.1: a wildcard domain name is one whose leftmost label is a
-            // single asterisk. It is an ordinary label as far as the wire format is
-            // concerned, and it does reach a client — the NSEC and RRSIG records that
-            // prove a wildcard match carry one — so an owner name read from a response
-            // has to be able to hold it.
-            //
-            // Only the leftmost position is accepted. An asterisk anywhere else does
-            // not make a wildcard (§2.1.1 again); such a name is legal on the wire but
-            // has no business being produced by this API, so it is left rejected. The
-            // asterisk is validated here and removed before the regex, which describes
-            // hostname labels and would otherwise have to be duplicated a third time.
-            //
-            // The root has a wildcard like every other name: "*.", the asterisk label
-            // and nothing after it. RFC 5155 §8.4 needs it by name — "the name formed
-            // by prepending the asterisk label to the closest encloser" — whenever a
-            // name error is proven at the root, and what the strip leaves of it is the
-            // root itself rather than an empty string the regex refuses (finding 76).
-            var textToValidate = Text;
-
-            if (AllowWildcardLabel && textToValidate.StartsWith("*."))
-                textToValidate = textToValidate.Length == 2 ? "." : textToValidate[2..];
-
-            if (textToValidate != ".")
+            if (Text != "." && !DomainNameRegExpr.IsMatch(Text))
             {
-                var regExpr = AllowUnderscoreLabels
-                                  ? DomainNameWithUnderscoresRegExpr
-                                  : DomainNameRegExpr;
-
-                if (!regExpr.IsMatch(textToValidate))
-                {
-                    ErrorResponse = "The given domain name does not match the required format!";
-                    return false;
-                }
+                ErrorResponse = "The given domain name does not match the required format!";
+                return false;
             }
 
             var labels = Text.TrimEnd('.').Split('.');
@@ -547,7 +544,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             if (other is null)
                 return false;
 
-            return FullName.EndsWith(other.FullName, StringComparison.OrdinalIgnoreCase);
+            // A name ends where a label ends: "notexample.com." is not below "example.com.".
+            var labels  = DNSServiceName.PresentationLabelsOf(FullName);
+            var above   = DNSServiceName.PresentationLabelsOf(other.FullName);
+
+            return labels.Length >= above.Length &&
+                   labels[^above.Length..].SequenceEqual(above, DNSNameComparer.Instance);
 
         }
 
@@ -566,7 +568,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             // on the dictionary's comparer keeps this correct no matter how the caller
             // constructed it. Only the key is folded — the labels written below keep their
             // original case, which is what preserves it on the wire (RFC 1035 §2.3.3).
-            var compressionKey = FullName.ToLowerInvariant();
+            var compressionKey = DNSServiceName.ASCIICaseFold(FullName);
 
             // Root domain. A name parsed from "." (or "") has no real labels; depending on the
             // parse path it is represented either as an empty label set or as a single empty
@@ -598,14 +600,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             for (var i = 0; i < labels.Length; i++)
             {
 
-                var labelBytes = Encoding.ASCII.GetBytes(labels[i]);
+                var labelBytes = DNSLabelText.Encode(labels[i]);
                 if (labelBytes.Length > 63)
                     throw new ArgumentException("Label too long");
 
                 // RFC 1035 §4.1.4: a pointer carries a 14-bit offset, so anything at or
                 // beyond 16384 can never be pointed at. Recording it would emit a pointer
                 // with the high bits silently truncated, corrupting the message.
-                var suffixKey = String.Join('.', labels.Skip(i)).ToLowerInvariant() + ".";
+                var suffixKey = DNSServiceName.ASCIICaseFold(DNSServiceName.ToPresentationName(labels.Skip(i)));
                 if (offset <= 0x3FFF && !Offsets.ContainsKey(suffixKey))
                     Offsets[suffixKey] = offset;
 
@@ -650,7 +652,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         public static Boolean operator == (DomainName DomainName1,
                                            String     DomainName2)
 
-            => DomainName1.FullName.Equals(DomainName2, StringComparison.OrdinalIgnoreCase);
+            => DNSNameComparer.Instance.Equals(DomainName1.FullName, DomainName2);
 
         #endregion
 
@@ -680,7 +682,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         public static Boolean operator != (DomainName DomainName1,
                                            String     DomainName2)
 
-            => !DomainName1.FullName.Equals(DomainName2, StringComparison.OrdinalIgnoreCase);
+            => !DNSNameComparer.Instance.Equals(DomainName1.FullName, DomainName2);
 
         #endregion
 
@@ -776,9 +778,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 throw new ArgumentNullException(nameof(DomainName), "The given domain name must not be null!");
 
             // RFC 4343: domain names compare without regard to case.
-            return String.Compare(FullName,
-                                  DomainName.FullName,
-                                  StringComparison.OrdinalIgnoreCase);
+            return DNSNameComparer.Instance.Compare(FullName, DomainName.FullName);
 
         }
 
@@ -813,9 +813,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
                // RFC 4343: "example.com" and "EXAMPLE.COM" are the same name. This must
                // agree with GetHashCode(), which has always hashed case-insensitively.
-               String.Equals(FullName,
-                             DomainName.FullName,
-                             StringComparison.OrdinalIgnoreCase);
+               DNSNameComparer.Instance.Equals(FullName, DomainName.FullName);
 
         #endregion
 
@@ -828,7 +826,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// </summary>
         public override Int32 GetHashCode()
 
-            => FullName.GetHashCode(StringComparison.OrdinalIgnoreCase);
+            => DNSNameComparer.Instance.GetHashCode(FullName);
 
         #endregion
 

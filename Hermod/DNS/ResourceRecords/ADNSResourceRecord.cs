@@ -302,7 +302,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                     DNSResourceRecordTypes.LP          => LP.        TryParseFromJSON(DomainName, TimeToLive, RData, Origin),
                     DNSResourceRecordTypes.EUI48       => EUI48.     TryParseFromJSON(DomainName, TimeToLive, RData),
                     DNSResourceRecordTypes.EUI64       => EUI64.     TryParseFromJSON(DomainName, TimeToLive, RData),
-                    DNSResourceRecordTypes.CAA         => CAA.       TryParseFromJSON(DomainName, TimeToLive, RData),
+                    DNSResourceRecordTypes.CAA         => CAA.       TryParseFromJSON(DomainName, TimeToLive, RData) is CAA { HasTextForm: true } caa ? caa : null,
 
                     DNSResourceRecordTypes.TKEY        => TryParseTKEYFromZoneFile   (DomainName, Class, TimeToLive, RData),
                     DNSResourceRecordTypes.TSIG        => TryParseTSIGFromZoneFile   (DomainName, Class, TimeToLive, RData),
@@ -420,9 +420,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         #endregion
 
-        #region (private static) TokenizeZoneFileString(ZoneFileString)
+        #region (internal static) TokenizeZoneFileString(ZoneFileString)
 
-        private static List<String> TokenizeZoneFileString(String ZoneFileString)
+        internal static List<String> TokenizeZoneFileString(String ZoneFileString)
         {
 
             var tokens      = new List<String>();
@@ -737,7 +737,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         #region (private static) TryParseDNSQueryClass(Text, out Class)
 
-        private static Boolean TryParseDNSQueryClass(String               Text,
+        internal static Boolean TryParseDNSQueryClass(String               Text,
                                                      out DNSQueryClasses  Class)
         {
 
@@ -1028,16 +1028,23 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             ErrorResponse   = null;
 
             var tokens = TokenizeZoneFileString(ZoneFileString);
-            if (tokens.Count < 4)
+
+            // RFC 1035 §5.1: "The RR begins with optional TTL and class fields, followed
+            // by a type and RDATA field". A type is the one thing every record has to
+            // state; whether it may go without RDATA is asked below.
+            if (tokens.Count < 2)
             {
-                ErrorResponse = "The given zone-file resource record must contain at least name, class, type and RDATA!";
+                ErrorResponse = "The given zone-file resource record must contain at least a name, a type and its RDATA!";
                 return false;
             }
 
             var ownerNameText = tokens[0];
 
             if (!DNSServiceName.TryParse(ownerNameText, out var dnsServiceName, out ErrorResponse))
+            {
+                ErrorResponse = $"The owner name '{ownerNameText}' is not a domain name: {ErrorResponse}";
                 return false;
+            }
 
             // Lenient, because this is a resource record name and not a hostname.
             // RFC 2181 §11: "any binary string whatever can be used as the label
@@ -1059,7 +1066,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             if (Origin is not null)
             {
 
-                var absolute = DNS.DomainName.ParseLenient(ownerNameText, Origin).FullName;
+                var absolute = DNS.DomainName.Complete(ownerNameText, Origin);
 
                 // With an origin in hand, the name that has to be valid is the
                 // completed one and not the fragment written on the line. Judging
@@ -1183,7 +1190,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// Format: &lt;name&gt; &lt;TTL&gt; &lt;class&gt; &lt;type&gt; &lt;rdata&gt;
         /// </summary>
         public virtual String ToZoneFileString()
-            => $"{DomainName,-24} {(Int32) TimeToLive.TotalSeconds,-7} {ClassName(Class),-4} {TypeName(Type),-10} {ZoneFileRData()}";
+            => $"{DNSServiceName.ToZoneFileName(DomainName.FullName),-24} {(Int32) TimeToLive.TotalSeconds,-7} {ClassName(Class),-4} {TypeName(Type),-10} {ZoneFileRData()}";
 
 
         /// <summary>
@@ -1270,6 +1277,41 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             }
 
             return false;
+
+        }
+
+        /// <summary>
+        /// Read a DNS type bit map, and refuse one that cannot be taken apart: each block has a
+        /// bitmap length "from 1 to 32" and that many octets, and the blocks are "in increasing
+        /// numerical order" (RFC 4034 §4.1.2).
+        /// </summary>
+        /// <param name="Stream">A stream positioned at the beginning of the bit map.</param>
+        /// <param name="Length">The octets left of the RDATA.</param>
+        protected static Byte[] ReadTypeBitMaps(Stream Stream, Int32 Length)
+        {
+
+            if (Length < 0)
+                throw new InvalidDataException("The RDATA ends before its type bit map begins!");
+
+            var typeBitMaps  = DNSTools.ExtractByteArray(Stream, (UInt32) Length);
+            var window       = -1;
+
+            for (var offset = 0; offset < typeBitMaps.Length; offset += 2 + typeBitMaps[offset + 1])
+            {
+
+                if (offset + 2 > typeBitMaps.Length                            ||
+                    typeBitMaps[offset]     <= window                          ||
+                    typeBitMaps[offset + 1] is 0 or > 32                       ||
+                    offset + 2 + typeBitMaps[offset + 1] > typeBitMaps.Length)
+                {
+                    throw new InvalidDataException($"The type bit map is malformed at octet {offset}!");
+                }
+
+                window = typeBitMaps[offset];
+
+            }
+
+            return typeBitMaps;
 
         }
 

@@ -83,6 +83,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// </summary>
         public const DNSResourceRecordTypes TypeId = DNSResourceRecordTypes.SPF;
 
+        private readonly Byte[][] octets;
+
         #endregion
 
         #region Properties
@@ -112,11 +114,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         {
 
-            var rdLength = Stream.ReadUInt16BE();
-
             // RFC 7208 §3.1: SPF shares the TXT RDATA format — one or more
-            // <character-string>s, concatenated. It is not a domain name.
-            this.Rules = String.Concat(DNSTools.ExtractCharacterStrings(Stream, rdLength));
+            // <character-string>s. Read as rules they are one text; the record
+            // keeps them as they came, because a signature covers where one ends
+            // and the next begins.
+            this.octets  = CharacterStrings.ReadAll(Stream, Stream.ReadUInt16BE());
+            this.Rules   = String.Concat(this.octets.Select(CharacterStrings.Decode));
 
         }
 
@@ -143,7 +146,36 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         {
 
-            this.Rules = RText;
+            this.Rules   = RText;
+            this.octets  = [.. CharacterStrings.Encode(RText).Chunk(CharacterStrings.MaxLength)];
+
+        }
+
+        #endregion
+
+        #region (internal) SPF(DomainName, Class, TimeToLive, Octets)
+
+        /// <summary>
+        /// Create a new DNS SPF resource record from the octets of its character-strings.
+        /// </summary>
+        internal SPF(DomainName           DomainName,
+                     DNSQueryClasses      Class,
+                     TimeSpan             TimeToLive,
+                     IEnumerable<Byte[]>  Octets)
+
+            : base(DomainName,
+                   TypeId,
+                   Class,
+                   TimeToLive)
+
+        {
+
+            this.octets  = [.. Octets];
+
+            if (this.octets.Any(text => text.Length > CharacterStrings.MaxLength))
+                throw new ArgumentException($"A character-string must not exceed {CharacterStrings.MaxLength} octets!", nameof(Octets));
+
+            this.Rules   = String.Concat(this.octets.Select(CharacterStrings.Decode));
 
         }
 
@@ -169,8 +201,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
                 // Google's bare text, or Cloudflare's presentation format: see
                 // TXT.TryParseFromJSON.
-                return TXT.IsPresentationFormat(Data, out var strings)
-                           ? new SPF(Name, DNSQueryClasses.IN, TimeToLive, String.Concat(strings))
+                return TXT.TryReadPresentation(Data, out var strings)
+                           ? new SPF(Name, DNSQueryClasses.IN, TimeToLive, strings)
                            : new SPF(Name, DNSQueryClasses.IN, TimeToLive, Data);
 
             }
@@ -195,12 +227,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             {
 
                 // The same character-strings as a TXT's, read by the same reader
-                // (RFC 1035 §5.1), and then the one text RFC 7208 §3.3 makes of
-                // them: "concatenated together without adding spaces". Taking
-                // the quotes off both ends and keeping the rest kept every escape
-                // and the quotes between two strings.
-                return TXT.TryParseCharacterStrings(RData, out var strings)
-                           ? new SPF(Name, DNSQueryClasses.IN, TimeToLive, String.Concat(strings))
+                // (RFC 1035 §5.1). The one text RFC 7208 §3.3 makes of them,
+                // "concatenated together without adding spaces", is how they are
+                // understood and not what is in the record.
+                return CharacterStrings.TryParse(RData, out var strings)
+                           ? new SPF(Name, DNSQueryClasses.IN, TimeToLive, strings)
                            : null;
 
             }
@@ -213,7 +244,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         /// <inheritdoc/>
         protected override String ZoneFileRData()
-            => $"\"{Rules.Replace("\\", "\\\\").Replace("\"", "\\\"")}\"";
+            => String.Join(' ', octets.Select(CharacterStrings.ToPresentation));
 
         #endregion
 
@@ -230,17 +261,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                                                 Dictionary<String, Int32>?  CompressionOffsets   = null)
         {
 
-            var tokens = Rules.SubTokens(255).ToList();
-
-            var dataLen = tokens.Sum(t => 1 + Encoding.ASCII.GetByteCount(t));
+            var dataLen = octets.Sum(text => 1 + text.Length);
             if (dataLen > UInt16.MaxValue)
                 throw new InvalidOperationException("RDATA exceeds maximum UInt16 length (65535 bytes)!");
 
             // RDLENGTH
             Stream.WriteUInt16BE(dataLen);
 
-            foreach (var token in tokens)
-                Stream.WriteASCIIMax255(token);
+            foreach (var text in octets)
+                CharacterStrings.Write(Stream, text);
 
         }
 

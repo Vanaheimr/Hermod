@@ -128,12 +128,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
             var rdLength = Stream.ReadUInt16BE();
 
-            this.HashAlgorithm  = (Byte) (Stream.ReadByte() & Byte.MaxValue);
-            this.Flags          = (Byte) (Stream.ReadByte() & Byte.MaxValue);
+            this.HashAlgorithm  = Stream.ReadOctet();
+            this.Flags          = Stream.ReadOctet();
             this.Iterations     = Stream.ReadUInt16BE();
 
-            var saltLength      = (Byte) (Stream.ReadByte() & Byte.MaxValue);
+            var saltLength      = Stream.ReadOctet();
             this.Salt           = DNSTools.ExtractByteArray(Stream, saltLength);
+
+            if (Salt.Length != saltLength)
+                throw new InvalidDataException("The salt of an NSEC3PARAM record is shorter than it says!");
 
         }
 

@@ -83,6 +83,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// </summary>
         public const DNSResourceRecordTypes TypeId = DNSResourceRecordTypes.HINFO;
 
+        private readonly Byte[] cpu;
+        private readonly Byte[] os;
+
         #endregion
 
         #region Properties
@@ -119,8 +122,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
             var rdLength = Stream.ReadUInt16BE();
 
-            this.CPU = DNSTools.ExtractCharacterString(Stream);
-            this.OS  = DNSTools.ExtractCharacterString(Stream);
+            this.cpu  = CharacterStrings.Read  (Stream);
+            this.os   = CharacterStrings.Read  (Stream);
+            this.CPU  = CharacterStrings.Decode(this.cpu);
+            this.OS   = CharacterStrings.Decode(this.os);
 
         }
 
@@ -142,6 +147,23 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                      String           CPU,
                      String           OS)
 
+            : this(DomainName,
+                   Class,
+                   TimeToLive,
+                   CharacterStrings.Encode(CPU),
+                   CharacterStrings.Encode(OS))
+
+        { }
+
+        /// <summary>
+        /// Create a new DNS HINFO resource record from the octets of its two strings.
+        /// </summary>
+        internal HINFO(DomainName       DomainName,
+                       DNSQueryClasses  Class,
+                       TimeSpan         TimeToLive,
+                       Byte[]           CPU,
+                       Byte[]           OS)
+
             : base(DomainName,
                    TypeId,
                    Class,
@@ -149,8 +171,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         {
 
-            this.CPU = CPU;
-            this.OS  = OS;
+            this.cpu  = CPU;
+            this.os   = OS;
+            this.CPU  = CharacterStrings.Decode(CPU);
+            this.OS   = CharacterStrings.Decode(OS);
 
         }
 
@@ -173,9 +197,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         {
             try
             {
-                var parts = Data.Split(' ', 2);
-                if (parts.Length < 2) return null;
-                return new HINFO(Name, DNSQueryClasses.IN, TimeToLive, parts[0].Trim('"'), parts[1].Trim('"'));
+                return CharacterStrings.TryParse(Data, out var strings) &&
+                       strings.Count == 2 &&
+                       strings.All(text => text.Length <= CharacterStrings.MaxLength)
+                           ? new HINFO(Name, DNSQueryClasses.IN, TimeToLive, strings[0], strings[1])
+                           : null;
             }
             catch { return null; }
         }
@@ -186,7 +212,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         /// <inheritdoc/>
         protected override String ZoneFileRData()
-            => $"\"{CPU}\" \"{OS}\"";
+            => $"{CharacterStrings.ToPresentation(cpu)} {CharacterStrings.ToPresentation(os)}";
 
         #endregion
 
@@ -203,19 +229,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                                                 Dictionary<String, Int32>?  CompressionOffsets   = null)
         {
 
-            var cpuBytes = Encoding.ASCII.GetBytes(CPU);
-            var osBytes  = Encoding.ASCII.GetBytes(OS);
+            Stream.WriteUInt16BE(2 + cpu.Length + os.Length);
 
-            // RDLENGTH (2 bytes): 1 (CPU length byte) + cpuBytes.Length + 1 (OS length byte) + osBytes.Length
-            Stream.WriteUInt16BE(2 + cpuBytes.Length + osBytes.Length);
-
-            // CPU character-string: length byte + data
-            Stream.WriteByte((Byte) cpuBytes.Length);
-            Stream.Write    (cpuBytes, 0, cpuBytes.Length);
-
-            // OS character-string: length byte + data
-            Stream.WriteByte((Byte) osBytes.Length);
-            Stream.Write    (osBytes, 0, osBytes.Length);
+            CharacterStrings.Write(Stream, cpu);
+            CharacterStrings.Write(Stream, os);
 
         }
 

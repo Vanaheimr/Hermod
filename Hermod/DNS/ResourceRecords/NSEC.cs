@@ -125,7 +125,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                                  );
 
             var bytesRead       = (Int32) (Stream.Position - startPos);
-            this.TypeBitMaps    = DNSTools.ExtractByteArray(Stream, (UInt32)(rdLength - bytesRead));
+            this.TypeBitMaps    = ReadTypeBitMaps(Stream, rdLength - bytesRead);
 
         }
 
@@ -192,7 +192,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         /// <inheritdoc/>
         protected override String ZoneFileRData()
-            => $"{NextDomainName} {DecodeTypeBitMaps(TypeBitMaps)}";
+            => $"{DNSServiceName.ToZoneFileName(NextDomainName.FullName)} {DecodeTypeBitMaps(TypeBitMaps)}";
 
         #endregion
 

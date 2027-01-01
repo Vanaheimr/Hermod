@@ -89,6 +89,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// </summary>
         public const DNSResourceRecordTypes TypeId = DNSResourceRecordTypes.NAPTR;
 
+        private readonly Byte[] flags;
+        private readonly Byte[] services;
+        private readonly Byte[] regExpr;
+
         #endregion
 
         #region Properties
@@ -149,11 +153,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
             var rdLength = Stream.ReadUInt16BE();
 
-            this.Order        = (UInt16) ((Stream.ReadByte() & Byte.MaxValue) << 8 | Stream.ReadByte() & Byte.MaxValue);
-            this.Preference   = (UInt16) ((Stream.ReadByte() & Byte.MaxValue) << 8 | Stream.ReadByte() & Byte.MaxValue);
-            this.Flags        = DNSTools.ExtractCharacterString(Stream);
-            this.Services     = DNSTools.ExtractCharacterString(Stream);
-            this.RegExpr      = DNSTools.ExtractCharacterString(Stream);
+            this.Order        = Stream.ReadUInt16BE();
+            this.Preference   = Stream.ReadUInt16BE();
+            this.flags        = CharacterStrings.Read  (Stream);
+            this.services     = CharacterStrings.Read  (Stream);
+            this.regExpr      = CharacterStrings.Read  (Stream);
+            this.Flags        = CharacterStrings.Decode(this.flags);
+            this.Services     = CharacterStrings.Decode(this.services);
+            this.RegExpr      = CharacterStrings.Decode(this.regExpr);
             this.Replacement  = DNSTools.ExtractDomainName(Stream);
 
         }
@@ -184,19 +191,47 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                      String           RegExpr,
                      DomainName       Replacement)
 
+            : this(DomainName,
+                   Class,
+                   TimeToLive,
+                   Order,
+                   Preference,
+                   CharacterStrings.Encode(Flags),
+                   CharacterStrings.Encode(Services),
+                   CharacterStrings.Encode(RegExpr),
+                   Replacement)
+
+        { }
+
+        /// <summary>
+        /// Create a new DNS NAPTR record from the octets of its three strings.
+        /// </summary>
+        internal NAPTR(DomainName       DomainName,
+                       DNSQueryClasses  Class,
+                       TimeSpan         TimeToLive,
+                       UInt16           Order,
+                       UInt16           Preference,
+                       Byte[]           Flags,
+                       Byte[]           Services,
+                       Byte[]           RegExpr,
+                       DomainName       Replacement)
+
             : base(DomainName,
                    TypeId,
                    Class,
                    TimeToLive,
-                   $"{Order} {Preference} '{Flags}' '{Services}' '{RegExpr}' {Replacement}")
+                   $"{Order} {Preference} '{CharacterStrings.Decode(Flags)}' '{CharacterStrings.Decode(Services)}' '{CharacterStrings.Decode(RegExpr)}' {Replacement}")
 
         {
 
             this.Order        = Order;
             this.Preference   = Preference;
-            this.Flags        = Flags;
-            this.Services     = Services;
-            this.RegExpr      = RegExpr;
+            this.flags        = Flags;
+            this.services     = Services;
+            this.regExpr      = RegExpr;
+            this.Flags        = CharacterStrings.Decode(Flags);
+            this.Services     = CharacterStrings.Decode(Services);
+            this.RegExpr      = CharacterStrings.Decode(RegExpr);
             this.Replacement  = Replacement;
 
         }
@@ -220,14 +255,24 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         {
             try
             {
-                var parts = Data.Split(' ', 6);
-                if (parts.Length < 6) return null;
+                // A blank between quotes, or behind a backslash, separates nothing.
+                var parts = TokenizeZoneFileString(Data);
+                if (parts.Count != 6) return null;
+
+                if (!CharacterStrings.TryParseOne(parts[2], out var flags)    ||
+                    !CharacterStrings.TryParseOne(parts[3], out var services) ||
+                    !CharacterStrings.TryParseOne(parts[4], out var regExpr)  ||
+                    new[] { flags, services, regExpr }.Any(text => text.Length > CharacterStrings.MaxLength))
+                {
+                    return null;
+                }
+
                 // A terminal NAPTR names the root as a bare dot, which is the one
                 // replacement that is not a relative name waiting for an origin.
                 var replacement = parts[5].TrimEnd('.').Length == 0 ? "." : parts[5];
                 return new NAPTR(Name, DNSQueryClasses.IN, TimeToLive,
                                  UInt16.Parse(parts[0]), UInt16.Parse(parts[1]),
-                                 parts[2].Trim('"'), parts[3].Trim('"'), parts[4].Trim('"'),
+                                 flags, services, regExpr,
                                  DNS.DomainName.ParseLenient(replacement, Origin));
             }
             catch { return null; }
@@ -239,7 +284,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         /// <inheritdoc/>
         protected override String ZoneFileRData()
-            => $"{Order} {Preference} \"{Flags}\" \"{Services}\" \"{RegExpr}\" {Replacement}";
+            => $"{Order} {Preference} {CharacterStrings.ToPresentation(flags)} {CharacterStrings.ToPresentation(services)} {CharacterStrings.ToPresentation(regExpr)} {DNSServiceName.ToZoneFileName(Replacement.FullName)}";
 
         #endregion
 
@@ -260,9 +305,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
             tempStream.WriteUInt16BE (Order);
             tempStream.WriteUInt16BE (Preference);
-            tempStream.WriteASCIIMax255    (Flags);
-            tempStream.WriteASCIIMax255    (Services);
-            tempStream.WriteASCIIMax255    (RegExpr);
+            CharacterStrings.Write   (tempStream, flags);
+            CharacterStrings.Write   (tempStream, services);
+            CharacterStrings.Write   (tempStream, regExpr);
 
             // REPLACEMENT (domain-name, variable with compression)
             int replacementOffset = (Int32) Stream.Position + 2 + (Int32) tempStream.Position;  // +2 for RDLength

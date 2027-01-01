@@ -122,7 +122,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
             this.SOASerial    = Stream.ReadUInt32BE();
             this.Flags        = Stream.ReadUInt16BE();
-            this.TypeBitMaps  = DNSTools.ExtractByteArray(Stream, (UInt32)(rdLength - 6));
+            this.TypeBitMaps  = ReadTypeBitMaps(Stream, rdLength - 6);
 
         }
 

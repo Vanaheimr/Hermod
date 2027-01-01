@@ -297,6 +297,52 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
 
 
+        #region (internal) OnlyAnswersTo(QName, QTypes)
+
+        /// <summary>
+        /// This response without the records of the answer section that do not answer the
+        /// question: see <see cref="DNSAnswerChain"/>.
+        /// </summary>
+        /// <param name="QName">The name that was asked for.</param>
+        /// <param name="QTypes">The types that were asked for.</param>
+        internal DNSInfo OnlyAnswersTo(DNSServiceName                       QName,
+                                       IEnumerable<DNSResourceRecordTypes>  QTypes)
+        {
+
+            if (answers.Count == 0)
+                return this;
+
+            var chain     = DNSAnswerChain.Of(QName, QTypes, answers);
+            var relevant  = answers.Where(chain.Contains).ToArray();
+
+            return relevant.Length == answers.Count
+                       ? this
+                       : new DNSInfo(
+                             Origin,
+                             QueryId,
+                             AuthoritativeAnswer,
+                             IsTruncated,
+                             RecursionRequested,
+                             RecursionAvailable,
+                             ResponseCode,
+                             relevant,
+                             authorities,
+                             additionalRecords,
+                             IsValid,
+                             IsTimeout,
+                             Timeout,
+                             Runtime,
+                             AuthenticData,
+                             CheckingDisabled
+                         ) {
+                             DNSSECStatus  = DNSSECStatus,
+                             IsStale       = IsStale
+                         };
+
+        }
+
+        #endregion
+
         #region (internal static) ReadResponse(Origin, ExpectedTransactionId, DNSResponseStream)
 
         /// <param name="ExpectedQuestions">
@@ -381,9 +427,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 // Comparing octets here would refuse the deployed world.
                 if (!expected.Any(question => question.QueryType  == typeId  &&
                                               question.QueryClass == classId &&
-                                              String.Equals(question.DomainName.FullName.TrimEnd('.'),
-                                                            questionName.       TrimEnd('.'),
-                                                            StringComparison.OrdinalIgnoreCase)))
+                                              DNSNameComparer.Instance.Equals(question.DomainName.FullName.TrimEnd('.'),
+                                                                              questionName.       TrimEnd('.'))))
                 {
                     return Invalid(Origin, requestId, Timeout, Runtime);
                 }
@@ -464,7 +509,49 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// The record — as an <see cref="UnknownRecord"/> holding opaque RDATA when
         /// no type in this build claims the type code (RFC 3597 §2).
         /// </returns>
+        /// <exception cref="InvalidDataException">
+        /// The fields of the record's type do not end where its RDATA does.
+        /// </exception>
+        /// <remarks>
+        /// RDLENGTH "specifies the length in octets of the RDATA field" (RFC 1035 §4.1.3),
+        /// and the next record begins behind it. Most types read their fields one after
+        /// the other and do not look at it again: an A record takes four octets whether
+        /// RDLENGTH says 4 or 5. Reading on from there would take the fifth for the
+        /// beginning of the next record's name, and everything after it for something else.
+        /// </remarks>
         public static IDNSResourceRecord? ReadResourceRecord(Stream DNSStream)
+
+            => ReadWithinRDLength(DNSStream, ReadRecord);
+
+
+        /// <summary>
+        /// Read a resource record with the given reader, and refuse it if that did not end
+        /// where RDLENGTH says: see <see cref="ReadResourceRecord(Stream)"/>.
+        /// </summary>
+        internal static IDNSResourceRecord ReadWithinRDLength(Stream                            DNSStream,
+                                                              Func<Stream, IDNSResourceRecord>  Reader)
+        {
+
+            var start     = DNSStream.Position;
+            var record    = Reader(DNSStream);
+            var end       = DNSStream.Position;
+
+            DNSStream.Position  = start;
+            DNSTools.ExtractName(DNSStream);
+            DNSStream.Position += 8;
+
+            var rdLength  = DNSStream.ReadUInt16BE();
+            var expected  = DNSStream.Position + rdLength;
+
+            DNSStream.Position  = end;
+
+            return end == expected && expected <= DNSStream.Length
+                       ? record
+                       : throw new InvalidDataException($"The RDATA of the {ADNSResourceRecord.TypeName(record.Type)} record has {rdLength} octets, and the fields of its type end {(end < expected ? "before" : "behind")} them!");
+
+        }
+
+        private static IDNSResourceRecord ReadRecord(Stream DNSStream)
         {
 
             var resourceName  = DNSTools.ExtractName(DNSStream);

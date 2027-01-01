@@ -364,7 +364,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             var text = $"{PKAlgorithm} {Convert.ToHexString(HIT)} {Convert.ToBase64String(PublicKey)}";
 
             return RendezvousServers.Count > 0
-                       ? $"{text} {String.Join(' ', RendezvousServers.Select(server => server.FullName))}"
+                       ? $"{text} {String.Join(' ', RendezvousServers.Select(server => DNSServiceName.ToZoneFileName(server.FullName)))}"
                        : text;
 
         }

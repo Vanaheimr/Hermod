@@ -155,15 +155,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
             var rdLength = Stream.ReadUInt16BE();
 
-            this.FingerprintAlgorithm  = ParseAlgorithm      (Stream);
+            if (rdLength < 2)
+                throw new InvalidDataException($"An SSHFP record needs two octets for its algorithm and its fingerprint type, and has {rdLength}!");
 
-            this.FingerprintType       = ParseFingerprintType(Stream);
-
-            this.Fingerprint           = FingerprintType switch {
-                                             SSHFP_FingerprintType.SHA1    => DNSTools.ExtractByteArray(Stream, 20),
-                                             SSHFP_FingerprintType.SHA256  => DNSTools.ExtractByteArray(Stream, 32),
-                                             _                             => throw new Exception($"Unknown SSHFP fingerprint type '{Type}'!")
-                                         };
+            // Both are registries that grow (RFC 4255 §3.1.1, §3.1.2). A number without
+            // a name here is one for whoever checks host keys to step over, and no reason
+            // to lose the record, or the answer with the fingerprints beside it. How long
+            // such a fingerprint is, only RDLENGTH says.
+            this.FingerprintAlgorithm  = (SSHFP_Algorithm)       Stream.ReadOctet();
+            this.FingerprintType       = (SSHFP_FingerprintType) Stream.ReadOctet();
+            this.Fingerprint           = DNSTools.ExtractByteArray(Stream, (UInt32) (rdLength - 2));
 
             // The fingerprint is compared in BYTES, not in hex characters: SHA-1 is 20, SHA-256 is 32.
             if (FingerprintType == SSHFP_FingerprintType.SHA1   && Fingerprint.Length != 20)
@@ -219,40 +220,6 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         #endregion
 
         #endregion
-
-
-        #region (private) ParseAlgorithm       (Stream)
-
-        private static SSHFP_Algorithm ParseAlgorithm(Stream Stream)
-        {
-
-            var algorithm = (SSHFP_Algorithm) (Stream.ReadByte() & Byte.MaxValue);
-
-            if (!Enum.IsDefined(algorithm))
-                throw new InvalidDataException($"Invalid SSHFP algorithm: {algorithm}");
-
-            return algorithm;
-
-        }
-
-        #endregion
-
-        #region (private) ParseFingerprintType (Stream)
-
-        private static SSHFP_FingerprintType ParseFingerprintType(Stream Stream)
-        {
-
-            var type = (SSHFP_FingerprintType) (Stream.ReadByte() & Byte.MaxValue);
-
-            if (!Enum.IsDefined(type))
-                throw new InvalidDataException($"Invalid SSHFP fingerprint type: {type}");
-
-            return type;
-
-        }
-
-        #endregion
-
 
 
         #region (static) TryParseFromJSON(Name, TimeToLive, Data)
