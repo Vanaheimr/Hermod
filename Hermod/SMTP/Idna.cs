@@ -113,6 +113,23 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
 
         /// <summary>
+        /// The mailbox with its domain in A-labels, and nothing else changed:
+        /// "Jörg@Bücher.test" is "Jörg@xn--bcher-kva.test", "a@Example.org" stays as it is.
+        /// </summary>
+        /// <param name="Mailbox">A mailbox, local-part "@" domain; the domain follows the last "@".</param>
+        public static String MailboxToAscii(String Mailbox)
+        {
+
+            var at = Mailbox.LastIndexOf('@');
+
+            return at < 0
+                       ? Mailbox
+                       : Mailbox[..(at + 1)] + ToAscii(Mailbox[(at + 1)..]);
+
+        }
+
+
+        /// <summary>
         /// The one name of a mailbox, however its domain is written: the local-part as it is, the
         /// domain as <see cref="Key"/> has it - "Smith@Example.org" is "Smith@example.org", and not
         /// "smith@example.org". RFC 5321 §2.4: "The local-part of a mailbox MUST BE treated as case

@@ -164,7 +164,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         /// <summary>
         /// RFC 7489 §7.2.2: the error report - a text/plain part with Report-Date, Report-Domain,
         /// Report-ID, Report-Size, Submitter and Submitting-URI - to every mailto destination
-        /// whose own size limit it keeps to.
+        /// whose own size limit it keeps to. Its fields are "such as those found in Section 2 of
+        /// [DSN]", header fields, and Submitting-URI is folded as one: RFC 5322 §2.1.1, "Each line
+        /// of characters MUST be no more than 998 characters", however many destinations there are.
         /// </summary>
         private async Task SendErrorReportAsync(DmarcDomainReport                                  report,
                                                 String                                             reportId,
@@ -194,7 +196,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                                   Append("Report-ID: <").Append(reportId).Append(">\r\n").
                                   Append("Report-Size: ").Append(size).Append("\r\n").
                                   Append("Submitter: ").Append(_options.ReportingDomain).Append("\r\n").
-                                  Append("Submitting-URI: ").Append(String.Join(", ", destinations.Select(destination => MailtoUri.Of(destination.Address)))).Append("\r\n").
+                                  Append("Submitting-URI: ").Append(String.Join(",\r\n ", destinations.Select(destination => MailtoUri.Of(destination.Address)))).Append("\r\n").
                                   ToString();
 
                 if ((UInt64) message.Length > limit)
@@ -522,7 +524,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
             }
 
-            return [.. destinations.DistinctBy(destination => destination.Address, StringComparer.OrdinalIgnoreCase)];
+            // RFC 5321 §2.4: "The local-part of a mailbox MUST BE treated as case sensitive" - two
+            // that differ in case are two mailboxes, and each gets the report (RFC 7489 §7.2.1).
+            return [.. destinations.DistinctBy(destination => Idna.MailboxKey(destination.Address))];
 
         }
 

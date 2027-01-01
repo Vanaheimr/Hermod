@@ -50,6 +50,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         /// that is no percent-encoding, an octet sequence that is no UTF-8 - and without those
         /// of its addresses that are no addr-spec. Its other header fields - a subject, a body
         /// - are for a person who writes a message, not for a report.
+        /// <para>
+        /// Their domains are in A-labels. RFC 6068 §2: "When the internationalized domain name is
+        /// used to compose a message, the name MUST be transformed to the Internationalizing Domain
+        /// Names in Applications (IDNA) encoding [RFC5891] where appropriate". A local-part that is
+        /// not ASCII stays so: there is no other way to write it. A mailbox named twice is there once.
+        /// </para>
         /// </summary>
         public static IReadOnlyList<String> Addresses(String Uri)
         {
@@ -81,7 +87,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
             }
 
-            return addresses.Distinct(StringComparer.Ordinal).ToList();
+            return addresses.DistinctBy(Idna.MailboxKey).ToList();
 
         }
 
@@ -94,7 +100,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             if (Decode(To) is not { } decoded)
                 return false;
 
-            foreach (var address in SplitAtCommas(decoded))
+            // The mapping to A-labels makes ASCII of some characters, a fullwidth "@" or comma among
+            // them: whether it is an addr-spec is asked of what the report goes to.
+            foreach (var address in SplitAtCommas(decoded).Select(Idna.MailboxToAscii))
                 if (IsAddrSpec(address))
                     Addresses.Add(address);
 
@@ -109,14 +117,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         /// <summary>
         /// The mailto URI of an address: its characters but the unreserved ones (RFC 3986 §2.3),
         /// "@" and the sub-delimiters RFC 6068 leaves as they are, percent-encoded in UTF-8 -
-        /// "!", "," and ";" too, which DMARC and TLS-RPT take for their own delimiters.
+        /// "!", "," and ";" too, which DMARC and TLS-RPT take for their own delimiters. Its domain
+        /// is in A-labels: "URI producers SHOULD provide these domain names in the IDNA encoding,
+        /// rather than percent-encoded" (RFC 6068 §2).
         /// </summary>
         public static String Of(String Address)
         {
 
             var uri = new StringBuilder("mailto:");
 
-            foreach (var octet in Encoding.UTF8.GetBytes(Address))
+            foreach (var octet in Encoding.UTF8.GetBytes(Idna.MailboxToAscii(Address)))
             {
                 if (octet is >= (Byte) 'A' and <= (Byte) 'Z' or >= (Byte) 'a' and <= (Byte) 'z' or >= (Byte) '0' and <= (Byte) '9' ||
                     "-._~@$'()*+:".Contains((Char) octet))

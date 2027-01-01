@@ -1846,13 +1846,18 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         /// and the rua and ruf its own record carries: "If a "rua" or "ruf" tag is thus
         /// discovered, replace the corresponding value extracted from the domain's DMARC policy
         /// record with the one found in this record". A destination within the organizational
-        /// domain consents implicitly and replaces nothing.
+        /// domain consents implicitly and replaces nothing. RFC 8616 §6: "all U-labels in domains
+        /// being handled are converted to A-labels before further processing".
         /// </summary>
         public async Task<(Boolean Authorized, String? Rua, String? Ruf)> CheckExternalReportingAsync(
             string            policyDomain,
             string            destinationDomain,
             CancellationToken ct = default)
         {
+
+            policyDomain       = Idna.ToAscii(policyDomain);
+            destinationDomain  = Idna.ToAscii(destinationDomain);
+
             if (PublicSuffixList.GetOrganizationalDomain(policyDomain)
                     .Equals(PublicSuffixList.GetOrganizationalDomain(destinationDomain), StringComparison.OrdinalIgnoreCase))
                 return (true, null, null);

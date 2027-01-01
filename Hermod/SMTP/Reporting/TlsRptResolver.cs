@@ -131,12 +131,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                 // exclamation points and semicolons of its own too. A URI with a line break in it is
                 // none (RFC 3986 §2), and names no recipient - nor a header field of the report.
                 if (uri.StartsWith("mailto:", StringComparison.OrdinalIgnoreCase))
-                    mailto.AddRange(MailtoUri.Addresses(uri).Where(address => !mailto.Contains(address)));
+                    mailto.AddRange(MailtoUri.Addresses(uri));
                 else if (uri.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
                     https.Add(uri);
             }
 
-            return new TlsRptPolicy(mailto, https);
+            // A mailbox gets a report once, however its domain is written.
+            return new TlsRptPolicy([.. mailto.DistinctBy(Idna.MailboxKey)], https);
 
         }
 

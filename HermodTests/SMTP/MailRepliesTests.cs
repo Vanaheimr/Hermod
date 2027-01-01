@@ -211,6 +211,44 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
         #endregion
 
+
+        #region E-44, E-45: an internationalized domain, in U-labels and in A-labels (RFC 5890 §2.3.2.4)
+
+        [TestCase("<mailto:list@b%C3%BCcher.test>",    TestName = "An answer to a list goes to its domain in A-labels: percent-encoded in List-Post")]
+        [TestCase("<mailto:list@xn--bcher-kva.test>",  TestName = "An answer to a list goes to its domain in A-labels: written so in List-Post (a guard)")]
+        public void An_answer_to_a_list_goes_to_its_domain_in_A_labels(String ListPost)
+            => Assert.That(Addresses(MailReplies.Addressing(WithListPost(ListPost), ReplyKind.List, [ "me@example.net" ]).To),
+                           Is.EqualTo(new[] { "list@xn--bcher-kva.test" }));
+
+
+        [Test]
+        public void List_Post_is_written_with_its_domain_in_A_labels()
+            => Assert.That(Written("list@b\u00FCcher.test"), Has.Member("List-Post: <mailto:list@xn--bcher-kva.test>"));
+
+
+        [Test]
+        public void Domains_in_U_labels_and_in_A_labels_are_one()
+        {
+
+            var twice = MailReplies.Addressing(Original("From: carol@example.org\r\nTo: bob@xn--bcher-kva.test, bob@b\u00FCcher.test\r\n"),
+                                               ReplyKind.All, [ "me@example.net" ]);
+
+            var own   = MailReplies.Addressing(Original("From: carol@example.org\r\nTo: me@xn--bcher-kva.test, bob@example.org\r\n"),
+                                               ReplyKind.All, [ "me@b\u00FCcher.test" ]);
+
+            var mine  = MailReplies.Addressing(Original("From: me@b\u00FCcher.test\r\nTo: bob@example.org\r\n"),
+                                               ReplyKind.Sender, [ "me@xn--bcher-kva.test" ]);
+
+            Assert.Multiple(() => {
+                Assert.That(Addresses(twice.To), Is.EqualTo(new[] { "carol@example.org", "bob@xn--bcher-kva.test" }));
+                Assert.That(Addresses(own.To),   Is.EqualTo(new[] { "carol@example.org", "bob@example.org" }));
+                Assert.That(Addresses(mine.To),  Is.EqualTo(new[] { "bob@example.org" }), "one's own message is answered where it went");
+            });
+
+        }
+
+        #endregion
+
     }
 
 }
