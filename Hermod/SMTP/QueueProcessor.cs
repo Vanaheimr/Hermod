@@ -622,7 +622,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         private Unwritten OutcomeOf(QueuedMail mail, SendResult result, Boolean DeliveredHere = false)
         {
 
-            // Accepted for some recipients, refused for others: each gets what it needs.
+            // Accepted for some recipients, refused for others - or refused for good for some, and for
+            // now for others: each gets what it needs.
             if (result.Recipients.Select(outcome => outcome.Status).Distinct().Count() > 1)
                 return MixedOutcomeOf(mail, result);
 
@@ -890,7 +891,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         private static Boolean DestinationFailed(SendResult Result)
 
             => Result.Status == SendStatus.TempFail &&
-               Result.Recipients.Count == 0 &&
+               (Result.Recipients.Count == 0 || Result.MessageRefused) &&
                (Result.SessionRefused || Result.ResponseCode is 0 or 421);
 
         /// <summary>

@@ -1453,8 +1453,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
 
 
         /// <summary>
-        /// Read a BDAT chunk into <paramref name="destination"/>, or discard it when that is null,
-        /// within the session timeout. False when the connection was lost or timed out first.
+        /// Read a BDAT chunk into <paramref name="destination"/>, or discard it when that is null.
+        /// False when the connection was lost or timed out first: RFC 5321 §3.8 lets a server close
+        /// the connection after a timeout that "occurs waiting for the client to send a command or
+        /// data" - the session timeout is for the next octets, not for the chunk, which may be a
+        /// whole message on a slow link.
         /// </summary>
         private async Task<Boolean> ReadChunkAsync(Int64 size, Stream? destination, CancellationToken ct)
         {
@@ -1462,7 +1465,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
             try
             {
                 cts.CancelAfter(config.SessionTimeout);
-                return await _reader.ReadExactlyAsync(size, destination, cts.Token);
+                return await _reader.ReadExactlyAsync(size, destination, cts.Token, () => cts.CancelAfter(config.SessionTimeout));
             }
             catch (OperationCanceledException) when (cts.IsCancellationRequested && !ct.IsCancellationRequested)
             {
@@ -2369,8 +2372,24 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
             if (config.VerifySpf && v.HeloSpfDomain is not null)
                 clauses.Add($"spf={Spf(v.HeloSpf)}" + (AuthenticationResultsFields.DomainPvalue(v.HeloSpfDomain) is { } heloDomain ? $" smtp.helo={heloDomain}" : ""));
 
+            // RFC 8601 §2.7.1: "The ability to report different DKIM results for a message with
+            // multiple signatures is described in [RFC6008]": one result for each, the one named
+            // above first, and header.b to tell them apart - RFC 6008 §4, "at least the first eight
+            // characters of the digital signature", more where two of them begin the same.
             if (config.VerifyDkim)
-                clauses.Add(dkimClause);
+            {
+                if (v.DkimSignatures is { Count: > 1 } signatures)
+                    clauses.AddRange(signatures.OrderBy(signature => signature.Result == v.Dkim && signature.Domain == v.DkimDomain ? 0 : 1).
+                                                Select (signature => $"dkim={Dkim(signature.Result)}" +
+                                                                     (AuthenticationResultsFields.DomainPvalue(signature.Domain) is { } signer
+                                                                          ? $" header.d={signer}"
+                                                                          : "") +
+                                                                     (AuthenticationResultsFields.SignaturePvalue(signature, signatures) is { } value
+                                                                          ? $" header.b={value}"
+                                                                          : "")));
+                else
+                    clauses.Add(dkimClause);
+            }
 
             if (config.VerifyDmarc)
                 clauses.Add($"dmarc={Dmarc(v.Dmarc)}{headerFrom}{dmarcPolicy}{dmarcComment}");
@@ -2438,8 +2457,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
             // server determined it, which is the priority it relays with (§4.2).
             var priorityClause = _mtPriority is { } priority ? $"\r\n\tPRIORITY {MtPriority.Format(priority)}" : "";
 
+            // RFC 8314 §4.3: "This clause SHOULD be included whenever a Submission server generates a
+            // Received header field for a message received via TLS. The value included in this
+            // additional clause SHOULD be the registered ciphersuite name" - which are the names
+            // .NET has for them: tls-cipher-clause = CFWS "tls" FWS tls-cipher.
+            var tlsClause    = _stream is SslStream tls && Enum.IsDefined(tls.NegotiatedCipherSuite)
+                                   ? $"\r\n\ttls {tls.NegotiatedCipherSuite}"
+                                   : "";
+
             return $"Received: {fromClause}\r\n" +
-                   $"\tby {TraceName} (AchimSMTP) with {protocol} id {id}{forClause}{priorityClause};\r\n" +
+                   $"\tby {TraceName} (AchimSMTP) with {protocol} id {id}{forClause}{priorityClause}{tlsClause};\r\n" +
                    $"\t{timestamp}\r\n";
 
         }
@@ -2752,10 +2779,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
         /// it is kept: resetting it made an authenticated submission client's next DATA
         /// a 530 and its relay RCPTs a 550. An AUTH exchange in progress never sees RSET,
         /// its lines are SASL responses (cancelled by "*").
+        ///
+        /// It "has no effect" when it is issued "before EHLO is issued in the session", and behind
+        /// STARTTLS the session is there again (RFC 3207 §4.2): it does not stand in for the EHLO
+        /// without which there is no transaction (§4.1.1.1).
         /// </summary>
         private async Task HandleRsetAsync()
         {
-            ResetTransaction();
+
+            if (_state >= SMTPSessionState.Greeted)
+                ResetTransaction();
+
             await SendResponseAsync(250, "2.0.0 OK");
         }
 

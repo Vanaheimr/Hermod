@@ -31,7 +31,20 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         public required string  Selector        { get; init; }
         public required string  PrivateKeyPem   { get; init; }
         public          string  Canonicalization{ get; init; } = "relaxed/relaxed";
-        public          string  SignedHeaders   { get; init; } = "from:to:subject:date:message-id:mime-version:content-type";
+
+        /// <summary>
+        /// The header fields a signature covers, those of them a message has. RFC 6376 §5.4.1: "The
+        /// basic rule for choosing fields to include is to select those fields that constitute the
+        /// "core" of the message content", with the common examples these are - a Reply-To that is not
+        /// among them can be put in on the way, and the signature holds. RFC 8058 §4: List-Unsubscribe
+        /// and List-Unsubscribe-Post "MUST be covered by the signature and included in the "h=" tag",
+        /// or nobody offers the one-click unsubscription.
+        /// </summary>
+        public          string  SignedHeaders   { get; init; } = CoreOfTheMessage;
+
+        internal const String CoreOfTheMessage = "from:reply-to:subject:date:message-id:to:cc:in-reply-to:references:mime-version:content-type:" +
+                                                  "resent-date:resent-from:resent-to:resent-cc:" +
+                                                  "list-id:list-help:list-unsubscribe:list-unsubscribe-post:list-subscribe:list-post:list-owner:list-archive";
     }
 
 }

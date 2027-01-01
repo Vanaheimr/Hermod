@@ -121,11 +121,30 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
                 case "gb2312":
                 case "gbk":
                 case "x-gbk":
+                case "cp936":
+                case "ms936":
+                case "windows-936":
                     name = "gb18030";
                     break;
 
+                // RFC 1556: the same octets for the same letters - "-i" and "-e" say who orders
+                // them for display, the reader or the text itself.
                 case "iso-8859-8-i":
+                case "iso-8859-8-e":
                     name = "iso-8859-8";
+                    break;
+
+                case "iso-8859-6-i":
+                case "iso-8859-6-e":
+                    name = "iso-8859-6";
+                    break;
+
+                // IANA's name for the code page 932 of Windows, which .NET has as Shift_JIS.
+                case "windows-31j":
+                case "cp932":
+                case "ms932":
+                case "windows-932":
+                    name = "shift_jis";
                     break;
 
                 case "ks_c_5601-1987":

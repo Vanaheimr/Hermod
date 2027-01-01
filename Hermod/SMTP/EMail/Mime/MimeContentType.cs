@@ -122,7 +122,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
                                    ? EncodedWords.Decode(value)
                                    : value;
 
-            foreach (var (name, parts) in sections)
+            // RFC 2231 §3, §7: initial-section := "*0" - without it there is no beginning, and no
+            // value: not an empty one, that would take the place of the one written plainly.
+            foreach (var (name, parts) in sections.Where(section => section.Value.ContainsKey(0)))
                 result[name] = JoinSections(parts);
 
             foreach (var (name, value) in extended)

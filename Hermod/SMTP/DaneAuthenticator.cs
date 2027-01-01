@@ -105,6 +105,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         }
 
 
+        // RFC 5280 §4.2.1.12: id-kp-serverAuth, and the special anyExtendedKeyUsage.
+        private const String ServerAuth           = "1.3.6.1.5.5.7.3.1";
+        private const String AnyExtendedKeyUsage  = "2.5.29.37.0";
+
         /// <summary>
         /// Whether a certificate matching the DANE-TA(2) record certifies the server certificate:
         /// RFC 6698 §2.1.1, a PKIX certification path from that certificate as the trust anchor down
@@ -125,6 +129,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
             if (Chain is null)
                 return false;
+
+            // RFC 5280 §4.2.1.12, of the extended key usage: "If the extension is present, then the
+            // certificate MUST only be used for one of the purposes indicated" - id-kp-serverAuth, or
+            // the anyExtendedKeyUsage of a CA that "does not wish to restrict usages of the key". The
+            // certificates an authority gives its users, or for signing code, make no mail server.
+            if (Leaf.Extensions.OfType<X509EnhancedKeyUsageExtension>().Any(usage => !usage.EnhancedKeyUsages.Cast<Oid>().Any(purpose => purpose.Value is ServerAuth or AnyExtendedKeyUsage)))
+            {
+                Logger.Log(LogLevel.Warning, $"DANE: the certificate of '{Leaf.Subject}' is for another purpose than TLS servers (RFC 5280 §4.2.1.12)");
+                return false;
+            }
 
             var known   = Chain.ChainElements.Select(element => element.Certificate).
                                 Concat(Chain.ChainPolicy.ExtraStore).

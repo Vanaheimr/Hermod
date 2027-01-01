@@ -42,7 +42,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
         /// A certificate: an authority (basic constraints cA TRUE), an end entity that says it is
         /// none (basic constraints cA FALSE), or a server certificate for "localhost" (no basic
         /// constraints) - issued by <paramref name="Issuer"/>, or self-signed, and signed by
-        /// <paramref name="Signer"/> when given, whatever the issuer named. With key identifiers, as
+        /// <paramref name="Signer"/> when given, whatever the issuer named, and with the
+        /// extended key usages <paramref name="Purposes"/>. With key identifiers, as
         /// real certificates have them: without, the platform matches issuers by name alone.
         /// </summary>
         private static X509Certificate2 Certificate(String             Subject,
@@ -51,7 +52,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
                                                     Boolean            NoAuthority  = false,
                                                     DateTimeOffset?    NotBefore    = null,
                                                     DateTimeOffset?    NotAfter     = null,
-                                                    RSA?               Signer       = null)
+                                                    RSA?               Signer       = null,
+                                                    String[]?          Purposes     = null)
         {
 
             using var key = RSA.Create(2048);
@@ -73,6 +75,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
                 names.AddDnsName("localhost");
                 request.CertificateExtensions.Add(names.Build());
             }
+
+            if (Purposes is not null)
+                request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension([ .. Purposes.Select(purpose => new Oid(purpose)) ], false));
 
             request.CertificateExtensions.Add(new X509SubjectKeyIdentifierExtension(request.PublicKey, false));
 

@@ -82,10 +82,20 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
 
                         _state = State.Complete;
 
+                        // The accounts are those of PLAIN and SCRAM-SHA-256, and their names are
+                        // prepared (RFC 4616 §2, RFC 5802 §5.1): one signs in with every mechanism.
+                        _username = SaslPrep.Prepare(_username ?? "");
+
+                        if (String.IsNullOrEmpty(_username))
+                        {
+                            logger.Log(LogLevel.Warning, "LOGIN auth: a user name that cannot be prepared (RFC 4013)");
+                            return new AuthResponse(AuthResult.Fail, ErrorCode: "535 5.7.8 Authentication credentials invalid");
+                        }
+
                         Boolean valid;
                         try
                         {
-                            valid = await userStore.ValidatePasswordAsync(_username!, password, ct);
+                            valid = await userStore.ValidatePasswordAsync(_username, password, ct);
                         }
                         catch (Exception ex) when (ex is not OperationCanceledException)
                         {

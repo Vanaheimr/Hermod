@@ -351,24 +351,27 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
 
         /// <summary>
-        /// The status code a reply carries (RFC 3463, RFC 2034): its enhanced status code when it has
-        /// one of the reply's class, else X.0.0 of the reply's class (RFC 3461 §6.3 (g)).
+        /// The status code of a recipient the message was not delivered to, failed or delayed (RFC
+        /// 3463, RFC 2034): the enhanced status code of the reply when it has one of the reply's class,
+        /// else X.0.0 of that class (RFC 3461 §6.3 (g)). A reply of the wrong kind - a 250 to DATA,
+        /// where RFC 5321 §4.3.2 has a 354 - is a failure as well, and its class is none of one: RFC
+        /// 3463 §3.1, 2.XXX.XXX, "Success specifies that the DSN is reporting a positive delivery
+        /// action". What became of the message says it then.
         /// </summary>
         /// <param name="Code">The reply code, or 0 when there was no reply.</param>
         /// <param name="Text">The reply text, with or without the code in front.</param>
-        /// <param name="Permanent">For no reply at all: whether the failure is permanent.</param>
+        /// <param name="Permanent">For no reply at all, or one that is none of a failure: whether the failure is permanent.</param>
         public static String StatusOf(Int32 Code, String? Text, Boolean Permanent)
         {
 
             var match = EnhancedStatusCode().Match(Text ?? "");
 
-            if (match.Success && (Code == 0 || match.Groups[1].Value[0] - '0' == Code / 100))
+            if (match.Success && match.Groups[1].Value[0] != '2' && (Code == 0 || match.Groups[1].Value[0] - '0' == Code / 100))
                 return match.Groups[1].Value;
 
             return Code switch {
                        >= 500 => "5.0.0",
                        >= 400 => "4.0.0",
-                       >= 200 and < 300 => "2.0.0",
                        _      => Permanent ? "5.0.0" : "4.0.0"
                    };
 

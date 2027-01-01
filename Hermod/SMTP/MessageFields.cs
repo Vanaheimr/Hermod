@@ -45,12 +45,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         //   time-of-day = hour ":" minute [ ":" second ]
         //   zone        = (FWS ( "+" / "-" ) 4DIGIT) / obs-zone
         //
-        // The obsolete forms of §4.3 - a year of two or three digits, "GMT", "EST", a military zone -
+        // The obsolete forms of §4.3 - a year of two or three digits, "GMT", "EST", a military zone,
+        // no white space around the month (obs-day = [CFWS] 1*2DIGIT [CFWS]: "21Nov97") -
         // "MUST be accepted and parsed by a conformant receiver" (§4): a date an older client wrote
         // that way is kept, not taken for none.
         private static readonly Regex DateTimeSyntax = new (
             @"^(?:(?<dow>Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s*,\s*)?" +
-            @"(?<day>[0-9]{1,2})\s+(?<month>Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+(?<year>[0-9]{2,})\s+" +
+            @"(?<day>[0-9]{1,2})\s*(?<month>Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s*(?<year>[0-9]{2,})\s+" +
             @"(?<hour>[0-9]{2})\s*:\s*(?<minute>[0-9]{2})(?:\s*:\s*(?<second>[0-9]{2}))?\s*" +
             @"(?<zone>[+-][0-9]{4}|UT|GMT|[ECMP][SD]T|[A-IK-Z])$",
             RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.ExplicitCapture);

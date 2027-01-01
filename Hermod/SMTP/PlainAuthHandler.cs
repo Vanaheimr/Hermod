@@ -74,7 +74,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                     return new AuthResponse(AuthResult.Fail, ErrorCode: "535 5.7.8 Authentication credentials invalid");
                 }
 
-                var username = authcid;
+                // RFC 4616 §2: "The presented authentication identity and password strings, as well as
+                // the database authentication identity and password strings, are to be prepared before
+                // being used in the verification process", with SASLprep, and "if preparation fails or
+                // results in an empty string, verification SHALL fail" - the name here, as SCRAM does
+                // (RFC 5802 §5.1), the password where it is compared.
+                if (SaslPrep.Prepare(authcid) is not { Length: > 0 } username)
+                {
+                    logger.Log(LogLevel.Warning, "PLAIN auth: a user name that cannot be prepared (RFC 4013)");
+                    return new AuthResponse(AuthResult.Fail, ErrorCode: "535 5.7.8 Authentication credentials invalid");
+                }
 
                 Boolean valid;
                 try

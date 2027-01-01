@@ -30,7 +30,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         public required String  Domain        { get; init; }
         public required String  Selector      { get; init; }
         public required String  PrivateKeyPem { get; init; }
-        public          String  SignedHeaders { get; init; } = "from:to:subject:date:message-id:mime-version:content-type";
+
+        /// <summary>
+        /// The header fields an ARC-Message-Signature covers, those of them a message has - the ones
+        /// a DKIM signature does (RFC 8617 §4.1.2, RFC 6376 §5.4.1).
+        /// </summary>
+        public          String  SignedHeaders { get; init; } = DkimConfig.CoreOfTheMessage;
     }
 
 }

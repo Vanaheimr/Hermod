@@ -1350,7 +1350,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
                                         #region SMTPUTF8
 
-                                        if (ehloLine == "SMTPUTF8")
+                                        // RFC 6531 §3.1, 3: "The SMTPUTF8-aware SMTP client MUST ignore any
+                                        // parameters if they appear for this keyword" - them, not the keyword.
+                                        if (ehloLine == "SMTPUTF8" || ehloLine.StartsWith("SMTPUTF8 ", StringComparison.Ordinal))
                                             Capabilities |= SmtpCapabilities.UTF8;
 
                                         #endregion

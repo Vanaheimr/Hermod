@@ -1303,7 +1303,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                         // A 3yz is the go-ahead for the message: a 350 as a 354. A 2yz to DATA is no
                         // delivery - not a line of the message was sent.
                         if (!dataResponse.IsPositiveIntermediate)
-                            return Refused(dataResponse, mxHost);
+                            return Refused(dataResponse, mxHost).After(outcomes);
 
                         // Send message content with dot-stuffing, and end with <CRLF>.<CRLF>
                         await connection.WriteAsync(messageOctets is not null ? MessageOctets.Data(messageOctets) : DataOctets(messageContent), ct);
@@ -1324,7 +1324,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
                     return delivery.Status == SendStatus.Success
                                ? delivery with { Recipients = outcomes }
-                               : delivery;
+                               : delivery.After(outcomes);
 
                 }
                 catch
