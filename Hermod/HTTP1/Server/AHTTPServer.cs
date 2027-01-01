@@ -307,6 +307,40 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
 
         #endregion
 
+        #region Percent triplets in a decoded path (RFC 3986, Section 2.4)
+
+        /// <summary>
+        /// Whether a path may have a segment which, decoded once, still holds a '%' and
+        /// two hex digits: "copy%2520of.txt", the file "copy%20of.txt". Asked with the
+        /// path as the client sent it, without the query, and only for such a path.
+        ///
+        /// Null, the default, refuses every one of them with 400: a handler that decodes
+        /// <see cref="HTTPRequest.Path"/>, which is decoded already, would make "%252F" a
+        /// '/' that no check has seen. Say true only for paths whose handlers decode each
+        /// segment once, or not at all. An encoded '/' or '\', a dot-segment and a control
+        /// character are refused all the same. A predicate that throws has said false.
+        /// </summary>
+        public Func<String, Boolean>?  MayContainPercentTriplets  { get; set; }
+
+        /// <summary>
+        /// What <see cref="MayContainPercentTriplets"/> says of a path.
+        /// </summary>
+        internal Boolean PercentTripletsAreServed(String Path)
+        {
+            try
+            {
+                return MayContainPercentTriplets?.Invoke(Path) ?? false;
+            }
+            catch
+            {
+                // The application's predicate failed: the path is refused, and the
+                // connection is not lost for it.
+                return false;
+            }
+        }
+
+        #endregion
+
         #region (private) Formatted(Refusal, RequestTarget) / (private static) RequestTargetOf(Header)
 
         /// <summary>

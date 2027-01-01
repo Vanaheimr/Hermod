@@ -2329,6 +2329,90 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
             }
         }
 
+        /// <summary>
+        /// A segment which decoded once still holds a '%' and two hex digits is refused,
+        /// unless the application says of the path that nothing decodes it again. It is
+        /// asked for the path as it was sent, without the query and for such a path only;
+        /// everything else that is refused stays refused; and one that throws has said no.
+        /// </summary>
+        [Test]
+        public async Task APercentTripletInADecodedSegment_IsServed_WhereTheApplicationDecodesOnce()
+        {
+            var server = new HTTPServer(
+                             IPAddress: HermodIPAddress.Localhost,
+                             TCPPort:   IPPort.Zero,
+                             AutoStart: false
+                         );
+
+            var asked   = new List<String>();
+            var routed  = new List<String>();
+
+            try
+            {
+                server.AddHTTPAPI().AddHandler(
+                    HTTPPath.Parse("/files/{path..}"),
+                    request => {
+                        lock (routed) routed.Add(request.Path.ToString());
+                        return Task.FromResult(
+                                   new HTTPResponse.Builder(request) {
+                                       HTTPStatusCode  = HTTPStatusCode.OK,
+                                       ContentType     = HTTPContentType.Text.PLAIN,
+                                       Content         = request.OriginFormTarget.ToUTF8Bytes(),
+                                       Connection      = ConnectionType.Close
+                                   }.AsImmutable
+                               );
+                    },
+                    HTTPMethod.GET
+                );
+
+                await server.Start();
+
+                Task<(String StatusLine, String Body)> Get(String Target)
+                    => SendRawRequest(server, $"GET {Target} HTTP/1.1\r\nHost: example.test\r\nConnection: close\r\n\r\n");
+
+                var byDefault  = await Get("/files/copy%2520of.txt");
+
+                server.MayContainPercentTriplets = path => {
+                                                       lock (asked) asked.Add(path);
+                                                       return path.StartsWith("/files/", StringComparison.Ordinal);
+                                                   };
+
+                var served     = await Get("/files/copy%2520of.txt?a=%2520");
+                var absolute   = await Get("http://example.test/files/50%25AB.pdf");
+                var elsewhere  = await Get("/other/copy%2520of.txt");
+                var notAsked   = await Get("/files/100%25.txt");
+
+                var refused    = new List<String>();
+
+                foreach (var target in new[] { "/files/%252e%252e/a%2Fb", "/files/a%2525/%2e%2e/b", "/files/a%2520b%5Cc", "/files/a%2520b%00", "/files/a%2520b%zz", "/files/a%2520b%FF" })
+                    refused.Add((await Get(target)).StatusLine);
+
+                server.MayContainPercentTriplets = _ => throw new InvalidOperationException("a predicate that fails");
+
+                var failed     = await Get("/files/copy%2520of.txt");
+
+                Assert.Multiple(() => {
+                    Assert.That(byDefault.StatusLine,   Does.StartWith("HTTP/1.1 400"));
+                    Assert.That(byDefault.Body,         Is.EqualTo("Double-encoded request-target path data is not accepted."));
+                    Assert.That(served.StatusLine,      Does.StartWith("HTTP/1.1 200"));
+                    Assert.That(served.Body,            Is.EqualTo("/files/copy%2520of.txt?a=%2520"), "the target stays as it was sent");
+                    Assert.That(absolute.StatusLine,    Does.StartWith("HTTP/1.1 200"));
+                    Assert.That(elsewhere.StatusLine,   Does.StartWith("HTTP/1.1 400"));
+                    Assert.That(notAsked.StatusLine,    Does.StartWith("HTTP/1.1 200"));
+                    Assert.That(routed,                 Is.EqualTo(new[] { "/files/copy%20of.txt", "/files/50%AB.pdf", "/files/100%.txt" }), "decoded once");
+                    Assert.That(asked.Take(3),          Is.EqualTo(new[] { "/files/copy%2520of.txt", "/files/50%25AB.pdf", "/other/copy%2520of.txt" }));
+                    Assert.That(asked,                  Does.Not.Contain("/files/100%25.txt"));
+                    Assert.That(refused,                Has.All.StartWith("HTTP/1.1 400"));
+                    Assert.That(failed.StatusLine,      Does.StartWith("HTTP/1.1 400"));
+                    Assert.That(failed.Body,            Is.EqualTo(byDefault.Body));
+                });
+            }
+            finally
+            {
+                await server.DisposeAsync();
+            }
+        }
+
         private static async Task<(String StatusLine, String Body)> SendRawRequest(HTTPServer server,
                                                                                    String     request)
         {

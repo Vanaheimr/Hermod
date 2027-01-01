@@ -1694,6 +1694,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
             if (!TryValidateRequestTarget(
                      HTTPMethod,
                      RequestTarget,
+                     HTTPServer,
                      out var normalizedPath,
                      out var targetScheme,
                      out var targetAuthority,
@@ -2292,6 +2293,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         }
 
         private static Boolean TryDecodeAndValidatePathSegment(String                              RawSegment,
+                                                               Func<Boolean>                       MayContainPercentTriplets,
                                                                [NotNullWhen(true)]  out String?  DecodedSegment,
                                                                [NotNullWhen(false)] out String?  ErrorDescription)
         {
@@ -2359,7 +2361,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                 return false;
             }
 
-            if (ContainsPercentTriplet(DecodedSegment))
+            // RFC 3986, Section 2.4: "Implementations must not percent-encode or
+            // decode the same string more than once". Whether one here does cannot
+            // be seen from the path, so "%252F" is refused - unless the application
+            // says that nothing decodes this path again. It is data then: the '%'
+            // of a name, which Section 2.1 has encoded as "%25".
+            if (ContainsPercentTriplet(DecodedSegment) && !MayContainPercentTriplets())
             {
                 ErrorDescription = "Double-encoded request-target path data is not accepted.";
                 return false;
@@ -2370,6 +2377,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         }
 
         private static Boolean TryNormalizeOriginFormPath(String                              RequestTarget,
+                                                          AHTTPServer?                        HTTPServer,
                                                           [NotNullWhen(true)]  out String?  NormalizedPath,
                                                           [NotNullWhen(false)] out String?  ErrorDescription)
         {
@@ -2394,11 +2402,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                 return false;
             }
 
+            // Asked once for a path, and only for one it matters to.
+            Boolean? mayContainPercentTriplets = null;
+
+            Boolean MayContainPercentTriplets()
+                => mayContainPercentTriplets ??= HTTPServer?.PercentTripletsAreServed(rawPath) ?? false;
+
             var decodedSegments = new List<String>();
 
             foreach (var segment in rawPath.Split('/', StringSplitOptions.None))
             {
-                if (!TryDecodeAndValidatePathSegment(segment, out var decodedSegment, out ErrorDescription))
+                if (!TryDecodeAndValidatePathSegment(segment, MayContainPercentTriplets, out var decodedSegment, out ErrorDescription))
                     return false;
 
                 decodedSegments.Add(decodedSegment);
@@ -2413,11 +2427,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
         /// <summary>
         /// Validate a request-target and return its path, normalised.
         /// </summary>
+        /// <param name="HTTPServer">The HTTP server that received the request, whose <see cref="AHTTPServer.MayContainPercentTriplets"/> is asked; null for none.</param>
         /// <param name="TargetScheme">The scheme of an absolute-form target, in lower case; null for every other form.</param>
         /// <param name="TargetAuthority">The authority of an absolute-form target, which replaces the Host field; null for every other form.</param>
         /// <param name="OriginFormTarget">The path and query of an absolute-form target; null for every other form.</param>
         private static Boolean TryValidateRequestTarget(HTTPMethod                          HTTPMethod,
                                                         String                              RequestTarget,
+                                                        AHTTPServer?                        HTTPServer,
                                                         [NotNullWhen(true)] out String?    NormalizedPath,
                                                         out String?                         TargetScheme,
                                                         out String?                         TargetAuthority,
@@ -2520,7 +2536,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                 return false;
             }
 
-            if (!TryNormalizeOriginFormPath(originForm, out NormalizedPath, out ErrorDescription))
+            if (!TryNormalizeOriginFormPath(originForm, HTTPServer, out NormalizedPath, out ErrorDescription))
             {
                 ErrorStatusCode = HTTPStatusCode.BadRequest;
                 return false;
@@ -3006,6 +3022,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP
                 if (!TryValidateRequestTarget(
                          httpMethod,
                          rawURL,
+                         HTTPServer,
                          out var normalizedPath,
                          out var targetScheme,
                          out var targetAuthority,

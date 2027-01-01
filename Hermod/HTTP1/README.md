@@ -182,6 +182,11 @@ The server validates the request line and header section before routing:
 - Fragments, malformed percent escapes, encoded path separators, dot segments,
   repeated path separators, and double-encoded separators are rejected by the
   server's request-target validation.
+- A segment that still holds a `%` and two hex digits once it is decoded, as
+  `copy%2520of.txt` does, is refused as well: whoever decodes it again
+  (RFC 3986 §2.4 forbids it) would see what no check has seen. It is also what
+  a file called `copy%20of.txt` is sent as. An application that decodes once
+  says so with `AHTTPServer.MayContainPercentTriplets`, path by path.
 - A field that is a list may come on more than one line, and its lines are one
   list, joined by commas as RFC 9110 §5.3 allows. Which fields are lists,
   `HTTPHeaderField.IsListBasedField` says, from one set: the lists of RFC 9110
@@ -1569,7 +1574,8 @@ client's limit on a response body, and joined with it, which makes fifty-five:
 **1497**. The request timeout ending the wait for a chunked body as well added
 three to it: **1500**. `HTTPCookieJarTests` and `HTTPClientCookieJarTests`
 came with the client's cookie jar and joined, which makes fifty-seven:
-**1578**.
+**1578**. `MayContainPercentTriplets` added one to
+`HTTP11AuditRegressionTests`: **1579**.
 
 Run it with:
 
