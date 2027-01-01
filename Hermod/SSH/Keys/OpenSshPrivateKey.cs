@@ -80,7 +80,21 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         /// </summary>
         /// <param name="Text">The <c>-----BEGIN OPENSSH PRIVATE KEY-----</c> block.</param>
         /// <param name="Passphrase">The passphrase for an encrypted key (null for unencrypted keys).</param>
+        /// <exception cref="SshWireException">The key is damaged, or none of a supported kind.</exception>
+        /// <exception cref="SshAuthenticationException">The passphrase is missing, or the wrong one.</exception>
         public static SshLoadedKey Parse(String Text, String? Passphrase = null)
+        {
+            try
+            {
+                return ParseCore(Text, Passphrase);
+            }
+            catch (Exception exception) when (exception is FormatException or ArgumentException or ArithmeticException or CryptographicException)
+            {
+                throw new SshWireException($"The private key is damaged: {exception.Message}");
+            }
+        }
+
+        private static SshLoadedKey ParseCore(String Text, String? Passphrase)
         {
 
             var blob    = DecodePem(Text);

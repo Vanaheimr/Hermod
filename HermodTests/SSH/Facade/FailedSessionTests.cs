@@ -106,8 +106,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
         #region AClientThatClosesTheChannel_IsNoFailureOfTheHandler
 
         /// <summary>
-        /// A client that leaves in the middle of a command fails the handler's next write. That is not
-        /// audited as a failed command, and the connection goes on.
+        /// A client that leaves in the middle of a command cancels the handler's token, or fails its next
+        /// write if that comes first. Neither is audited as a failed command, and the connection goes on.
         /// </summary>
         [Test]
         [CancelAfter(20000)]
@@ -123,7 +123,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
 
             await channel.CloseAsync(CancellationToken);
 
-            Assert.That(await server.WriteFailed.Task.WaitAsync(CancellationToken), Is.InstanceOf<SshChannelClosedException>());
+            Assert.That(await server.WriteFailed.Task.WaitAsync(CancellationToken), Is.InstanceOf<SshChannelClosedException>().Or.InstanceOf<OperationCanceledException>());
 
             var after = await client.Execute("work", CancellationToken);
 

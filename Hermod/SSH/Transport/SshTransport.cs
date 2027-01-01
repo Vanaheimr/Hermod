@@ -147,7 +147,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         private Int64                 heldBytes;
         private readonly CancellationTokenSource rekeyTimeoutCts = new ();
         private TaskCompletionSource  sendsReleased = CompletedSignal();
-        private readonly Queue<Byte[]>  deferred = new ();
+        private readonly Queue<(Byte[] Payload, UInt32 SequenceNumber)>  deferred  = new ();
         private Int64                 deferredBytes;
 
         // A peer that never answers our KEXINIT while it keeps sending is cut off here, instead of being
@@ -205,6 +205,18 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         /// How many key exchanges have completed (1 after the handshake, +1 per rekey).
         /// </summary>
         public Int32                 KeyExchangeCount  { get; private set; }
+
+        /// <summary>
+        /// The sequence number of the packet <see cref="ReceivePacketAsync"/> returned last - what an
+        /// SSH_MSG_UNIMPLEMENTED answers with.
+        /// </summary>
+        internal UInt32              LastReceivedSequenceNumber  { get; private set; }
+
+        /// <summary>
+        /// Called with the sequence number of a packet of ours the peer does not know the message of
+        /// (SSH_MSG_UNIMPLEMENTED).
+        /// </summary>
+        public Action<UInt32>?       PeerDidNotKnow              { get; set; }
 
         /// <summary>
         /// Whether the server has accepted this client's SSH_MSG_SERVICE_REQUEST for "ssh-userauth".
@@ -407,7 +419,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
             var localId  = LocalIdentification ?? SshIdentificationString.Default;
             await SshVersionExchange.WriteAsync(Pipe.Output, localId, CancellationToken).ConfigureAwait(false);
-            var remote   = await SshVersionExchange.ReadAsync(Pipe.Input, CancellationToken).ConfigureAwait(false);
+            var remote   = await SshVersionExchange.ReadAsync(Pipe.Input, CancellationToken, LinesBefore: false).ConfigureAwait(false);
 
             var transport = new SshTransport(Pipe, IsServer: true, remote.WireBytes, localId.ToWireBytes(),
                                              HostKeys, VerifyHostKey: null, Ciphers, Macs, KeyExchanges, HostKeyAlgorithms: null,
@@ -440,7 +452,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         public ValueTask SendPacketAsync(ReadOnlyMemory<Byte> Payload, CancellationToken CancellationToken = default)
             => SendPacketCoreAsync(Payload, BeforeWrite: null, CancellationToken);
 
-        internal async ValueTask SendPacketCoreAsync(ReadOnlyMemory<Byte> Payload, Action? BeforeWrite, CancellationToken CancellationToken)
+        internal async ValueTask SendPacketCoreAsync(ReadOnlyMemory<Byte> Payload, Action? BeforeWrite, CancellationToken CancellationToken, Action? Written = null)
         {
 
             while (true)
@@ -471,6 +483,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
                                 var copy = Payload.ToArray();
                                 held.Enqueue(copy);
                                 heldBytes += copy.Length;
+                                Written?.Invoke();
                                 return;
                             }
 
@@ -480,7 +493,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
                     if (exchangeOver is null)
                     {
 
-                        await WritePacketAsync(Payload, CancellationToken).ConfigureAwait(false);
+                        await WritePacketAsync(Payload, CancellationToken, Written).ConfigureAwait(false);
 
                         // Only connection-protocol traffic starts a rekey: not a KEX message, not a
                         // DISCONNECT, and not authentication, which RekeyLimits is not armed for anyway.
@@ -506,7 +519,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         /// <summary>
         /// The write itself, for callers that hold <c>sendLock</c> already.
         /// </summary>
-        private async ValueTask WritePacketAsync(ReadOnlyMemory<Byte> Payload, CancellationToken CancellationToken = default)
+        private async ValueTask WritePacketAsync(ReadOnlyMemory<Byte> Payload, CancellationToken CancellationToken = default, Action? Written = null)
         {
 
             if (outputClosed)
@@ -524,6 +537,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
             Interlocked.Add      (ref bytesSentSinceKex, Payload.Length);
             Interlocked.Increment(ref packetsSentSinceKex);
+
+            Written?.Invoke();
 
             // A flush that comes back canceled, though not by this token, has written nothing - and
             // nothing else will flush this packet where the peer now waits for it. The writer of a
@@ -645,6 +660,42 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
         #endregion
 
+        #region (internal) ReceiveMessageAsync(CancellationToken)
+
+        /// <summary>
+        /// As <see cref="ReceivePacketAsync"/>, for whoever waits for one certain message: an
+        /// SSH_MSG_DISCONNECT in its place is an <see cref="SshDisconnectedException"/> with the peer's reason,
+        /// not a message that was not expected.
+        /// </summary>
+        internal async ValueTask<Byte[]> ReceiveMessageAsync(CancellationToken CancellationToken = default)
+        {
+
+            var payload = await ReceivePacketAsync(CancellationToken).ConfigureAwait(false);
+
+            return SshDisconnectedException.From(payload) is SshDisconnectedException disconnected
+                       ? throw disconnected
+                       : payload;
+
+        }
+
+        #endregion
+
+        #region (internal) SendUnimplementedAsync(SequenceNumber, CancellationToken)
+
+        /// <summary>
+        /// Answer a message we do not know, as RFC 4253, section 11.4 requires: with the sequence number of
+        /// the packet it came in.
+        /// </summary>
+        internal ValueTask SendUnimplementedAsync(UInt32 SequenceNumber, CancellationToken CancellationToken = default)
+        {
+            var payload = new Byte[5];
+            payload[0]  = (Byte) SshMessageNumber.Unimplemented;
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(payload.AsSpan(1), SequenceNumber);
+            return SendPacketAsync(payload, CancellationToken);
+        }
+
+        #endregion
+
         #region ReceivePacketAsync(CancellationToken)
 
         /// <summary>
@@ -681,8 +732,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
                 if (deferred.Count > 0 && pendingLocalKexInit is null && !peerKexInitSeen)
                 {
                     var held = deferred.Dequeue();
-                    deferredBytes -= held.Length;
-                    return held;
+                    deferredBytes             -= held.Payload.Length;
+                    LastReceivedSequenceNumber = held.SequenceNumber;
+                    return held.Payload;
                 }
             }
 
@@ -704,15 +756,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
                         throw new SshWireException($"Key re-exchange timed out after {RekeyTimeout.TotalSeconds:0.#}s.");
                     }
 
+                    var sequenceNumber = receiveSequenceNumber;
                     unchecked { receiveSequenceNumber++; }
 
-                    Interlocked.Add      (ref bytesReceivedSinceKex, payload.Length);
+                    Interlocked.Add   (ref bytesReceivedSinceKex, payload.Length);
                     var receivedCount = Interlocked.Increment(ref packetsReceivedSinceKex);
                     if (KeyExchangeCount > 0 && receivedCount >= HardMaxPacketsPerKey)
                         throw new SshWireException("Peer exceeded 2^32 per-key packet safety ceiling without rekeying.");
 
                     if (payload.Length < 1)
-                        return payload;
+                        throw new SshWireException("The peer sent an empty packet, without even a message number!");
 
                     var messageNumber = (SshMessageNumber) payload[0];
 
@@ -735,6 +788,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
                         if (keyExchangeInProgress && (strictKex || (requireStrictKex && KeyExchangeCount == 0)))
                             throw new SshWireException($"Strict KEX forbids {messageNumber} ({payload[0]}) during a key exchange.");
+
+                        if (messageNumber == SshMessageNumber.Unimplemented && payload.Length >= 5 && PeerDidNotKnow is { } peerDidNotKnow)
+                        {
+                            try   { peerDidNotKnow(System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(payload.AsSpan(1))); }
+                            catch { }
+                        }
 
                         continue;
 
@@ -760,7 +819,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
                             if (pendingLocalKexInit is not null && !peerKexInitSeen)
                             {
 
-                                deferred.Enqueue(payload);
+                                deferred.Enqueue((payload, sequenceNumber));
                                 deferredBytes += payload.Length;
 
                                 if (deferredBytes > MaxDeferredBytes)
@@ -776,6 +835,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
                     // to come round in time, so the reader looks as well - as OpenSSH's does.
                     if (payload[0] >= (Byte) SshMessageNumber.GlobalRequest && IsRekeyDue)
                         await TryStartRekeyFromReceiveAsync(CancellationToken).ConfigureAwait(false);
+
+                    LastReceivedSequenceNumber = sequenceNumber;
 
                     return payload;
 
@@ -1094,7 +1155,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
             }
 
             // 2. Obtain the peer's KEXINIT (already read on a peer-initiated rekey, else read it now).
-            var iRemote = PeerKexInit ?? await ReceivePacketAsync(kexToken).ConfigureAwait(false);
+            var iRemote = PeerKexInit ?? await ReceiveMessageAsync(kexToken).ConfigureAwait(false);
             if (iRemote.Length < 1 || iRemote[0] != (Byte) SshMessageNumber.KexInit)
                 throw new SshWireException($"Expected SSH_MSG_KEXINIT (20) to start the key exchange, but found message number {(iRemote.Length > 0 ? iRemote[0] : -1)}!");
 
@@ -1147,7 +1208,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
                 // Discarded unread - so it had better be what it claims to be, a key exchange method's
                 // packet, and not connection traffic that would vanish in its place.
-                var guess = await ReceivePacketAsync(kexToken).ConfigureAwait(false);
+                var guess = await ReceiveMessageAsync(kexToken).ConfigureAwait(false);
 
                 if (guess.Length < 1 || guess[0] is < 30 or > 49)
                     throw new SshWireException(
@@ -1165,7 +1226,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
             if (isServer)
             {
 
-                var initPayload      = await ReceivePacketAsync(kexToken).ConfigureAwait(false);
+                var initPayload      = await ReceiveMessageAsync(kexToken).ConfigureAwait(false);
                 var qC               = SshKexCore.ParseEcdhInit(initPayload);
                 var (qS, rawSecret)  = kex.ServerRespond(qC);
 
@@ -1188,7 +1249,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
                 var qC          = kex.StartClient();
                 await WriteExchangePacketAsync(SshKexCore.BuildEcdhInit(qC), kexToken).ConfigureAwait(false);
 
-                var reply                   = await ReceivePacketAsync(kexToken).ConfigureAwait(false);
+                var reply                   = await ReceiveMessageAsync(kexToken).ConfigureAwait(false);
                 var (kServer, qS, sigBlob)  = SshKexCore.ParseEcdhReply(reply);
                 kS                          = kServer;
 
@@ -1256,7 +1317,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
                 sendLock.Release();
             }
 
-            var newKeys = await ReceivePacketAsync(kexToken).ConfigureAwait(false);
+            var newKeys = await ReceiveMessageAsync(kexToken).ConfigureAwait(false);
             if (newKeys.Length < 1 || newKeys[0] != (Byte) SshMessageNumber.NewKeys)
                 throw new SshWireException(
                           $"Expected SSH_MSG_NEWKEYS (21) to complete the key exchange, but found " +

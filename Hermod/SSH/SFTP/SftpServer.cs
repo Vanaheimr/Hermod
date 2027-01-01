@@ -194,6 +194,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
 
         }
 
+        /// <summary>
+        /// The most that is read at once, whatever a client asks for: what fits into a packet of
+        /// <see cref="MaxPacketLength"/>, as with OpenSSH. A read may always return less than it was asked for.
+        /// </summary>
+        private const Int32 MaxReadLength = MaxPacketLength - 1024;
+
         private sealed record SftpSession(SftpQuotaTracker? Quota, TokenBucketRateLimiter? Upload, TokenBucketRateLimiter? Download, SftpLimits? Limits)
         {
             // The open handles: their path, so that handle-based requests (FSTAT) can resolve it, and what
@@ -320,12 +326,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
             catch (Exception e)
             {
 
+                // What an SftpException says is meant for the client. Anything else is for the audit alone: the
+                // operating system names the server's own paths.
                 var code  = (e as SftpException)?.Code ?? SftpStatusCode.Failure;
 
                 failure   = (code, e is OperationCanceledException && CancellationToken.IsCancellationRequested
                                        ? "the session ended meanwhile"
                                        : e.Message);
-                response  = BuildStatus(Request.RequestId, code, e.Message);
+                response  = BuildStatus(Request.RequestId, code, e is SftpException ? e.Message : "The operation failed.");
 
             }
 
@@ -420,6 +428,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
                 throw new SftpException(CreatesAnEntry(Request) ? SftpStatusCode.Failure : SftpStatusCode.NoSuchFile,
                                         "The path is no valid UTF-8.");
 
+            // A file system may serve many sessions, and number its handles for all of them: a handle this
+            // session did not open is somebody else's, and here it is none.
+            if (ActsOnAHandle(Request) && !Session.Handles.ContainsKey(Request.Handle))
+                throw new SftpException(SftpStatusCode.Failure, "Invalid handle.");
+
             switch (Request.Type)
             {
 
@@ -435,15 +448,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
                     var writable = (Request.OpenFlags & (SftpOpenFlags.Write | SftpOpenFlags.Append | SftpOpenFlags.Create | SftpOpenFlags.Truncate)) != 0;
                     var creating = Request.OpenFlags.HasFlag(SftpOpenFlags.Create);
 
-                    // Enforce the file-count quota before anything is created on the backing store.
-                    if (creating)
+                    // Enforce the file-count quota before anything is created on the backing store. A file that
+                    // is there already is not created, and not removed either where a write exceeds the quota -
+                    // unless opening it empties it, and what is in it is what was uploaded.
+                    var isNew    = creating && Session.Quota is not null && !await ExistsAsync(FileSystem, Request.Path, CancellationToken).ConfigureAwait(false);
+
+                    if (isNew)
                         Session.Quota?.CheckCanCreate(Request.Path);
 
                     var handle = await FileSystem.OpenAsync(Request.Path, Request.OpenFlags, CancellationToken).ConfigureAwait(false);
 
                     if (writable)
-                        Session.Quota?.RegisterWritable(handle, Request.Path, creating);
-                    Session.Handles[handle] = new SftpOpenHandle(Request.Path, IsDirectory: false);
+                        Session.Quota?.RegisterWritable(handle, Request.Path, isNew, RemoveOnOverrun: isNew || Request.OpenFlags.HasFlag(SftpOpenFlags.Truncate));
+                    Session.Handles[handle] = new SftpOpenHandle(Request.Path, IsDirectory: false) { Appends = Request.OpenFlags.HasFlag(SftpOpenFlags.Append) };
 
                     return BuildHandle(Request.RequestId, handle);
                 }
@@ -467,7 +484,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
 
                 case SftpPacketType.Read:
                 {
-                    var data = await FileSystem.ReadAsync(Request.Handle, Request.Offset, (Int32) Request.Length, CancellationToken).ConfigureAwait(false);
+                    var data = await FileSystem.ReadAsync(Request.Handle, Request.Offset, (Int32) Math.Min(Request.Length, MaxReadLength), CancellationToken).ConfigureAwait(false);
                     if (data.Length == 0)
                         return BuildStatus(Request.RequestId, SftpStatusCode.Eof, "EOF");
                     if (Session.Handles.TryGetValue(Request.Handle, out var readFrom))
@@ -478,14 +495,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
                 }
 
                 case SftpPacketType.Write:
+                {
+                    var writtenTo = Session.Handles[Request.Handle];
+                    var offset    = await WriteOffsetAsync(FileSystem, Request.Handle, writtenTo, Request.Offset, CancellationToken).ConfigureAwait(false);
                     // Meter first (throws on overrun → the partial file is discarded upstream), then write.
-                    Session.Quota?.OnWrite(Request.Handle, Request.Offset, Request.Data.Length);
-                    await FileSystem.WriteAsync(Request.Handle, Request.Offset, Request.Data, CancellationToken).ConfigureAwait(false);
-                    if (Session.Handles.TryGetValue(Request.Handle, out var writtenTo))
-                        writtenTo.BytesWritten += Request.Data.Length;
+                    Session.Quota?.OnWrite(Request.Handle, offset, Request.Data.Length);
+                    await FileSystem.WriteAsync(Request.Handle, offset, Request.Data, CancellationToken).ConfigureAwait(false);
+                    writtenTo.BytesWritten += Request.Data.Length;
                     if (Session.Upload is not null)
                         await Session.Upload.ThrottleAsync(Request.Data.Length, CancellationToken).ConfigureAwait(false);
                     return BuildStatus(Request.RequestId, SftpStatusCode.Ok, "OK");
+                }
 
                 case SftpPacketType.ReadDir:
                 {
@@ -521,6 +541,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
                 // Applied, or refused with a status that says why — never acknowledged and dropped, which is
                 // what this used to do: chmod, a preserved mtime and a truncation all "succeeded" unchanged.
                 case SftpPacketType.SetStat:
+                    CheckSize(Session, Request);
                     await FileSystem.SetAttributesAsync(Request.Path, Request.Attributes ?? new (), CancellationToken).ConfigureAwait(false);
                     return BuildStatus(Request.RequestId, SftpStatusCode.Ok, "OK");
 
@@ -528,6 +549,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
                 {
                     if (!Session.Handles.TryGetValue(Request.Handle, out var fsetstat))
                         return BuildStatus(Request.RequestId, SftpStatusCode.Failure, "Invalid handle.");
+                    CheckSize(Session, Request);
                     await FileSystem.SetAttributesAsync(fsetstat.Path, Request.Attributes ?? new (), CancellationToken).ConfigureAwait(false);
                     return BuildStatus(Request.RequestId, SftpStatusCode.Ok, "OK");
                 }
@@ -597,6 +619,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
                 // SETSTAT that does not follow the last name if it is a symbolic link - what `chmod -h`
                 // asks for.
                 case "lsetstat@openssh.com":
+                    CheckSize(Session, Request);
                     await FileSystem.SetLinkAttributesAsync(Request.Path, Request.Attributes ?? new (), CancellationToken).ConfigureAwait(false);
                     return BuildStatus(Request.RequestId, SftpStatusCode.Ok, "OK");
 
@@ -664,7 +687,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
                                   : Math.Min(Request.CopyLength, available);
             var copied      = 0UL;
             var readAt      = Request.Offset;
-            var writeAt     = Request.TargetOffset;
+            var writeAt     = await WriteOffsetAsync(FileSystem, Request.TargetHandle, target, Request.TargetOffset, CancellationToken).ConfigureAwait(false);
 
             while (remaining > 0)
             {
@@ -700,6 +723,43 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
             if (!toEndOfFile && copied < Request.CopyLength)
                 throw new SftpException(SftpStatusCode.Eof, "copy-data reached the end of the source before the requested length.");
 
+        }
+
+        // Whether a request names a handle - copy-data checks both of its own.
+        private static Boolean ActsOnAHandle(SftpRequest Request)
+
+            => Request.Type is SftpPacketType.Read  or SftpPacketType.Write or SftpPacketType.ReadDir or
+                               SftpPacketType.Close or SftpPacketType.FStat or SftpPacketType.FSetStat ||
+               Request.ExtendedName is "fsync@openssh.com" or "fstatvfs@openssh.com";
+
+        // Where a write goes: to the offset it gives - or to the end of a file opened with SSH_FXF_APPEND,
+        // whatever offset it gives.
+        private static async ValueTask<Int64> WriteOffsetAsync(ISftpFileSystem FileSystem, String Handle, SftpOpenHandle Open, Int64 Offset, CancellationToken CancellationToken)
+
+            => Open.Appends
+                   ? await FileSystem.LengthAsync(Handle, CancellationToken).ConfigureAwait(false)
+                         ?? (await FileSystem.StatAsync(Open.Path, CancellationToken).ConfigureAwait(false)).Size
+                         ?? Offset
+                   : Offset;
+
+        private static async ValueTask<Boolean> ExistsAsync(ISftpFileSystem FileSystem, String Path, CancellationToken CancellationToken)
+        {
+            try
+            {
+                await FileSystem.StatAsync(Path, CancellationToken).ConfigureAwait(false);
+                return true;
+            }
+            catch (SftpException e) when (e.Code == SftpStatusCode.NoSuchFile)
+            {
+                return false;
+            }
+        }
+
+        // A file grows by being written to, and by its size being set: both within the quota.
+        private static void CheckSize(SftpSession Session, SftpRequest Request)
+        {
+            if (Session.Limits?.MaxFileSize is { } max && Request.Attributes?.Size > max)
+                throw new SftpException(SftpStatusCode.Failure, $"Per-file size quota ({max} bytes) exceeded.");
         }
 
         private static Byte[] BuildStatVfs(UInt32 RequestId, SftpSession Session)
@@ -743,7 +803,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
             w.WriteUInt64(34_000);                    // max-packet-length
             w.WriteUInt64(32_768);                    // max-read-length
             w.WriteUInt64(32_768);                    // max-write-length
-            w.WriteUInt64((UInt64) (Session.Limits?.MaxOpenHandles ?? Session.Limits?.MaxFileCount ?? DefaultMaxOpenHandles));   // max-open-handles
+            w.WriteUInt64((UInt64) (Math.Max(0, Session.Limits?.MaxOpenHandles ?? DefaultMaxOpenHandles)));   // max-open-handles
             return abw.WrittenSpan.ToArray();
 
         }

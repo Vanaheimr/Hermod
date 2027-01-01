@@ -78,7 +78,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
             var lookupName = Port.ToUInt16() == 22 ? Host : $"[{Host}]:{Port.ToUInt16()}";
 
-            // Hashed entry: |1|<base64 salt>|<base64 HMAC-SHA1(salt, name)>.
+            // Hashed entry: |1|<base64 salt>|<base64 HMAC-SHA1(salt, name)> - of the name in lower case, as ssh
+            // writes it. One that is damaged is the entry of no host, and no reason to fail for all of them.
             if (HostPatterns.StartsWith("|1|", StringComparison.Ordinal))
             {
 
@@ -86,11 +87,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
                 if (parts.Length != 4)
                     return false;
 
-                var salt      = Convert.FromBase64String(parts[2]);
-                var expected  = Convert.FromBase64String(parts[3]);
-                var actual    = HMACSHA1.HashData(salt, Encoding.UTF8.GetBytes(lookupName));
+                var salt      = new Byte[parts[2].Length];
+                var expected  = new Byte[parts[3].Length];
 
-                return CryptographicOperations.FixedTimeEquals(actual, expected);
+                if (!Convert.TryFromBase64String(parts[2], salt,     out var saltLength) ||
+                    !Convert.TryFromBase64String(parts[3], expected, out var expectedLength))
+                    return false;
+
+                var actual    = HMACSHA1.HashData(salt.AsSpan(0, saltLength), Encoding.UTF8.GetBytes(lookupName.ToLowerInvariant()));
+
+                return CryptographicOperations.FixedTimeEquals(actual, expected.AsSpan(0, expectedLength));
 
             }
 
@@ -116,7 +122,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         private static Boolean WildcardMatches(String Pattern, String Value)
         {
             var regex = "^" + Regex.Escape(Pattern).Replace("\\*", ".*").Replace("\\?", ".") + "$";
-            return Regex.IsMatch(Value, regex, RegexOptions.IgnoreCase);
+            return Regex.IsMatch(Value, regex, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         }
 
     }
@@ -177,12 +183,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
                 if (fields.Length > 0 && fields[0].StartsWith('@'))
                 {
-                    marker = fields[0] switch {
-                                 "@cert-authority" => KnownHostMarker.CertAuthority,
-                                 "@revoked"        => KnownHostMarker.Revoked,
-                                 _                 => KnownHostMarker.None
-                             };
-                    index = 1;
+
+                    // A marker that is not known says something about the key that is not understood: the line
+                    // is skipped, as ssh does, and not read as if it were there to trust the key.
+                    if (fields[0] is not ("@cert-authority" or "@revoked"))
+                        continue;
+
+                    marker = fields[0] == "@revoked" ? KnownHostMarker.Revoked : KnownHostMarker.CertAuthority;
+                    index  = 1;
+
                 }
 
                 // Remaining: <hostpatterns> <keytype> <base64> [comment]

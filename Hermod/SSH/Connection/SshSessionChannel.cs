@@ -53,14 +53,26 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         /// </summary>
         public static async ValueTask<SshCommandResult> ExecuteAsync(SshChannelMultiplexer Mux, String Command, CancellationToken CancellationToken = default)
         {
-            var channel  = await Mux.OpenChannelAsync("session", CancellationToken: CancellationToken).ConfigureAwait(false);
-            var accepted = await channel.SendRequestAsync("exec", true, EncodeString(Command), CancellationToken).ConfigureAwait(false);
-            if (!accepted)
+
+            var channel = await Mux.OpenChannelAsync("session", CancellationToken: CancellationToken).ConfigureAwait(false);
+
+            try
             {
-                try { await channel.CloseAsync(CancellationToken.None).ConfigureAwait(false); } catch { }
-                throw new SshChannelClosedException($"The server refused the exec request for '{Command}'.");
+
+                if (!await channel.SendRequestAsync("exec", true, EncodeString(Command), CancellationToken).ConfigureAwait(false))
+                    throw new SshChannelClosedException($"The server refused the exec request for '{Command}'.");
+
+                return await CaptureAsync(channel, CancellationToken).ConfigureAwait(false);
+
             }
-            return await CaptureAsync(channel, CancellationToken).ConfigureAwait(false);
+            catch
+            {
+                // Refused, or nobody waits for it any more: the channel is nobody's, and closing it tells the
+                // server. What went wrong is what the caller hears of, and not that closing failed as well.
+                try { await channel.CloseAsync(CancellationToken.None).ConfigureAwait(false); } catch { }
+                throw;
+            }
+
         }
 
         /// <summary>
@@ -462,6 +474,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         /// A handler that fails ends its command with exit status 255, as a shell handler that fails ends
         /// its shell. Why is audited (<see cref="ExecFailedEvent"/>) and not told to the client, which is
         /// waiting for the end of its command and not for the insides of the server.
+        ///
+        /// The channel's requests go on being read while the command runs, and a client that closes the
+        /// channel cancels the handler's token - as with a shell.
         /// </remarks>
         /// <param name="Command">The command to run: the client's, or the credential's forced one.</param>
         /// <param name="OriginalCommand">What the client asked for, where a forced command replaced it.</param>
@@ -497,7 +512,28 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
             try
             {
-                exit = await Handler(context, CancellationToken).ConfigureAwait(false);
+
+                using var closed  = new CancellationTokenSource();
+                using var ended   = CancellationTokenSource.CreateLinkedTokenSource(CancellationToken, closed.Token);
+
+                _ = Channel.Closed.ContinueWith(_ => {
+                        try { closed.Cancel(); } catch (ObjectDisposedException) { }
+                    }, TaskScheduler.Default);
+
+                var running       = Task.Run(async () => await Handler(context, ended.Token).ConfigureAwait(false));
+
+                try
+                {
+                    await ReadRequestsBesideAsync(Channel, new SshTerminal(null), running, CancellationToken).ConfigureAwait(false);
+                }
+                catch
+                {
+                    await closed.CancelAsync().ConfigureAwait(false);
+                    throw;
+                }
+
+                exit = await running.ConfigureAwait(false);
+
             }
             catch (Exception exception) when (!CancellationToken.IsCancellationRequested)
             {
@@ -592,7 +628,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         #region (private) ReadRequestsBesideAsync(Channel, Terminal, Running, CancellationToken)
 
         /// <summary>
-        /// Read the channel's requests while a shell or a subsystem runs, until it ends or the channel is
+        /// Read the channel's requests while a shell, a subsystem or a command runs, until it ends or the channel is
         /// closed: a <c>window-change</c>, a <c>signal</c> and a <c>break</c> go to the terminal as they
         /// come, everything else is refused - a second pty, a second shell.
         /// </summary>

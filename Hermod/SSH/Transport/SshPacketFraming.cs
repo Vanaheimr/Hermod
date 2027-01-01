@@ -167,6 +167,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
                 if (chachaLength < MinPacketLength || chachaLength > limit)
                     throw new SshWireException($"Illegal SSH packet_length {chachaLength} (must be {MinPacketLength}..{limit})!");
 
+                // Before the tag is looked at, as OpenSSH does: a length that was tampered with mostly ends here,
+                // rather than after waiting for as many bytes as it claims.
+                if (chachaLength % (UInt32) chacha.BlockSize != 0)
+                    throw new SshWireException($"SSH packet_length {chachaLength} is not a multiple of the {chacha.BlockSize}-byte block size!");
+
                 var bodyLength = (Int32) chachaLength + chacha.TagLength;
                 var chachaBody = ArrayPool<Byte>.Shared.Rent(bodyLength);
                 var chachaPlain = ArrayPool<Byte>.Shared.Rent((Int32) chachaLength);
@@ -204,8 +209,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
             if (packetLength < MinPacketLength || packetLength > limit)
                 throw new SshWireException($"Illegal SSH packet_length {packetLength} (must be {MinPacketLength}..{limit})!");
 
-            if (!Cipher.LengthIncludedInPaddingAlignment && packetLength % (UInt32) Cipher.BlockSize != 0)
-                throw new SshWireException($"SSH packet_length {packetLength} is not a multiple of the {Cipher.BlockSize}-byte block size!");
+            // RFC 4253, section 6: a whole number of blocks - of 8 bytes at least, also where nothing is encrypted yet.
+            var blockSize = (UInt32) Math.Max(Cipher.BlockSize, 8);
+
+            if ((packetLength + (Cipher.LengthIncludedInPaddingAlignment ? 4U : 0U)) % blockSize != 0)
+                throw new SshWireException($"SSH packet_length {packetLength} is not a multiple of the {blockSize}-byte block size!");
 
             // 2. The encrypted region (packet_length bytes) plus the AEAD tag plus the MAC.
             var totalBodyLen = (Int32) packetLength + Cipher.TagLength + macLength;

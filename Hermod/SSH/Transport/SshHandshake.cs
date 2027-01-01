@@ -164,7 +164,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
             // 1. Version exchange.
             await SshVersionExchange.WriteAsync(Pipe.Output, localId, CancellationToken).ConfigureAwait(false);
-            var remote   = await SshVersionExchange.ReadAsync(Pipe.Input, CancellationToken).ConfigureAwait(false);
+            var remote   = await SshVersionExchange.ReadAsync(Pipe.Input, CancellationToken, LinesBefore: false).ConfigureAwait(false);
             var vS       = localId.ToWireBytes();
             var vC       = remote.WireBytes;
 

@@ -33,18 +33,28 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
     {
 
         /// <summary>
-        /// Parse a single <c>[user@]host[:port]</c> (bracket form <c>[::1]:22</c> for IPv6 literals).
+        /// Parse a single <c>[user@]host[:port]</c> (bracket form <c>[::1]:22</c> for IPv6 literals). A user's
+        /// name may hold an <c>@</c> itself: the last one divides, as with ssh.
         /// </summary>
+        /// <exception cref="FormatException">The text is no jump host.</exception>
         public static SSHJumpHost Parse(String Text)
         {
 
             var rest       = Text.Trim();
             User_Id? user  = null;
 
-            var at = rest.IndexOf('@');
+            FormatException Wrong(String What)
+                => new ($"'{Text}' is no jump host: {What}.");
+
+            IPPort PortOf(String Number)
+                => UInt16.TryParse(Number, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var number) && number > 0
+                       ? IPPort.Parse(number)
+                       : throw Wrong($"'{Number}' is no port");
+
+            var at = rest.LastIndexOf('@');
             if (at >= 0)
             {
-                user = User_Id.TryParse(rest[..at]);
+                user = User_Id.TryParse(rest[..at]) ?? throw Wrong("no user before the @");
                 rest = rest[(at + 1)..];
             }
 
@@ -54,9 +64,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
             if (rest.StartsWith('['))
             {
                 var close = rest.IndexOf(']');
+                if (close < 0)
+                    throw Wrong("the bracket is not closed");
+
                 host = rest[1..close];
-                if (close + 1 < rest.Length && rest[close + 1] == ':')
-                    port = IPPort.Parse(UInt16.Parse(rest[(close + 2)..]));
+                if (close + 1 < rest.Length)
+                    port = rest[close + 1] == ':'
+                               ? PortOf(rest[(close + 2)..])
+                               : throw Wrong("only a port may follow the bracket");
             }
             else
             {
@@ -65,9 +80,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
                 if (colon >= 0 && rest.IndexOf(':') == colon)
                 {
                     host = rest[..colon];
-                    port = IPPort.Parse(UInt16.Parse(rest[(colon + 1)..]));
+                    port = PortOf(rest[(colon + 1)..]);
                 }
             }
+
+            if (host.Length == 0)
+                throw Wrong("no host");
 
             return new SSHJumpHost(
                            host,

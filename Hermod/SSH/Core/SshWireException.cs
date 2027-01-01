@@ -83,6 +83,103 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
 
     /// <summary>
+    /// The peer ended the connection with an SSH_MSG_DISCONNECT (RFC 4253, section 11.1), and this is what it
+    /// gave as its reason.
+    /// </summary>
+    public sealed class SshDisconnectedException : SshWireException
+    {
+
+        /// <summary>
+        /// The reason code the peer gave.
+        /// </summary>
+        public DisconnectReason  Reason         { get; }
+
+        /// <summary>
+        /// The peer's own words, without the control characters it may have put among them; empty where it
+        /// gave none.
+        /// </summary>
+        public String            Description    { get; }
+
+        /// <summary>
+        /// Create a new disconnected exception.
+        /// </summary>
+        /// <param name="Reason">The reason code the peer gave.</param>
+        /// <param name="Description">The peer's own words.</param>
+        public SshDisconnectedException(DisconnectReason  Reason,
+                                        String            Description)
+
+            : base(MessageOf(Reason, SshText.Printable(Description)))
+
+        {
+            this.Reason       = Reason;
+            this.Description  = SshText.Printable(Description);
+        }
+
+        private static String MessageOf(DisconnectReason Reason, String Description)
+
+            => Description.Length == 0
+                   ? $"The peer ended the connection ({Reason})."
+                   : $"The peer ended the connection: {Description} ({Reason}).";
+
+        /// <summary>
+        /// What the given packet says, if it is an SSH_MSG_DISCONNECT; null for any other. One that ends in
+        /// the middle still ends the connection.
+        /// </summary>
+        internal static SshDisconnectedException? From(ReadOnlySpan<Byte> Payload)
+        {
+
+            if (Payload.Length < 1 || Payload[0] != (Byte) SshMessageNumber.Disconnect)
+                return null;
+
+            var reason       = DisconnectReason.ByApplication;
+            var description  = "";
+
+            try
+            {
+                var reader   = new SshPacketReader(Payload[1..]);
+                reason       = (DisconnectReason) reader.ReadUInt32();
+                description  = reader.ReadString();
+            }
+            catch (SshWireException)
+            { }
+
+            return new SshDisconnectedException(reason, description);
+
+        }
+
+    }
+
+
+    /// <summary>
+    /// Text a peer sent, on its way into a message, a log or a terminal.
+    /// </summary>
+    internal static class SshText
+    {
+
+        private const Int32 MaxLength = 1024;
+
+        /// <summary>
+        /// The given text without its control characters - RFC 4253, section 11.1 and RFC 4254, section 5.1
+        /// ask for that, lest a peer drives the terminal the text is shown on - and no longer than is of use.
+        /// </summary>
+        /// <param name="Text">A text the peer sent.</param>
+        public static String Printable(String Text)
+        {
+
+            var text = Text.Length > MaxLength
+                           ? Text[..MaxLength] + "..."
+                           : Text;
+
+            return text.Any(Char.IsControl)
+                       ? String.Concat(text.Select(character => Char.IsControl(character) ? ' ' : character)).Trim()
+                       : text;
+
+        }
+
+    }
+
+
+    /// <summary>
     /// The server proved it holds a host key, and the host-key policy of this side does not take
     /// that key for the host it meant to reach.
     /// </summary>

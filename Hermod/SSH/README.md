@@ -101,7 +101,7 @@ var policy = HostKeyPolicy.Pin("SHA256:5Q3…")                   // this key, a
                           .OrInteractiveTofu(prompt => Ask(prompt.Sha256Fingerprint));
 ```
 
-A `reject` — a `known_hosts` mismatch, a revoked certificate — ends the chain there. Falling off
+A `reject` — a `known_hosts` mismatch, a revoked certificate, one whose key or CA is `@revoked` there — ends the chain there. Falling off
 the end without an accept is a refusal too: no source is ever a silent yes.
 
 DNS-published fingerprints (RFC 4255) are verified separately, because the lookup is asynchronous
@@ -137,7 +137,8 @@ await server.StartAsync(new IPSocket(IPv4Address.Any, IPPort.Parse("2222")));
 ```
 
 An exec handler that throws ends its command with exit status 255; the client learns no more than
-that, the reason goes to the audit sink.
+that, the reason goes to the audit sink. Its token is cancelled when the client closes the channel:
+nobody waits for the command any more.
 
 Every capability is off until it is configured: no `SftpFileSystem` means no SFTP subsystem, and
 `ForwardingPolicy` defaults to `None`. A server that was never told to forward cannot be talked
@@ -177,7 +178,8 @@ token while its channel is still open - `context.Stopping` says that this is why
 
 `LocalSftpFileSystem` is root-jailed — paths are resolved and then checked against the root, so
 `../` and a symlink pointing out both fail. `SshAccessProfile` narrows it further to
-upload-only or download-only, and `SftpLimits` adds quotas and a bandwidth ceiling.
+upload-only or download-only, and `SftpLimits` adds quotas and a bandwidth ceiling. An upload that
+exceeds one is removed - if the session created the file, or emptied it; what was there before stays.
 A session its client ends closes with exit status 0, as `scp` and scripts expect it; one that breaks
 the protocol, or that the server ends, with 1.
 

@@ -114,6 +114,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
         }
 
+        /// <summary>
+        /// The addresses that lie in both blocks: the smaller one, where it lies in the other; null otherwise.
+        /// </summary>
+        internal static IpCidr? Intersect(IpCidr One, IpCidr Other)
+
+            => One.prefixBits >= Other.prefixBits
+                   ? Other.Contains(new IPAddress(One.  network)) ? One   : null
+                   : One.  Contains(new IPAddress(Other.network)) ? Other : null;
+
         private static void MaskInPlace(Byte[] Bytes, Int32 PrefixBits)
         {
             for (var i = 0; i < Bytes.Length; i++)

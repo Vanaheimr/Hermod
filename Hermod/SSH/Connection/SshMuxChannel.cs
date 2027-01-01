@@ -112,7 +112,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         private UInt32                         pendingWindowAdjust;
         private TaskCompletionSource?          windowGrew;
         private Exception?                     faulted;
-        private Boolean                        sentEof, sentClose, sentExit, inboundDone;
+        private Boolean               sentEof, sentClose, sentExit, inboundDone;
+        private volatile Boolean      closeWritten;            // set when the CLOSE has its turn, asked when anything else has
+        private readonly Action       beforeData;
+        private readonly Action       beforeClose;
         private Stream?                        inputStream, errorStream;
 
         #endregion
@@ -149,7 +152,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         /// </summary>
         public Task     Closed  => closeTcs.Task;
 
-        internal Task   OpenAwaitable => openTcs.Task;
+        internal Task          OpenAwaitable => openTcs.Task;
+
+        /// <summary>
+        /// Whether the peer has still to answer the CHANNEL_OPEN of this channel.
+        /// </summary>
+        internal Boolean       IsOpening     => !openTcs.Task.IsCompleted;
 
         /// <summary>
         /// How much data has left on this channel: whether the peer still takes any.
@@ -179,6 +187,21 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
             this.LocalId      = LocalId;
             this.ChannelType  = ChannelType;
             this.OpenData     = OpenData;
+            this.beforeData   = RefuseAfterClose;
+            this.beforeClose  = () => { Mux.ThrowIfDisposed(); closeWritten = true; };
+        }
+
+        // Asked when the packet has its turn, not when it was handed over: data waits for a key exchange to end
+        // while a CLOSE is queued behind its KEXINIT, and so the CLOSE overtook it. To the peer the channel was
+        // gone then - OpenSSH ends the connection over a "packet [that] referred to nonexistent channel".
+        private void RefuseAfterClose()
+        {
+
+            mux.ThrowIfDisposed();
+
+            if (closeWritten)
+                throw new SshChannelClosedException();
+
         }
 
         #endregion
@@ -201,7 +224,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
         private async ValueTask SendWindowedAsync(ReadOnlyMemory<Byte> Data, Boolean Extended, CancellationToken CancellationToken)
         {
-            var offset = 0;
+            var offset     = 0;
+            var isWritten  = false;
+            void written() => isWritten = true;
+
             while (offset < Data.Length)
             {
                 Task? wait  = null;
@@ -239,7 +265,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
                                  ? SshChannelWire.ChannelExtendedData(remoteId, 1, Data.Slice(offset, chunk).Span)
                                  : SshChannelWire.ChannelData(remoteId, Data.Slice(offset, chunk).Span);
 
-                await mux.SendAsync(packet, CancellationToken).ConfigureAwait(false);
+                isWritten = false;
+
+                try
+                {
+                    await mux.SendAsync(packet, CancellationToken, beforeData, written).ConfigureAwait(false);
+                }
+                catch when (!isWritten)
+                {
+                    // Nothing was sent, so the peer will never adjust the window for it.
+                    GiveBackRemoteWindow(chunk);
+                    throw;
+                }
+
                 offset += chunk;
                 Interlocked.Add(ref bytesSent, chunk);
             }
@@ -259,7 +297,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
             if (!WantReply)
             {
-                await mux.SendAsync(SshChannelWire.ChannelRequest(remoteId, Type, false, Payload), CancellationToken).ConfigureAwait(false);
+                await mux.SendAsync(SshChannelWire.ChannelRequest(remoteId, Type, false, Payload), CancellationToken, beforeData).ConfigureAwait(false);
                 return true;
             }
 
@@ -280,7 +318,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
                 try
                 {
-                    await mux.SendAsync(SshChannelWire.ChannelRequest(remoteId, Type, true, Payload), CancellationToken).ConfigureAwait(false);
+                    await mux.SendAsync(SshChannelWire.ChannelRequest(remoteId, Type, true, Payload), CancellationToken, beforeData).ConfigureAwait(false);
                 }
                 catch
                 {
@@ -319,7 +357,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
             var payload = new Byte[4];
             BinaryPrimitives.WriteUInt32BigEndian(payload, ExitStatus);
 
-            await mux.SendAsync(SshChannelWire.ChannelRequest(remoteId, "exit-status", false, payload), CancellationToken).ConfigureAwait(false);
+            try
+            {
+                await mux.SendAsync(SshChannelWire.ChannelRequest(remoteId, "exit-status", false, payload), CancellationToken, beforeData).ConfigureAwait(false);
+            }
+            catch (SshChannelClosedException) when (closeWritten)
+            {
+                return false;   // the CLOSE was quicker
+            }
 
             return true;
 
@@ -332,7 +377,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         {
             Boolean send;
             lock (sync) { send = !sentEof; sentEof = true; }
-            if (send) await mux.SendAsync(SshChannelWire.Eof(remoteId), CancellationToken).ConfigureAwait(false);
+            if (send) await SendUnlessClosedAsync(SshChannelWire.Eof(remoteId), CancellationToken).ConfigureAwait(false);
         }
 
         /// <summary>
@@ -342,8 +387,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         {
             Boolean sendEof, sendClose;
             lock (sync) { sendEof = !sentEof; sentEof = true; sendClose = !sentClose; sentClose = true; }
-            if (sendEof)   await mux.SendAsync(SshChannelWire.Eof(remoteId),   CancellationToken).ConfigureAwait(false);
-            if (sendClose) await mux.SendAsync(SshChannelWire.Close(remoteId), CancellationToken).ConfigureAwait(false);
+            if (sendEof)   await SendUnlessClosedAsync(SshChannelWire.Eof(remoteId), CancellationToken).ConfigureAwait(false);
+            if (sendClose) await mux.SendAsync(SshChannelWire.Close(remoteId), CancellationToken, beforeClose).ConfigureAwait(false);
         }
 
         #endregion
@@ -368,7 +413,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         /// Reply to the most recent want-reply request (rarely needed directly; used by request handlers).
         /// </summary>
         public ValueTask ReplyAsync(Boolean Success, CancellationToken CancellationToken = default)
-            => mux.SendAsync(Success ? SshChannelWire.ChannelSuccess(remoteId) : SshChannelWire.ChannelFailure(remoteId), CancellationToken);
+            => SendUnlessClosedAsync(Success ? SshChannelWire.ChannelSuccess(remoteId) : SshChannelWire.ChannelFailure(remoteId), CancellationToken);
+
+        // An EOF and an answer say nothing any more on a channel that is closed - by the peer, often enough, who
+        // asked for something and then left. They are not sent, and that is no error of whoever sent them.
+        private async ValueTask SendUnlessClosedAsync(Byte[] Packet, CancellationToken CancellationToken)
+        {
+            try
+            {
+                await mux.SendAsync(Packet, CancellationToken, beforeData).ConfigureAwait(false);
+            }
+            catch (SshChannelClosedException) when (closeWritten)
+            { }
+        }
 
         #endregion
 
@@ -440,15 +497,48 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
         internal async ValueTask OnDataAsync(Byte[] Data)
         {
+
+            if (DropAfterEof(Data.Length))
+                return;
+
             ConsumeLocalWindow(Data.Length);
             await stdout.Writer.WriteAsync(Data).ConfigureAwait(false);
+
         }
 
         internal async ValueTask OnExtendedDataAsync(UInt32 Code, Byte[] Data)
         {
+
+            if (DropAfterEof(Data.Length))
+                return;
+
             ConsumeLocalWindow(Data.Length);
             if (Code == 1) await stderr.Writer.WriteAsync(Data).ConfigureAwait(false);
             else           Replenish((UInt32) Data.Length);   // unknown extended data: just return the window
+        }
+
+        // The reader has seen the end of the data, and writing behind it is an error of the pipe - which ended
+        // the connection, with every other channel on it. OpenSSH ignores such data, counting it against the
+        // window all the same.
+        private Boolean DropAfterEof(Int32 Bytes)
+        {
+
+            lock (sync)
+                if (!inboundDone)
+                    return false;
+
+            ConsumeLocalWindow(Bytes);
+            Replenish((UInt32) Bytes);
+
+            return true;
+
+        }
+
+        private void GiveBackRemoteWindow(Int32 Bytes)
+        {
+            TaskCompletionSource? grew;
+            lock (sync) { remoteWindow += Bytes; grew = windowGrew; windowGrew = null; }
+            grew?.TrySetResult();
         }
 
         private void ConsumeLocalWindow(Int32 Bytes)
@@ -477,7 +567,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         {
             Boolean sendClose;
             lock (sync) { sendClose = !sentClose; sentClose = true; }
-            if (sendClose) await mux.SendAsync(SshChannelWire.Close(remoteId)).ConfigureAwait(false);
+            if (sendClose) await mux.SendAsync(SshChannelWire.Close(remoteId), BeforeWrite: beforeClose).ConfigureAwait(false);
             await CompleteDataAsync().ConfigureAwait(false);
             requests.Writer.TryComplete();   // no more inbound requests once the channel closes
             DrainRequestReplies(new SshChannelClosedException());

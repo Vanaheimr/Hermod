@@ -193,8 +193,20 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
             var allowPty             = true;
             var allowPortForwarding  = true;
 
+            // What may stand in a line once. Of two from= or command= the last one held, and the other - put
+            // there to take access away - did not; sshd refuses such a line.
+            var once = new HashSet<String>(StringComparer.OrdinalIgnoreCase);
+
             foreach (var option in Options)
             {
+
+                if (option.Split('=')[0] is var name &&
+                    name.ToLowerInvariant() is "command" or "from" or "principals" &&
+                    !once.Add(name))
+                {
+                    Refused = $"The option '{name}' is given twice, and only one of them could be held to.";
+                    return false;
+                }
 
                 if (String.Equals(option, "cert-authority", StringComparison.OrdinalIgnoreCase))
                     isCa = true;
@@ -231,7 +243,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
                         Refused = $"not-before=\"{nb}\" is no time: YYYYMMDD[HHMM[SS]][Z] or ISO 8601.";
                         return false;
                     }
-                    notBefore = at;
+                    // Of several the narrowest holds, as with sshd.
+                    notBefore = notBefore > at ? notBefore : at;
                 }
 
                 else if (TryOptionValue(option, "not-after", out var na) || TryOptionValue(option, "expiry-time", out na))
@@ -241,7 +254,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
                         Refused = $"{option.Split('=')[0]}=\"{na}\" is no time: YYYYMMDD[HHMM[SS]][Z] or ISO 8601.";
                         return false;
                     }
-                    notAfter = at;
+                    notAfter = notAfter < at ? notAfter : at;
                 }
 
                 else if (String.Equals(option, "restrict", StringComparison.OrdinalIgnoreCase))
@@ -322,7 +335,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
                 return false;
 
             var raw = Option[(Name.Length + 1)..];
-            Value   = raw.Length >= 2 && raw[0] == '"' && raw[^1] == '"' ? raw[1..^1] : raw;
+            Value   = raw.Length >= 2 && raw[0] == '"' && raw[^1] == '"'
+                          ? raw[1..^1].Replace("\\\"", "\"")
+                          : raw;
             return true;
 
         }
@@ -342,7 +357,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
             for (var i = 0; i < Line.Length; i++)
             {
                 var c = Line[i];
-                if (c == '"')
+                if (c == '\\' && inQuotes && i + 1 < Line.Length && Line[i + 1] == '"')
+                    i++;                      // \" is a quote, and not the end of the value
+                else if (c == '"')
                     inQuotes = !inQuotes;
                 else if (!inQuotes && (c == ' ' || c == '\t'))
                     return (Line[..i], Line[(i + 1)..].TrimStart());
@@ -360,9 +377,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
             var current   = new StringBuilder();
             var inQuotes  = false;
 
-            foreach (var c in OptionList)
+            for (var i = 0; i < OptionList.Length; i++)
             {
-                if (c == '"')
+                var c = OptionList[i];
+                if (c == '\\' && inQuotes && i + 1 < OptionList.Length && OptionList[i + 1] == '"')
+                {
+                    current.Append("\\\"");   // \" is a quote, and not the end of the value
+                    i++;
+                }
+                else if (c == '"')
                 {
                     inQuotes = !inQuotes;
                     current.Append(c);

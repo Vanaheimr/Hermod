@@ -85,14 +85,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         public SshSessionRestrictions And(SshSessionRestrictions Other)
         {
 
-            // Two different forced commands cannot both be honoured; keep this one and let the caller
-            // decide, rather than silently picking the more permissive.
+            // Two different forced commands cannot both be honoured: who combines credentials asks
+            // Contradicts(...) first, and lets nobody in.
             var command = ForcedCommand ?? Other.ForcedCommand;
 
             var sources = (SourceAddresses, Other.SourceAddresses) switch {
                               (null, var b)            => b,
                               (var a, null)            => a,
-                              var (a, b)               => (IReadOnlyList<IpCidr>) [.. a!.Where(cidr => b!.Any(o => o.Equals(cidr)))]
+                              var (a, b)      => (IReadOnlyList<IpCidr>) [.. a!.SelectMany(one => b!.Select(other => IpCidr.Intersect(one, other)).OfType<IpCidr>())]
                           };
 
             // Confined by both: only what both permit.
@@ -111,6 +111,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         }
 
         /// <summary>
+        /// Whether both force a command, and not the same one: no session can keep to both.
+        /// </summary>
+        /// <param name="Other">The restrictions of another credential of the same login.</param>
+        public Boolean Contradicts(SshSessionRestrictions Other)
+
+            => ForcedCommand       is not null &&
+               Other.ForcedCommand is not null &&
+               ForcedCommand != Other.ForcedCommand;
+
+        /// <summary>
         /// The critical options this implementation actually enforces.
         /// </summary>
         public static IReadOnlySet<String> EnforcedCriticalOptions { get; }
@@ -120,7 +130,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         /// Whether anything is actually restricted.
         /// </summary>
         public Boolean IsRestricted
-            => ForcedCommand is not null || SourceAddresses?.Count > 0 || !AllowPty || !AllowPortForwarding || PermittedSubsystems is not null;
+            => ForcedCommand is not null || SourceAddresses is not null || !AllowPty || !AllowPortForwarding || PermittedSubsystems is not null;
 
         /// <summary>
         /// Whether a peer at the given address may use this credential. An unknown peer address is
@@ -131,7 +141,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         public Boolean AllowsSource(IPAddress? PeerAddress)
         {
 
-            if (SourceAddresses is null || SourceAddresses.Count == 0)
+            // No list is no confinement; a list with nobody on it lets nobody in.
+            if (SourceAddresses is null)
                 return true;
 
             if (PeerAddress is null)
@@ -197,18 +208,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
                 {
 
                     case "force-command":
-                        forcedCommand = DecodeStringValue(option.Value);
+                        forcedCommand = DecodeStringValue(option.Value)
+                                            ?? throw new SshWireException("The certificate forces a command, and names none.");
                         break;
 
                     case "source-address":
                         {
 
                             var list = DecodeStringValue(option.Value);
-                            if (list is null)
-                                break;
-
+                            // None named is nobody let in, and not everybody.
                             sources = [];
-                            foreach (var entry in list.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                            foreach (var entry in (list ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
                                 sources.Add(IpCidr.Parse(entry));
 
                             break;

@@ -216,8 +216,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
                     var (offset, length, task) = inflight.Dequeue();
                     var data = await task.ConfigureAwait(false);
 
+                    // EOF earlier than the stat size. What is missing is not made up for: the caller would
+                    // have a file of the right size, with zeros at its end.
                     if (data.Length == 0)
-                        break;   // EOF earlier than the stat size (file shrank) — stop
+                    {
+                        while (inflight.Count > 0)
+                            try { await inflight.Dequeue().Task.ConfigureAwait(false); } catch { }
+                        throw new SftpException(SftpStatusCode.Failure,
+                                                FormattableString.Invariant($"'{RemotePath}' ended at byte {offset}, before the {size} bytes the server said it has."));
+                    }
 
                     data.CopyTo(output, offset);
 
@@ -521,7 +528,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
                 catch { }
             }
 
-            return entries.Where(e => e.Name is not "." and not "..").ToList();
+            // A name is a name, and no path: whoever puts it together with a directory of their own would write
+            // where the server likes.
+            return entries.Where(e => e.Name is not "" and not "." and not ".." && !e.Name.Contains('/')).ToList();
 
         }
 
@@ -814,7 +823,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
                 throw new SftpException(code, status.ReadString());
             }
             var reader = new SshPacketReader(response); reader.ReadByte(); reader.ReadUInt32();
-            return reader.ReadBinaryString();
+            var data   = reader.ReadBinaryString();
+
+            // Less than was asked for is fine, more is not: it would be written over what comes after it.
+            return data.Length <= Length
+                       ? data
+                       : throw new SshWireException($"The SFTP server sent {data.Length} bytes where {Length} were asked for.");
         }
 
         internal ValueTask WriteAsync(String Handle, Int64 Offset, ReadOnlyMemory<Byte> Data, CancellationToken CancellationToken)
@@ -849,7 +863,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
         {
             var response = await RoundtripAsync(SftpPacketType.ReadDir, (ref SshPacketWriter w) => w.WriteString(Handle), CancellationToken).ConfigureAwait(false);
             if ((SftpPacketType) response[0] == SftpPacketType.Status)
-                return [];   // EOF
+            {
+                // The end is a status of its own; any other is an error, and the listing not the whole one.
+                var status = new SshPacketReader(response); status.ReadByte(); status.ReadUInt32();
+                var code   = (SftpStatusCode) status.ReadUInt32();
+                if (code is SftpStatusCode.Eof or SftpStatusCode.Ok)
+                    return [];
+                throw new SftpException(code, status.ReadString());
+            }
 
             var reader = new SshPacketReader(response); reader.ReadByte(); reader.ReadUInt32();
             var count  = reader.ReadUInt32();

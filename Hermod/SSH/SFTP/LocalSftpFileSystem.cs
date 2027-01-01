@@ -108,7 +108,6 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
                 Flags.HasFlag(SftpOpenFlags.Create) && Flags.HasFlag(SftpOpenFlags.Truncate)  ? FileMode.Create      :
                 Flags.HasFlag(SftpOpenFlags.Create)                                           ? FileMode.OpenOrCreate :
                 Flags.HasFlag(SftpOpenFlags.Truncate)                                         ? FileMode.Truncate     :
-                Flags.HasFlag(SftpOpenFlags.Append)                                           ? FileMode.OpenOrCreate :
                                                                                                 FileMode.Open;
 
             var access = writing
@@ -123,7 +122,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
 
         }
 
-        public async ValueTask<Byte[]> ReadAsync(String Handle, Int64 Offset, Int32 Length, CancellationToken CancellationToken = default)
+        public ValueTask<Byte[]> ReadAsync(String Handle, Int64 Offset, Int32 Length, CancellationToken CancellationToken = default)
+            => GuardAsync(() => ReadCoreAsync(Handle, Offset, Length, CancellationToken));
+
+        private async ValueTask<Byte[]> ReadCoreAsync(String Handle, Int64 Offset, Int32 Length, CancellationToken CancellationToken)
         {
 
             var entry  = File(Handle);
@@ -140,7 +142,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
             if (readOnly)
                 throw new SftpException(SftpStatusCode.PermissionDenied, "The file system is read-only.");
             var entry = File(Handle);
-            await RandomAccess.WriteAsync(entry.Handle, Data, Offset, CancellationToken).ConfigureAwait(false);
+            await GuardAsync(async () => { await RandomAccess.WriteAsync(entry.Handle, Data, Offset, CancellationToken).ConfigureAwait(false); return true; }).ConfigureAwait(false);
         }
 
         /// <summary>
@@ -150,8 +152,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
         /// </summary>
         public ValueTask FlushAsync(String Handle, CancellationToken CancellationToken = default)
         {
-            RandomAccess.FlushToDisk(File(Handle).Handle);
-            return ValueTask.CompletedTask;
+            return Guard(() => { RandomAccess.FlushToDisk(File(Handle).Handle); return ValueTask.CompletedTask; });
         }
 
         /// <summary>
@@ -379,6 +380,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
             var physical = Resolve(Path, FollowFinal: false);
             if (LinkTarget(physical) is not null)
                 throw new SftpException(SftpStatusCode.Failure, $"Already exists: {Path}");
+
+            // As mkdir(2) does, and unlike Directory.CreateDirectory: of two who make the same one, one is told
+            // that it is there, and what is above it is not made along the way.
+            if (Exists(physical))
+                throw new SftpException(SftpStatusCode.Failure, $"Already exists: {Path}");
+
+            if (!Directory.Exists(System.IO.Path.GetDirectoryName(physical)))
+                throw new SftpException(SftpStatusCode.NoSuchFile, $"No such directory: {Path}");
+
             return Guard(() => { Directory.CreateDirectory(physical); return ValueTask.CompletedTask; });
         }
 
@@ -399,6 +409,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
         {
             RequireWritable();
             var physical = Resolve(Path, FollowFinal: false);
+            RequireBelowRoot(physical);
             if (LinkTarget(physical) is not null)
                 throw new SftpException(SftpStatusCode.Failure, $"Not a directory: {Path}");
             if (!Directory.Exists(physical))
@@ -411,6 +422,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
             RequireWritable();
             var oldPhysical = Resolve(OldPath, FollowFinal: false);
             var newPhysical = Resolve(NewPath, FollowFinal: false);
+            RequireBelowRoot(oldPhysical);
+            RequireBelowRoot(newPhysical);
             return Guard(() =>
             {
                 // A link moves itself. A relative one that now leads out of the root is refused on use.
@@ -588,6 +601,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
 
         }
 
+        // The root is the server's, and not in it: an empty one could be removed, and with it the service.
+        private void RequireBelowRoot(String Physical)
+        {
+            if (Physical.Equals(root, PathComparison))
+                throw new SftpException(SftpStatusCode.PermissionDenied, "The root directory stays where it is.");
+        }
+
         private void RequireWritable()
         {
             if (readOnly)
@@ -696,18 +716,41 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
         }
 
         // Run a file-system operation, translating IO exceptions into SFTP status codes.
-        private static T Guard<T>(Func<T> Operation)
+        private T Guard<T>(Func<T> Operation)
         {
             try
             {
                 return Operation();
             }
-            catch (SftpException)                    { throw; }
-            catch (FileNotFoundException)            { throw new SftpException(SftpStatusCode.NoSuchFile,      "No such file."); }
-            catch (DirectoryNotFoundException)       { throw new SftpException(SftpStatusCode.NoSuchFile,      "No such directory."); }
-            catch (UnauthorizedAccessException)      { throw new SftpException(SftpStatusCode.PermissionDenied, "Permission denied."); }
-            catch (IOException exception)            { throw new SftpException(SftpStatusCode.Failure,          exception.Message); }
+            catch (Exception exception) when (Translated(exception) is SftpException translated)
+            {
+                throw translated;
+            }
         }
+
+        private async ValueTask<T> GuardAsync<T>(Func<ValueTask<T>> Operation)
+        {
+            try
+            {
+                return await Operation().ConfigureAwait(false);
+            }
+            catch (Exception exception) when (Translated(exception) is SftpException translated)
+            {
+                throw translated;
+            }
+        }
+
+        // What the operating system says of a failure names the file, and with it where the root lies: what the
+        // client is told begins there.
+        private SftpException? Translated(Exception Exception)
+
+            => Exception switch {
+                   FileNotFoundException        => new (SftpStatusCode.NoSuchFile,        "No such file."),
+                   DirectoryNotFoundException   => new (SftpStatusCode.NoSuchFile,        "No such directory."),
+                   UnauthorizedAccessException  => new (SftpStatusCode.PermissionDenied,  "Permission denied."),
+                   IOException                  => new (SftpStatusCode.Failure,           Exception.Message.Replace(root, "", StringComparison.OrdinalIgnoreCase)),
+                   _                            => null
+               };
 
         #endregion
 
