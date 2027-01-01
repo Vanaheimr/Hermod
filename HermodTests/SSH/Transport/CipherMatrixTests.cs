@@ -95,7 +95,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
 
         [Test]
         [CancelAfter(5000)]
-        public async Task CtrEtm_MultiPacket_SequenceNumbers()
+        public async Task CtrEtm_MultiPacket_SequenceNumbers(CancellationToken CancellationToken)
         {
 
             var key   = RandomNumberGenerator.GetBytes(32);
@@ -116,11 +116,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
                 expected.Add(payload);
                 SshPacketFraming.WritePacket(pipe.Writer, sendCipher, payload, seq, sendMac);
             }
-            await pipe.Writer.FlushAsync();
+            await pipe.Writer.FlushAsync(CancellationToken);
 
             for (var seq = 0u; seq < 8; seq++)
             {
-                var got = await SshPacketFraming.ReadPacketAsync(pipe.Reader, recvCipher, seq, recvMac);
+                var got = await SshPacketFraming.ReadPacketAsync(pipe.Reader, recvCipher, seq, recvMac, CancellationToken);
                 Assert.That(got, Is.EqualTo(expected[(Int32) seq]), $"packet {seq}");
             }
 
@@ -128,7 +128,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
 
         [Test]
         [CancelAfter(5000)]
-        public async Task CtrEtm_TamperedCiphertext_FailsMac()
+        public async Task CtrEtm_TamperedCiphertext_FailsMac(CancellationToken CancellationToken)
         {
 
             var key    = RandomNumberGenerator.GetBytes(32);
@@ -147,17 +147,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
             wire[10] ^= 0x01;   // flip a bit in the ciphertext
 
             var pipe = new Pipe();
-            await pipe.Writer.WriteAsync(wire);
-            await pipe.Writer.FlushAsync();
+            await pipe.Writer.WriteAsync(wire, CancellationToken);
+            await pipe.Writer.FlushAsync(CancellationToken);
 
-            Assert.That(async () => await SshPacketFraming.ReadPacketAsync(pipe.Reader, recvCipher, 0, recvMac),
+            Assert.That(async () => await SshPacketFraming.ReadPacketAsync(pipe.Reader, recvCipher, 0, recvMac, CancellationToken),
                         Throws.TypeOf<SshWireException>());
 
         }
 
         [Test]
         [CancelAfter(5000)]
-        public async Task CtrEtm_WrongSequenceNumber_FailsMac()
+        public async Task CtrEtm_WrongSequenceNumber_FailsMac(CancellationToken CancellationToken)
         {
 
             var key    = RandomNumberGenerator.GetBytes(32);
@@ -171,10 +171,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
 
             var pipe = new Pipe();
             SshPacketFraming.WritePacket(pipe.Writer, sendCipher, "data"u8.ToArray(), SequenceNumber: 5, Mac: sendMac);
-            await pipe.Writer.FlushAsync();
+            await pipe.Writer.FlushAsync(CancellationToken);
 
             // Reading with the wrong sequence number must fail the MAC (it is part of the MAC input).
-            Assert.That(async () => await SshPacketFraming.ReadPacketAsync(pipe.Reader, recvCipher, SequenceNumber: 6, Mac: recvMac),
+            Assert.That(async () => await SshPacketFraming.ReadPacketAsync(pipe.Reader, recvCipher, SequenceNumber: 6, Mac: recvMac, CancellationToken: CancellationToken),
                         Throws.TypeOf<SshWireException>());
 
         }

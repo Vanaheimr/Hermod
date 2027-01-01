@@ -191,22 +191,24 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
                          .. (Chunked ? "\r\n0\r\n\r\n"u8.ToArray() : [])],
                         CloseAfterSending: false);
 
-        private static async Task<(String Head, String Body)> Exchange(IPPort   Port,
-                                                                       Byte[]   Request,
-                                                                       Boolean  CloseAfterSending)
+        private static async Task<(String Head, String Body)> Exchange(IPPort             Port,
+                                                                       Byte[]             Request,
+                                                                       Boolean            CloseAfterSending,
+                                                                       CancellationToken  CancellationToken = default)
         {
 
             using var client = new TcpClient(AddressFamily.InterNetwork);
-            await client.ConnectAsync(System.Net.IPAddress.Loopback, Port.ToInt32());
+            await client.ConnectAsync(System.Net.IPAddress.Loopback, Port.ToInt32(), CancellationToken);
 
             await using var stream = client.GetStream();
-            await stream.WriteAsync(Request);
+            await stream.WriteAsync(Request, CancellationToken);
 
             if (CloseAfterSending)
                 client.Client.Shutdown(SocketShutdown.Send);
 
             using var received = new MemoryStream();
-            using var timeout  = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            using var timeout  = CancellationTokenSource.CreateLinkedTokenSource(CancellationToken);
+            timeout.CancelAfter(TimeSpan.FromSeconds(10));
 
             var buffer = new Byte[8192];
 
@@ -216,7 +218,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
                 while ((read = await stream.ReadAsync(buffer, timeout.Token)) > 0)
                     received.Write(buffer, 0, read);
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (!CancellationToken.IsCancellationRequested)
             { }
             catch (IOException)
             { }
@@ -440,7 +442,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
         /// </summary>
         [Test]
         [CancelAfter(30000)]
-        public async Task A_Body_Left_Unread_Is_Not_Waited_For_Longer_Than_The_Receive_Timeout()
+        public async Task A_Body_Left_Unread_Is_Not_Waited_For_Longer_Than_The_Receive_Timeout(CancellationToken CancellationToken)
         {
 
             var started  = Start(ReceiveTimeout:   TimeSpan.FromSeconds(1),
@@ -450,7 +452,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP
 
             var answer   = await Exchange(started.TCPPort,
                                           Encoding.ASCII.GetBytes($"POST /ignore HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1024\r\n\r\n{new String('x', 10)}"),
-                                          CloseAfterSending: false);
+                                          CloseAfterSending: false,
+                                          CancellationToken: CancellationToken);
 
             Assert.Multiple(() => {
                 Assert.That(answer.Head,             Does.StartWith("HTTP/1.1 204"), answer.Head);

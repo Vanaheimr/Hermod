@@ -50,9 +50,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.WebSockets
         /// <returns>The connection made, how the client says it ended it, and the close frame the server received: its code and its reason; null where there was none.</returns>
         private static async Task<(WebSocketClientConnection? Connection, String? Why, HTTPResponse Response, Int32? CloseCode, String? CloseReason)>
 
-            Ask(String?  Chosen,
-                Boolean  RequireSubprotocol,
-                params String[]  Offered)
+            Ask(String?            Chosen,
+                Boolean            RequireSubprotocol,
+                CancellationToken  CancellationToken,
+                params String[]    Offered)
 
         {
 
@@ -64,14 +65,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.WebSockets
 
             var serving = Task.Run(async () => {
 
-                using var tcpClient  = await listener.AcceptTcpClientAsync();
+                using var tcpClient  = await listener.AcceptTcpClientAsync(CancellationToken);
                 var       stream     = tcpClient.GetStream();
                 var       request    = new StringBuilder();
                 var       one        = new Byte[1];
 
                 while (!request.ToString().EndsWith("\r\n\r\n", StringComparison.Ordinal))
                 {
-                    await stream.ReadExactlyAsync(one);
+                    await stream.ReadExactlyAsync(one, CancellationToken);
                     request.Append((Char) one[0]);
                 }
 
@@ -88,14 +89,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.WebSockets
                          $"Sec-WebSocket-Accept: {accept}\r\n" +
                           (Chosen is not null ? $"Sec-WebSocket-Protocol: {Chosen}\r\n" : "") +
                           "\r\n"
-                      ));
+                      ), CancellationToken);
 
                 try
                 {
 
                     // Where the client has a connection, half a second in which nothing comes is enough
                     // to say that it did not close it.
-                    using var enough = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+                    using var enough = CancellationTokenSource.CreateLinkedTokenSource(CancellationToken);
+                    enough.CancelAfter(TimeSpan.FromSeconds(20));
 
                     _ = connected.Task.ContinueWith(made => {
                             if (made.Result)
@@ -119,12 +121,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.WebSockets
                     return ((Int32?) BinaryPrimitives.ReadUInt16BigEndian(payload), (String?) Encoding.UTF8.GetString(payload.AsSpan(2)));
 
                 }
-                catch (Exception e) when (e is OperationCanceledException or IOException)
+                catch (Exception e) when (e is OperationCanceledException or IOException && !CancellationToken.IsCancellationRequested)
                 {
                     return (null, null);
                 }
 
-            });
+            }, CancellationToken);
 
             await using var client = new WebSocketClient(
                                          URL.Parse($"ws://127.0.0.1:{((IPEndPoint) listener.LocalEndpoint).Port}"),
@@ -141,14 +143,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.WebSockets
                 return Task.CompletedTask;
             };
 
-            var (connection, httpResponse)  = await client.Connect();
+            var (connection, httpResponse)  = await client.Connect().WaitAsync(CancellationToken);
 
             // Read before the server hangs up, which would be a reason of its own.
             var why                         = client.ClientCloseMessage;
 
             connected.SetResult(connection is not null);
 
-            var (closeCode, closeReason)    = await serving;
+            var (closeCode, closeReason)    = await serving.WaitAsync(CancellationToken);
 
             Assert.That(accepted, Is.EqualTo(connection is null ? 0 : 1), "Whoever is told of a connection has one.");
 
@@ -163,10 +165,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.WebSockets
 
         [TestCase(false)]
         [TestCase(true)]
-        public async Task ASubprotocolNobodyOffered_IsClosedWith1002(Boolean RequireSubprotocol)
+        public async Task ASubprotocolNobodyOffered_IsClosedWith1002(Boolean            RequireSubprotocol,
+                                                                     CancellationToken  CancellationToken)
         {
 
-            var (connection, why, response, closeCode, closeReason) = await Ask("ocpp1.6", RequireSubprotocol, "ocpp2.1", "ocpp2.0.1");
+            var (connection, why, response, closeCode, closeReason) = await Ask("ocpp1.6", RequireSubprotocol, CancellationToken, "ocpp2.1", "ocpp2.0.1");
 
             Assert.Multiple(() => {
                 Assert.That(response.HTTPStatusCode.Code,  Is.EqualTo(101));
@@ -187,10 +190,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.WebSockets
         /// choose the length of the reason.
         /// </summary>
         [Test]
-        public async Task ALongSubprotocolNobodyOffered_StillFitsIntoACloseFrame()
+        public async Task ALongSubprotocolNobodyOffered_StillFitsIntoACloseFrame(CancellationToken CancellationToken)
         {
 
-            var (connection, _, _, closeCode, _) = await Ask(new String('x', 500), false, "ocpp2.1");
+            var (connection, _, _, closeCode, _) = await Ask(new String('x', 500), false, CancellationToken, "ocpp2.1");
 
             Assert.That(connection,  Is.Null);
             Assert.That(closeCode,   Is.EqualTo(1002));
@@ -202,10 +205,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.WebSockets
         #region NoSubprotocol_IsClosedWith1002_WhereOneIsRequired()
 
         [Test]
-        public async Task NoSubprotocol_IsClosedWith1002_WhereOneIsRequired()
+        public async Task NoSubprotocol_IsClosedWith1002_WhereOneIsRequired(CancellationToken CancellationToken)
         {
 
-            var (connection, why, _, closeCode, closeReason) = await Ask(null, true, "ocpi2.3.0");
+            var (connection, why, _, closeCode, closeReason) = await Ask(null, true, CancellationToken, "ocpi2.3.0");
 
             Assert.Multiple(() => {
                 Assert.That(connection,   Is.Null);
@@ -224,10 +227,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.WebSockets
         /// RFC 6455 leaves it to the client.
         /// </summary>
         [Test]
-        public async Task NoSubprotocol_IsAConnection_WhereNoneIsRequired()
+        public async Task NoSubprotocol_IsAConnection_WhereNoneIsRequired(CancellationToken CancellationToken)
         {
 
-            var (connection, why, _, closeCode, _) = await Ask(null, false, "ocpp2.1");
+            var (connection, why, _, closeCode, _) = await Ask(null, false, CancellationToken, "ocpp2.1");
 
             Assert.Multiple(() => {
                 Assert.That(connection,  Is.Not.Null);
@@ -242,10 +245,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.HTTP.WebSockets
         #region AnOfferedSubprotocol_IsAConnection()
 
         [Test]
-        public async Task AnOfferedSubprotocol_IsAConnection()
+        public async Task AnOfferedSubprotocol_IsAConnection(CancellationToken CancellationToken)
         {
 
-            var (connection, _, _, closeCode, _) = await Ask("ocpp2.0.1", true, "ocpp2.1", "ocpp2.0.1");
+            var (connection, _, _, closeCode, _) = await Ask("ocpp2.0.1", true, CancellationToken, "ocpp2.1", "ocpp2.0.1");
 
             Assert.Multiple(() => {
                 Assert.That(connection?.Subprotocol,  Is.EqualTo("ocpp2.0.1"));

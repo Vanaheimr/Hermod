@@ -208,7 +208,6 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
         [TestCase("-----BEGIN PGP SIGNATURE-----\r\n\r\n-----END PGP SIGNATURE-----",          Description = "armor around nothing")]
         [TestCase("not a signature at all",                                                    Description = "no armor")]
         [Test(Description = "RFC 3156 §5: \"The second body MUST contain the OpenPGP digital signature\" - a part that holds none is a failed verification, not an exception")]
-        [CancelAfter(10_000)]
         public void A_signature_part_without_a_signature_is_not_valid(String Signature)
         {
 

@@ -27,8 +27,8 @@
          interop tests — does not count against the core stack's BCL-only rule. -->
     <PackageReference Include="Grpc.Net.Client" Version="2.85.0" />
     <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
-    <PackageReference Include="NUnit" Version="5.0.0" />
-    <PackageReference Include="NUnit.Analyzers" Version="4.16.0" PrivateAssets="all" />
+    <PackageReference Include="NUnit" Version="5.1.0" />
+    <PackageReference Include="NUnit.Analyzers" Version="4.17.0" PrivateAssets="all" />
     <PackageReference Include="NUnit3TestAdapter" Version="6.4.0" />
   </ItemGroup>
 
