@@ -124,7 +124,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         private volatile Exception?                              ended;
 
         /// <summary>
-        /// Completes once the receive loop is gone - see <see cref="Completion"/>.
+        /// Completes once the connection has ended - see <see cref="Completion"/>.
         /// </summary>
         private readonly TaskCompletionSource                    completion = new (TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -163,7 +163,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         /// <summary>
         /// Completes - never faults - once the connection has ended: the peer closed it, it failed, a
         /// keepalive went unanswered, or this side disposed of it. <see cref="EndReason"/> then says why.
-        /// A multiplexer never <see cref="Start"/>ed never ends this way.
+        /// It completes before what waits on the connection fails: whoever learns of the end from a channel
+        /// finds that the connection has ended. A multiplexer never <see cref="Start"/>ed never ends this way.
         /// </summary>
         public Task Completion => completion.Task;
 
@@ -797,9 +798,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
             return r.ReadUInt32();
         }
 
-        // Why the connection ended: the given reason, unless there was one before.
+        // Why the connection ended: the given reason, unless there was one before. It has ended from here on,
+        // before anything that waits on it is failed: whoever wakes up from that asks for a connection that
+        // lasts, and was given this one again where it still seemed to.
         private Exception EndWith(Exception Reason)
-            => Interlocked.CompareExchange(ref ended, Reason, null) ?? Reason;
+        {
+            var reason = Interlocked.CompareExchange(ref ended, Reason, null) ?? Reason;
+            completion.TrySetResult();
+            return reason;
+        }
 
         private void FaultAll(Exception Exception)
         {
@@ -826,7 +833,6 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
             DrainGlobalReplies(reason);
             accepted.Writer.TryComplete();
             try { endedCts.Cancel(); } catch (ObjectDisposedException) { }
-            completion.TrySetResult();
         }
 
         private void DrainGlobalReplies(Exception Exception)

@@ -617,6 +617,97 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
 
         }
 
+        #endregion
+
+        #region AConnectionThatEnds_HasEnded_BeforeItsChannelsAreTold
+
+        /// <summary>
+        /// Whoever learns from a channel that its connection went asks for the next connection at once. The
+        /// one that went has ended by then: where it still seemed to last, it was taken again, and failed
+        /// whoever took it.
+        /// </summary>
+        /// <remarks>
+        /// A thread of its own looks for the first channel that closes, and many channels are still to be
+        /// told when it finds one.
+        /// </remarks>
+        [TestCase(true)]
+        [TestCase(false)]
+        [CancelAfter(20000)]
+        public async Task AConnectionThatEnds_HasEnded_BeforeItsChannelsAreTold(Boolean GivenUp, CancellationToken CancellationToken)
+        {
+
+            const Int32 Channels = 200;
+
+            var (clientPipe, serverPipe) = DuplexPipe.CreateConnectedPair();
+
+            var clientTask = SshTransport.ClientHandshakeAsync(clientPipe, VerifyHostKey: SshHostKeyVerification.AcceptAnyUnsafe, CancellationToken: CancellationToken);
+            var serverTask = SshTransport.ServerHandshakeAsync(serverPipe, Ed25519KeyPair.Generate(), CancellationToken: CancellationToken);
+
+            using var client = await clientTask;
+            using var server = await serverTask;
+
+            await using var serverMux = new SshChannelMultiplexer(server) { RekeyLimits = null }.Start();
+            await using var clientMux = new SshChannelMultiplexer(client) { RekeyLimits = null }.Start();
+
+            var channels = new Task[Channels];
+
+            for (var i = 0; i < Channels; i++)
+                channels[i] = (await clientMux.OpenChannelAsync("session", CancellationToken: CancellationToken)).Closed;
+
+            Assert.That(channels.Any(closed => closed.IsCompleted), Is.False, "control: no channel has closed yet");
+
+            var looking  = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var found    = Task.Factory.StartNew(() => {
+
+                               looking.SetResult();
+
+                               while (true)
+                                   foreach (var closed in channels)
+                                   {
+                                       if (closed.IsCompleted)
+                                           return (Ended: clientMux.Completion.IsCompleted, Reason: clientMux.EndReason);
+                                       CancellationToken.ThrowIfCancellationRequested();
+                                   }
+
+                           }, CancellationToken, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
+            await looking.Task;
+
+            var reason   = new TimeoutException("No answer.");
+
+            if (GivenUp)
+                clientMux.Abort(reason);
+            else
+                await server.SendPacketAsync(Disconnect(), CancellationToken);
+
+            var first    = await found;
+
+            Assert.Multiple(() => {
+                Assert.That(first.Ended,   Is.True,                                                                          "the connection had ended when its first channel was told");
+                Assert.That(first.Reason,  GivenUp ? Is.SameAs(reason) : Is.InstanceOf<SshChannelClosedException>(),         "and it says why");
+            });
+
+        }
+
+        #endregion
+
+        #region (private) Disconnect()
+
+        /// <summary>The server's good-bye: SSH_MSG_DISCONNECT, BY_APPLICATION (RFC 4253, section 11.1).</summary>
+        private static Byte[] Disconnect()
+        {
+            var abw = new ArrayBufferWriter<Byte>(); var w = new SshPacketWriter(abw);
+            w.WriteByte((Byte) SshMessageNumber.Disconnect);
+            w.WriteUInt32(11);
+            w.WriteString("");
+            w.WriteString("");
+            return abw.WrittenSpan.ToArray();
+        }
+
+        #endregion
+
+        #region (private class) ResetWhenCancelled
+
         /// <summary>
         /// The reader of a socket that is reset in the moment the read is cancelled.
         /// </summary>
