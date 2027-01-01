@@ -88,6 +88,21 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS
 
         #endregion
 
+        #region ASubdomain_EndsWithTheLabelsOfTheOther(Name, Other, IsOne)
+
+        [TestCase("a.example.",      "example.",    true)]
+        [TestCase("A.Example.",      "example.",    true)]
+        [TestCase("example.",        "example.",    true)]
+        [TestCase("example.",        "a.example.",  false)]
+        [TestCase("notexample.",     "example.",    false)]
+        [TestCase(@"a\.example.",    "example.",    false)]
+        public void ASubdomain_EndsWithTheLabelsOfTheOther(String Name, String Other, Boolean IsOne)
+        {
+            Assert.That(DomainName.ParseLenient(Name).IsSubdomainOf(DomainName.ParseLenient(Other)), Is.EqualTo(IsOne));
+        }
+
+        #endregion
+
         #region ABlank_IsAnOctetOfALabel()
 
         /// <summary>

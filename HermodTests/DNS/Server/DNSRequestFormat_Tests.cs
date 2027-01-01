@@ -94,6 +94,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Server
             yield return new TestCaseData(Request(1, 0, [ 0xC0, 12, 0, 1, 0, 1 ]),                Array.Empty<Byte>()).
                              SetName("AFormatError_SaysWhatCouldBeRead(nothing)");
 
+            // An OPT record behind another additional one.
+            yield return new TestCaseData(Request(1, 2, [ .. Question, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 1, 7, .. OPT() ]), (Byte[]) [ .. Question, .. OPT() ]).
+                             SetName("AFormatError_SaysWhatCouldBeRead(an OPT record behind another)");
+
+            // The longest name there is.
+            Byte[] longest = [ .. Enumerable.Repeat((Byte[]) [ 63, .. Enumerable.Repeat((Byte) 'a', 63) ], 3).SelectMany(label => label),
+                               61, .. Enumerable.Repeat((Byte) 'a', 61), 0, 0, 1, 0, 1 ];
+
+            yield return new TestCaseData(Request(1, 1, [ .. longest, 0, 0, 1, 0 ]),              longest).
+                             SetName("AFormatError_SaysWhatCouldBeRead(a question of 255 octets)");
+
         }
 
         [TestCaseSource(nameof(Unreadable))]
@@ -105,7 +116,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Server
             Assert.That(response[3] & 0x0F,  Is.EqualTo(1),                            "FORMERR");
             Assert.That(response[..2],       Is.EqualTo(RequestBytes[..2]),            "the ID");
             Assert.That(response[5],         Is.EqualTo(Echoed.Length > 0  ? 1 : 0),   "QDCOUNT");
-            Assert.That(response[11],        Is.EqualTo(Echoed.Length > 10 ? 1 : 0),   "ARCOUNT");
+            Assert.That(response[11],        Is.EqualTo(Echoed.AsSpan().EndsWith(OPT()) ? 1 : 0), "ARCOUNT");
             Assert.That(response[12..],      Is.EqualTo(Echoed));
 
         }
