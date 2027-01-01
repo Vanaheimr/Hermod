@@ -94,29 +94,31 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
         private sealed class Session : IAsyncDisposable
         {
 
-            private readonly MemoryDuplex  channel;
-            private readonly Task          serving;
-            private          UInt32        id;
+            private readonly MemoryDuplex       channel;
+            private readonly Task               serving;
+            private readonly CancellationToken  cancellation;
+            private          UInt32             id;
 
-            private Session(ISftpFileSystem FileSystem, SftpLimits? Limits)
+            private Session(ISftpFileSystem FileSystem, SftpLimits? Limits, CancellationToken CancellationToken)
             {
+                cancellation      = CancellationToken;
                 var (one, other)  = MemoryDuplex.Pair();
                 channel           = one;
                 serving           = SftpServer.ServeAsync(other, FileSystem, Limits: Limits).AsTask();
             }
 
-            public static async Task<Session> OpenAsync(ISftpFileSystem FileSystem, SftpLimits? Limits = null)
+            public static async Task<Session> OpenAsync(ISftpFileSystem FileSystem, CancellationToken CancellationToken, SftpLimits? Limits = null)
             {
-                var session = new Session(FileSystem, Limits);
-                await SftpServer.SendAsync(session.channel, new Byte[] { (Byte) SftpPacketType.Init, 0, 0, 0, 3 }, CancellationToken.None);
-                await SftpServer.ReadPacketAsync(session.channel, CancellationToken.None);
+                var session = new Session(FileSystem, Limits, CancellationToken);
+                await SftpServer.SendAsync(session.channel, new Byte[] { (Byte) SftpPacketType.Init, 0, 0, 0, 3 }, CancellationToken);
+                await SftpServer.ReadPacketAsync(session.channel, CancellationToken);
                 return session;
             }
 
             public async Task<Byte[]> AskAsync(SftpPacketType Type, Body Body)
             {
-                await SftpServer.SendAsync(channel, Packet(Type, ++id, Body), CancellationToken.None);
-                return (await SftpServer.ReadPacketAsync(channel, CancellationToken.None).AsTask().WaitAsync(TimeSpan.FromSeconds(5)))!;
+                await SftpServer.SendAsync(channel, Packet(Type, ++id, Body), cancellation);
+                return (await SftpServer.ReadPacketAsync(channel, cancellation).AsTask().WaitAsync(TimeSpan.FromSeconds(5), cancellation))!;
             }
 
             public async Task<(SftpStatusCode? Status, String Message)> StatusAsync(SftpPacketType Type, Body Body)
@@ -177,14 +179,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
         /// </summary>
         [Test]
         [CancelAfter(20000)]
-        public async Task AnotherSessionsHandle_IsNone()
+        public async Task AnotherSessionsHandle_IsNone(CancellationToken CancellationToken)
         {
 
             File.WriteAllText(OnDisk("secret"), "for somebody else");
 
             using var       files    = new LocalSftpFileSystem(sandbox);
-            await using var theirs   = await Session.OpenAsync(files);
-            await using var ours     = await Session.OpenAsync(files);
+            await using var theirs   = await Session.OpenAsync(files, CancellationToken);
+            await using var ours     = await Session.OpenAsync(files, CancellationToken);
 
             var handle   = await theirs.HandleAsync("/secret", SftpOpenFlags.Read | SftpOpenFlags.Write);
 
@@ -210,12 +212,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
         /// </summary>
         [Test]
         [CancelAfter(20000)]
-        public async Task AnotherSessionsListing_IsNone()
+        public async Task AnotherSessionsListing_IsNone(CancellationToken CancellationToken)
         {
 
             using var       files    = new LocalSftpFileSystem(sandbox);
-            await using var theirs   = await Session.OpenAsync(files);
-            await using var ours     = await Session.OpenAsync(files);
+            await using var theirs   = await Session.OpenAsync(files, CancellationToken);
+            await using var ours     = await Session.OpenAsync(files, CancellationToken);
 
             var reader   = new SshPacketReader(await theirs.AskAsync(SftpPacketType.OpenDir, (ref SshPacketWriter w) => w.WriteString("/")));
             reader.ReadByte(); reader.ReadUInt32();
@@ -238,13 +240,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
         [TestCase(0xFFFF_FFFFu)]
         [TestCase(0x1000_0000u)]
         [CancelAfter(20000)]
-        public async Task ALengthNobodyHas_IsNotReserved(UInt32 Length)
+        public async Task ALengthNobodyHas_IsNotReserved(UInt32 Length, CancellationToken CancellationToken)
         {
 
             File.WriteAllText(OnDisk("small"), "small");
 
             using var       files    = new LocalSftpFileSystem(sandbox);
-            await using var session  = await Session.OpenAsync(files);
+            await using var session  = await Session.OpenAsync(files, CancellationToken);
             var             handle   = await session.HandleAsync("/small", SftpOpenFlags.Read);
 
             var before   = GC.GetTotalAllocatedBytes();
@@ -269,7 +271,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
         /// </summary>
         [Test]
         [CancelAfter(20000)]
-        public async Task WhatIsAppended_GoesToTheEnd([Values] Boolean InMemory)
+        public async Task WhatIsAppended_GoesToTheEnd([Values] Boolean InMemory, CancellationToken CancellationToken)
         {
 
             var             memory   = new InMemorySftpFileSystem();
@@ -279,13 +281,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
             File.WriteAllText(OnDisk("log"), "one\n");
 
             ISftpFileSystem files    = InMemory ? memory : local;
-            await using var session  = await Session.OpenAsync(files);
+            await using var session  = await Session.OpenAsync(files, CancellationToken);
             var             handle   = await session.HandleAsync("/log", SftpOpenFlags.Write | SftpOpenFlags.Append);
 
             await session.WriteAsync(handle, 0, "two\n");
             await session.WriteAsync(handle, 0, "three\n");
 
-            var reading  = await files.OpenAsync("/log", SftpOpenFlags.Read);
+            var reading  = await files.OpenAsync("/log", SftpOpenFlags.Read, CancellationToken: CancellationToken);
 
             Assert.That(Encoding.UTF8.GetString(await files.ReadAsync(reading, 0, 100)), Is.EqualTo("one\ntwo\nthree\n"));
 
@@ -298,11 +300,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
         /// </summary>
         [Test]
         [CancelAfter(20000)]
-        public async Task ToAppendToNothing_CreatesNothing()
+        public async Task ToAppendToNothing_CreatesNothing(CancellationToken CancellationToken)
         {
 
             using var       files    = new LocalSftpFileSystem(sandbox);
-            await using var session  = await Session.OpenAsync(files);
+            await using var session  = await Session.OpenAsync(files, CancellationToken);
 
             var opened   = await session.StatusAsync(SftpPacketType.Open, (ref SshPacketWriter w) => { w.WriteString("/new"); w.WriteUInt32((UInt32) (SftpOpenFlags.Write | SftpOpenFlags.Append)); w.WriteUInt32(0); });
 
@@ -324,11 +326,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
         [TestCase("/sub/..")]
         [TestCase(".")]
         [CancelAfter(20000)]
-        public async Task TheRoot_Stays(String Name)
+        public async Task TheRoot_Stays(String Name, CancellationToken CancellationToken)
         {
 
             using var       files    = new LocalSftpFileSystem(sandbox);
-            await using var session  = await Session.OpenAsync(files);
+            await using var session  = await Session.OpenAsync(files, CancellationToken);
 
             var removed  = await session.StatusAsync(SftpPacketType.RmDir, (ref SshPacketWriter w) => w.WriteString(Name));
 
@@ -349,7 +351,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
         /// </summary>
         [Test]
         [CancelAfter(20000)]
-        public async Task WhereTheFilesAre_IsNotSaid()
+        public async Task WhereTheFilesAre_IsNotSaid(CancellationToken CancellationToken)
         {
 
             File.WriteAllText(OnDisk("file"), "");
@@ -357,7 +359,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
             File.WriteAllText(Path.Combine(sandbox, "full", "inside"), "");
 
             using var       files    = new LocalSftpFileSystem(sandbox);
-            await using var session  = await Session.OpenAsync(files);
+            await using var session  = await Session.OpenAsync(files, CancellationToken);
 
             var said     = new List<(SftpStatusCode? Status, String Message)> {
                                await session.StatusAsync(SftpPacketType.MkDir,  (ref SshPacketWriter w) => { w.WriteString("/file"); w.WriteUInt32(0); }),
@@ -387,11 +389,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
         /// </summary>
         [Test]
         [CancelAfter(20000)]
-        public async Task ADirectoryThatIsThere_IsNotMadeAgain()
+        public async Task ADirectoryThatIsThere_IsNotMadeAgain(CancellationToken CancellationToken)
         {
 
             using var       files    = new LocalSftpFileSystem(sandbox);
-            await using var session  = await Session.OpenAsync(files);
+            await using var session  = await Session.OpenAsync(files, CancellationToken);
 
             Task<(SftpStatusCode? Status, String Message)> Make(String Path)
                 => session.StatusAsync(SftpPacketType.MkDir, (ref SshPacketWriter w) => { w.WriteString(Path); w.WriteUInt32(0); });
@@ -421,14 +423,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
         [TestCase(SftpOpenFlags.Write | SftpOpenFlags.Create,  false)]
         [TestCase(SftpOpenFlags.Write | SftpOpenFlags.Create,  true)]
         [CancelAfter(20000)]
-        public async Task AFileThatWasThere_SurvivesTheQuota(SftpOpenFlags Flags, Boolean IsNew)
+        public async Task AFileThatWasThere_SurvivesTheQuota(SftpOpenFlags Flags, Boolean IsNew, CancellationToken CancellationToken)
         {
 
             if (!IsNew)
                 File.WriteAllText(OnDisk("data"), "precious");
 
             using var       files    = new LocalSftpFileSystem(sandbox);
-            await using var session  = await Session.OpenAsync(files, new SftpLimits { MaxFileSize = 20 });
+            await using var session  = await Session.OpenAsync(files, CancellationToken, new SftpLimits { MaxFileSize = 20 });
             var             handle   = await session.HandleAsync("/data", Flags);
 
             var written  = await session.WriteAsync(handle, 10, "more than twenty bytes");
@@ -448,13 +450,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
         /// </summary>
         [Test]
         [CancelAfter(20000)]
-        public async Task AFileThatWasThere_IsNoNewOne()
+        public async Task AFileThatWasThere_IsNoNewOne(CancellationToken CancellationToken)
         {
 
             File.WriteAllText(OnDisk("data"), "precious");
 
             using var       files    = new LocalSftpFileSystem(sandbox);
-            await using var session  = await Session.OpenAsync(files, new SftpLimits { MaxFileCount = 1 });
+            await using var session  = await Session.OpenAsync(files, CancellationToken, new SftpLimits { MaxFileCount = 1 });
 
             for (var i = 0; i < 3; i++)
                 await session.HandleAsync("/data", SftpOpenFlags.Write | SftpOpenFlags.Create);
@@ -473,13 +475,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
         /// </summary>
         [Test]
         [CancelAfter(20000)]
-        public async Task TheSizeThatIsSet_IsWithinTheQuota([Values] Boolean ByHandle)
+        public async Task TheSizeThatIsSet_IsWithinTheQuota([Values] Boolean ByHandle, CancellationToken CancellationToken)
         {
 
             File.WriteAllText(OnDisk("data"), "precious");
 
             using var       files    = new LocalSftpFileSystem(sandbox);
-            await using var session  = await Session.OpenAsync(files, new SftpLimits { MaxFileSize = 20 });
+            await using var session  = await Session.OpenAsync(files, CancellationToken, new SftpLimits { MaxFileSize = 20 });
             var             name     = ByHandle ? await session.HandleAsync("/data", SftpOpenFlags.Write) : "/data";
 
             Task<(SftpStatusCode? Status, String Message)> Set(Int64 Size)
@@ -506,22 +508,22 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
         /// <summary>
         /// Our client, and a server that answers each of its requests as it is told.
         /// </summary>
-        private static async Task<SFTPClient> AClientOf(Func<SftpPacketType, UInt32, Byte[]> Answer)
+        private static async Task<SFTPClient> AClientOf(Func<SftpPacketType, UInt32, Byte[]> Answer, CancellationToken CancellationToken)
         {
 
             var (client, server) = MemoryDuplex.Pair();
 
             _ = Task.Run(async () => {
 
-                    await SftpServer.ReadPacketAsync(server, CancellationToken.None);
-                    await SftpServer.SendAsync(server, new Byte[] { (Byte) SftpPacketType.Version, 0, 0, 0, 3 }, CancellationToken.None);
+                    await SftpServer.ReadPacketAsync(server, CancellationToken);
+                    await SftpServer.SendAsync(server, new Byte[] { (Byte) SftpPacketType.Version, 0, 0, 0, 3 }, CancellationToken);
 
-                    while (await SftpServer.ReadPacketAsync(server, CancellationToken.None) is Byte[] request)
-                        await SftpServer.SendAsync(server, Answer((SftpPacketType) request[0], BinaryPrimitives.ReadUInt32BigEndian(request.AsSpan(1))), CancellationToken.None);
+                    while (await SftpServer.ReadPacketAsync(server, CancellationToken) is Byte[] request)
+                        await SftpServer.SendAsync(server, Answer((SftpPacketType) request[0], BinaryPrimitives.ReadUInt32BigEndian(request.AsSpan(1))), CancellationToken);
 
-                });
+                }, CancellationToken);
 
-            return await SFTPClient.OpenAsync(client);
+            return await SFTPClient.OpenAsync(client, CancellationToken);
 
         }
 
@@ -553,7 +555,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
         /// </summary>
         [Test]
         [CancelAfter(20000)]
-        public async Task AListingCutShort_IsNoListing()
+        public async Task AListingCutShort_IsNoListing(CancellationToken CancellationToken)
         {
 
             var reads            = 0;
@@ -562,9 +564,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
                                        SftpPacketType.OpenDir  => Handle(id),
                                        SftpPacketType.ReadDir  => reads++ == 0 ? Names(id, "one") : Status(id, SftpStatusCode.PermissionDenied, "no more of it"),
                                        _                       => Status(id, SftpStatusCode.Ok)
-                                   });
+                                   }, CancellationToken);
 
-            Assert.That(async () => await sftp.ListDirectoryAsync("/"),
+            Assert.That(async () => await sftp.ListDirectoryAsync("/", CancellationToken),
                         Throws.InstanceOf<SftpException>().With.Message.Contains("no more of it"));
 
         }
@@ -579,7 +581,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
         /// </summary>
         [Test]
         [CancelAfter(20000)]
-        public async Task ANameThatIsAPath_IsNotListed()
+        public async Task ANameThatIsAPath_IsNotListed(CancellationToken CancellationToken)
         {
 
             var reads            = 0;
@@ -588,9 +590,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
                                        SftpPacketType.OpenDir  => Handle(id),
                                        SftpPacketType.ReadDir  => reads++ == 0 ? Names(id, ".", "..", "one", "../../.ssh/authorized_keys", "/etc/passwd", "") : Status(id, SftpStatusCode.Eof),
                                        _                       => Status(id, SftpStatusCode.Ok)
-                                   });
+                                   }, CancellationToken);
 
-            Assert.That((await sftp.ListDirectoryAsync("/")).Select(entry => entry.Name), Is.EqualTo(new[] { "one" }));
+            Assert.That((await sftp.ListDirectoryAsync("/", CancellationToken)).Select(entry => entry.Name), Is.EqualTo(new[] { "one" }));
 
         }
 
@@ -603,7 +605,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
         /// </summary>
         [Test]
         [CancelAfter(20000)]
-        public async Task AFileThatEndsEarly_IsNotFilledUp()
+        public async Task AFileThatEndsEarly_IsNotFilledUp(CancellationToken CancellationToken)
         {
 
             var reads            = 0;
@@ -613,9 +615,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
                                        SftpPacketType.Open     => Handle(id),
                                        SftpPacketType.Read     => reads++ == 0 ? Data(id, "four") : Status(id, SftpStatusCode.Eof),
                                        _                       => Status(id, SftpStatusCode.Ok)
-                                   });
+                                   }, CancellationToken);
 
-            Assert.That(async () => await sftp.DownloadAsync("/file"),
+            Assert.That(async () => await sftp.DownloadAsync("/file", CancellationToken: CancellationToken),
                         Throws.InstanceOf<SftpException>().With.Message.Contains("byte 4"));
 
         }
@@ -630,7 +632,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
         /// </summary>
         [Test]
         [CancelAfter(20000)]
-        public async Task MoreThanWasAskedFor_IsRefused([Values] Boolean Streamed)
+        public async Task MoreThanWasAskedFor_IsRefused([Values] Boolean Streamed, CancellationToken CancellationToken)
         {
 
             await using var sftp = await AClientOf((type, id) => type switch {
@@ -638,13 +640,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
                                        SftpPacketType.Open     => Handle(id),
                                        SftpPacketType.Read     => Data(id, "more than four"),
                                        _                       => Status(id, SftpStatusCode.Ok)
-                                   });
+                                   }, CancellationToken);
 
             Assert.That(async () => {
                             if (Streamed)
-                                await sftp.DownloadAsync("/file", new MemoryStream());
+                                await sftp.DownloadAsync("/file", new MemoryStream(), CancellationToken: CancellationToken);
                             else
-                                await sftp.DownloadAsync("/file");
+                                await sftp.DownloadAsync("/file", CancellationToken: CancellationToken);
                         },
                         Throws.InstanceOf<SshWireException>());
 
