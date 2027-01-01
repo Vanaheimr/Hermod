@@ -18,6 +18,7 @@
 #region Usings
 
 using System.Text;
+using System.Text.Unicode;
 using System.Buffers;
 using System.Globalization;
 using System.Buffers.Binary;
@@ -414,6 +415,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
         private static async ValueTask<Byte[]> DispatchAsync(ISftpFileSystem FileSystem, SftpSession Session, SftpRequest Request, CancellationToken CancellationToken)
         {
 
+            // Nothing here has such a name, and nothing gets one.
+            if (Request.PathIsNoUTF8)
+                throw new SftpException(CreatesAnEntry(Request) ? SftpStatusCode.Failure : SftpStatusCode.NoSuchFile,
+                                        "The path is no valid UTF-8.");
+
             switch (Request.Type)
             {
 
@@ -752,7 +758,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
                                                    // copy-data alone names a second handle and a second offset, and its
                                                    // length is a uint64 rather than the uint32 a READ carries.
                                                    String TargetHandle = "", Int64 TargetOffset = 0, UInt64 CopyLength = 0,
-                                                   SftpFileAttributes? Attributes = null)
+                                                   SftpFileAttributes? Attributes = null,
+                                                   // Of such a path, what Path and TargetPath hold is for the audit alone.
+                                                   Boolean PathIsNoUTF8 = false)
         {
 
             /// <summary>
@@ -766,6 +774,39 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
 
         }
 
+        /// <summary>
+        /// Whether a request puts something at a path that was not there, and so has to say why it cannot.
+        /// </summary>
+        private static Boolean CreatesAnEntry(SftpRequest Request)
+
+            => Request.Type switch {
+                   SftpPacketType.Open                                                         => Request.OpenFlags.HasFlag(SftpOpenFlags.Create),
+                   SftpPacketType.MkDir or SftpPacketType.Symlink or SftpPacketType.Rename     => true,
+                   SftpPacketType.Extended                                                     => Request.ExtendedName == "posix-rename@openssh.com",
+                   _                                                                           => false
+               };
+
+        /// <summary>
+        /// Read a path, and note when it is no valid UTF-8.
+        /// </summary>
+        /// <remarks>
+        /// In version 3 of the protocol a path is bytes of no named encoding, and here it is UTF-8, as nearly
+        /// every client sends it. Decoded all the same, each byte that is none became U+FFFD: a file was
+        /// stored under another name than the client gave it, and the next one that differed from it in such
+        /// bytes alone took its place - and the client was told that both had arrived.
+        /// </remarks>
+        private static String ReadPath(ref SshPacketReader Reader, ref Boolean IsNoUTF8)
+        {
+
+            var bytes = Reader.ReadBinaryStringSpan();
+
+            if (!Utf8.IsValid(bytes))
+                IsNoUTF8 = true;
+
+            return Encoding.UTF8.GetString(bytes);
+
+        }
+
         private static SftpRequest ParseRequest(Byte[] Packet, Boolean SymlinkInDraftOrder)
         {
 
@@ -776,6 +817,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
             String path = "", target = "", handle = "", extendedName = "", targetHandle = "";
             Int64 offset = 0, targetOffset = 0; UInt32 length = 0; UInt64 copyLength = 0;
             SftpOpenFlags flags = 0; Byte[] data = []; SftpFileAttributes? attributes = null;
+            var noUTF8 = false;
 
             switch (type)
             {
@@ -785,8 +827,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
                     switch (extendedName)
                     {
                         case "posix-rename@openssh.com":
-                            path   = reader.ReadString();
-                            target = reader.ReadString();
+                            path   = ReadPath(ref reader, ref noUTF8);
+                            target = ReadPath(ref reader, ref noUTF8);
                             break;
                         // Handle-based: fstatvfs is statvfs' f-variant, so its argument is an open
                         // handle, not a path — reading it into `path` happened to work only because
@@ -795,10 +837,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
                             handle = reader.ReadString();
                             break;
                         case "statvfs@openssh.com":
-                            path = reader.ReadString();
+                            path = ReadPath(ref reader, ref noUTF8);
                             break;
                         case "lsetstat@openssh.com":
-                            path       = reader.ReadString();
+                            path       = ReadPath(ref reader, ref noUTF8);
                             attributes = SftpFileAttributes.Decode(ref reader);
                             break;
                         // read-from-handle, read-from-offset, read-data-length, write-to-handle, write-to-offset
@@ -812,7 +854,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
                     }
                     break;
                 case SftpPacketType.Open:
-                    path  = reader.ReadString();
+                    path  = ReadPath(ref reader, ref noUTF8);
                     flags = (SftpOpenFlags) reader.ReadUInt32();
                     SftpFileAttributes.Decode(ref reader);
                     break;
@@ -820,7 +862,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
                 case SftpPacketType.OpenDir or SftpPacketType.RealPath or SftpPacketType.Stat or
                      SftpPacketType.LStat or SftpPacketType.MkDir or SftpPacketType.Remove or SftpPacketType.RmDir or
                      SftpPacketType.ReadLink:
-                    path = reader.ReadString();
+                    path = ReadPath(ref reader, ref noUTF8);
                     break;
 
                 // The target comes first and the link second: OpenSSH swapped the two against the draft
@@ -829,18 +871,18 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
                 case SftpPacketType.Symlink:
                     if (SymlinkInDraftOrder)
                     {
-                        path   = reader.ReadString();
-                        target = reader.ReadString();
+                        path   = ReadPath(ref reader, ref noUTF8);
+                        target = ReadPath(ref reader, ref noUTF8);
                     }
                     else
                     {
-                        target = reader.ReadString();
-                        path   = reader.ReadString();
+                        target = ReadPath(ref reader, ref noUTF8);
+                        path   = ReadPath(ref reader, ref noUTF8);
                     }
                     break;
 
                 case SftpPacketType.SetStat:
-                    path       = reader.ReadString();
+                    path       = ReadPath(ref reader, ref noUTF8);
                     attributes = SftpFileAttributes.Decode(ref reader);
                     break;
 
@@ -854,8 +896,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
                     break;
 
                 case SftpPacketType.Rename:
-                    path   = reader.ReadString();
-                    target = reader.ReadString();
+                    path   = ReadPath(ref reader, ref noUTF8);
+                    target = ReadPath(ref reader, ref noUTF8);
                     break;
 
                 case SftpPacketType.Close:
@@ -880,7 +922,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.SFTP
             }
 
             return new SftpRequest(type, requestId, path, target, handle, offset, length, flags, data, extendedName,
-                                   targetHandle, targetOffset, copyLength, attributes);
+                                   targetHandle, targetOffset, copyLength, attributes, noUTF8);
 
         }
 

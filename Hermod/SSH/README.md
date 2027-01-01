@@ -484,6 +484,9 @@ Three things about them are worth knowing:
   offered: a root-jailed session has no business learning host paths or resolving UIDs to names.
   Symbolic links (`SYMLINK`, `READLINK`, `LSTAT`, `lsetstat@openssh.com`) are supported and confined to
   the root jail.
+- **SFTP paths are UTF-8.** Version 3 names no encoding, and a path that is not valid UTF-8 is refused
+  by the server rather than stored under another name: "no such file" to who looks for one, a failure
+  to who wants to make one.
 - **No agent forwarding, no X11 forwarding.** The `authorized_keys` parser understands and enforces
   the options that restrict them, which is the part that matters for a server that does not offer
   them either way.
