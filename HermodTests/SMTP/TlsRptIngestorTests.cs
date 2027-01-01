@@ -332,6 +332,55 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
         #endregion
 
+        #region I-10, I-11: the forms a report may have
+
+        [TestCase("\"*.mail.company-y.example\"",    TestName = "I-10: an mx-host of one string is read, as the example of RFC 8460 has it")]
+        [TestCase("[\"*.mail.company-y.example\"]",  TestName = "I-10: an mx-host of an array is read, as RFC 8460 §4.4 has it")]
+        public void The_mx_host_of_the_example_in_Appendix_B_is_read(String MxHost)
+
+            => Assert.That(Ingest(Mail(GzipPart(Gzip(Json("Company-X").Replace("\"mx-host\":[\"*.mail.company-y.example\"]", $"\"mx-host\":{MxHost}")))))?.Policies.Single().MxHosts,
+                           Is.EqualTo(new[] { "*.mail.company-y.example" }));
+
+
+        [TestCase("Content-Transfer-Encoding: base64",  "Content-Transfer-Encoding: base64 (gzip inside)", TestName = "I-11: a report part with a comment in its Content-Transfer-Encoding is read")]
+        [TestCase("boundary=\"----=_NextPart_000_024E_01CC9B0A.AFE54C00\"", "boundary=\"----=_NextPart_000_024E_01CC9B0A.AFE54C00\" (it is)", TestName = "I-11: a report with a comment after its boundary is read")]
+        [TestCase("boundary=\"----=_NextPart_000_024E_01CC9B0A.AFE54C00\"", "boundary*0=\"----=_NextPart_000_024E_\";\r\n    boundary*1=\"01CC9B0A.AFE54C00\"", TestName = "I-11: a report with its boundary in numbered sections is read")]
+        [Description("I-11 - RFC 2045 §1: comments \"should be ignored during MIME processing\"; RFC 2231 §3: a parameter in numbered sections is one")]
+        public void A_report_is_read_whatever_form_its_MIME_header_fields_have(String Field, String Written)
+        {
+
+            var mail = Mail(GzipPart(Gzip(Json("Company-X")))).RawMessage;
+
+            Assert.That(mail, Does.Contain(Field));
+            Assert.That(Ingest(EMailMessage.Parse(mail.Replace(Field, Written)))?.OrganizationName, Is.EqualTo("Company-X"));
+
+        }
+
+        #endregion
+
+        #region I-12: the JSON of a report
+
+        [TestCase(":5326,",                   ":5326.0,",                     5326)]
+        [TestCase(":5326,",                   ":5.326e3,",                    5326)]
+        [TestCase(":5326,",                   ":5326.5,",                     0)]
+        [TestCase(":5326,",                   ":1e300,",                      0)]
+        [TestCase("{\"organization-name\"",   "\uFEFF{\"organization-name\"",  5326)]
+        [TestCase("{\"organization-name\"",   " \r\n{\"organization-name\"",  5326)]
+        [Description("I-12 - RFC 8460 §4.4: a count is \"an integer, encoded as a JSON number\"; RFC 7159 §6: number = [ minus ] int [ frac ] [ exp ]; §8.1: a byte order mark MAY be ignored. A count that is none does not lose the report")]
+        public void A_report_is_read_whatever_form_its_JSON_has(String Text, String Written, Int64 Successful)
+        {
+
+            var report = new TlsRptIngestor(directory, log).Ingest(Mail(GzipPart(Gzip(Json("Company-X").Replace(Text, Written)))));
+
+            Assert.Multiple(() => {
+                Assert.That(report?.TotalSuccess,  Is.EqualTo(Successful));
+                Assert.That(report?.TotalFailure,  Is.EqualTo(303));
+            });
+
+        }
+
+        #endregion
+
     }
 
 }

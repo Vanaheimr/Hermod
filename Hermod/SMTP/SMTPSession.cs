@@ -1702,17 +1702,23 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                 if (blocklistings.Count > 0)
                     verification = verification with { Blocklists = [.. blocklistings.Select(listing => listing.Name)] };
 
-                // What is done with the postmaster's mail is what the storage and the aggregate
-                // report are told, not the policy it was exempted from: under "reject" it is
-                // treated as though "quarantine" applied, as a message the pct= tag spares is
-                // (RFC 7489 §6.6.4).
-                if (onlyForPostmaster && verification.DmarcDetail is { Disposition: DmarcDisposition.Reject } spared)
+                // RFC 9989 §7.4: "Mail Receivers MUST NOT reject incoming messages solely on the basis of
+                // a "p=reject" policy by the sending domain" - what else speaks against the message is an
+                // SPF record of the domain that disowns the client, or what the operator knows. Without
+                // that it is treated "as if the policy were "p=quarantine"", and so is the postmaster's
+                // mail. What is done with the message is what the storage and the aggregate report are
+                // told (§5.4: the deviation and its reason "via feedback reporting").
+                if (verification.DmarcDetail is { Disposition: DmarcDisposition.Reject } requested &&
+                    (onlyForPostmaster ||
+                     !(DisownedBySpf(verification) || config.RejectOnDmarcPolicy?.Invoke(verification, _clientIp) == true)))
+                {
                     verification = verification with {
-                                       DmarcDetail = spared with {
+                                       DmarcDetail = requested with {
                                                          Disposition            = DmarcDisposition.Quarantine,
                                                          ExemptedByLocalPolicy  = true
                                                      }
                                    };
+                }
 
                 message.Verification = verification;
 
@@ -1743,7 +1749,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                 // Only when nothing else vouches for the author. A message another server
                 // forwarded fails SPF for the domain of its envelope, while the author's own
                 // DKIM signature still holds and DMARC passes on it - rejected on SPF first,
-                // it would never get there (RFC 7489 §10.1). Without such a signature, "-all"
+                // it would never get there (RFC 9989 §7.1). Without such a signature, "-all"
                 // means what it says (RFC 7208 §8.4) - but to the postmaster.
                 if (verification.Spf == SPFResult.Fail)
                 {
@@ -1790,11 +1796,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                     switch (dmarcPolicy)
                     {
 
-                        // RFC 7489 §6.7: "Mail Receivers MAY choose to accept email that fails the
-                        // DMARC mechanism check even if the Domain Owner has published a "reject"
-                        // policy."
-                        case "reject" when onlyForPostmaster:
-                            logger.Log(LogLevel.Info, $"DMARC reject policy of {policyDomain}, but for the postmaster - marking as suspicious, not rejected");
+                        // Refused only when more than the policy speaks against it, and never the
+                        // postmaster's mail - decided above, before the report was told.
+                        case "reject" when verification.DmarcDetail?.Disposition != DmarcDisposition.Reject:
+                            logger.Log(LogLevel.Info, $"DMARC reject policy of {policyDomain}, and nothing else against the message - marking as suspicious, not rejected");
                             dmarcQuarantine = true;
                             break;
 
@@ -2092,9 +2097,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                 logger.Log(LogLevel.Info, $"Stored locally: {Path.GetFileName(filePath)}");
 
                 // TLS-RPT (RFC 8460) inbound: if this is a TLS report delivered to our rua
-                // mailbox, decompress + parse it and record a summary (best-effort side effect).
+                // mailbox, decompress + parse it and record a summary (best-effort side effect) -
+                // where its reporter signed it: anybody can send a report with any numbers in it,
+                // and one without that signature "MUST be ignored by the recipient" (§3).
                 if (tlsRptIngestor is not null && TlsRptIngestor.IsTlsRptReport(stampedMessage))
-                    tlsRptIngestor.Ingest(stampedMessage);
+                {
+                    if (await dnsVerifier.IsSignedTlsReportAsync(message, ct))
+                        tlsRptIngestor.Ingest(stampedMessage);
+                    else
+                        logger.Log(LogLevel.Warning, $"TLS-RPT ingest: the report from {_mailFrom} has no valid DKIM signature of its From domain, and is ignored (RFC 8460 §3)");
+                }
 
                 // Positive delivery DSN (RFC 3461): the message reached a local mailbox, so issue an
                 // Action: delivered notification for every local recipient that requested NOTIFY=SUCCESS.
@@ -2262,6 +2274,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
 
 
         /// <summary>
+        /// Whether the sender's SPF record disowns the client - "-all" - and the author did not sign
+        /// the message: what refuses a message whatever its DMARC policy is (RFC 7208 §8.4).
+        /// </summary>
+        private Boolean DisownedBySpf(DnsVerificationResult Verification)
+
+            => config.VerifySpf &&
+               Verification.Spf == SPFResult.Fail &&
+              !Verification.DkimAligned;
+
+        /// <summary>
         /// Build an "Authentication-Results:" header for this hop (RFC 8601) from the
         /// SPF/DKIM/DMARC verification results. Returned terminated with CRLF.
         /// </summary>
@@ -2319,6 +2341,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                              : spfOnMailFrom                 ? $" smtp.mailfrom={spfDomain}"
                              : $" smtp.helo={spfDomain}";
             var dmarcComment = v.DmarcPolicy is not null ? $" (p={v.DmarcPolicy})" : "";
+            // policy.dmarc is "The evaluated DMARC policy applied / to be applied after policy options have
+            // been processed" (RFC 9989 §9.1): of p=, sp= and np= the one of this message, as t= leaves it.
+            var dmarcPolicy  = v.DmarcPolicy is "none" or "quarantine" or "reject" ? $" policy.dmarc={v.DmarcPolicy}" : "";
             // header.from is the domain of the author (RFC 7489 §6.6.1, RFC 8601 §2.7.2) - none
             // where From: names none DMARC could evaluate, not the envelope's in its place.
             // An address literal of From: is no pvalue either.
@@ -2348,7 +2373,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                 clauses.Add(dkimClause);
 
             if (config.VerifyDmarc)
-                clauses.Add($"dmarc={Dmarc(v.Dmarc)}{headerFrom}{dmarcComment}");
+                clauses.Add($"dmarc={Dmarc(v.Dmarc)}{headerFrom}{dmarcPolicy}{dmarcComment}");
 
             // arc= reflects the received-chain validation status (RFC 8617 §4.1.1); omitted
             // when the message carries no ARC headers.
@@ -2597,16 +2622,32 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
         /// <summary>
         /// The octets of a message without the Return-Path fields of its header section - the
         /// octets as they are, the fields as they are, but for those. Also for the final delivery
-        /// of a queued message (LocalDelivery).
+        /// of a queued message (LocalDelivery), and for a message that is sent (MailSender).
         /// </summary>
         internal static Byte[] WithoutReturnPath(Byte[] Message)
         {
 
             var text      = Encoding.Latin1.GetString(Message);
+            var without   = WithoutReturnPath(text);
+
+            return ReferenceEquals(text, without)
+                       ? Message
+                       : Encoding.Latin1.GetBytes(without);
+
+        }
+
+        /// <summary>
+        /// A message without the Return-Path fields of its header section, and the message itself when
+        /// it has none.
+        /// </summary>
+        internal static String WithoutReturnPath(String Message)
+        {
+
+            var text      = Message;
             var headerEnd = text.StartsWith("\r\n", StringComparison.Ordinal) ? 0 : text.IndexOf("\r\n\r\n", StringComparison.Ordinal);
 
             if (headerEnd <= 0 || text.IndexOf("Return-Path", 0, headerEnd, StringComparison.OrdinalIgnoreCase) < 0)
-                return Message;
+                return text;
 
             var kept      = new StringBuilder();
             var dropping  = false;
@@ -2626,7 +2667,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
 
             }
 
-            return Encoding.Latin1.GetBytes(kept + text[(headerEnd + 2)..]);
+            return kept + text[(headerEnd + 2)..];
 
         }
 

@@ -292,8 +292,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
         /// </para>
         /// <para>
         /// Two addresses are one mailbox when their local-parts are the same and their domains
-        /// the same but for case: RFC 5321 §2.4, "the local-part of a mailbox MUST BE treated as
-        /// case sensitive" - Smith@ and smith@ both get a reply to all, and a message from
+        /// the same but for case, in U-labels or in A-labels: RFC 5321 §2.4, "the local-part of
+        /// a mailbox MUST BE treated as case sensitive" - Smith@ and smith@ both get a reply to all, and a message from
         /// Alice@example.org is not one's own for alice@example.org, but goes to its author
         /// (RFC 5322 §3.6.3).
         /// </para>
@@ -342,18 +342,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
         /// <summary>
         /// The mailbox an address names, as a key: the local-part as it is - RFC 5321 §2.4,
         /// "the local-part of a mailbox MUST BE treated as case sensitive" - and the domain,
-        /// after the last "@", in lower case.
+        /// after the last "@", in A-labels and in lower case: RFC 5890 §2.3.2.4, "If the
+        /// A-labels are equal in a case-independent comparison, then the labels are considered
+        /// equivalent, no matter how they are represented".
         /// </summary>
         private static String Mailbox(String Address)
-        {
-
-            var at = Address.LastIndexOf('@');
-
-            return at < 0
-                       ? Address
-                       : String.Concat(Address.AsSpan(0, at + 1), Address[(at + 1)..].ToLowerInvariant());
-
-        }
+            => SMTP.Idna.MailboxKey(Address);
 
         #endregion
 

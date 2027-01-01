@@ -308,9 +308,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
             ("a DKIM key",  [ KeyRecord ],
                 text => Verify(Signature + "From: a@example.org\r\n\r\n", name => name.Contains("_domainkey") ? text : null)),
 
-            ("a DMARC record", [ "v=DMARC1; p=reject; sp=none; adkim=s; aspf=r; pct=50; fo=1:d; ri=3600; rua=mailto:a@b.org!10m,mailto:c@d.org; ruf=mailto:e@f.org" ], text => {
+            ("a DMARC record", [ "v=DMARC1; p=reject; sp=none; adkim=s; aspf=r; np=quarantine; psd=n; t=y; fo=1:d; rua=mailto:a@b.org!10m,mailto:c@d.org; ruf=mailto:e@f.org" ], text => {
                 Verify("From: a@example.org\r\n\r\n", name => name.StartsWith("_dmarc") ? text : null);
-                _ = DmarcReportService.ParseReportDestinations(text).ToList();
+                _ = DmarcReportService.ParseReportUris(text).ToList();
             }),
 
             ("an SPF record", [ "v=spf1 a:x.org/24//64 mx ptr ip4:192.0.2.0/24 ip6:2001:db8::/32 include:%{d2}.x.org exists:%{l1r-}.%{ir}.%{v}._spf.%{S} redirect=y.org ~all exp=z.org" ],

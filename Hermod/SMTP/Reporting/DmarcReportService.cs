@@ -27,10 +27,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 {
 
     /// <summary>
-    /// Generates and sends DMARC aggregate (RUA) and forensic (RUF) reports (RFC 7489 §7).
+    /// Generates and sends DMARC aggregate (RUA) and forensic (RUF) reports (RFC 9990, RFC 9991).
     /// Inbound evaluations are fed in via <see cref="RecordInbound"/>; a background loop
-    /// (<see cref="RunAsync"/>) drains the reporting periods that are over, builds the RFC 7489
-    /// Appendix-C XML, gzips it into a MIME message, verifies external-destination consent
+    /// (<see cref="RunAsync"/>) drains the reporting periods that are over, builds the RFC 9990
+    /// Appendix-A XML, gzips it into a MIME message, verifies external-destination consent
     /// (§7.1), and enqueues it through the normal outbound mail queue (which DKIM-signs it).
     /// </summary>
     public sealed class DmarcReportService(
@@ -129,80 +129,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             var reportId = $"{report.PolicyDomain}!{report.WindowBegin.ToUnixTimeSeconds()}!{Guid.NewGuid():N}@{_options.ReportingDomain}";
             var xml      = DmarcReportXml.Build(report, _options.OrgName, _options.ReportFromAddress, reportId);
 
-            // RFC 7489 §7.2.1: "Any reporting URI that includes a size limitation exceeded by the
-            // generated report (after compression and after any encoding required by the
-            // particular transport mechanism) MUST NOT be used" - the gzipped report in base64.
             var b64          = WrapBase64(Convert.ToBase64String(Gzip(xml)));
-            var size         = (UInt64) b64.Length;
-            var destinations = await DestinationsAsync(report.PolicyDomain, report.Rua, Aggregate: true, ct);
-            var tooLarge     = new List<String>();
 
-            foreach (var (uri, limit) in destinations)
+            // RFC 9990 §3.5: "An attempt MUST be made to deliver an aggregate report to every remaining
+            // URI". A size behind a URI, which RFC 7489 had, is obsolete, and to be ignored (RFC 9989 §4.8).
+            foreach (var uri in await DestinationsAsync(report.PolicyDomain, report.Rua, Aggregate: true, ct))
             {
-
-                if (size > limit)
-                {
-                    logger.Log(LogLevel.Info, $"DMARC aggregate report for {report.PolicyDomain} ({size} octets) exceeds the size limit of {uri} ({limit} octets) — skipped");
-                    tooLarge.Add(uri);
-                    continue;
-                }
 
                 await EnqueueAsync(uri, BuildAggregateMime(report, uri, reportId, b64), ct);
 
                 logger.Log(LogLevel.Info, $"DMARC aggregate report for {report.PolicyDomain} ({report.Rows.Count} rows) queued to {uri}");
-
-            }
-
-            // RFC 7489 §7.2.1: when "all provided URIs specify size limits exceeded by the generated
-            // record", the Mail Receiver "SHOULD send a short report (see Section 7.2.2) indicating
-            // that a report is available but could not be sent".
-            if (tooLarge.Count > 0 && tooLarge.Count == destinations.Count)
-                await SendErrorReportAsync(report, reportId, size, destinations, ct);
-
-        }
-
-        /// <summary>
-        /// RFC 7489 §7.2.2: the error report - a text/plain part with Report-Date, Report-Domain,
-        /// Report-ID, Report-Size, Submitter and Submitting-URI - to every mailto destination
-        /// whose own size limit it keeps to.
-        /// </summary>
-        private async Task SendErrorReportAsync(DmarcDomainReport                                  report,
-                                                String                                             reportId,
-                                                UInt64                                             size,
-                                                IReadOnlyList<(String Address, UInt64? SizeLimit)>  destinations,
-                                                CancellationToken                                  ct)
-        {
-
-            var date = DateTimeOffset.UtcNow.ToString("ddd, dd MMM yyyy HH:mm:ss +0000", System.Globalization.CultureInfo.InvariantCulture);
-
-            foreach (var (uri, limit) in destinations)
-            {
-
-                var message = new StringBuilder().
-                                  Append("From: ").Append(_options.ReportFromDisplay).Append("\r\n").
-                                  Append("To: ").Append(uri).Append("\r\n").
-                                  Append("Subject: DMARC aggregate report not sent: Report Domain: ").Append(report.PolicyDomain).
-                                      Append(" Submitter: ").Append(_options.ReportingDomain).Append(" Report-ID: <").Append(reportId).Append(">\r\n").
-                                  Append("Date: ").Append(date).Append("\r\n").
-                                  Append("Message-ID: <").Append(UUIDv7.Generate().ToString("N")).Append('@').Append(_options.ReportingDomain).Append(">\r\n").
-                                  Append("Auto-Submitted: auto-generated\r\n").
-                                  Append("MIME-Version: 1.0\r\n").
-                                  Append("Content-Type: text/plain; charset=us-ascii\r\n").
-                                  Append("\r\n").
-                                  Append("Report-Date: ").Append(date).Append("\r\n").
-                                  Append("Report-Domain: ").Append(report.PolicyDomain).Append("\r\n").
-                                  Append("Report-ID: <").Append(reportId).Append(">\r\n").
-                                  Append("Report-Size: ").Append(size).Append("\r\n").
-                                  Append("Submitter: ").Append(_options.ReportingDomain).Append("\r\n").
-                                  Append("Submitting-URI: ").Append(String.Join(", ", destinations.Select(destination => MailtoUri.Of(destination.Address)))).Append("\r\n").
-                                  ToString();
-
-                if ((UInt64) message.Length > limit)
-                    continue;
-
-                await EnqueueAsync(uri, message, ct);
-
-                logger.Log(LogLevel.Info, $"DMARC aggregate report for {report.PolicyDomain} too large for every destination; error report queued to {uri}");
 
             }
 
@@ -305,6 +241,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                 return;
             }
 
+            // RFC 9991 §2: "Report generators MUST NOT consider "ruf" tags in DMARC Policy Records that
+            // have a "psd=y" tag, unless there are specific agreements between the interested parties."
+            if (eval.OfPublicSuffix)
+            {
+                logger.Log(LogLevel.Debug, $"No DMARC failure report for {eval.HeaderFromDomain}: {eval.PolicyDomain} is a public suffix (RFC 9991 §2)");
+                return;
+            }
+
             var failures = RequestedFailureReports(eval);
             if (failures.Count == 0)
                 return;
@@ -319,7 +263,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             if (authservId.Length == 0)
                 authservId = _options.ReportingDomain;
 
-            foreach (var (uri, limit) in await DestinationsAsync(eval.PolicyDomain, eval.Ruf!, Aggregate: false, ct))
+            foreach (var uri in await DestinationsAsync(eval.PolicyDomain, eval.Ruf!, Aggregate: false, ct))
             {
                 foreach (var failure in failures)
                 {
@@ -336,14 +280,6 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                     var message = ArfReport.Build(eval, sourceIp, reportedHeaders, envelopeFrom,
                                                   _options.ReportFromDisplay, uri, _options.ReportingDomain,
                                                   results, failure);
-
-                    // RFC 7489 §6.2: "Each URI can have associated with it a maximum report size that may
-                    // be sent to it" - a ruf URI as a rua one.
-                    if ((UInt64) Encoding.UTF8.GetByteCount(message) > limit)
-                    {
-                        logger.Log(LogLevel.Info, $"DMARC forensic report for {eval.HeaderFromDomain} exceeds the size limit of {uri} — skipped");
-                        continue;
-                    }
 
                     await EnqueueAsync(uri, message, ct);
 
@@ -423,53 +359,35 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
         #region (private) helpers
 
-        // RFC 7489 §6.2: rua/ruf are comma-separated URIs, each a mailto URI (RFC 6068) with an
-        // optional "!size" limit suffix. Only mailto is supported here.
-        public static IEnumerable<String> ParseReportUris(String value)
-            => ParseReportDestinations(value).Select(destination => destination.Address);
-
         /// <summary>
-        /// The mailto addresses of a rua or ruf value, in the order given, each with its size
-        /// limit in octets, or null where it has none. RFC 7489 §6.4: dmarc-uri = URI [ "!"
-        /// 1*DIGIT [ "k" / "m" / "g" / "t" ] ], and §6.4 on the units: "a kilobyte is 2^10, a
-        /// megabyte is 2^20, etc."
+        /// The mailto addresses of a rua or ruf value, in the order given: a comma-separated list of
+        /// URIs (RFC 9989 §4.7). Only mailto (RFC 6068) is supported here, "URIs involving schemes not
+        /// supported by Mail Receivers MUST be ignored".
         /// </summary>
-        public static IEnumerable<(String Address, UInt64? SizeLimit)> ParseReportDestinations(String value)
+        public static IEnumerable<String> ParseReportUris(String value)
         {
             foreach (var raw in value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
             {
 
-                var     uri    = raw;
-                UInt64? limit  = null;
-                var     size   = SizeLimit.Match(uri);
+                // RFC 9989 §4.8: obs-dmarc-uri = dmarc-uri "!" 1*DIGIT [ "k" / "m" / "g" / "t" ] -
+                // "Obsolete syntax, reporters should ignore the obs-dmarc-report-size if it is found in a
+                // DMARC Policy Record." An exclamation point of the address itself is encoded.
+                var uri = ObsoleteSize.Replace(raw, "");
 
-                if (size.Success)
-                {
-
-                    uri        = uri[..size.Index];
-                    var shift  = 10 * "kmgt".IndexOf(Char.ToLowerInvariant(size.Groups[2].Value.FirstOrDefault('b'))) + 10;
-                    limit      = UInt64.TryParse(size.Groups[1].Value, out var count) && count <= UInt64.MaxValue >> shift
-                                     ? count << shift
-                                     : UInt64.MaxValue;   // more than anything this reporter writes
-
-                }
-
-                // RFC 7489 §6.2: a Mail Receiver "MUST implement support for a "mailto:" URI" -
-                // RFC 6068, its addresses percent-encoded, a comma or an exclamation point of its
-                // own too ("MUST be encoded per Section 2.1 of [URI]"). A URI with a line break in
-                // it is none (RFC 3986 §2), and names no recipient - nor a header field of the
-                // report its address goes into.
+                // RFC 6068: its addresses are percent-encoded, a comma or an exclamation point of its
+                // own too. A URI with a line break in it is none (RFC 3986 §2), and names no recipient -
+                // nor a header field of the report its address goes into.
                 foreach (var address in MailtoUri.Addresses(uri))
-                    yield return (address, limit);
+                    yield return address;
 
             }
         }
 
-        private static readonly System.Text.RegularExpressions.Regex SizeLimit = new (@"!([0-9]+)([kmgtKMGT]?)$");
+        private static readonly System.Text.RegularExpressions.Regex ObsoleteSize = new (@"![0-9]+[kmgtKMGT]?$");
 
         /// <summary>
         /// The destinations of a report for a policy domain - of its rua or its ruf - in the
-        /// order given, each with its size limit (RFC 7489 §7.2.1). RFC 7489 §7.1: a destination
+        /// order given. RFC 9990 §4, and RFC 9991 §5 for ruf: a destination
         /// outside the policy domain's organizational domain only with its consent; and where
         /// its own record has a rua or ruf, that replaces the policy domain's: "However, to
         /// prevent loops or indirect abuse, the overriding URI MUST use the same destination
@@ -477,18 +395,18 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         /// than the domain publishing that override, the Mail Receiver generating the report
         /// MUST NOT generate a report to either the original or the override URI".
         /// </summary>
-        private async Task<IReadOnlyList<(String Address, UInt64? SizeLimit)>> DestinationsAsync(String             PolicyDomain,
-                                                                                                 String             Uris,
-                                                                                                 Boolean            Aggregate,
-                                                                                                 CancellationToken  ct)
+        private async Task<IReadOnlyList<String>> DestinationsAsync(String             PolicyDomain,
+                                                                    String             Uris,
+                                                                    Boolean            Aggregate,
+                                                                    CancellationToken  ct)
         {
 
-            var destinations = new List<(String Address, UInt64? SizeLimit)>();
+            var destinations = new List<String>();
 
-            foreach (var destination in ParseReportDestinations(Uris))
+            foreach (var destination in ParseReportUris(Uris))
             {
 
-                var host = AddressDomain(destination.Address);
+                var host = AddressDomain(destination);
                 if (host.Length == 0)
                     continue;
 
@@ -496,7 +414,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
                 if (!authorized)
                 {
-                    logger.Log(LogLevel.Info, $"DMARC report for {PolicyDomain} to {destination.Address} not authorized (no _report._dmarc consent) — skipped");
+                    logger.Log(LogLevel.Info, $"DMARC report for {PolicyDomain} to {destination} not authorized (no _report._dmarc consent) — skipped");
                     continue;
                 }
 
@@ -508,11 +426,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                 else
                 {
 
-                    var overrides = ParseReportDestinations(replacement).ToList();
+                    var overrides = ParseReportUris(replacement).ToList();
 
-                    if (overrides.Any(@override => !AddressDomain(@override.Address).Equals(host, StringComparison.OrdinalIgnoreCase)))
+                    if (overrides.Any(@override => !AddressDomain(@override).Equals(host, StringComparison.OrdinalIgnoreCase)))
                     {
-                        logger.Log(LogLevel.Info, $"DMARC report for {PolicyDomain}: {host} replaces {destination.Address} with a destination on another host — none used");
+                        logger.Log(LogLevel.Info, $"DMARC report for {PolicyDomain}: {host} replaces {destination} with a destination on another host — none used");
                         continue;
                     }
 
@@ -522,7 +440,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
             }
 
-            return [.. destinations.DistinctBy(destination => destination.Address, StringComparer.OrdinalIgnoreCase)];
+            // RFC 5321 §2.4: "The local-part of a mailbox MUST BE treated as case sensitive" - two
+            // that differ in case are two mailboxes, and each gets the report (RFC 9990 §3.5).
+            return [.. destinations.DistinctBy(Idna.MailboxKey)];
 
         }
 

@@ -82,12 +82,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
         public int      AuthFailDelayMs             { get; init; } = 3000;
 
         /// <summary>
-        /// IPs that bypass rate limiting
+        /// IPs that bypass rate limiting, an IPv6 address in any of its forms
         /// </summary>
         public HashSet<string> WhitelistedIps       { get; init; } = ["127.0.0.1", "::1"];
 
         /// <summary>
-        /// IPs that are always blocked
+        /// IPs that are always blocked, an IPv6 address in any of its forms
         /// </summary>
         public HashSet<string> BlacklistedIps       { get; init; } = [];
 

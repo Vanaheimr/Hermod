@@ -109,6 +109,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
         private static String Relaxed(String Name, String Value)
             => DkimCanonicalization.CanonicalizeHeader(new DkimHeaderField(Name, " " + Value, $"{Name}: {Value}"), "relaxed");
 
+        /// <summary>
+        /// The instance of a field of a set; of an ARC-Authentication-Results, which is no tag-list,
+        /// what it begins with.
+        /// </summary>
+        private static Int32 InstanceIn(DkimHeaderField Field)
+            => Field.Name.Equals(AAR, StringComparison.OrdinalIgnoreCase)
+                   ? Int32.Parse(Field.RawValue.Split(';')[0].Split('=')[1].Trim(), System.Globalization.CultureInfo.InvariantCulture)
+                   : ArcChain.InstanceOf(Field.RawValue);
+
         private static String Place(String Tags, String Signature, Boolean First)
             => First ? $"b={Signature}; {Tags}" : $"{Tags}; b={Signature}";
 
@@ -136,7 +145,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
                                 RSA?                   Key                  = null,
                                 String                 Domain               = "forwarder.example",
                                 String                 Selector             = "arc",
-                                String?                InstanceText         = null)
+                                String?                InstanceText         = null,
+                                String                 AuthResults          = "spf=pass smtp.mailfrom=origin.example")
         {
 
             Key          ??= key;
@@ -149,7 +159,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
             // §4.1.1
             var written      = InstanceText ?? Instance.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            var aar          = $"i={written}; forwarder.example; spf=pass smtp.mailfrom=origin.example";
+            var aar          = $"i={written}; forwarder.example; {AuthResults}";
 
             // §4.1.2: a DKIM signature over From, To and Subject, or the fields given - no c= is
             // simple/simple, one name is that name for the header and simple for the body (RFC
@@ -181,7 +191,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
             for (var i = 1; i < Instance; i++)
                 foreach (var name in new[] { AAR, AMS, AS })
-                    foreach (var field in fields.Where(field => field.Name.Equals(name, StringComparison.OrdinalIgnoreCase) && ArcChain.InstanceOf(field.RawValue) == i).Take(1))
+                    foreach (var field in fields.Where(field => field.Name.Equals(name, StringComparison.OrdinalIgnoreCase) && InstanceIn(field) == i).Take(1))
                         asInput.Append(DkimCanonicalization.CanonicalizeHeader(field, "relaxed")).Append("\r\n");
 
             asInput.Append(Relaxed(AAR, aar)).Append("\r\n");

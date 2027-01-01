@@ -42,7 +42,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
     /// </summary>
     /// <param name="SourceIp">The address they came from.</param>
     /// <param name="Count">How many there were.</param>
-    /// <param name="Disposition">What the receiver did: none, quarantine or reject.</param>
+    /// <param name="Disposition">What the receiver did: none, quarantine or reject - or pass, nothing
+    /// under a policy that asks for one of the two, which the message passed (RFC 9990 Appendix A).</param>
     /// <param name="Dkim">DKIM as DMARC evaluated it - aligned: pass or fail.</param>
     /// <param name="Spf">SPF as DMARC evaluated it - aligned: pass or fail.</param>
     /// <param name="HeaderFrom">The domain of their From:.</param>
@@ -68,7 +69,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
     /// <summary>
     /// A DMARC aggregate report another receiver sent about a domain of this
-    /// server (RFC 7489 §7.2, Appendix C).
+    /// server (RFC 9990; or RFC 7489 §7.2, Appendix C, which has a pct and no np, testing or
+    /// discovery_method).
     /// </summary>
     public sealed record DmarcReceivedReport(String?                             OrganizationName,
                                              String?                             Email,
@@ -81,7 +83,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                                              Int32?                              Percent,
                                              String?                             Adkim,
                                              String?                             Aspf,
-                                             IReadOnlyList<DmarcReceivedRecord>  Records)
+                                             IReadOnlyList<DmarcReceivedRecord>  Records,
+                                             String?                             NonExistentPolicy  = null,
+                                             Boolean?                            TestMode           = null,
+                                             String?                             DiscoveryMethod    = null)
     {
 
         /// <summary>
@@ -100,8 +105,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
 
     /// <summary>
-    /// Reads a DMARC aggregate report as receivers send it: the XML of RFC 7489
-    /// Appendix C - or of DMARCbis, in its namespace - as a file of its own,
+    /// Reads a DMARC aggregate report as receivers send it: the XML of RFC 9990
+    /// Appendix A, in its namespace - or of RFC 7489 Appendix C - as a file of its own,
     /// gzipped, or the only XML file in a ZIP.
     /// </summary>
     /// <remarks>
@@ -327,7 +332,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                            Percent:           Int32.TryParse(Text(policy, "pct"), NumberStyles.Integer, CultureInfo.InvariantCulture, out var percent) ? percent : null,
                            Adkim:             Text(policy, "adkim"),
                            Aspf:              Text(policy, "aspf"),
-                           Records:           records
+                           Records:           records,
+                           NonExistentPolicy: Text(policy, "np"),
+                           TestMode:          Text(policy, "testing")?.ToLowerInvariant() switch { "y" => true, "n" => false, _ => null },
+                           DiscoveryMethod:   Text(policy, "discovery_method")?.ToLowerInvariant()
                        );
 
             }
@@ -343,7 +351,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
         #region (private) Child / Children / Text / Seconds
 
-        // By local name: RFC 7489's files have no namespace, DMARCbis's have one.
+        // By local name: RFC 7489's files have no namespace, RFC 9990's have one.
         private static XElement? Child(XElement? Parent, String Name)
             => Parent?.Elements().FirstOrDefault(element => element.Name.LocalName == Name);
 

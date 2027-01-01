@@ -55,12 +55,47 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
 
         /// <summary>
         /// Where the message asks a read receipt to be sent - its
-        /// Disposition-Notification-To - or null when it asks for none.
+        /// Disposition-Notification-To - or null when it asks for none, and when none may be
+        /// sent: the message is a read receipt itself, or the request has a parameter that
+        /// is required and not understood.
         /// </summary>
         public static MailboxAddress? RequestedBy(MimeMessage Message)
 
-            => MailboxAddress.ParseList(Message.Headers.Get("Disposition-Notification-To")).
+            => MustNotBeAnswered(Message)
+                   ? null
+                   : MailboxAddress.ParseList(Message.Headers.Get("Disposition-Notification-To")).
                               FirstOrDefault(mailbox => MimeEncoding.IsAddress(mailbox.Address));
+
+        #endregion
+
+        #region (internal) MustNotBeAnswered(ContentType, Options)
+
+        /// <summary>
+        /// Whether a request for a read receipt is to be left without one, whatever the reader
+        /// says.
+        /// </summary>
+        /// <remarks>
+        /// RFC 8098 §2.1: "An MDN MUST NOT be generated in response to an MDN" - one that asks for
+        /// one nonetheless asks for none. §2.2: "An importance of "required" indicates that
+        /// interpretation of the disposition-notification-parameter is necessary for proper
+        /// generation of an MDN in response to this request" - and none is known here:
+        /// signed-receipt-protocol and the others are for programs that sign their receipts. One
+        /// that is "optional" is passed over, as §2.2 has it.
+        /// </remarks>
+        /// <param name="ContentType">The Content-Type of the message.</param>
+        /// <param name="Options">Its Disposition-Notification-Options, or null.</param>
+        internal static Boolean MustNotBeAnswered(MimeContentType ContentType, String? Options)
+
+            => (ContentType.Is("multipart/report") &&
+                String.Equals(ContentType.Parameters.GetValueOrDefault("report-type")?.Trim(), "disposition-notification", StringComparison.OrdinalIgnoreCase)) ||
+
+               // disposition-notification-parameter = attribute [FWS] "=" [FWS] importance [FWS] "," [FWS] value ...
+               SMTP.MailAddressParser.SplitTopLevel(SMTP.MailAddressParser.StripComments(Options ?? ""), ';').
+                                 Any(parameter => parameter.IndexOf('=') is var equals and > 0 &&
+                                                  parameter[(equals + 1)..].Split(',')[0].Trim().Equals("required", StringComparison.OrdinalIgnoreCase));
+
+        private static Boolean MustNotBeAnswered(MimeMessage Message)
+            => MustNotBeAnswered(Message.Root.ContentType, Message.Headers.Get("Disposition-Notification-Options"));
 
         #endregion
 
@@ -145,6 +180,26 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
 
         #endregion
 
+        #region (internal) ReportingUA(Domain, Product)
+
+        /// <summary>
+        /// The value of the Reporting-UA field: the domain of the reader and the program.
+        /// </summary>
+        /// <remarks>
+        /// RFC 8098 §3.2.1: ua-name and ua-product are "text" - US-ASCII without CR and LF (RFC
+        /// 5322 §3.5). A control character is a space here, and what is not US-ASCII a question
+        /// mark: the field has no encoding for it, and a receipt is not worth refusing for it.
+        /// </remarks>
+        internal static String ReportingUA(String Domain, String Product)
+
+            => String.Concat($"{SMTP.Idna.ToAscii(Domain)}; {Product}".
+                                 Select(character => Char.IsControl(character)  ? ' '
+                                                   : Char.IsAscii  (character)  ? character
+                                                   :                              '?')).
+                      TrimEnd();
+
+        #endregion
+
         #region GoesElsewhere(Message, To, EnvelopeFrom)
 
         /// <summary>
@@ -196,7 +251,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
         /// <param name="Displayed">When it was read.</param>
         /// <param name="OriginalRecipient">The original recipient as known some other way than from the message's Original-Recipient header field - address-type ";" address, e.g. the xtext-decoded ORCPT of RFC 3461: "rfc822;alias@example.org".</param>
         /// <returns>The notification - to be sent from MAIL FROM:&lt;&gt;.</returns>
-        /// <exception cref="ArgumentException">The message asks for no read receipt.</exception>
+        /// <exception cref="ArgumentException">The message asks for no read receipt, or for one that must not be sent (<see cref="RequestedBy"/>).</exception>
         public static MimeMessageBuilder Build(MimeMessage     Message,
                                                MailboxAddress  From,
                                                String          ReportingUA,
@@ -211,7 +266,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
                                Where(mailbox => MimeEncoding.IsAddress(mailbox.Address)).
                                ToList();
 
-            if (to.Count == 0)
+            if (to.Count == 0 || MustNotBeAnswered(Message))
                 throw new ArgumentException("The message asks for no read receipt.");
 
             var domain   = From.Address[(From.Address.LastIndexOf('@') + 1)..];
@@ -236,7 +291,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
 
             // RFC 8098 §3.1, in the order it gives them.
             var report = new StringBuilder().
-                             Append($"Reporting-UA: {domain}; {ReportingUA}\r\n");
+                             Append($"Reporting-UA: {DispositionNotification.ReportingUA(domain, ReportingUA)}\r\n");
 
             // §3.2.3: "If there is an Original-Recipient header field in the message, or if
             // information about the original recipient is reliably available some other way, then
@@ -250,8 +305,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
 
             report.Append($"Final-Recipient: rfc822; {From.Address}\r\n");
 
-            if (Message.MessageId is { } messageId)
+            // §3.2.5: the field "MUST be present if and only if the original message contained a
+            // Message-ID header field" - as it was written there when it is no msg-id, so that
+            // the sender finds the message. What is not US-ASCII cannot stand in a
+            // message/disposition-notification.
+            if (Message.MessageId is { } messageId && MimeMessageBuilder.IsId(messageId))
                 report.Append($"Original-Message-ID: <{messageId}>\r\n");
+
+            else if (Whitespace.Replace(Message.Headers.Get("Message-ID") ?? "", " ").Trim() is { Length: > 0 } written &&
+                     MimeEncoding.IsPrintableAscii(written) &&
+                     written.Length < MimeEncoding.MaximumLineLength - "Original-Message-ID: ".Length)
+            {
+                report.Append($"Original-Message-ID: {written}\r\n");
+            }
 
             report.Append("Disposition: manual-action/MDN-sent-manually; displayed\r\n");
 

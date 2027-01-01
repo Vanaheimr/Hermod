@@ -53,8 +53,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
                                    out IReadOnlyDictionary<String, String>  Parameters)
         {
 
-            var pieces      = SplitTopLevel(Value);
-            var head        = WithoutComments(pieces.Count > 0 ? pieces[0] : "").Trim();
+            // Comments first, wherever they stand - before the name of a parameter, too: they "have no
+            // semantic content and should be ignored during MIME processing" (RFC 2045 §1), and what
+            // is in them, a semicolon or a quotation mark, is neither.
+            var pieces      = SplitTopLevel(SMTP.MailAddressParser.StripComments(Value));
+            var head        = (pieces.Count > 0 ? pieces[0] : "").Trim();
 
             var plain       = new Dictionary<String, String>(StringComparer.OrdinalIgnoreCase);
             var extended    = new Dictionary<String, String>(StringComparer.OrdinalIgnoreCase);
@@ -251,11 +254,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
 
         #endregion
 
-        #region (private) SplitTopLevel(Value) / Unquote(Value) / WithoutComments(Value)
+        #region (private) SplitTopLevel(Value) / Unquote(Value)
 
         /// <summary>
         /// Split at the semicolons that separate parameters - not those inside a
-        /// quoted string or a comment.
+        /// quoted string.
         /// </summary>
         private static List<String> SplitTopLevel(String Value)
         {
@@ -263,7 +266,6 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
             var pieces   = new List<String>();
             var current  = new StringBuilder();
             var inQuote  = false;
-            var depth    = 0;
 
             for (var i = 0; i < Value.Length; i++)
             {
@@ -281,9 +283,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
                 switch (c)
                 {
                     case '"': inQuote = true; current.Append(c); break;
-                    case '(': depth++;        current.Append(c); break;
-                    case ')': if (depth > 0) depth--; current.Append(c); break;
-                    case ';' when depth == 0:
+                    case ';':
                         pieces.Add(current.ToString());
                         current.Clear();
                         break;
@@ -301,7 +301,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
         private static String Unquote(String Value)
         {
 
-            var value = WithoutComments(Value).Trim();
+            var value = Value.Trim();
 
             if (value.Length < 2 || value[0] != '"')
                 return value;
@@ -313,46 +313,6 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
                 if (value[i] == '\\' && i + 1 < value.Length) result.Append(value[++i]);
                 else if (value[i] == '"') break;
                 else result.Append(value[i]);
-            }
-
-            return result.ToString();
-
-        }
-
-        private static String WithoutComments(String Value)
-        {
-
-            if (!Value.Contains('('))
-                return Value;
-
-            var result   = new StringBuilder(Value.Length);
-            var inQuote  = false;
-            var depth    = 0;
-
-            for (var i = 0; i < Value.Length; i++)
-            {
-
-                var c = Value[i];
-
-                if (inQuote)
-                {
-                    result.Append(c);
-                    if (c == '\\' && i + 1 < Value.Length) result.Append(Value[++i]);
-                    else if (c == '"') inQuote = false;
-                    continue;
-                }
-
-                if (depth > 0)
-                {
-                    if (c == '(') depth++;
-                    else if (c == ')') depth--;
-                    continue;
-                }
-
-                if (c == '"') { inQuote = true; result.Append(c); }
-                else if (c == '(') depth++;
-                else result.Append(c);
-
             }
 
             return result.ToString();

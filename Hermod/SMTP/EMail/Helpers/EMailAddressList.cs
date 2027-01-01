@@ -34,8 +34,6 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
 
         private        readonly EMailAddress[]  mailAddressList = [];
 
-        private static readonly String[]        separators      = [ ",", ";" ];
-
         #endregion
 
         #region Properties
@@ -135,11 +133,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
 
         public static EMailAddressList Parse(String EMailAddressListString)
 
-            => new ([.. EMailAddressListString.
-                        Split (separators, StringSplitOptions.None).
-                        Select(textaddr  => EMailAddress.Parse(textaddr.Trim())).
-                        Where (addresses => addresses is not null).
-                        Cast<EMailAddress>()]);
+            => new (EMailAddress.ParseList(EMailAddressListString));
 
 
         #region Implicitly convert EMailAddress            -> EMailAddressList

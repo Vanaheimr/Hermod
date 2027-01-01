@@ -193,6 +193,37 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
             Assert.That(result == DkimResult.Pass, Is.EqualTo(Verifies), details);
         }
 
+
+        private const String OfAnotherDomain = "v=1; a=rsa-sha256; c=relaxed/relaxed; d=another.example; s=test; h={h}; bh={bh}";
+
+        [TestCase(Usual,                 "v=DKIM1; k=rsa; ",              true,  TestName = "I-9: a TLS report with a signature of the reporting domain is signed")]
+        [TestCase(Usual,                 "v=DKIM1; k=rsa; s=tlsrpt; ",    true,  TestName = "I-9: a TLS report may be signed with a key for TLS reports")]
+        [TestCase(Usual,                 "v=DKIM1; k=rsa; s=email; ",     true,  TestName = "I-9: a TLS report may be signed with a key for mail")]
+        [TestCase(Usual,                 "v=DKIM1; k=rsa; s=other; ",     false, TestName = "I-9: a TLS report is not signed with a key for something else")]
+        [TestCase(Usual + "; l=5",       "v=DKIM1; k=rsa; ",              false, TestName = "I-9: a TLS report with l= in its signature is not signed")]
+        [TestCase(OfAnotherDomain,       "v=DKIM1; k=rsa; ",              false, TestName = "I-9: a TLS report with a signature of another domain is not signed")]
+        [TestCase(null,                  "v=DKIM1; k=rsa; ",              false, TestName = "I-9: a TLS report without a signature is not signed")]
+        [Description("I-9 - RFC 8460 §3: \"Reports sent via SMTP MUST contain a valid DomainKeys Identified Mail (DKIM) [RFC6376] signature by the reporting domain\", and its \"l=\" \"MUST NOT\" be used")]
+        public async Task The_signature_of_a_TLS_report(String? Tags, String KeyTags, Boolean IsSigned)
+        {
+
+            using var key = RSA.Create(2048);
+            var domain    = Tags == OfAnotherDomain ? "another.example" : "client.example";
+            var verifier  = new DNSVerifier(new KeyDNS($"test._domainkey.{domain}", Record(key, KeyTags)), new QuietLogger());
+
+            Assert.That(await verifier.IsSignedTlsReportAsync(EMailMessage.Parse(Encoding.UTF8.GetBytes(Tags is not null ? Sign(key, Tags) : Letter))), Is.EqualTo(IsSigned));
+
+        }
+
+
+        [Test(Description = "RFC 6376 §3.6.1: s= lists the services a key is for, \"email\" among them - one for TLS reports alone signs no other mail (a guard for I-9)")]
+        public async Task A_key_for_TLS_reports_signs_no_other_mail()
+        {
+            using var key         = RSA.Create(2048);
+            var (result, details) = await Verify(Sign(key, Usual), Record(key, "v=DKIM1; k=rsa; s=tlsrpt; "));
+            Assert.That(result, Is.Not.EqualTo(DkimResult.Pass), details);
+        }
+
     }
 
 }

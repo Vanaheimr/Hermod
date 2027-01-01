@@ -48,6 +48,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         // The sender of the reports, as every server on their way takes it.
         private readonly TlsRptReportingOptions _options = ReportSender.InSevenBit(options);
 
+        // RFC 8460 §5.3: "The "TLS-Report-Submitter" value MUST match the value found in the domain
+        // [RFC5321] of the "contact-info" from the report body", and so does the sender in the
+        // filename (§5.1). A contact-info that is no address has no domain.
+        private String Submitter
+            => AddressDomain(_options.ContactInfo) is { Length: > 0 } domain
+                   ? domain
+                   : _options.ReportingDomain;
+
         #region Record(ev)
 
         /// <summary>
@@ -156,7 +164,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
             var gz       = Gzip(json);
             var b64      = WrapBase64(Convert.ToBase64String(gz));
-            var filename = $"{_options.ReportingDomain}!{report.PolicyDomain}!{report.WindowBegin.ToUnixTimeSeconds()}!{report.WindowEnd.ToUnixTimeSeconds()}.json.gz";
+            var filename = $"{Submitter}!{report.PolicyDomain}!{report.WindowBegin.ToUnixTimeSeconds()}!{report.WindowEnd.ToUnixTimeSeconds()}.json.gz";
             var boundary = "tlsrpt-" + UUIDv7.Generate().ToString("N");
             var date     = DateTimeOffset.UtcNow.ToString("ddd, dd MMM yyyy HH:mm:ss +0000", CultureInfo.InvariantCulture);
 
@@ -168,7 +176,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
               .Append(" Submitter: ").Append(_options.ReportingDomain)
               .Append(" Report-ID: <").Append(reportId).Append(">\r\n");
             sb.Append("TLS-Report-Domain: ").Append(report.PolicyDomain).Append("\r\n");
-            sb.Append("TLS-Report-Submitter: ").Append(_options.ReportingDomain).Append("\r\n");
+            sb.Append("TLS-Report-Submitter: ").Append(Submitter).Append("\r\n");
             sb.Append("Date: ").Append(date).Append("\r\n");
             sb.Append("Message-ID: <").Append(UUIDv7.Generate().ToString("N")).Append('@').Append(_options.ReportingDomain).Append(">\r\n");
             sb.Append("Auto-Submitted: auto-generated\r\n");

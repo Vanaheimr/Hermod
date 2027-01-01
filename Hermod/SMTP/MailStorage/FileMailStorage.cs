@@ -37,18 +37,106 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
         /// </summary>
         internal const Int32 MaxMessageIdOctetsInFileName = 100;
 
+        /// <summary>
+        /// Store the message, with what the envelope said in X- fields: one file for the recipients
+        /// its To and Cc name, and one of his own for each other recipient.
+        /// </summary>
+        /// <remarks>
+        /// RFC 5321 §7.2: "Especially when more than one RCPT command is present, and in order to
+        /// avoid defeating some of the purpose of these mechanisms, SMTP clients and servers SHOULD
+        /// NOT copy the full set of RCPT command arguments into the header section, either as part of
+        /// trace header fields or as informational or private-extension header fields." Whoever reads
+        /// the message would read there who got a blind copy.
+        /// </remarks>
+        /// <param name="message">The message.</param>
+        /// <param name="envelopeFrom">The reverse-path of its envelope.</param>
+        /// <param name="envelopeTo">The recipients of its envelope that are delivered here.</param>
+        /// <param name="ct">A cancellation token.</param>
+        /// <returns>The path of the first file written.</returns>
         public async Task<string> StoreAsync(
             EMailMessage        message,
             string              envelopeFrom,
             IEnumerable<string> envelopeTo,
             CancellationToken   ct = default)
         {
-            Directory.CreateDirectory(basePath);
 
-            var timestamp = Timestamp.Now.ToString("yyyyMMdd_HHmmss_fff");
-            var messageId = FileNameOf(message.MessageId ?? UUIDv7.Generate().ToString("N")[..16]);
-            var fileName = $"{timestamp}_{messageId}.eml";
-            var filePath = Path.Combine(basePath, fileName);
+            var written = new List<String>();
+
+            try
+            {
+
+                // Every copy is on the disk before the first is a message of the store: a full disk
+                // leaves none, and the client, which sends the message again, doubles none.
+                foreach (var recipients in CopiesFor(message, envelopeTo))
+                    written.Add(await WriteAsync(message, envelopeFrom, recipients, ct).ConfigureAwait(false));
+
+                String? first = null;
+
+                foreach (var temporary in written)
+                {
+                    var filePath = MoveIntoStore(temporary, message);
+                    logger.Log(LogLevel.Info, $"Stored message: {filePath}");
+                    first ??= filePath;
+                }
+
+                return first!;
+
+            }
+            catch
+            {
+                foreach (var temporary in written)
+                    try { File.Delete(temporary); } catch { }
+                throw;
+            }
+
+        }
+
+
+        #region (private static) CopiesFor(Message, EnvelopeTo)
+
+        /// <summary>
+        /// Who shares a copy of the message: the recipients its To and Cc fields name, who know of
+        /// each other, and each other one alone.
+        /// </summary>
+        private static IEnumerable<String[]> CopiesFor(EMailMessage Message, IEnumerable<String> EnvelopeTo)
+        {
+
+            var recipients  = EnvelopeTo.ToArray();
+
+            if (recipients.Length < 2)
+                return [ recipients ];
+
+            var named       = Message.Headers.
+                                      Where     (field => field.Key.Equals("To", StringComparison.OrdinalIgnoreCase) ||
+                                                          field.Key.Equals("Cc", StringComparison.OrdinalIgnoreCase)).
+                                      SelectMany(field => Mail.MailboxAddress.ParseList(field.Value)).
+                                      Select    (mailbox => Idna.MailboxKey(mailbox.Address)).
+                                      ToHashSet (StringComparer.Ordinal);
+
+            var open        = recipients.Where(recipient =>  named.Contains(Idna.MailboxKey(recipient))).ToArray();
+            var blind       = recipients.Where(recipient => !named.Contains(Idna.MailboxKey(recipient)));
+
+            return open.Length > 0
+                       ? blind.Select(recipient => new[] { recipient }).Prepend(open)
+                       : blind.Select(recipient => new[] { recipient });
+
+        }
+
+        #endregion
+
+        #region (private) WriteAsync(...)
+
+        /// <summary>
+        /// Write one copy of the message to the disk, under a name that is no message of the store
+        /// yet, and say which.
+        /// </summary>
+        private async Task<String> WriteAsync(
+            EMailMessage      message,
+            string            envelopeFrom,
+            string[]          envelopeTo,
+            CancellationToken ct)
+        {
+            Directory.CreateDirectory(basePath);
 
             // Build metadata header (CRLF line endings, independent of host OS). A value is what
             // the server was told - by the client, by DNS, by the message - and goes in as a field
@@ -88,26 +176,83 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
             metadataBytes.CopyTo(fullMessage, at);
             messageBytes.AsSpan(at).CopyTo(fullMessage.AsSpan(at + metadataBytes.Length));
 
+            // It is written under another name, and is a message of the store when it is whole and on
+            // the disk. RFC 5321 §6.1: a server that has said 250 "MUST NOT lose the message for
+            // frivolous reasons, such as because the host later crashes" - and a part of a message,
+            // left by a write that was broken off, is none. The name begins with a dot and ends in
+            // .tmp: no "*.eml" ever lists it.
+            var temporary = Path.Combine(basePath, $".{Timestamp.Now:yyyyMMdd_HHmmss_fff}_{Guid.NewGuid():N}.tmp");
+
+            try
+            {
+
+                await using (var file = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    await file.WriteAsync(fullMessage, ct);
+                    await file.FlushAsync(ct);
+                    file.Flush(flushToDisk: true);
+                }
+
+                return temporary;
+
+            }
+            catch
+            {
+                try { File.Delete(temporary); } catch { }
+                throw;
+            }
+
+        }
+
+        #endregion
+
+        #region (private) MoveIntoStore(Temporary, Message)
+
+        /// <summary>
+        /// Give a copy that is written the name of a message of the store.
+        /// </summary>
+        private String MoveIntoStore(String Temporary, EMailMessage Message)
+        {
+
+            var timestamp  = Timestamp.Now.ToString("yyyyMMdd_HHmmss_fff");
+            var messageId  = FileNameOf(Message.MessageId ?? UUIDv7.Generate().ToString("N")[..16]);
+            var filePath   = Path.Combine(basePath, $"{timestamp}_{messageId}.eml");
+
             // One message can be stored more than once in the same millisecond - a copy for each
-            // ORCPT, with its own Original-Recipient field (RFC 8098 §2.3) - and a copy must not
-            // overwrite the one before: a file that is there already gets a number.
+            // ORCPT, with its own Original-Recipient field (RFC 8098 §2.3), and for each blind
+            // recipient - and a copy must not overwrite the one before: a file that is there already
+            // gets a number.
             for (var number = 1; ; number++)
             {
+
+                // File.Move(..., overwrite: false) is one step on Windows alone. Elsewhere .NET looks
+                // whether the name is taken, and renames after it: of two copies that looked at the
+                // same time the second replaced the first, and both were said to be stored. So the
+                // name is reserved there first, which O_EXCL does in one step, for other processes
+                // as well, by a file that no "*.eml" lists and that is gone when the copy is in its
+                // place.
+                var reservation = Path.Combine(basePath, $".{Path.GetFileName(filePath)}.tmp");
+
                 try
                 {
-                    await using var file = new FileStream(filePath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-                    await file.WriteAsync(fullMessage, ct);
-                    break;
+
+                    using var reserved = OperatingSystem.IsWindows()
+                                             ? null
+                                             : new FileStream(reservation, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1, FileOptions.DeleteOnClose);
+
+                    File.Move(Temporary, filePath, overwrite: false);
+                    return filePath;
+
                 }
-                catch (IOException) when (File.Exists(filePath) && number < 1000)
+                catch (IOException) when (number < 1000 && (File.Exists(filePath) || File.Exists(reservation)))
                 {
                     filePath = Path.Combine(basePath, $"{timestamp}_{messageId}_{number}.eml");
                 }
             }
 
-            logger.Log(LogLevel.Info, $"Stored message: {filePath}");
-            return filePath;
         }
+
+        #endregion
 
 
         #region (internal static) EndOfReturnPath(Message)

@@ -29,7 +29,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
     /// <summary>
     /// Accumulates per-message DMARC evaluation results into aggregate counts, grouped by the
     /// policy (From/organizational) domain and, within a domain, by source IP + authentication
-    /// results (RFC 7489 §7.2). A window is one reporting period of one domain, on hour
+    /// results (RFC 9990 §3.1). A window is one reporting period of one domain, on hour
     /// boundaries - RFC 7489 §7.2: "Report generators SHOULD, wherever possible, adhere to hour
     /// boundaries for the reporting period they are using." The windows are persisted to a JSON
     /// file so counts survive a restart. <see cref="Drain()"/> atomically snapshots the reportable
@@ -47,6 +47,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             public String?                      Rua          { get; set; }
             public String                       P            { get; set; } = "none";
             public String?                      Sp           { get; set; }
+            public String?                      Np           { get; set; }
+            public Boolean                      Testing      { get; set; }
             public Int32                        Pct          { get; set; } = 100;
             public String                       Adkim        { get; set; } = "r";
             public String                       Aspf         { get; set; } = "r";
@@ -148,6 +150,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                 window.Rua   = eval.Rua;
                 window.P     = eval.RequestedPolicy;
                 window.Sp    = eval.SubdomainPolicy;
+                window.Np    = eval.NonExistentPolicy;
+                window.Testing = eval.TestMode;
                 window.Pct   = eval.Percent;
                 window.Adkim = eval.StrictDkim ? "s" : "r";
                 window.Aspf  = eval.StrictSpf  ? "s" : "r";
@@ -156,7 +160,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                 var row = new RowState
                 {
                     SourceIp       = sourceIp.ToString(),
-                    Disposition    = Disp(eval.Disposition),
+                    Disposition    = Disp(eval),
                     DkimAligned    = eval.DkimAligned ? "pass" : "fail",
                     SpfAligned     = eval.SpfAligned  ? "pass" : "fail",
                     HeaderFrom     = eval.HeaderFromDomain,
@@ -164,10 +168,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                     DkimAuthResult = DkimStr(eval.DkimResult),
                     SpfAuthDomain  = eval.SpfDomain,
                     SpfAuthResult  = SpfStr(eval.SpfResult),
-                    // RFC 7489 Appendix C: <envelope_from> the RFC5321.MailFrom domain, and the
-                    // <scope> of the SPF result - "mfrom", or "helo" for a null reverse-path.
+                    // RFC 9990 §3.1.1.10: <envelope_from> is the RFC5321.MailFrom domain, empty for a
+                    // null reverse-path - whose SPF identity is made of the HELO name, and still the
+                    // "MAIL FROM" one (RFC 7208 §2.4): §3.1.1.13 has no other <scope> than "mfrom".
                     EnvelopeFrom   = eval.EnvelopeFromDomain ?? (eval.SpfOnHelo ? "" : eval.SpfDomain ?? ""),
-                    SpfAuthScope   = eval.SpfOnHelo ? "helo" : "mfrom",
+                    SpfAuthScope   = "mfrom",
                     // RFC 7489 §7.2: the report SHOULD include "The identifier evaluated by DKIM and
                     // the DKIM result, if any" - Appendix C: "There may be no DKIM signatures, or
                     // multiple DKIM signatures". Every signature evaluated, with its d=, its s= and
@@ -181,13 +186,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                                          : String.IsNullOrEmpty(eval.DkimDomain)
                                                ? []
                                                : [ new DkimAuthState { Domain = eval.DkimDomain, Result = DkimStr(eval.DkimResult) } ],
-                    // RFC 7489 §7.2: "The policy requested by the Domain Owner and the policy actually
-                    // applied (if different)" - Appendix C: "sampled_out: The message was exempted from
-                    // application of policy by the "pct" setting in the DMARC policy record", and
-                    // "local_policy: The Mail Receiver's local policy exempted the message from being
-                    // subjected to the Domain Owner's requested policy action."
+                    // RFC 9990 §3.1.1.9: "If alignment fails and the policy applied does not match the
+                    // DMARC Policy Domain's configured policy, the "reason" element MUST be included" -
+                    // §3.1.6: "local_policy", the Mail Receiver's own exempted the message, or
+                    // "policy_test_mode", the t= tag of the record did.
                     Reason         = eval.ExemptedByLocalPolicy ? "local_policy"
-                                   : eval.SampledOut            ? "sampled_out"
+                                   : eval.ExemptedByTestMode    ? "policy_test_mode"
                                                                 : null,
                     Count          = 1
                 };
@@ -271,7 +275,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                                                  r.EnvelopeFrom, r.SpfAuthScope,
                                                  r.Dkim?.Select(dkim => new DmarcDkimAuthResult(dkim.Domain, dkim.Selector, dkim.Result)).ToList(),
                                                  r.Reason)).ToList(),
-                            FailureOptions:  window.Fo
+                            FailureOptions:  window.Fo,
+                            NonExistentPolicy: window.Np,
+                            TestMode:        window.Testing
                         ));
 
                     if (completed)
@@ -368,10 +374,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
         #region (private) result-to-string helpers
 
-        private static String Disp(DmarcDisposition d) => d switch {
+        // RFC 9990 Appendix A, ActionDispositionType: "none": "No action taken"; "pass": "No action,
+        // passing DMARC w/enforcing policy".
+        private static String Disp(DmarcEvaluation eval) => eval.Disposition switch {
             DmarcDisposition.Reject     => "reject",
             DmarcDisposition.Quarantine => "quarantine",
-            _                           => "none"
+            _                           => eval.Result == DmarcResult.Pass && eval.PolicyRequestedForMessage is "quarantine" or "reject"
+                                               ? "pass"
+                                               : "none"
         };
 
         private static String SpfStr(SPFResult r) => r switch {

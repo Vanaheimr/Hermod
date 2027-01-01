@@ -978,7 +978,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             if (until is null || failed is null)
                 return false;
 
-            if (now - Mail.QueuedAt >= queueProcessorConfig.GiveUpAfter)
+            if (now - Mail.QueuedAt >= RetryCalculator.GiveUpTimeOf(Mail, queueProcessorConfig.GiveUpAfter))
             {
 
                 logger.Log(LogLevel.Warning, $"✗ Giving up on {Mail.Id}: {Mail.TargetDomain} could not be reached ({failed.ResponseCode} {failed.ResponseText})");

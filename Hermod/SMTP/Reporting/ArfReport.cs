@@ -306,16 +306,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         /// It may be without a local-part, as the i= of a signature, and in angle brackets.
         /// </summary>
         internal static String AsciiMailbox(String Mailbox)
-        {
-
-            var mailbox = Mailbox.StartsWith('<') && Mailbox.EndsWith('>') ? Mailbox[1..^1] : Mailbox;
-            var at      = mailbox.LastIndexOf('@');
-
-            return at < 0
-                       ? mailbox
-                       : mailbox[..(at + 1)] + Idna.ToAscii(mailbox[(at + 1)..]);
-
-        }
+            => Idna.MailboxToAscii(Mailbox.StartsWith('<') && Mailbox.EndsWith('>') ? Mailbox[1..^1] : Mailbox);
 
         /// <summary>
         /// A value of the feedback part in US-ASCII: "\x{HEXPOINT}" for every other character, as

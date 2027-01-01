@@ -96,10 +96,32 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
 
         /// <summary>
         /// The file name the sender gave it: Content-Disposition's filename, or
-        /// Content-Type's name - decoded either way.
+        /// Content-Type's name - decoded either way, and the name alone.
         /// </summary>
+        /// <remarks>
+        /// RFC 2183 §2.3: "The receiving MUA SHOULD NOT respect any directory path information
+        /// that may seem to be present in the filename parameter. The filename should be treated
+        /// as a terminal component only." "../../etc/passwd" is passwd, "C:\temp\a.exe" a.exe -
+        /// on any system, whatever its separator - and a name of dots alone is none. Nor does a
+        /// control character stand in one. What else a file system does not take, or a name that
+        /// is there already, is for who stores it to look at (§5).
+        /// </remarks>
         public String?                  FileName
-            => ContentDisposition?.FileName ?? ContentType.Name;
+            => TerminalComponent(ContentDisposition?.FileName ?? ContentType.Name);
+
+        private static String? TerminalComponent(String? Name)
+        {
+
+            if (Name is null)
+                return null;
+
+            var name = String.Concat(Name[(Name.LastIndexOfAny([ '/', '\\' ]) + 1)..].Where(character => !Char.IsControl(character))).Trim();
+
+            return name.Trim('.').Length > 0
+                       ? name
+                       : null;
+
+        }
 
         /// <summary>
         /// Whether this is a resource an HTML part shows inline - an image of a
@@ -128,6 +150,33 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
         internal Boolean                IsNamedInlineText
             => (ContentType.Is("text/plain") || ContentType.Is("text/html")) &&
                (ContentDisposition?.IsInline ?? false) && FileName is not null;
+
+        /// <summary>
+        /// Whether this is a text or an HTML part of its own, with something in it: neither a
+        /// version of another one, in a multipart/alternative, nor a resource of another one, in
+        /// a multipart/related.
+        /// </summary>
+        /// <remarks>
+        /// RFC 2046 §5.1.3: the parts of a multipart/mixed "are independent", and RFC 2049 §2 (6)
+        /// has a mail program "display or offer to display each of the body parts individually" -
+        /// the text a mailing list puts after the message, the one after a picture.
+        /// </remarks>
+        internal Boolean                IsIndependentText
+        {
+            get
+            {
+
+                if (!ContentType.Is("text/plain") && !ContentType.Is("text/html"))
+                    return false;
+
+                for (var container = Parent; container is not null; container = container.Parent)
+                    if (container.ContentType.Is("multipart/alternative") || container.ContentType.Is("multipart/related"))
+                        return false;
+
+                return RawBody.Span.IndexOfAnyExcept(" \t\r\n"u8) >= 0;
+
+            }
+        }
 
         /// <summary>
         /// Whether this is a text of a subtype the reader does not know - text/markdown,
@@ -430,7 +479,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
             this.Cc          = MailboxAddress.ParseList(String.Join(", ", headers.GetAll("Cc")));
             this.Bcc         = MailboxAddress.ParseList(String.Join(", ", headers.GetAll("Bcc")));
             this.Date        = MimeDate.TryParse(headers.Get("Date"), out var date) ? date : null;
-            this.MessageId   = MessageIds(headers.Get("Message-ID")).FirstOrDefault() ?? NullIfEmpty(headers.Get("Message-ID")?.Trim());
+            this.MessageId   = MessageIdOf(headers.Get("Message-ID"));
             this.InReplyTo   = MessageIds(headers.Get("In-Reply-To"));
             this.References  = MessageIds(headers.Get("References"));
             this.ListId      = headers.Get("List-Id") is { } listId && Mail.ListId.TryParse(listId, out var parsed) ? parsed : null;
@@ -445,10 +494,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
 
             this.TextBody    = text;
             this.HtmlBody    = html;
-            // A text marked inline with a file name that is not the body - a second one of a
-            // multipart/mixed - is listed beside it, as it was before it was shown.
+            // A text that is not the body - a second one of a multipart/mixed, with a file name
+            // or without - is listed beside it: it is shown nowhere else.
             this.Attachments = [.. Root.Descendants().Where(part => part.IsAttachment && part != text ||
-                                                                    part.IsNamedInlineText && part != text && part != html)];
+                                                                    (part.IsNamedInlineText || part.IsIndependentText) && part != text && part != html)];
 
             this.Pgp         = PgpOf(Root) ?? Root.Children.Select(PgpOf).FirstOrDefault(pgp => pgp is not null);
 
@@ -483,6 +532,68 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
             var root            = ParseEntity(Raw, headers, body, contentType, partId, Depth, State);
 
             return new MimeMessage(root);
+
+        }
+
+        #endregion
+
+        #region (internal static) TextOf(Raw)
+
+        /// <summary>
+        /// An entity as text: each part that is not transfer-encoded in the charset it names.
+        /// </summary>
+        /// <remarks>
+        /// RFC 3156 §3: "Data that is ONLY to be encrypted is allowed to contain 8-bit characters" -
+        /// in ISO-8859-1 as well as in UTF-8, and in both, when there are two parts.
+        /// </remarks>
+        /// <param name="Raw">The entity: header fields, an empty line, the body.</param>
+        internal static String TextOf(Byte[] Raw)
+        {
+
+            var text      = new System.Text.StringBuilder(Raw.Length);
+            var position  = 0;
+
+            foreach (var part in Parse(Raw).Root.Descendants())
+            {
+
+                // Where the part is: what Parse gives is a piece of Raw, not a copy.
+                if (part.Children.Count == 0 &&
+                    part.ContentTransferEncoding is "7bit" or "8bit" or "binary" &&
+                    System.Runtime.InteropServices.MemoryMarshal.TryGetArray(part.RawBody, out var body) &&
+                    ReferenceEquals(body.Array, Raw) &&
+                    body.Offset >= position)
+                {
+                    text.Append(MimeCharsets.DecodeUnknown(Raw.AsSpan(position, body.Offset - position)));
+                    text.Append(MimeCharsets.Decode       (body, part.ContentType.Charset));
+                    position = body.Offset + body.Count;
+                }
+
+            }
+
+            return text.Append(MimeCharsets.DecodeUnknown(Raw.AsSpan(position))).ToString();
+
+        }
+
+        #endregion
+
+        #region (internal static) HasUtf8InHeader(Raw)
+
+        /// <summary>
+        /// Whether the message has 8-bit UTF-8 in its own header: the first kind of
+        /// internationalized message of RFC 6532 §3.7, "it contains 8-bit UTF-8 header values".
+        /// UTF-8, not any octet above 127.
+        /// </summary>
+        /// <param name="Raw">The message as it is sent.</param>
+        internal static Boolean HasUtf8InHeader(ReadOnlyMemory<Byte> Raw)
+        {
+
+            if (!MessageOctets.Has8Bit(Raw.Span))
+                return false;
+
+            var (headers, body) = SplitEntity(Raw);
+
+            return headers.Any(header => header.Name.Any(c => c > 127) || header.Value.Any(c => c > 127)) &&
+                   System.Text.Unicode.Utf8.IsValid(Raw.Span[..^body.Length]);
 
         }
 
@@ -971,6 +1082,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
             return ids;
 
         }
+
+        /// <summary>
+        /// The id of a Message-ID, without its angle brackets and the comments around it
+        /// (RFC 5322 §3.6.4) - or, when it is none, the text there, or null for none.
+        /// </summary>
+        internal static String? MessageIdOf(String? Value)
+            => MessageIds(Value).FirstOrDefault() ?? NullIfEmpty(Value?.Trim());
 
         /// <summary>
         /// The id of a Content-ID, without its angle brackets, or null for none. RFC 2045 §7:

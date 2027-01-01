@@ -20,7 +20,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
     /// <summary>
     /// The full outcome of a DMARC evaluation for one inbound message — everything needed
-    /// both to enforce policy and to populate an aggregate/forensic report (RFC 7489 §7).
+    /// both to enforce policy and to populate an aggregate/forensic report (RFC 9990, RFC 9991).
     /// Produced by <c>DNSVerifier.VerifyDmarcAsync</c> when a DMARC record was found.
     /// </summary>
     public sealed record DmarcEvaluation(
@@ -32,7 +32,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         String            RequestedPolicy,    // p=
         String?           SubdomainPolicy,    // sp=
         String            EffectivePolicy,    // the policy that actually applies to this message
-        Int32             Percent,            // pct=
+        Int32             Percent,            // pct=, historic since RFC 9989: published, and without effect
         Boolean           StrictSpf,          // aspf=s
         Boolean           StrictDkim,         // adkim=s
         String?           Rua,                // aggregate report URIs
@@ -63,7 +63,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
         // The receiver did something else with the message than the policy asks: Disposition says what
         // (RFC 7489 Appendix C, PolicyOverrideType: "local_policy")
-        Boolean           ExemptedByLocalPolicy = false
+        Boolean           ExemptedByLocalPolicy = false,
+
+        // What RFC 9989 added to the record (§4.7)
+        String?           NonExistentPolicy     = null,    // np=
+        Boolean           TestMode              = false,   // t=y
+        Boolean           OfPublicSuffix        = false,   // psd=y
+        String?           PolicyRequested       = null     // of p=, sp= and np= the one that is this message's
 
     )
     {
@@ -74,25 +80,25 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         public Boolean Failed => Result == DmarcResult.Fail;
 
         /// <summary>
-        /// The policy the Domain Owner requests for this message before the pct= tag samples
-        /// it: sp= for a subdomain whose organizational domain's record was used, else p=
-        /// (RFC 7489 §6.3, §6.6.3).
+        /// The policy the Domain Owner requests for this message, before t=y weakens it: np= for a
+        /// subdomain of the domain whose record it is that does not exist, sp= for one that does, or
+        /// else p= (RFC 9989 §4.10.1).
         /// </summary>
         public String PolicyRequestedForMessage
 
-            => SubdomainPolicy is not null && !HeaderFromDomain.Equals(PolicyDomain, StringComparison.OrdinalIgnoreCase)
-                   ? SubdomainPolicy
-                   : RequestedPolicy;
+            => PolicyRequested ??
+                   (SubdomainPolicy is not null && !HeaderFromDomain.Equals(PolicyDomain, StringComparison.OrdinalIgnoreCase)
+                        ? SubdomainPolicy
+                        : RequestedPolicy);
 
         /// <summary>
-        /// The pct= tag exempted this failing message from the policy requested, and a weaker
-        /// one applied: under "reject" the message is treated as though "quarantine" applied
-        /// (RFC 7489 §6.6.4), under "quarantine" it is classified as any other message. The
-        /// aggregate report says so by the reason "sampled_out" (Appendix C, PolicyOverrideType).
+        /// The t=y of the record exempted this failing message from the policy requested, and the one
+        /// a level below applied (RFC 9989 §4.7): the aggregate report says so by the reason
+        /// "policy_test_mode" (RFC 9990 §3.1.6).
         /// </summary>
-        public Boolean SampledOut
+        public Boolean ExemptedByTestMode
 
-            => Failed && Percent < 100 &&
+            => Failed && TestMode &&
                !EffectivePolicy.Equals(PolicyRequestedForMessage, StringComparison.OrdinalIgnoreCase);
 
     }

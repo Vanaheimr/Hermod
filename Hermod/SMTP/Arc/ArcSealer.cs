@@ -38,23 +38,45 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
         private readonly ArcConfig _config;
         private readonly RSA       _privateKey;
+        private readonly String    _domain;
+        private readonly String    _selector;
         private readonly ILogger   _logger;
 
         /// <summary>
-        /// The header fields of an ARC set, which no AMS signs (RFC 8617 §4.1.2).
+        /// The header fields no AMS signs (RFC 8617 §4.1.2): those of an ARC set, and
+        /// "Authentication-Results header fields MUST NOT be included in AMS signatures as they are
+        /// likely to be deleted by downstream ADMDs".
         /// </summary>
-        private static readonly HashSet<String> arcHeaderFields = new (StringComparer.OrdinalIgnoreCase) {
+        private static readonly HashSet<String> neverSigned = new (StringComparer.OrdinalIgnoreCase) {
+                                                                      "Authentication-Results",
                                                                       "ARC-Authentication-Results",
                                                                       "ARC-Message-Signature",
                                                                       "ARC-Seal"
                                                                   };
 
+        /// <exception cref="ArgumentException">An RSA key of fewer than 1024 bits.</exception>
         public ArcSealer(ArcConfig config, ILogger logger)
         {
             _config     = config;
             _logger     = logger;
             _privateKey = RSA.Create();
             _privateKey.ImportFromPem(config.PrivateKeyPem);
+
+            // RFC 8301 §3.2: "Signers MUST use RSA keys of at least 1024 bits for all keys" - the
+            // chain fails at every verifier that finds a seal made with a smaller one.
+            if (_privateKey.KeySize < DkimKeyMaterial.MinimumRsaKeySize)
+            {
+                var bits = _privateKey.KeySize;
+                _privateKey.Dispose();
+                throw new ArgumentException($"The ARC key of {config.Domain} ({config.Selector}) has {bits} bits; RFC 8301 §3.2 asks for at least {DkimKeyMaterial.MinimumRsaKeySize}.", nameof(config));
+            }
+
+            // RFC 6376 §3.5, whose d= and s= the AMS and the AS have: "Internationalized domain names
+            // MUST be encoded as A-labels", and "Internationalized selector names MUST be encoded as
+            // A-labels" - however they are configured.
+            _domain     = Idna.ToAscii(config.Domain);
+            _selector   = Idna.ToAscii(config.Selector);
+
             logger.Log(LogLevel.Info, $"ARC sealer initialized: domain={config.Domain}, selector={config.Selector}");
         }
 
@@ -123,7 +145,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                 // configuration names.
                 var signedNames = _config.SignedHeaders.Split(':')
                                       .Select(h => h.Trim())
-                                      .Where(h => h.Length > 0 && !arcHeaderFields.Contains(h) && fields.Any(f => f.Name.Equals(h, StringComparison.OrdinalIgnoreCase)))
+                                      .Where(h => h.Length > 0 && !neverSigned.Contains(h) && fields.Any(f => f.Name.Equals(h, StringComparison.OrdinalIgnoreCase)))
                                       .ToList();
 
                 // The AMS "is syntactically and semantically identical to a DKIM-Signature
@@ -133,7 +155,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                 if (!signedNames.Contains("from", StringComparer.OrdinalIgnoreCase))
                     signedNames.Insert(0, "from");
 
-                var amsValue = $"i={instance}; a=rsa-sha256; c=relaxed/relaxed; d={_config.Domain}; s={_config.Selector}; " +
+                // "To preserve the ability to verify the integrity of a message, the signature of the
+                // AMS header field SHOULD include any DKIM-Signature header fields already present in
+                // the message" (RFC 8617 §4.1.2) - each of them, so h= names it once for each (RFC
+                // 6376 §5.4.2).
+                signedNames.RemoveAll(name => name.Equals("DKIM-Signature", StringComparison.OrdinalIgnoreCase));
+                signedNames.AddRange(fields.Where (field => field.Name.Equals("DKIM-Signature", StringComparison.OrdinalIgnoreCase)).
+                                            Select(_     => "dkim-signature"));
+
+                var amsValue = $"i={instance}; a=rsa-sha256; c=relaxed/relaxed; d={_domain}; s={_selector}; " +
                                $"t={timestamp}; h={string.Join(":", signedNames)}; bh={bodyHash}; b=";
                 var amsField = Field("ARC-Message-Signature", amsValue);
 
@@ -149,7 +179,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                 var amsSignedField = Field("ARC-Message-Signature", amsValue + foldedSig);
 
                 // --- ARC-Seal (AS) --- signs the whole chain incl. this instance.
-                var asValue = $"i={instance}; a=rsa-sha256; d={_config.Domain}; s={_config.Selector}; t={timestamp}; cv={cv}; b=";
+                var asValue = $"i={instance}; a=rsa-sha256; d={_domain}; s={_selector}; t={timestamp}; cv={cv}; b=";
                 var asField = Field("ARC-Seal", asValue);
 
                 // A failed chain is signed "as if this newest ARC Set was the only set present"

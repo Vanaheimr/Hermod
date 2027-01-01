@@ -30,7 +30,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
         public async Task An_author_with_an_angle_bracket_in_a_quoted_local_part_is_checked_by_DMARC()
         {
 
-            await using var server = new Server(DNS: new TxtDNS(DmarcReject));
+            await using var server = new Server(DNS: new TxtDNS(DmarcReject), Configure: Refusing);
 
             var reply = await Send(server, "sender@elsewhere.example", "From: \"ceo<x\"@client.example\r\n");
 

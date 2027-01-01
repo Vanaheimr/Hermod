@@ -79,6 +79,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
         private static readonly (String, String) SpfHardFail  = ("client.example",        "v=spf1 -all");
         private static readonly (String, String) DmarcReject  = ("_dmarc.client.example", "v=DMARC1; p=reject");
 
+        /// <summary>
+        /// An operator who has every message refused that fails DMARC under p=reject.
+        /// </summary>
+        private static SMTPServerConfig Refusing(SMTPServerConfig Config)
+            => Config with { RejectOnDmarcPolicy = (_, _) => true };
+
 
         /// <summary>
         /// Send one message from sender@client.example; the reply to its end of data.
@@ -134,11 +140,65 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
         }
 
 
-        [Test]
-        public async Task A_DMARC_reject_policy_is_enforced_while_VerifyDmarc_is_on()
+        [Test(Description = "RFC 9989 §7.4: \"Mail Receivers MUST NOT reject incoming messages solely on the basis of a \"p=reject\" policy by the sending domain\", and without other knowledge treat it \"as if the policy were \"p=quarantine\" rather than \"p=reject\"\"")]
+        public async Task A_DMARC_reject_policy_alone_marks_a_message_and_does_not_refuse_it()
         {
 
             await using var server = new Server(DNS: new TxtDNS(DmarcReject));
+
+            var reply = await SendFromClientExample(server);
+
+            Assert.Multiple(() => {
+                Assert.That(reply.Code,                        Is.EqualTo(250), reply.Text);
+                Assert.That(server.Storage.Messages.Single(),  Does.Contain("X-DMARC-Quarantine: true"));
+                Assert.That(AuthenticationResults(server),     Does.Contain("dmarc=fail header.from=client.example policy.dmarc=reject"));
+            });
+
+        }
+
+
+        [TestCase(true,  TestName = "What the operator knows decides on p=reject: refused")]
+        [TestCase(false, TestName = "What the operator knows decides on p=reject: taken and marked")]
+        public async Task RejectOnDmarcPolicy_is_asked_with_the_result_and_the_client(Boolean Refuse)
+        {
+
+            var asked              = new List<(DmarcDisposition?, System.Net.IPAddress)>();
+            await using var server = new Server(DNS:        new TxtDNS(DmarcReject),
+                                                Configure:  config => config with {
+                                                                RejectOnDmarcPolicy = (result, client) => {
+                                                                    asked.Add((result.DmarcDetail?.Disposition, client));
+                                                                    return Refuse;
+                                                                }
+                                                            });
+
+            var reply = await SendFromClientExample(server);
+
+            Assert.Multiple(() => {
+                Assert.That(asked,                    Is.EqualTo(new[] { ((DmarcDisposition?) DmarcDisposition.Reject, System.Net.IPAddress.Loopback) }));
+                Assert.That(reply.Code,               Is.EqualTo(Refuse ? 550 : 250), reply.Text);
+                Assert.That(server.Storage.Messages,  Has.Count.EqualTo(Refuse ? 0 : 1));
+            });
+
+        }
+
+
+        [Test(Description = "The operator is asked for messages that fail under p=reject alone")]
+        public async Task RejectOnDmarcPolicy_is_not_asked_under_p_quarantine()
+        {
+
+            await using var server = new Server(DNS:        new TxtDNS(("_dmarc.client.example", "v=DMARC1; p=quarantine")),
+                                                Configure:  Refusing);
+
+            Assert.That((await SendFromClientExample(server)).Code, Is.EqualTo(250));
+
+        }
+
+
+        [Test]
+        public async Task A_DMARC_reject_policy_is_enforced_when_the_operator_has_it_so()
+        {
+
+            await using var server = new Server(DNS: new TxtDNS(DmarcReject), Configure: Refusing);
 
             var reply = await SendFromClientExample(server);
 
@@ -163,11 +223,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
         }
 
 
-        [Test(Description = "RFC 7489 §6.6.4: \"If the email is not subject to the \"reject\" policy (due to the \"pct\" tag), the Mail Receiver SHOULD treat the email as though the \"quarantine\" policy applies\" - pct=0 selects no message")]
-        public async Task Under_p_reject_with_pct_0_a_failing_message_is_quarantined()
+        [Test(Description = "RFC 9989 §4.7: \"if the policy is \"reject\" and the value of the \"t\" tag is \"y\", a policy of \"quarantine\" will be applied to failing messages\" - whatever the operator does under p=reject")]
+        public async Task Under_p_reject_with_t_y_a_failing_message_is_quarantined()
         {
 
-            await using var server = new Server(DNS: new TxtDNS(("_dmarc.client.example", "v=DMARC1; p=reject; pct=0")));
+            await using var server = new Server(DNS: new TxtDNS(("_dmarc.client.example", "v=DMARC1; p=reject; t=y")), Configure: Refusing);
 
             var reply = await SendFromClientExample(server);
 
@@ -179,11 +239,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
         }
 
 
-        [Test(Description = "RFC 7489 §6.6.4: \"If the email is not subject to the \"quarantine\" policy (due to the \"pct\" tag), the Mail Receiver SHOULD apply local message classification as normal\"")]
-        public async Task Under_p_quarantine_with_pct_0_a_failing_message_is_not_quarantined()
+        [Test(Description = "RFC 9989 §4.7: \"if the policy is \"quarantine\" and the value of the \"t\" tag is \"y\", a policy of \"none\" will be applied to failing messages\"")]
+        public async Task Under_p_quarantine_with_t_y_a_failing_message_is_not_quarantined()
         {
 
-            await using var server = new Server(DNS: new TxtDNS(("_dmarc.client.example", "v=DMARC1; p=quarantine; pct=0")));
+            await using var server = new Server(DNS: new TxtDNS(("_dmarc.client.example", "v=DMARC1; p=quarantine; t=y")));
 
             var reply = await SendFromClientExample(server);
 
@@ -242,7 +302,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
         {
 
             // A "bounce" in the name of a domain with p=reject; another from a HELO whose SPF says -all.
-            await using var rejecting = new Server(DNS: new TxtDNS(DmarcReject));
+            await using var rejecting = new Server(DNS: new TxtDNS(DmarcReject), Configure: Refusing);
             await using var hardFail  = new Server(DNS: new TxtDNS(SpfHardFail));
             await using var watching  = new Server(DNS: new TxtDNS(("_dmarc.client.example", "v=DMARC1; p=none")));
 

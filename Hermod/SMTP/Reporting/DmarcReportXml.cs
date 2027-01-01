@@ -28,10 +28,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
     /// <summary>
     /// Serializes a <see cref="DmarcDomainReport"/> to the DMARC aggregate feedback XML
-    /// (RFC 7489 Appendix C).
+    /// (RFC 9990, its schema in Appendix A).
     /// </summary>
     public static class DmarcReportXml
     {
+
+        /// <summary>
+        /// The XML namespace of the reports (RFC 9990 §3.1.1.1, §6.1). RFC 7489 had none.
+        /// </summary>
+        public const String Namespace = "urn:ietf:params:xml:ns:dmarc-2.0";
 
         public static String Build(DmarcDomainReport report,
                                    String            orgName,
@@ -47,16 +52,20 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                     new XElement("begin", report.WindowBegin.ToUnixTimeSeconds()),
                     new XElement("end",   report.WindowEnd.  ToUnixTimeSeconds())));
 
-            // RFC 7489 Appendix C: in PolicyPublishedType, sp and fo have no minOccurs - one each.
-            // Without an sp= tag, p= applies to subdomains too (§6.3); fo= is "0" by default.
+            // RFC 9990 §3.1.1.5: "The elements from "p" and onwards contain the discovered or default
+            // value for the DMARC policy applied. Unspecified tags have their default values." Without
+            // an sp= the p= applies to subdomains too, and without an np= what sp= says; fo= is "0" and
+            // t= is "n" by default. pct= is no part of it any more.
             var policyPublished = new XElement("policy_published",
-                new XElement("domain", Text(report.PolicyDomain)),
-                new XElement("adkim",  report.Adkim),
-                new XElement("aspf",   report.Aspf),
-                new XElement("p",      report.RequestedPolicy),
-                new XElement("sp",     report.SubdomainPolicy ?? report.RequestedPolicy),
-                new XElement("pct",    report.Percent),
-                new XElement("fo",     Text(report.FailureOptions)));
+                new XElement("domain",            Text(report.PolicyDomain)),
+                new XElement("discovery_method",  "treewalk"),
+                new XElement("p",                 report.RequestedPolicy),
+                new XElement("sp",                report.SubdomainPolicy   ?? report.RequestedPolicy),
+                new XElement("np",                report.NonExistentPolicy ?? report.SubdomainPolicy ?? report.RequestedPolicy),
+                new XElement("fo",                Text(report.FailureOptions)),
+                new XElement("adkim",             report.Adkim),
+                new XElement("aspf",              report.Aspf),
+                new XElement("testing",           report.TestMode ? "y" : "n"));
 
             var feedback = new XElement("feedback",
                 new XElement("version", "1.0"),
@@ -69,8 +78,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                 var authResults = new XElement("auth_results");
 
                 // dkim is 0+ - "There may be no DKIM signatures, or multiple DKIM signatures": one
-                // for every signature evaluated, its d=, its s= (minOccurs="0") and its result. A row
-                // that knows only the passing signature - of a state kept before - has that one.
+                // for every signature evaluated, its d=, its s= and its result, each REQUIRED (RFC 9990
+                // §3.1.1.12) - a signature without an s= has an empty one. A row that knows only the
+                // passing signature - of a state kept before - has that one.
                 var dkimResults = row.DkimAuthResults ??
                                   (string.IsNullOrEmpty(row.DkimAuthDomain)
                                        ? Array.Empty<DmarcDkimAuthResult>()
@@ -79,16 +89,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                 foreach (var dkim in dkimResults)
                     authResults.Add(new XElement("dkim",
                         new XElement("domain", Text(dkim.Domain)),
-                        string.IsNullOrEmpty(dkim.Selector) ? null : new XElement("selector", Text(dkim.Selector)),
+                        new XElement("selector", Text(dkim.Selector ?? "")),
                         new XElement("result", dkim.Result)));
 
-                // spf is required (1+); fall back to the header-from domain if there was no domain
-                // to check. Its scope (minOccurs="1") says which identity that was: "mfrom", or
-                // "helo" for a null reverse-path (RFC 7208 §2.4).
-                authResults.Add(new XElement("spf",
-                    new XElement("domain", Text(string.IsNullOrEmpty(row.SpfAuthDomain) ? row.HeaderFrom : row.SpfAuthDomain)),
-                    new XElement("scope",  row.SpfAuthScope),
-                    new XElement("result", row.SpfAuthResult)));
+                // spf is OPTIONAL (§3.1.1.11), and there is none where there was no domain to check.
+                // "The only valid value for the "scope" element is "mfrom"" (§3.1.1.13) - whatever a
+                // state kept before says.
+                if (!string.IsNullOrEmpty(row.SpfAuthDomain))
+                    authResults.Add(new XElement("spf",
+                        new XElement("domain", Text(row.SpfAuthDomain)),
+                        new XElement("scope",  "mfrom"),
+                        new XElement("result", row.SpfAuthResult)));
 
                 feedback.Add(new XElement("record",
                     new XElement("row",
@@ -100,13 +111,20 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                             new XElement("spf",         row.SpfAligned),
                             // reason is 0+: why the disposition is not the policy requested (PolicyOverrideReason).
                             row.PolicyOverride is null ? null : new XElement("reason", new XElement("type", row.PolicyOverride)))),
-                    // envelope_from has minOccurs="1": the RFC5321.MailFrom domain, empty for a null reverse-path.
+                    // envelope_from "MAY exist but be empty if the message had a null reverse-path" (§3.1.1.10).
                     new XElement("identifiers",
                         new XElement("envelope_from", Text(row.EnvelopeFrom)),
                         new XElement("header_from",   Text(row.HeaderFrom))),
                     authResults));
 
             }
+
+            // "DMARC aggregate feedback reports have the root element "feedback" with its XML namespace
+            // set to the DMARC namespace" (§3.1.1.1) - and everything in it.
+            XNamespace dmarc = Namespace;
+
+            foreach (var element in feedback.DescendantsAndSelf())
+                element.Name = dmarc + element.Name.LocalName;
 
             var doc = new XDocument(new XDeclaration("1.0", "UTF-8", null), feedback);
 
@@ -126,7 +144,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         /// not as a character reference either (XML 1.0 §2.2: most control characters, U+FFFE and
         /// U+FFFF, half a surrogate pair). The d= and s= of a DKIM signature are what somebody wrote
         /// who needs no key for it; the writer throws at such a character, and one message took the
-        /// report on all the others with it (RFC 7489 §7.2.1: "An attempt MUST be made to deliver an
+        /// report on all the others with it (RFC 9990 §3.5: "An attempt MUST be made to deliver an
         /// aggregate report to every remaining URI").
         /// </summary>
         internal static String Text(String Value)

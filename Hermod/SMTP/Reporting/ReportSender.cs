@@ -50,7 +50,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             => Options with {
                    ReportFromDisplay  = From(Options.ReportFromDisplay),
                    ReportFromAddress  = ArfReport.AsciiMailbox(Options.ReportFromAddress),
-                   ReportingDomain    = Idna.ToAscii(Options.ReportingDomain)
+                   ReportingDomain    = Idna.ToAscii(Options.ReportingDomain),
+                   ContactInfo        = Options.ContactInfo.Contains('@') ? ArfReport.AsciiMailbox(Options.ContactInfo) : Options.ContactInfo
                };
 
         /// <summary>

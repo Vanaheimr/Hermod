@@ -21,6 +21,7 @@ using System.Text;
 
 using org.GraphDefined.Vanaheimr.Illias;
 using org.GraphDefined.Vanaheimr.Hermod.Mail;
+using org.GraphDefined.Vanaheimr.Hermod.SMTP.Server;
 
 #endregion
 
@@ -73,6 +74,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         private const String ControlCharacterInTheEnvelope = "An envelope address has an ASCII control character in it, which RFC 5321 §4.1.2 keeps out of MAIL and RCPT.";
 
 
+        // The message of an envelope in the RFC 5322 wire format. CRLF is forced here (never
+        // Environment.NewLine); dot-stuffing is applied later by the outbound client, not now. RFC 5321
+        // §4.4: "A message-originating SMTP system SHOULD NOT send a message that already contains a
+        // Return-path header field" - one that was received has it, of the sender before.
+        private static String MessageOf(EMailEnvelop EMailEnvelop)
+            => SMTPSession.WithoutReturnPath(String.Join("\r\n", EMailEnvelop.Mail.ToText(IncludeBcc: false)));
+
+
         #region SendAsync(EMailEnvelop, ...)
 
         /// <summary>
@@ -102,9 +111,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             if (recipients.Select(rcpt => rcpt.Address.ToString()).Prepend(from).Any(SmtpPath.HasControlCharacter))
                 throw new ArgumentException(ControlCharacterInTheEnvelope, nameof(EMailEnvelop));
 
-            // Serialize the composed message to the RFC 5322 wire format. CRLF is forced here (never
-            // Environment.NewLine); dot-stuffing is applied later by the outbound client, not now.
-            var messageContent = String.Join("\r\n", EMailEnvelop.Mail.ToText(IncludeBcc: false));
+            var messageContent = MessageOf(EMailEnvelop);
             var smtpUtf8       = SMTPOutboundClient.NeedsSmtpUtf8(from, [ .. recipients.Select(rcpt => rcpt.Address.ToString()) ], messageContent, null);
 
             var ids = new List<String>();
@@ -149,7 +156,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         /// <summary>
         /// Queue a message given as it is to be sent - written by MimeMessageBuilder, signed by
         /// DKIM, PGP/MIME made in a browser - for the given envelope: one queue item per
-        /// recipient domain. The message is not touched; what is queued is what was given.
+        /// recipient domain. What is queued is what was given, but for a Return-Path in the header
+        /// section: that is a field of the message as it was received, and "A message-originating SMTP
+        /// system SHOULD NOT send a message that already contains" one (RFC 5321 §4.4).
         /// </summary>
         /// <param name="EnvelopeFrom">The reverse path (MAIL FROM).</param>
         /// <param name="Recipients">The forward paths (RCPT TO).</param>
@@ -164,11 +173,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                                                      Boolean              RequireTls          = false,
                                                      CancellationToken    CancellationToken   = default)
 
-            => Queue(EnvelopeFrom, Recipients, Message, null, Dsn, RequireTls, CancellationToken);
+            => Queue(EnvelopeFrom, Recipients, SMTPSession.WithoutReturnPath(Message), null, Dsn, RequireTls, CancellationToken);
 
         /// <summary>
         /// Queue a message given as octets - an 8-bit body in whatever charset it is in -
-        /// for the given envelope: signed and sent as exactly these octets.
+        /// for the given envelope: signed and sent as exactly these octets, without a Return-Path.
         /// </summary>
         public Task<IReadOnlyList<String>> SendAsync(String               EnvelopeFrom,
                                                      IEnumerable<String>  Recipients,
@@ -177,7 +186,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                                                      Boolean              RequireTls          = false,
                                                      CancellationToken    CancellationToken   = default)
 
-            => Queue(EnvelopeFrom, Recipients, Encoding.UTF8.GetString(Message), Message, Dsn, RequireTls, CancellationToken);
+        {
+            var octets = SMTPSession.WithoutReturnPath(Message);
+            return Queue(EnvelopeFrom, Recipients, Encoding.UTF8.GetString(octets), octets, Dsn, RequireTls, CancellationToken);
+        }
 
         private async Task<IReadOnlyList<String>> Queue(String               EnvelopeFrom,
                                                         IEnumerable<String>  Recipients,
@@ -188,10 +200,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                                                         CancellationToken    CancellationToken)
         {
 
-            var recipients = Recipients.Where(recipient => recipient.Contains('@')).ToList();
+            var recipients = Recipients.ToList();
 
             if (recipients.Count == 0)
                 throw new ArgumentException("A message without recipients (RCPT TO) goes nowhere.", nameof(Recipients));
+
+            // One without a domain has no server it could go to - and whoever sends the message hears
+            // of it now, not when nobody answers.
+            if (recipients.FirstOrDefault(recipient => recipient.LastIndexOf('@') is var at && (at < 1 || at == recipient.Length - 1)) is { } nowhere)
+                throw new ArgumentException($"The recipient \"{nowhere}\" has no domain it could be sent to.", nameof(Recipients));
 
             if (Dsn?.EnvIdError is { } envIdError)
                 throw new ArgumentException(envIdError, nameof(Dsn));
@@ -287,7 +304,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             if (recipients.Count == 0)
                 throw new ArgumentException("The e-mail envelope has no recipients (RCPT TO).", nameof(EMailEnvelop));
 
-            var messageContent = String.Join("\r\n", EMailEnvelop.Mail.ToText(IncludeBcc: false));
+            var messageContent = MessageOf(EMailEnvelop);
 
             var results = new List<DirectSendResult>();
 

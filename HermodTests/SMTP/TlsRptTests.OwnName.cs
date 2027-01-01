@@ -64,6 +64,34 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
         }
 
+        [TestCase("mailto:tls-admin@hermod.test",         "hermod.test",         TestName = "T-23: the submitter of a TLS report is the domain of its contact-info")]
+        [TestCase("tls-admin@bücher.test",                "xn--bcher-kva.test",  TestName = "T-23: the submitter of a TLS report is the domain of its contact-info in A-labels")]
+        [TestCase("mailto:postmaster@relay.hermod.test",  "relay.hermod.test",   TestName = "T-23: the submitter of a TLS report is the relay, whose postmaster is its contact")]
+        [Description("T-23 - RFC 8460 §5.3: \"The \"TLS-Report-Submitter\" value MUST match the value found in the domain [RFC5321] of the \"contact-info\" from the report body\"")]
+        public async Task The_submitter_of_a_TLS_report_is_the_domain_of_its_contact_info(String ContactInfo, String Submitter)
+        {
+
+            var queue   = new CapturingQueue();
+            var service = new TlsRptReportService(new TlsRptAggregator(StatePath, new QuietLogger()),
+                                                  new TlsRptResolver(new TxtDNS(("_smtp._tls.policy.test", "v=TLSRPTv1; rua=mailto:tlsrpt@policy.test")), new QuietLogger()),
+                                                  queue,
+                                                  new TlsRptReportingOptions("Hermod tests", "TLS Reports <tls-reports@relay.hermod.test>",
+                                                                             "tls-reports@relay.hermod.test", "relay.hermod.test",
+                                                                             ContactInfo, TimeSpan.FromDays(1)),
+                                                  new QuietLogger());
+
+            service.Record(Session(true));
+            await service.GenerateAndSendAsync(CancellationToken.None);
+
+            var text = queue.Enqueued.Single().MessageContent;
+
+            Assert.Multiple(() => {
+                Assert.That(text, Does.Contain($"\r\nTLS-Report-Submitter: {Submitter}\r\n"));
+                Assert.That(text, Does.Contain($"; filename=\"{Submitter}!policy.test!"));
+            });
+
+        }
+
     }
 
 }

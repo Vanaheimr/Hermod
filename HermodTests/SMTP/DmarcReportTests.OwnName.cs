@@ -55,11 +55,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
             => Assert.That((Report.EnvelopeFrom + "\r\n" + Report.MessageContent).Where(c => c > '\x7F'), Is.Empty, $"MAIL FROM:<{Report.EnvelopeFrom}>\r\n{Report.MessageContent}");
 
 
-        [TestCase("mx.bücher.test",         "",      "Report Domain: client.example Submitter: mx.xn--bcher-kva.test Report-ID: <",                                    TestName = "The aggregate report of a server named in U-labels has its A-labels")]
-        [TestCase("mx.xn--bcher-kva.test",  "",      "Report Domain: client.example Submitter: mx.xn--bcher-kva.test Report-ID: <",                                    TestName = "The aggregate report of a server named in A-labels has them (a guard)")]
-        [TestCase("mx.bücher.test",         "!2k",   "DMARC aggregate report not sent: Report Domain: client.example Submitter: mx.xn--bcher-kva.test Report-ID: <",   TestName = "The report of a server named in U-labels that an aggregate report is too large has its A-labels")]
+        [TestCase("mx.bücher.test",         "Report Domain: client.example Submitter: mx.xn--bcher-kva.test Report-ID: <",                                    TestName = "The aggregate report of a server named in U-labels has its A-labels")]
+        [TestCase("mx.xn--bcher-kva.test",  "Report Domain: client.example Submitter: mx.xn--bcher-kva.test Report-ID: <",                                    TestName = "The aggregate report of a server named in A-labels has them (a guard)")]
         [Description("R-25 - RFC 5322 §2.2: \"A field body may be composed of printable US-ASCII characters\"; RFC 6531 §3.2: without SMTPUTF8 a client \"MUST NOT transmit an internationalized email address\"")]
-        public async Task An_aggregate_report_names_its_server_in_A_labels(String Hostname, String Limit, String Subject)
+        public async Task An_aggregate_report_names_its_server_in_A_labels(String Hostname, String Subject)
         {
 
             var state = Path.Combine(Directory.CreateTempSubdirectory("hermod-dmarc-own-name-").FullName, "state.json");
@@ -67,17 +66,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
             try
             {
 
-                using var dns         = new Reporter("v=DMARC1; p=none; rua=mailto:rua@client.example" + Limit);
+                using var dns         = new Reporter("v=DMARC1; p=none; rua=mailto:rua@client.example");
                 var (service, queue)  = ReporterNamed(Hostname, dns, state);
 
                 var evaluation        = await dns.Evaluate(Letter());
 
                 service.RecordInbound(evaluation, client);
-
-                // A row for each of 500 clients: more than 2 kB, which the report on the report is not.
-                if (Limit.Length > 0)
-                    for (var i = 0; i < 500; i++)
-                        service.RecordInbound(evaluation, new System.Net.IPAddress([ 198, 51, (Byte) (i / 250), (Byte) (1 + i % 250) ]));
 
                 await service.GenerateAndSendAggregatesAsync(CancellationToken.None);
 
@@ -91,8 +85,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
                     Assert.That(headers["From"],        Is.EqualTo("DMARC Reports <dmarc-reports@mx.xn--bcher-kva.test>"));
                     Assert.That(headers["Subject"],     Does.StartWith(Subject));
                     Assert.That(headers["Message-ID"],  Does.EndWith("@mx.xn--bcher-kva.test>"));
-                    if (Limit.Length == 0)
-                        Assert.That(report.MessageContent, Does.Contain("; filename=\"mx.xn--bcher-kva.test!client.example!"));
+                    Assert.That(report.MessageContent, Does.Contain("; filename=\"mx.xn--bcher-kva.test!client.example!"));
                 });
 
             }

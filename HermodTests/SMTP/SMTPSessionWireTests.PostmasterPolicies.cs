@@ -95,7 +95,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
             Assert.That(reply.Code, Is.EqualTo(250), reply.Text);
 
             Assert.Multiple(() => {
-                Assert.That(server.Storage.Messages,           Has.All.Contain("spf=fail").And.All.Contain("dmarc=fail header.from=client.example (p=reject)"));
+                Assert.That(server.Storage.Messages,           Has.All.Contain("spf=fail").And.All.Contain("dmarc=fail header.from=client.example policy.dmarc=reject (p=reject)"));
                 Assert.That(server.Storage.Messages,           Has.All.Contain("X-DMARC-Quarantine: true\r\n"), "as a message under p=quarantine is");
             });
 
@@ -109,7 +109,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
             // Else the postmaster in a second RCPT would be the way round both checks to everybody.
             await using var server = new Server(DNS: new TxtDNS([ .. Spf   ? [ SpfHardFail ] : Array.Empty<(String, String)>(),
-                                                                  .. Dmarc ? [ DmarcReject ] : Array.Empty<(String, String)>() ]));
+                                                                  .. Dmarc ? [ DmarcReject ] : Array.Empty<(String, String)>() ]),
+                                                Configure: Refusing);
 
             var first  = await SendToAll(server, "sender@client.example", "sender@client.example", "postmaster@hermod.test", "alice@hermod.test");
             var last   = await SendToAll(server, "sender@client.example", "sender@client.example", "alice@hermod.test", "postmaster@hermod.test");
@@ -151,7 +152,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
         public async Task The_refusal_names_the_domain_whose_DMARC_policy_it_is(String From, String PolicyDomain)
         {
 
-            await using var server = new Server(DNS: new TxtDNS(("bulk.example", "v=spf1 +all"), DmarcReject));
+            await using var server = new Server(DNS: new TxtDNS(("bulk.example", "v=spf1 +all"), DmarcReject), Configure: Refusing);
 
             var reply = await SendToAll(server, "news@bulk.example", From, "alice@hermod.test");
 
@@ -172,7 +173,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
                                                 WithQueue:  true,
                                                 Configure:  config => {
                                                                 directory = config.MailStoragePath;
-                                                                return config with { EnableDmarcReporting = true };
+                                                                return Refusing(config) with { EnableDmarcReporting = true };
                                                             });
 
             var postmaster  = await SendToAll(server, "sender@client.example", "sender@client.example", "postmaster@hermod.test");

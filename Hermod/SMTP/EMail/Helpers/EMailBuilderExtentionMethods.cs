@@ -42,6 +42,92 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
 
         #endregion
 
+        #region (private) Attachment(Octets, Filename, ContentType, ContentLanguage)
+
+        /// <summary>
+        /// The body part of a file: in base64, but for a message.
+        /// </summary>
+        /// <remarks>
+        /// RFC 2046 §5.2.1: "No encoding other than "7bit", "8bit", or "binary" is permitted for
+        /// the body of a "message/rfc822" entity". A message that is no UTF-8 cannot be written so
+        /// here, where a body is lines of text: it is attached as the file it is.
+        /// </remarks>
+        private static EMailBodypart Attachment(Byte[]            Octets,
+                                                String            Filename,
+                                                MailContentTypes  ContentType,
+                                                String?           ContentLanguage)
+        {
+
+            var message = ContentType == MailContentTypes.message_rfc822
+                              ? MessageText(Octets)
+                              : null;
+
+            if (ContentType == MailContentTypes.message_rfc822 && message is null)
+                ContentType = MailContentTypes.application_octet__stream;
+
+            // text/plain is what the callers say when they say nothing. RFC 2046 §4.1.1: "Use of CR and
+            // LF outside of line break sequences is also forbidden" in MIME text, and the charset is
+            // UTF-8 - a reader may convert both. What is no such text is "arbitrary binary data"
+            // (§4.5.1), and arrives as it is.
+            if (ContentType is MailContentTypes.text_plain or MailContentTypes.text_html && !IsText(Octets))
+                ContentType = MailContentTypes.application_octet__stream;
+
+            var lines = message?.Split([ "\r\n", "\r", "\n" ], StringSplitOptions.None);
+
+            return new EMailBodypart(
+                       ContentTypeBuilder:       AMail => lines is null
+                                                              ? new MailContentType(ContentType) { CharSet = "utf-8" }
+                                                              : new MailContentType(ContentType),
+                       ContentTransferEncoding:  lines is null                                                                          ? "base64"
+                                               : lines.Any(line => line.Contains('\0') || System.Text.Encoding.UTF8.GetByteCount(line) > 998) ? "binary"
+                                               : lines.All(line => line.All(Char.IsAscii))                                              ? "7bit"
+                                               :                                                                                          "8bit",
+                       ContentLanguage:          ContentLanguage,
+                       Content:                  lines ?? Base64Lines(Octets)
+                   ).
+                   SetEMailHeader("Content-Disposition", ContentDispositions.attachment.ToString() + "; " + MimeEncoding.Parameter("filename", Filename));
+
+        }
+
+        /// <summary>
+        /// Whether the octets are text in UTF-8 as MIME has it: lines that end in CR LF, and no control
+        /// characters but for a tab or a form feed.
+        /// </summary>
+        private static Boolean IsText(Byte[] Octets)
+        {
+
+            if (MessageText(Octets) is not { } text)
+                return false;
+
+            for (var i = 0; i < text.Length; i++)
+            {
+
+                if (text[i] == '\r' && i + 1 < text.Length && text[i + 1] == '\n')
+                    i++;
+
+                else if (Char.IsControl(text[i]) && text[i] is not ('\t' or '\f'))
+                    return false;
+
+            }
+
+            return true;
+
+        }
+
+        private static String? MessageText(Byte[] Octets)
+        {
+            try
+            {
+                return new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true).GetString(Octets);
+            }
+            catch (System.Text.DecoderFallbackException)
+            {
+                return null;
+            }
+        }
+
+        #endregion
+
 
         #region AddAttachment(this MailBuilder, ByteArray, Filename, ContentType = GlobalMIMETypes.text_plain, ContentLanguage = null)
 
@@ -75,13 +161,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
             #endregion
 
             return MailBuilder.AddAttachment<T>(
-                       new EMailBodypart(
-                           ContentTypeBuilder:       AMail => new MailContentType(ContentType) { CharSet = "utf-8" },
-                           ContentTransferEncoding:  "base64",
-                           ContentLanguage:          ContentLanguage,
-                           Content:                  Base64Lines(ByteArray)
-                       ).
-                       SetEMailHeader("Content-Disposition", ContentDispositions.attachment.ToString() + "; " + MimeEncoding.Parameter("filename", Filename))
+                       Attachment(ByteArray, Filename, ContentType, ContentLanguage)
                    );
 
         }
@@ -120,13 +200,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
 
             return MailBuilder.AddAttachment<T>(
 
-                new EMailBodypart(
-                    ContentTypeBuilder:       AMail => new MailContentType(ContentType) { CharSet = "utf-8" },
-                    ContentTransferEncoding:  "base64",
-                    ContentLanguage:          ContentLanguage,
-                    Content:                  Base64Lines(memoryStream.ToArray())
-                ).
-                SetEMailHeader("Content-Disposition", ContentDispositions.attachment.ToString() + "; " + MimeEncoding.Parameter("filename", Filename))
+                Attachment(memoryStream.ToArray(), Filename, ContentType, ContentLanguage)
 
             );
 
@@ -162,13 +236,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
 
             return MailBuilder.AddAttachment<T>(
 
-                new EMailBodypart(
-                    ContentTypeBuilder:       AMail => new MailContentType(ContentType) { CharSet = "utf-8" },
-                    ContentTransferEncoding:  "base64",
-                    ContentLanguage:          ContentLanguage,
-                    Content:                  Base64Lines(File.ReadAllBytes(FileInfo.FullName))
-                ).
-                SetEMailHeader("Content-Disposition", ContentDispositions.attachment.ToString() + "; " + MimeEncoding.Parameter("filename", FileInfo.Name))
+                Attachment(File.ReadAllBytes(FileInfo.FullName), FileInfo.Name, ContentType, ContentLanguage)
 
             );
 

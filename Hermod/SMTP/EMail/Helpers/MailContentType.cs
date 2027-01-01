@@ -178,6 +178,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
                                    MIMEBoundary:  parsed.IsMultipart && !String.IsNullOrEmpty(parsed.Boundary)
                                                       ? parsed.Boundary
                                                       : null,
+                                   // Required of a multipart/signed (RFC 1847 §2.1), and the protocol of a
+                                   // multipart/encrypted as well (§2.2).
+                                   MicAlg:        parsed.IsMultipart ? parsed.Parameters.GetValueOrDefault("micalg")   : null,
+                                   Protocol:      parsed.IsMultipart ? parsed.Parameters.GetValueOrDefault("protocol") : null,
                                    Text:          ContentTypeString
                                ) {
                                    IsMultipart  = parsed.IsMultipart
@@ -230,8 +234,29 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
         /// <summary>
         /// Returns a text representation of this object.
         /// </summary>
+        /// <remarks>
+        /// RFC 2045 §5.1: content := "Content-Type" ":" type "/" subtype - one that is not among the
+        /// MailContentTypes is written as it was read, and one of which nothing is known is
+        /// application/octet-stream, for "arbitrary binary data" (RFC 2046 §4.5.1).
+        /// </remarks>
         public override String ToString()
         {
+
+            if (ContentType == MailContentTypes.unknown)
+            {
+
+                var unreadable  = new MimeContentType("x-unreadable", "x-unreadable");
+                var read        = String.IsNullOrWhiteSpace(Text)
+                                      ? unreadable
+                                      : MimeContentType.Parse(Text, unreadable);
+
+                return ReferenceEquals(read, unreadable)
+                           ? "application/octet-stream"
+                           : Text + (MIMEBoundary.IsNotNullOrEmpty() && read.Boundary != MIMEBoundary
+                                         ? ";\r\n    boundary=\"" + MIMEBoundary + "\""
+                                         : String.Empty);
+
+            }
 
             return ContentType.ToString().Replace("__", "-").Replace("_", "/") +
                    (CharSet.     IsNotNullOrEmpty() ?        "; charset=\""  + CharSet      + "\"" : String.Empty) +

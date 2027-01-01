@@ -117,6 +117,67 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
         }
 
+        [TestCase("bücher.test",         "s1",       "s1._domainkey.xn--bcher-kva.test. ",      TestName = "V-52: the key record of a domain in U-labels has its name in A-labels")]
+        [TestCase("hermod.test",         "prüfung",  "xn--prfung-4ya._domainkey.hermod.test. ", TestName = "V-52: the key record of a selector in U-labels has its name in A-labels")]
+        [TestCase("xn--bcher-kva.test",  "2027.mx",  "2027.mx._domainkey.xn--bcher-kva.test. ", TestName = "V-52: the key record of a domain in A-labels has its name as it is (a guard)")]
+        [Description("V-52 - RFC 6376 §3.5: \"Internationalized domain names MUST be encoded as A-labels\", \"Internationalized selector names MUST be encoded as A-labels\"")]
+        public void The_key_record_has_its_name_in_A_labels(String Domain, String Selector, String Name)
+            => Assert.That(DkimKeyGenerator.GenerateKeyPair(Domain, Selector).DnsRecord, Does.StartWith(Name));
+
+
+        [Test(Description = "V-53 - a private key that is there is not written over, not by one of another domain either: it cannot be had again. RFC 6376 §3.1: \"A better strategy is to assign new keys to new selectors\"")]
+        public void A_key_is_not_saved_over_another_one()
+        {
+
+            var directory = Directory.CreateTempSubdirectory("hermod-dkim-").FullName;
+
+            try
+            {
+
+                DkimKeyGenerator.SaveKeyPair(directory, "hermod.test", "mail");
+
+                var files = Directory.GetFiles(directory).Order().ToArray();
+                var first = files.Select(File.ReadAllText).ToArray();
+
+                Assert.That(files,                                                                     Has.Length.EqualTo(3));
+                Assert.That(() => DkimKeyGenerator.SaveKeyPair(directory, "other.test",  "mail"),       Throws.InstanceOf<IOException>());
+                Assert.That(() => DkimKeyGenerator.SaveKeyPair(directory, "hermod.test", "mail"),       Throws.InstanceOf<IOException>());
+                Assert.That(files.Select(File.ReadAllText).SequenceEqual(first),                        Is.True, "the files are as they were");
+
+                DkimKeyGenerator.SaveKeyPair(directory, "hermod.test", "mail2");
+                Assert.That(Directory.GetFiles(directory),                                              Has.Length.EqualTo(6));
+
+            }
+            finally
+            {
+                Directory.Delete(directory, recursive: true);
+            }
+
+        }
+
+
+        [Test(Description = "V-53 - the file of a private key is its owner's alone")]
+        [Platform(Exclude = "Win", Reason = "A file has an access control list there, and no mode.")]
+        public void A_private_key_is_saved_for_its_owner_alone()
+        {
+
+            if (OperatingSystem.IsWindows())
+                return;
+
+            var directory = Directory.CreateTempSubdirectory("hermod-dkim-").FullName;
+
+            try
+            {
+                DkimKeyGenerator.SaveKeyPair(directory, "hermod.test", "mail");
+                Assert.That(File.GetUnixFileMode(Path.Combine(directory, "dkim_mail.private.pem")), Is.EqualTo(UnixFileMode.UserRead | UnixFileMode.UserWrite));
+            }
+            finally
+            {
+                Directory.Delete(directory, recursive: true);
+            }
+
+        }
+
     }
 
 }

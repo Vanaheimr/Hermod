@@ -175,10 +175,28 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         public          Boolean   VerifySpf                 { get; init; } = true;
 
         /// <summary>
-        /// Evaluate DMARC for inbound mail: enforce p=reject/quarantine, report the result in
-        /// Authentication-Results and feed DMARC reporting. False skips all of it.
+        /// Evaluate DMARC for inbound mail: mark what fails under p=quarantine or p=reject, report
+        /// the result in Authentication-Results and feed DMARC reporting. False skips all of it.
+        /// Whether p=reject refuses a message is <see cref="RejectOnDmarcPolicy"/>'s to say.
         /// </summary>
         public          Boolean   VerifyDmarc               { get; init; } = true;
+
+        /// <summary>
+        /// Whether a message that fails DMARC under p=reject is refused - what else the receiver knows
+        /// about it: of the sending domain, of the client, of its own users' mailing lists. None, the
+        /// default, knows nothing else, and the message is taken and marked as under p=quarantine.
+        /// </summary>
+        /// <remarks>
+        /// RFC 9989 §7.4: "Mail Receivers MUST NOT reject incoming messages solely on the basis of a
+        /// "p=reject" policy by the sending domain", and "In the absence of other knowledge and
+        /// analysis, Mail Receivers MUST treat such failing mail as if the policy were "p=quarantine"
+        /// rather than "p=reject"" - a mailing list breaks the signature of its members' mail, and is
+        /// no forger. A server that returns true for every message refuses as RFC 7489 had it. An SPF
+        /// record that says "-all" of the client refuses the message in any case
+        /// (<see cref="VerifySpf"/>). Called for each such message, with the result of its
+        /// verification and the client's address; it must be thread-safe.
+        /// </remarks>
+        public Func<DnsVerificationResult, System.Net.IPAddress, Boolean>?  RejectOnDmarcPolicy  { get; init; }
 
         /// <summary>
         /// Domains considered "local" - mail to these is stored locally.

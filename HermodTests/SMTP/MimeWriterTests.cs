@@ -186,11 +186,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
                 Assert.Throws<ArgumentException>(() => With(mail => mail.To.Add(new MailboxAddress(null, "no address"))));
                 Assert.Throws<ArgumentException>(() => With(mail => mail.Headers.Add(("X-Test", "a\rb"))));
                 Assert.Throws<ArgumentException>(() => With(mail => mail.Headers.Add(("Bad: Name", "x"))));
-                Assert.Throws<ArgumentException>(() => With(mail => mail.InReplyTo.Add("<no-id>")));
 
                 var header = Encoding.ASCII.GetString(With(mail => mail.Headers.Add(("X-Mailer", "EMailWebApp"))));
                 Assert.That(header, Does.Contain("\"Doe, John\" <john@example.com>"), "a name with a comma is quoted");
                 Assert.That(header, Does.Contain("X-Mailer: EMailWebApp"));
+
+                // The id of the message that is answered comes from that message: one that is none is left out.
+                var answer = Encoding.ASCII.GetString(With(mail => { mail.InReplyTo.Add("<no-id>"); mail.InReplyTo.Add("a@b\r\nBcc: victim@example.com"); }));
+                Assert.That(answer, Does.Not.Contain("In-Reply-To").And.Not.Contain("no-id").And.Not.Contain("victim"));
 
                 var bccOnly = new MimeMessageBuilder { From = new MailboxAddress(null, "a@example.org"), Body = new MimeTextPart("x") };
                 bccOnly.Bcc.Add(new MailboxAddress(null, "b@example.org"));

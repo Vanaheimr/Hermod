@@ -87,6 +87,24 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
         }
 
+        /// <summary>
+        /// Whether a TLS report carries a DKIM signature of the domain it is from, or of one above
+        /// that - the organization of a mail server that reports under its own name.
+        /// </summary>
+        private static Boolean IsSignedByItsReporter(String Message, String? FromDomain)
+        {
+
+            for (var domain = FromDomain; domain is not null && domain.Contains('.'); domain = domain[(domain.IndexOf('.') + 1)..])
+            {
+                if (DkimSigning.IsSignedBy(Message, domain))
+                    return true;
+            }
+
+            return false;
+
+        }
+
+
         // Raw-string send. Kept internal on purpose: external callers should compose a typed
         // EMail/EMailEnvelop and go through MailSender (which serializes it), rather than passing
         // an unchecked message string here. The QueueProcessor drives this for queued delivery.
@@ -173,6 +191,22 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                         messageOctets  = signer!.SignOctets(messageOctets);
                     else
                         messageContent = signer!.SignMessage(messageContent);
+                }
+
+                // RFC 8460 §3: "Reports sent via SMTP MUST contain a valid DomainKeys Identified Mail
+                // (DKIM) [RFC6376] signature by the reporting domain. Reports lacking such a signature
+                // MUST be ignored by the recipient" - one this host cannot sign is not worth sending,
+                // and its operator has to know. RFC 7372 §3.1, X.7.20: "No passing DKIM signature found".
+                if (isTlsReport && !IsSignedByItsReporter(messageOctets is not null
+                                                              ? MessageOctets.ToText(MessageOctets.Header(messageOctets))
+                                                              : messageContent,
+                                                          fromDomain))
+                {
+
+                    _logger.Log(LogLevel.Warning, $"TLS-RPT: no DKIM key of {fromDomain ?? "the reporting domain"} - its report to {targetDomain} is not sent (RFC 8460 §3)");
+
+                    return SendResult.OwnPermFail(550, $"5.7.20 A TLS report needs a DKIM signature of {fromDomain ?? "the reporting domain"} (RFC 8460 §3)");
+
                 }
 
                 // The way out: the one of the From: domain; for a message forwarded here - its From:
@@ -627,7 +661,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
                 daneActive   = dane.IsUsable;
                 daneTls      = dane.RequiresTls;
-                daneRecords  = [.. dane.Records.Where(DaneResult.IsUsableRecord)];
+                daneRecords  = DaneResult.RecordsToMatch(dane.Records);
                 daneRRset    = dane.Records;
                 daneBase     = dane.BaseDomain ?? mxHost;
 
@@ -932,11 +966,28 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                                 if (daneTls && !tlsRequired)
                                     return true;
 
-                                var accepted = ValidateServerCertificate(mxHost, validateStrict, cert, chain, errors);
+                                // The platform takes the common name of a certificate without DNS names
+                                // in its subjectAltName; an MTA-STS policy does not (RFC 8461 §4.2).
+                                var unnamed  = stsMode is MtaStsMode.Enforce or MtaStsMode.Testing &&
+                                               cert is not null &&
+                                               !MtaStsResolver.NamesHost(cert, TlsTargetHost(mxHost));
+
+                                var platform = errors;
+
+                                if (unnamed)
+                                    errors |= SslPolicyErrors.RemoteCertificateNameMismatch;
+
+                                var valid    = ValidateServerCertificate(mxHost, validateStrict, cert, chain, errors);
+
+                                // In testing mode the policy's own demand is reported, and holds nothing
+                                // back (RFC 8461 §5).
+                                var accepted = valid ||
+                                               (unnamed && stsTesting && errors != platform &&
+                                                ValidateServerCertificate(mxHost, validateStrict, cert, chain, platform));
 
                                 // A validator of the operator's own decides what is valid.
                                 certificateFailure = _config.RemoteCertificateValidator is not null
-                                                         ? accepted ? null : CertificateFailure(errors, chain) ?? "certificate-not-trusted"
+                                                         ? valid ? null : CertificateFailure(errors, chain) ?? "certificate-not-trusted"
                                                          : CertificateFailure(errors, chain);
 
                                 certificateReason  = certificateFailure is not null
