@@ -398,14 +398,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
         #region (internal) send helpers used by channels
 
-        internal async ValueTask SendAsync(Byte[] Payload, CancellationToken CancellationToken = default)
+        // BeforeWrite is asked each time the packet has its turn - again, once a key exchange it waited for is
+        // over - and refuses it by throwing. Written is told that it is in the pipe, whatever comes of the flush.
+        internal async ValueTask SendAsync(Byte[]             Payload,
+                                           CancellationToken  CancellationToken  = default,
+                                           Action?            BeforeWrite        = null,
+                                           Action?            Written            = null)
         {
             RecordChannelActivity(Payload);
             ThrowIfDisposed();
-            await transport.SendPacketCoreAsync(Payload, throwIfDisposed, CancellationToken).ConfigureAwait(false);
+            await transport.SendPacketCoreAsync(Payload, BeforeWrite ?? throwIfDisposed, CancellationToken, Written).ConfigureAwait(false);
         }
 
-        private void ThrowIfDisposed()
+        internal void ThrowIfDisposed()
         {
             if (Volatile.Read(ref disposed) != 0)
                 throw new SshChannelClosedException();
@@ -488,7 +493,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
                     var r = new SshPacketReader(Payload); r.ReadByte();
                     var local = r.ReadUInt32(); var remote = r.ReadUInt32(); var window = r.ReadUInt32(); var maxPkt = r.ReadUInt32();
                     if (channels.TryGetValue(local, out var ch))
+                    {
+
+                        // OpenSSH calls it an "open confirmation for non-opening channel" and disconnects.
+                        if (!ch.IsOpening)
+                            throw new SshWireException($"The peer confirmed channel {local} a second time.");
+
                         ch.OnOpenConfirmed(remote, window, maxPkt);
+
+                    }
                     else
                         // The opener gave up (e.g. cancelled) before the peer's confirmation arrived — close
                         // the peer's half so it does not leak the channel.
@@ -500,7 +513,18 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
                 {
                     var r = new SshPacketReader(Payload); r.ReadByte();
                     var local = r.ReadUInt32(); var reason = r.ReadUInt32(); var text = r.ReadString();
-                    if (channels.TryRemove(local, out var ch)) ch.OnOpenFailed(reason, text);
+
+                    if (channels.TryGetValue(local, out var ch))
+                    {
+
+                        if (!ch.IsOpening)
+                            throw new SshWireException($"The peer refused channel {local}, which is open.");
+
+                        channels.TryRemove(local, out _);
+                        ch.OnOpenFailed(reason, SshText.Printable(text));
+
+                    }
+
                     break;
                 }
 
@@ -612,12 +636,25 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
                     await transport.RespondToRekeyAsync(Payload, cts.Token).ConfigureAwait(false);
                     break;
 
+                // Why the peer went is why the connection ended, for everybody who waits on it.
                 case SshMessageNumber.Disconnect:
+                    var disconnected = SshDisconnectedException.From(Payload)!;
+                    EndWith(new SshChannelClosedException(disconnected.Message, disconnected));
                     await cts.CancelAsync().ConfigureAwait(false);
                     break;
 
+                // Nothing to do, and nothing unknown: an answer to a ping of ours, extensions, and what comes too
+                // late for an authentication that is over - RFC 4252, section 5.1 wants that ignored.
+                case SshMessageNumber.Pong:
+                case SshMessageNumber.ExtInfo:
+                case >= SshMessageNumber.UserAuthRequest and < SshMessageNumber.GlobalRequest:
+                    break;
+
+                // RFC 4253, section 11.4: what is not known MUST be answered so. Kept silent about, the peer
+                // would wait for an answer that never comes.
                 default:
-                    break;   // IGNORE / DEBUG / unhandled — skip
+                    await transport.SendUnimplementedAsync(transport.LastReceivedSequenceNumber, cts.Token).ConfigureAwait(false);
+                    break;
 
             }
 
@@ -866,10 +903,18 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         /// </remarks>
         public async ValueTask DisposeAsync()
         {
-            Interlocked.Exchange(ref disposed, 1);
+
+            // A second call waits for what the first one waits for, and is done.
+            if (Interlocked.Exchange(ref disposed, 1) != 0)
+            {
+                try { await runTask.ConfigureAwait(false); } catch { }
+                return;
+            }
+
             await cts.CancelAsync().ConfigureAwait(false);
             try { await runTask.ConfigureAwait(false); } catch { }
             cts.Dispose();
+
         }
 
         #endregion

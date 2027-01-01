@@ -128,7 +128,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
             while (true)
             {
 
-                var payload  = await Transport.ReceivePacketAsync(CancellationToken).ConfigureAwait(false);
+                var payload  = await Transport.ReceiveMessageAsync(CancellationToken).ConfigureAwait(false);
                 var request  = ParseAuthRequest(payload);   // fully parse before any await (ref struct)
 
                 // RFC 4252 §5: once a factor has succeeded in a multi-factor exchange, pin the
@@ -301,7 +301,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
             await Transport.SendPacketAsync(BuildInfoRequest(factor), CancellationToken).ConfigureAwait(false);
 
-            var responsePayload = await Transport.ReceivePacketAsync(CancellationToken).ConfigureAwait(false);
+            var responsePayload = await Transport.ReceiveMessageAsync(CancellationToken).ConfigureAwait(false);
             var responses       = ParseInfoResponse(responsePayload);
 
             return await factor.ValidateAsync(responses, CancellationToken).ConfigureAwait(false);
@@ -481,7 +481,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
             while (true)
             {
 
-                var payload = await Transport.ReceivePacketAsync(CancellationToken).ConfigureAwait(false);
+                var payload = await Transport.ReceiveMessageAsync(CancellationToken).ConfigureAwait(false);
 
                 if (Transport.TryHandleExtInfo(payload))
                     continue;
@@ -512,7 +512,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
             while (true)
             {
 
-                var payload = await Transport.ReceivePacketAsync(CancellationToken).ConfigureAwait(false);
+                var payload = await Transport.ReceiveMessageAsync(CancellationToken).ConfigureAwait(false);
 
                 if (Transport.TryHandleExtInfo(payload))
                     continue;
@@ -652,7 +652,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
             while (true)
             {
 
-                var payload = await Transport.ReceivePacketAsync(CancellationToken).ConfigureAwait(false);
+                var payload = await Transport.ReceiveMessageAsync(CancellationToken).ConfigureAwait(false);
                 var reader  = new SshPacketReader(payload);
                 var message = reader.ReadByte();
 

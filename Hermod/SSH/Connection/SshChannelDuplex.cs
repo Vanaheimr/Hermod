@@ -276,6 +276,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         /// Create a new channel-closed exception with a specific message.
         /// </summary>
         public SshChannelClosedException(String Message) : base(Message) { }
+
+        /// <summary>
+        /// Create a new channel-closed exception for a connection that ended, with what ended it.
+        /// </summary>
+        public SshChannelClosedException(String Message, Exception InnerException) : base(Message, InnerException) { }
     }
 
 }

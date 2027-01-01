@@ -81,8 +81,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         /// </summary>
         /// <param name="Reader">The pipe reader.</param>
         /// <param name="CancellationToken">An optional cancellation token.</param>
+        /// <param name="LinesBefore">Whether other lines may come before the identification. A server may send
+        /// some, a client starts with it - so a server passes false, and is done with an HTTP request or a
+        /// port scanner at its first line.</param>
         public static async ValueTask<SshRemoteIdentification> ReadAsync(PipeReader         Reader,
-                                                                         CancellationToken  CancellationToken = default)
+                                                                         CancellationToken  CancellationToken  = default,
+                                                                         Boolean            LinesBefore        = true)
         {
 
             var skippedBytes = 0;
@@ -111,6 +115,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
                                );
 
                     }
+
+                    if (!LinesBefore)
+                        throw new SshWireException("The client did not start with an SSH identification string!");
 
                     skippedBytes += (Int32) Math.Min(line.Length + 1, Int32.MaxValue);
                     if (skippedBytes > MaxPreBannerBytes)
