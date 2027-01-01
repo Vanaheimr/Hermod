@@ -182,6 +182,23 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// </summary>
         private const UInt16 ZoneKeyFlag = 0x0100;
 
+        /// <summary>
+        /// The most signatures over one RRset that are tried.
+        /// </summary>
+        /// <remarks>
+        /// RFC 4035 §5.3.1 wants every key tried that a signature's tag and algorithm point at,
+        /// and RFC 6840 §5.4 every signature. Whoever makes hundreds of keys with the same tag
+        /// and as many signatures would have a validator check each with each (CVE-2023-50387,
+        /// "KeyTrap"). A zone that changes its keys and its algorithm at once has four
+        /// signatures, and two keys with one tag are rare.
+        /// </remarks>
+        private const Int32 MaxSignaturesPerRRSet = 8;
+
+        /// <summary>
+        /// The most keys with the tag and the algorithm of a signature that are tried for it.
+        /// </summary>
+        private const Int32 MaxKeysPerSignature = 4;
+
         public static readonly TimeSpan AddHoldDownTime = TimeSpan.FromDays(30);
 
         /// <summary>
@@ -583,83 +600,58 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 // verdict would let whoever adds one have the others ignored.
                 var insecure = false;
 
-                // For each RRSIG, find the matching RRSet and validate
-                foreach (var rrsig in rrsigRecords)
+                // For each signed RRSet, look for a signature that holds
+                foreach (var signatures in rrsigRecords.GroupBy(rrsig => (Owner: Normalize(rrsig.DomainName.FullName), rrsig.TypeCovered)))
                 {
 
-                    // Find the RRSet covered by this RRSIG
                     var rrSet = answerRecords
-                                    .Where(rr => rr.Type == rrsig.TypeCovered &&
-                                                 DNSNameComparer.Instance.Equals(rr.DomainName.FullName, rrsig.DomainName.FullName))
+                                    .Where(rr => rr.Type == signatures.Key.TypeCovered &&
+                                                 DNSNameComparer.Instance.Equals(Normalize(rr.DomainName.FullName), signatures.Key.Owner))
                                     .Cast<IDNSResourceRecord>()
                                     .ToList();
 
                     if (rrSet.Count == 0)
                         continue;
 
-                    // A zone speaks only for the names inside it. RFC 4035 §5.3.1:
-                    // "The RRSIG RR's Signer's Name field MUST be the name of the
-                    // zone that contains the RRset." Without this, whoever holds the
-                    // key of any properly delegated zone could sign an RRset for any
-                    // name at all under their own signer name, and the chain walk —
-                    // which authenticates the signer's keys, not the signer's
-                    // authority over the owner — would call it Secure.
-                    if (!IsAtOrBelow(rrsig.DomainName.FullName, rrsig.SignerName.FullName))
-                        return DNSSECValidationResult.Bogus;
+                    // "a resolver SHOULD accept any valid RRSIG as sufficient, and only
+                    // determine that an RRset is Bogus if all RRSIGs fail validation"
+                    // (RFC 6840 §5.4): a zone in a key rollover has two of them, and a
+                    // cache may have the keys of the day before.
+                    var verdict = DNSSECValidationResult.Bogus;
 
-                    // Check signature timestamps
-                    if (!WithinValidityWindow(rrsig, now))
-                        return DNSSECValidationResult.Bogus;
+                    foreach (var rrsig in signatures.Where(rrsig => WithinValidityWindow(rrsig, now)).
+                                                     Take (MaxSignaturesPerRRSet))
+                    {
 
-                    // Fetch the DNSKEY for the signer zone
-                    var dnskeyResponse = await dnsClient.Query(
-                                                  DomainName.ParseLenient(rrsig.SignerName.FullName),
-                                                  [DNSResourceRecordTypes.DNSKEY],
-                                                  CancellationToken: CancellationToken
-                                              ).ConfigureAwait(false);
-
-                    if (!dnskeyResponse.IsValid)
-                        return DNSSECValidationResult.Indeterminate;
-
-                    // Verify the RRSIG with a key of the signer's apex DNSKEY RRset —
-                    // the RRset the walk below authenticates, and no other key.
-                    if (!VerifiedByOneOf(rrSet, rrsig, ApexKeys(dnskeyResponse, rrsig.SignerName.FullName)))
-                        return DNSSECValidationResult.Bogus;
-
-                    // Walk the chain of trust upward
-                    var chainResult = await WalkChainOfTrust(
-                                               rrsig.SignerName,
-                                               dnskeyResponse,
+                        var result = await ValidateSignatureAsync(
+                                               Response,
+                                               rrSet,
+                                               rrsig,
                                                now,
                                                CancellationToken
                                            ).ConfigureAwait(false);
 
-                    if (chainResult == DNSSECValidationResult.Insecure)
-                    {
+                        if (result == DNSSECValidationResult.Secure)
+                        {
+                            verdict = result;
+                            break;
+                        }
+
+                        if (result == DNSSECValidationResult.Insecure ||
+                            verdict == DNSSECValidationResult.Bogus)
+                        {
+                            verdict = result;
+                        }
+
+                    }
+
+                    if (verdict == DNSSECValidationResult.Insecure)
                         insecure = true;
-                        verified.Add((Normalize(rrsig.DomainName.FullName), rrsig.TypeCovered));
-                        continue;
-                    }
 
-                    if (chainResult != DNSSECValidationResult.Secure)
-                        return chainResult;
+                    else if (verdict != DNSSECValidationResult.Secure)
+                        return verdict;
 
-                    // The signature of a wildcard holds for every name the wildcard could
-                    // stand for, and so for none of them by itself (RFC 4035 §5.3.4).
-                    if (WasExpanded(rrsig) &&
-                        !DenialOfExistenceValidator.VerifyWildcardExpansion(
-                             DomainName.ParseLenient(rrsig.DomainName.FullName),
-                             rrsig.Labels,
-                             DenialSignedBy(Response,
-                                            Normalize(rrsig.SignerName.FullName),
-                                            ApexKeys(dnskeyResponse, rrsig.SignerName.FullName),
-                                            now)
-                         ))
-                    {
-                        return DNSSECValidationResult.Bogus;
-                    }
-
-                    verified.Add((Normalize(rrsig.DomainName.FullName), rrsig.TypeCovered));
+                    verified.Add(signatures.Key);
 
                 }
 
@@ -725,6 +717,77 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             {
                 return DNSSECValidationResult.Indeterminate;
             }
+
+        }
+
+        #endregion
+
+        #region (private) ValidateSignatureAsync(Response, RRSet, Signature, Now, CancellationToken)
+
+        /// <summary>
+        /// What one signature says about the RRset of an answer that it covers.
+        /// </summary>
+        private async Task<DNSSECValidationResult> ValidateSignatureAsync(DNSInfo                   Response,
+                                                                          List<IDNSResourceRecord>  RRSet,
+                                                                          RRSIG                     Signature,
+                                                                          DateTimeOffset            Now,
+                                                                          CancellationToken         CancellationToken)
+        {
+
+            // A zone speaks only for the names inside it. RFC 4035 §5.3.1:
+            // "The RRSIG RR's Signer's Name field MUST be the name of the
+            // zone that contains the RRset." Without this, whoever holds the
+            // key of any properly delegated zone could sign an RRset for any
+            // name at all under their own signer name, and the chain walk —
+            // which authenticates the signer's keys, not the signer's
+            // authority over the owner — would call it Secure.
+            if (!IsAtOrBelow(Signature.DomainName.FullName, Signature.SignerName.FullName))
+                return DNSSECValidationResult.Bogus;
+
+            // Fetch the DNSKEY for the signer zone
+            var dnskeyResponse = await dnsClient.Query(
+                                           DomainName.ParseLenient(Signature.SignerName.FullName),
+                                           [DNSResourceRecordTypes.DNSKEY],
+                                           CancellationToken: CancellationToken
+                                       ).ConfigureAwait(false);
+
+            if (!dnskeyResponse.IsValid)
+                return DNSSECValidationResult.Indeterminate;
+
+            // Verify the RRSIG with a key of the signer's apex DNSKEY RRset —
+            // the RRset the walk below authenticates, and no other key.
+            var keys = ApexKeys(dnskeyResponse, Signature.SignerName.FullName);
+
+            if (!VerifiedByOneOf(RRSet, Signature, keys))
+                return DNSSECValidationResult.Bogus;
+
+            // Walk the chain of trust upward
+            var chainResult = await WalkChainOfTrust(
+                                        Signature.SignerName,
+                                        dnskeyResponse,
+                                        Now,
+                                        CancellationToken
+                                    ).ConfigureAwait(false);
+
+            if (chainResult != DNSSECValidationResult.Secure || !WasExpanded(Signature))
+                return chainResult;
+
+            // The signature of a wildcard holds for every name the wildcard could
+            // stand for, and so for none of them by itself (RFC 4035 §5.3.4).
+            var denial = DenialSignedBy(Response, Normalize(Signature.SignerName.FullName), keys, Now);
+
+            if (DenialOfExistenceValidator.VerifyWildcardExpansion(
+                    DomainName.ParseLenient(Signature.DomainName.FullName),
+                    Signature.Labels,
+                    denial
+                ))
+            {
+                return DNSSECValidationResult.Secure;
+            }
+
+            return DenialOfExistenceValidator.HasTooManyIterations(denial)
+                       ? DNSSECValidationResult.Insecure
+                       : DNSSECValidationResult.Bogus;
 
         }
 
@@ -837,9 +900,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             {
 
                 var result = await ValidateDenialOfZoneAsync(
+                                       Response,
                                        zone,
-                                       authorities,
-                                       denialSigs.Where(rrsig => DNSNameComparer.Instance.Equals(Normalize(rrsig.SignerName.FullName), zone)),
                                        QName,
                                        QType,
                                        Now,
@@ -859,78 +921,44 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         }
 
 
-        private async Task<DNSSECValidationResult> ValidateDenialOfZoneAsync(String                    Zone,
-                                                                             List<IDNSResourceRecord>  Authorities,
-                                                                             IEnumerable<RRSIG>        Signatures,
-                                                                             DomainName                QName,
-                                                                             DNSResourceRecordTypes    QType,
-                                                                             DateTimeOffset            Now,
-                                                                             CancellationToken         CancellationToken)
+        private async Task<DNSSECValidationResult> ValidateDenialOfZoneAsync(DNSInfo                 Response,
+                                                                             String                  Zone,
+                                                                             DomainName              QName,
+                                                                             DNSResourceRecordTypes  QType,
+                                                                             DateTimeOffset          Now,
+                                                                             CancellationToken       CancellationToken)
         {
 
-            // The records whose signatures verified — the only ones the proof may
-            // be read from.
-            var verified = new List<IDNSResourceRecord>();
-
-            foreach (var rrsig in Signatures)
-            {
-
-                var rrSet = Authorities.OfType<ADNSResourceRecord>().
-                                        Where(rr => rr.Type == rrsig.TypeCovered &&
-                                                    DNSNameComparer.Instance.Equals(rr.DomainName.FullName, rrsig.DomainName.FullName)).
-                                        Cast<IDNSResourceRecord>().
-                                        ToList();
-
-                if (rrSet.Count == 0)
-                    return DNSSECValidationResult.Bogus;
-
-                // As for an answer: a zone can deny only names inside it.
-                if (!IsInTheChainOf(Zone, rrsig))
-                    return DNSSECValidationResult.Bogus;
-
-                if (!WithinValidityWindow(rrsig, Now))
-                    return DNSSECValidationResult.Bogus;
-
-                // §5.4: an NSEC speaks for its owner name only if "the number of labels in
-                // an authenticated NSEC RR's owner name equals the Labels field of the
-                // covering RRSIG RR". A wildcard's own NSEC, given any other name below
-                // it, verifies all the same.
-                if (WasExpanded(rrsig))
-                    return DNSSECValidationResult.Bogus;
-
-                var dnskeyResponse = await dnsClient.Query(
-                                               DomainName.ParseLenient(rrsig.SignerName.FullName),
-                                               [DNSResourceRecordTypes.DNSKEY],
-                                               CancellationToken: CancellationToken
-                                           ).ConfigureAwait(false);
-
-                if (!dnskeyResponse.IsValid)
-                    return DNSSECValidationResult.Indeterminate;
-
-                if (!VerifiedByOneOf(rrSet, rrsig, ApexKeys(dnskeyResponse, rrsig.SignerName.FullName)))
-                    return DNSSECValidationResult.Bogus;
-
-                var chainResult = await WalkChainOfTrust(
-                                           rrsig.SignerName,
-                                           dnskeyResponse,
-                                           Now,
-                                           CancellationToken
+            var dnskeyResponse = await dnsClient.Query(
+                                           DomainName.ParseLenient(Zone + "."),
+                                           [DNSResourceRecordTypes.DNSKEY],
+                                           CancellationToken: CancellationToken
                                        ).ConfigureAwait(false);
 
-                if (chainResult != DNSSECValidationResult.Secure)
-                    return chainResult;
+            if (!dnskeyResponse.IsValid)
+                return DNSSECValidationResult.Indeterminate;
 
-                verified.AddRange(rrSet);
+            // The records whose signatures verified — the only ones the proof may
+            // be read from. This used to hand the whole authority section to the
+            // proof check, so an unsigned NSEC or NSEC3 placed beside a genuine
+            // signed one — replayed from anywhere in the zone — was never checked
+            // and still counted: a forged NODATA or NXDOMAIN for any name, Secure.
+            var verified = DenialSignedBy(Response, Zone, ApexKeys(dnskeyResponse, Zone), Now);
 
-            }
+            if (verified.Count == 0)
+                return DNSSECValidationResult.Bogus;
+
+            var chainResult = await WalkChainOfTrust(
+                                        DomainName.ParseLenient(Zone + "."),
+                                        dnskeyResponse,
+                                        Now,
+                                        CancellationToken
+                                    ).ConfigureAwait(false);
+
+            if (chainResult != DNSSECValidationResult.Secure)
+                return chainResult;
 
             // The records are authentic. Now: do they prove the claim?
-            //
-            // Only the verified ones. This used to hand the whole authority
-            // section to the proof check, so an unsigned NSEC or NSEC3 placed
-            // beside a genuine signed one — replayed from anywhere in the zone —
-            // was never checked and still counted: a forged NODATA or NXDOMAIN
-            // for any name, Secure.
             return DenialOfExistenceValidator.Verify(QName, QType, verified) switch {
 
                 DenialOfExistence.NameDoesNotExist  => DNSSECValidationResult.Secure,
@@ -940,6 +968,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 // so the absence is unsigned rather than proven — Insecure, not
                 // Bogus. Treating it as Bogus would break every opted-out TLD.
                 DenialOfExistence.OptedOut          => DNSSECValidationResult.Insecure,
+
+                // Authentic, and more work than one answer is worth (RFC 9276 §3.2).
+                DenialOfExistence.TooManyIterations => DNSSECValidationResult.Insecure,
 
                 _                                   => DNSSECValidationResult.Bogus
 
@@ -1492,6 +1523,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 // unsigned, and an unsigned one is what the child then is.
                 DenialOfExistence.OptedOut       => (DNSSECValidationResult.Insecure, parent),
 
+                // RFC 9276 §3.2: what the zone says takes too long to be read.
+                DenialOfExistence.TooManyIterations
+                                                 => (DNSSECValidationResult.Insecure, parent),
+
                 _                                => (DNSSECValidationResult.Bogus,    null)
 
             };
@@ -1568,9 +1603,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                                         ToList();
 
                 if (rrSet.Count > 0 &&
-                    rrSetSigs.Any(rrsig => WithinValidityWindow(rrsig, Now) &&
-                                           VerifiedByOneOf(rrSet, rrsig, Keys)))
+                    rrSetSigs.Where(rrsig => WithinValidityWindow(rrsig, Now)).
+                              Take (MaxSignaturesPerRRSet).
+                              Any  (rrsig => VerifiedByOneOf(rrSet, rrsig, Keys)))
+                {
                     verified.AddRange(rrSet);
+                }
 
             }
 
@@ -1871,7 +1909,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             var proof = DenialSignedBy(dsResponse, Zone, ZoneKeys, Now);
 
             if (DenialOfExistenceValidator.VerifyNoDelegationSigner(name, proof) is DenialOfExistence.NoDataForType
-                                                                                  or DenialOfExistence.OptedOut)
+                                                                                  or DenialOfExistence.OptedOut
+                                                                                  or DenialOfExistence.TooManyIterations)
                 return (NameBelowAnchor.UnsignedDelegation, []);
 
             // Not a delegation without DS. If the name exists and holds no DS,
@@ -1909,8 +1948,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             var namedKeys          = Keys.Where(key => delegationSigners.Any(ds => Names(ds, key))).ToList();
             var rrSet              = Keys.Cast<IDNSResourceRecord>().ToList();
 
-            return Signatures.Any(rrsig => WithinValidityWindow(rrsig, Now) &&
-                                           VerifiedByOneOf(rrSet, rrsig, namedKeys));
+            return Signatures.Where(rrsig => WithinValidityWindow(rrsig, Now) &&
+                                             namedKeys.Any(key => key.Algorithm == rrsig.Algorithm && ComputeKeyTag(key) == rrsig.KeyTag)).
+                              Take (MaxSignaturesPerRRSet).
+                              Any  (rrsig => VerifiedByOneOf(rrSet, rrsig, namedKeys));
 
         }
 
@@ -1925,7 +1966,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// RFC 4035 §5.3.1: the key has to match the RRSIG's algorithm and key tag,
         /// and has to have the Zone Key flag set; RFC 4034 §2.1.2: a key whose
         /// protocol is not 3 is invalid for verification. Several keys may share a
-        /// tag, so each candidate is tried.
+        /// tag, so each candidate is tried, up to <see cref="MaxKeysPerSignature"/>.
         /// </remarks>
         private Boolean VerifiedByOneOf(IEnumerable<IDNSResourceRecord>  RRSet,
                                         RRSIG                            Signature,
@@ -1934,11 +1975,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
             var rrSet = RRSet.ToList();
 
-            return Keys.Any(key => (key.Flags & ZoneKeyFlag) != 0          &&
-                                   key.Protocol             == 3            &&
-                                   key.Algorithm            == Signature.Algorithm &&
-                                   ComputeKeyTag(key)       == Signature.KeyTag    &&
-                                   ValidateRRSig(rrSet, Signature, key) == DNSSECValidationResult.Secure);
+            return Keys.Where(key => (key.Flags & ZoneKeyFlag) != 0                 &&
+                                     key.Protocol             == 3                   &&
+                                     key.Algorithm            == Signature.Algorithm &&
+                                     ComputeKeyTag(key)       == Signature.KeyTag).
+                        Take (MaxKeysPerSignature).
+                        Any  (key => ValidateRRSig(rrSet, Signature, key) == DNSSECValidationResult.Secure);
 
         }
 

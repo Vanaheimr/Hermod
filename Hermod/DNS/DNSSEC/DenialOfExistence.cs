@@ -46,7 +46,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// The records do not prove the denial. A validator must treat the answer
         /// as Bogus rather than believe it.
         /// </summary>
-        NotProven
+        NotProven,
+
+        /// <summary>
+        /// The NSEC3 records ask for more hash iterations than
+        /// <see cref="DenialOfExistenceValidator.MaxIterations"/>, and were not read. A
+        /// validator may treat the answer as Insecure (RFC 9276 §3.2).
+        /// </summary>
+        TooManyIterations
 
     }
 
@@ -71,6 +78,25 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
     public static class DenialOfExistenceValidator
     {
 
+        #region MaxIterations / HasTooManyIterations(Records)
+
+        /// <summary>
+        /// The most additional hash iterations an NSEC3 record may ask for.
+        /// </summary>
+        /// <remarks>
+        /// The field has 16 bits, each ancestor of a name takes a hash, and a name can have
+        /// 127: one response could have cost seconds. RFC 9276 §3.1 wants zones to use none,
+        /// and its Appendix A found "an upper limit of 100 iterations for treating a zone as
+        /// insecure" to be "interoperable without significant problems".
+        /// </remarks>
+        public const UInt16 MaxIterations = 100;
+
+        internal static Boolean HasTooManyIterations(IEnumerable<IDNSResourceRecord> Records)
+
+            => UnderstoodNSEC3s(Records).FirstOrDefault()?.Iterations > MaxIterations;
+
+        #endregion
+
         #region (static) Verify(QName, QType, Records)
 
         /// <summary>
@@ -86,7 +112,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         {
 
             var records = Records.ToArray();
-            var nsec3s  = records.OfType<NSEC3>().ToArray();
+            var nsec3s  = UnderstoodNSEC3s(records);
             var nsecs   = records.OfType<NSEC>(). ToArray();
 
             // RFC 5155 §8.2: NSEC3 takes precedence where present. A zone signs
@@ -168,6 +194,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                                ? DenialOfExistence.OptedOut
                                : DenialOfExistence.NotProven;
 
+                case DenialOfExistence.TooManyIterations:
+                    return verdict;
+
                 // A parent that says the child does not exist at all is not
                 // saying that it is unsigned; the keys came from somewhere else.
                 default:
@@ -230,15 +259,27 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         }
 
         /// <summary>
+        /// The NSEC3 records that are not to be ignored: "A validator MUST ignore NSEC3 RRs
+        /// with unknown hash types", and "with a Flag fields value other than zero or one"
+        /// (RFC 5155 §8.1, §8.2).
+        /// </summary>
+        private static NSEC3[] UnderstoodNSEC3s(IEnumerable<IDNSResourceRecord> Records)
+
+            => Records.OfType<NSEC3>().
+                       Where (nsec3 => IsSupportedHashAlgorithm(nsec3.HashAlgorithm) && nsec3.Flags <= 1).
+                       ToArray();
+
+
+        /// <summary>
         /// The NSEC3 records sharing the first one's parameters (RFC 5155 §8.2),
-        /// or none if its hash algorithm is unknown.
+        /// or none if its hash is repeated too often.
         /// </summary>
         private static NSEC3[] UsableNSEC3s(IDNSResourceRecord[] Records)
         {
 
-            var nsec3s = Records.OfType<NSEC3>().ToArray();
+            var nsec3s = UnderstoodNSEC3s(Records);
 
-            if (nsec3s.Length == 0 || !IsSupportedHashAlgorithm(nsec3s[0].HashAlgorithm))
+            if (nsec3s.Length == 0 || nsec3s[0].Iterations > MaxIterations)
                 return [];
 
             var reference = nsec3s[0];
@@ -273,13 +314,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             // with different iterations or salt belong to a different chain — mid
             // re-signing, both may be present — and mixing them proves nothing.
             var reference  = Records[0];
+
+            // Before the first hash, as each takes that many rounds.
+            if (reference.Iterations > MaxIterations)
+                return DenialOfExistence.TooManyIterations;
+
             var usable     = Records.Where(nsec3 => nsec3.HashAlgorithm == reference.HashAlgorithm &&
                                                     nsec3.Iterations    == reference.Iterations    &&
                                                     nsec3.Salt.SequenceEqual(reference.Salt)).
                                      ToArray();
-
-            if (!IsSupportedHashAlgorithm(reference.HashAlgorithm))
-                return DenialOfExistence.NotProven;
 
             // §8.5 — NODATA: an NSEC3 that *matches* QNAME, with the queried type
             // absent from its bitmap. This comes first because a matching record
