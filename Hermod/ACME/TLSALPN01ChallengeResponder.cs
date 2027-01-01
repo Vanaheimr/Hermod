@@ -28,6 +28,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 
 using org.GraphDefined.Vanaheimr.Hermod.Sockets;
+using org.GraphDefined.Vanaheimr.Hermod.TCP;
 
 #endregion
 
@@ -543,6 +544,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.ACME
                 if (EndPoint.Address.Equals(IPAddress.IPv6Any))
                     listener.Server.DualMode = true;
 
+                listener.Server.KeepPortToItself();
                 listener.Start();
 
                 return listener;

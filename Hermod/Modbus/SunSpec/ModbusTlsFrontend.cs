@@ -26,6 +26,8 @@ using System.Security.Cryptography.X509Certificates;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
+using org.GraphDefined.Vanaheimr.Hermod.TCP;
+
 namespace org.GraphDefined.Vanaheimr.Hermod.SunSpecModbusTLS.Common
 {
 
@@ -265,7 +267,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SunSpecModbusTLS.Common
             {
 
                 if (handedOver is null)
+                {
+                    _listener.Server.KeepPortToItself();
                     _listener.Start();
+                }
 
                 boundEndPoint = (System.Net.IPEndPoint) (handedOver?.LocalEndPoint ?? _listener.LocalEndpoint);
 

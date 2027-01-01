@@ -23,6 +23,7 @@ using System.IO.Pipelines;
 
 using org.GraphDefined.Vanaheimr.Hermod;
 using org.GraphDefined.Vanaheimr.Hermod.DNS;
+using org.GraphDefined.Vanaheimr.Hermod.TCP;
 
 #endregion
 
@@ -292,6 +293,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
             if (dotNetAddress.AddressFamily == AddressFamily.InterNetworkV6)
                 socket.DualMode = true;   // accept IPv4-mapped connections too
 
+            socket.KeepPortToItself();
             socket.Bind(new IPEndPoint(dotNetAddress, EndPoint.Port.ToInt32()));
             socket.Listen(Backlog);
 

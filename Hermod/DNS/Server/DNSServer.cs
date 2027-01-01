@@ -31,6 +31,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using org.GraphDefined.Vanaheimr.Illias;
 using org.GraphDefined.Vanaheimr.Hermod.HTTP;
 using org.GraphDefined.Vanaheimr.Hermod.SSH;
+using org.GraphDefined.Vanaheimr.Hermod.TCP;
 
 #endregion
 
@@ -378,7 +379,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                         );
 
                     }
-                    catch (SocketException e) when (e.SocketErrorCode == SocketError.AddressAlreadyInUse &&
+                    catch (SocketException e) when (e.SaysPortIsTaken() &&
                                                     portChosenBySystem &&
                                                     attempt < attempts)
                     {
@@ -528,6 +529,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                               if (endPoint.AddressFamily == AddressFamily.InterNetworkV6)
                                   listener.Client.DualMode = false;
 
+                              listener.Client.KeepPortToItself();
                               listener.Client.Bind(endPoint);
 
                               return listener;
@@ -848,6 +850,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                                       if (endPoint.AddressFamily == AddressFamily.InterNetworkV6)
                                           tcpListener.DualMode = false;
 
+                                      tcpListener.KeepPortToItself();
                                       tcpListener.Bind(endPoint);
                                       tcpListener.Listen(Options.TCPBacklog);
 
@@ -1085,6 +1088,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 var tlsListener  = new TcpListener(localSocket.ToIPEndPoint());
                 if (localSocket.IPAddress is IPvXAddress && tlsListener.Server.AddressFamily == AddressFamily.InterNetworkV6)
                     tlsListener.Server.DualMode = true;
+                tlsListener.Server.KeepPortToItself();
                 tlsUnicastListener = tlsListener;
 
                 try

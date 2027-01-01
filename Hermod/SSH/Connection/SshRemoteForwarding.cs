@@ -22,6 +22,8 @@ using System.Collections.Concurrent;
 using System.Net.Sockets;
 using System.Runtime.CompilerServices;
 
+using org.GraphDefined.Vanaheimr.Hermod.TCP;
+
 #endregion
 
 namespace org.GraphDefined.Vanaheimr.Hermod.SSH
@@ -161,6 +163,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
             {
 
                 var listener = new TcpListener(address, port.ToInt32());
+                listener.Server.KeepPortToItself();
 
                 try
                 {

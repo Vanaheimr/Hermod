@@ -77,6 +77,57 @@ namespace org.GraphDefined.Vanaheimr.Hermod.TCP
 
         #endregion
 
+
+        #region (internal) KeepPortToItself(this Socket)
+
+        /// <summary>
+        /// Have nobody else on the port this socket is going to be bound to. To be called
+        /// before it is bound; it does nothing for a socket that is.
+        /// </summary>
+        /// <remarks>
+        /// <para>
+        /// Windows alone has to be told. There somebody else may otherwise bind 127.0.0.1
+        /// beside a server on 0.0.0.0 or [::], on the same port, and gets the clients of
+        /// 127.0.0.1 - and neither of the two hears of the other. The other way around, a
+        /// server starts beside whoever is on 127.0.0.1 already, and is not told that it will
+        /// not be reached there. See "Using SO_REUSEADDR and SO_EXCLUSIVEADDRUSE" in the
+        /// documentation of Winsock 2.
+        /// </para>
+        /// <para>
+        /// For a TcpListener, its Server and before every start: a stopped one gets a new
+        /// socket. Not its own ExclusiveAddressUse, which it sets again whenever its Server is
+        /// asked for, and that throws once the socket is bound.
+        /// </para>
+        /// </remarks>
+        /// <param name="Socket">A socket not yet bound.</param>
+        internal static void KeepPortToItself(this Socket Socket)
+        {
+            if (OperatingSystem.IsWindows() && !Socket.IsBound)
+                Socket.ExclusiveAddressUse = true;
+        }
+
+        #endregion
+
+        #region (internal) SaysPortIsTaken(this Exception)
+
+        /// <summary>
+        /// Whether a bind failed because somebody else has the port, so that another port may
+        /// be had.
+        /// </summary>
+        /// <remarks>
+        /// Windows says AccessDenied (WSAEACCES) and not AddressAlreadyInUse where somebody
+        /// holds the port of the wildcard address for themselves and 127.0.0.1 is asked for,
+        /// and of a port in a range the system has set aside. Elsewhere AccessDenied is about
+        /// the rights of the process, and another port is no answer to it.
+        /// </remarks>
+        /// <param name="Exception">What the bind threw.</param>
+        internal static Boolean SaysPortIsTaken(this SocketException Exception)
+
+            => Exception.SocketErrorCode == SocketError.AddressAlreadyInUse ||
+              (Exception.SocketErrorCode == SocketError.AccessDenied && OperatingSystem.IsWindows());
+
+        #endregion
+
     }
 
 }

@@ -20,6 +20,8 @@
 using System.Net.Sockets;
 using System.Text;
 
+using org.GraphDefined.Vanaheimr.Hermod.TCP;
+
 #endregion
 
 namespace org.GraphDefined.Vanaheimr.Hermod.Tests.TCP
@@ -475,7 +477,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.TCP
                 listener.Start();
                 return listener;
             }
-            catch (SocketException e) when (e.SocketErrorCode == SocketError.AddressAlreadyInUse)
+            catch (SocketException e) when (e.SaysPortIsTaken())
             {
                 listener.Dispose();
                 return null;
