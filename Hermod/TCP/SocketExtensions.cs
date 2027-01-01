@@ -86,12 +86,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod.TCP
         /// </summary>
         /// <remarks>
         /// <para>
-        /// Windows alone has to be told. There somebody else may otherwise bind 127.0.0.1
+        /// Windows has to be told. There somebody else may otherwise bind 127.0.0.1
         /// beside a server on 0.0.0.0 or [::], on the same port, and gets the clients of
         /// 127.0.0.1 - and neither of the two hears of the other. The other way around, a
         /// server starts beside whoever is on 127.0.0.1 already, and is not told that it will
         /// not be reached there. See "Using SO_REUSEADDR and SO_EXCLUSIVEADDRUSE" in the
         /// documentation of Winsock 2.
+        /// </para>
+        /// <para>
+        /// On macOS the same holds for TCP, and cannot be had otherwise: .NET sets SO_REUSEADDR
+        /// on a TCP socket it binds, and there that lets two share the port, one on every
+        /// address and one on 127.0.0.1. Linux shares no port somebody listens on.
         /// </para>
         /// <para>
         /// For a TcpListener, its Server and before every start: a stopped one gets a new

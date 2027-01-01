@@ -41,7 +41,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.TCP
     /// <summary>
     /// A server has its port for itself. Windows lets somebody else bind 127.0.0.1 beside a server
     /// on every address, on the same port, unless the server says otherwise: the clients of
-    /// 127.0.0.1 then reached somebody else, and nobody was told. The SMTP server is tested
+    /// 127.0.0.1 then reached somebody else, and nobody was told. On macOS that is so for TCP,
+    /// whatever a server says. The SMTP server is tested
     /// with its own tests, SMTPSessionWireTests.
     /// </summary>
     [TestFixture]
@@ -350,12 +351,20 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.TCP
 
         #endregion
 
-        #region (private static) SkipWithoutIPv6(Kind)
+        #region (private static) IsUDP(Kind) / SkipWhereItCannotBe(Kind)
 
-        private static void SkipWithoutIPv6(Kind Kind)
+        private static Boolean IsUDP(Kind Kind)
+            => Kind is Kind.HTTP3 or Kind.HTTP3OnBothFamilies or Kind.DNSOverUDP or Kind.UDP;
+
+        private static void SkipWhereItCannotBe(Kind Kind)
         {
+
+            if (OperatingSystem.IsMacOS() && !IsUDP(Kind))
+                Assert.Ignore(SomebodyElse.NotOnMacOS);
+
             if (Kind is Kind.TCPOnBothFamilies or Kind.HTTP3OnBothFamilies or Kind.SSHOnBothFamilies && !Socket.OSSupportsIPv6)
                 Assert.Ignore("This machine has no IPv6.");
+
         }
 
         #endregion
@@ -370,7 +379,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.TCP
         public async Task NobodyElseGetsThePortOfARunningServer([Values] Kind Kind)
         {
 
-            SkipWithoutIPv6(Kind);
+            SkipWhereItCannotBe(Kind);
 
             await using var server = await Start(Kind, IPPort.Zero);
 
@@ -403,10 +412,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.TCP
                                                                         Kind.UDP)] Kind Kind)
         {
 
-            SkipWithoutIPv6(Kind);
+            SkipWhereItCannotBe(Kind);
 
             using var somebodyElse  = SomebodyElse.On(NetIPAddress.Loopback,
-                                                      Kind is Kind.HTTP3 or Kind.HTTP3OnBothFamilies or Kind.UDP
+                                                      IsUDP(Kind)
                                                           ? ProtocolType.Udp
                                                           : ProtocolType.Tcp,
                                                       IPPort.Zero);
@@ -430,6 +439,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.TCP
         /// AddressAlreadyInUse, and the server takes another port for that as well.
         /// </summary>
         [Test]
+        [Platform(Exclude = "MacOsX", Reason = SomebodyElse.NotOnMacOS)]
         public async Task AChosenPortSomebodyKeepsOnEveryAddress_IsChosenAnew()
         {
 

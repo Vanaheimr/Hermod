@@ -32,6 +32,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests
     internal static class SomebodyElse
     {
 
+        /// <summary>
+        /// Why the tests of TCP with somebody else on 127.0.0.1 are not for macOS. Those of
+        /// UDP are.
+        /// </summary>
+        public const String NotOnMacOS = "macOS lets somebody else listen on 127.0.0.1 beside a TCP server on every address, as .NET sets SO_REUSEADDR";
+
         #region On(Address, Protocol, Port, Exclusively = false)
 
         /// <summary>

@@ -104,6 +104,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
         /// else have them on 127.0.0.1, see ExclusivePortsTests.
         /// </summary>
         [Test]
+        [Platform(Exclude = "MacOsX", Reason = SomebodyElse.NotOnMacOS)]
         public async Task Nobody_else_gets_a_port_of_the_server_on_the_loopback()
         {
 
