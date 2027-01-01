@@ -213,7 +213,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             if (nsec3s.Length == 0)
                 return null;
 
-            var labels = Name.FullName.TrimEnd('.').Split('.');
+            var labels = DNSServiceName.PresentationLabelsOf(Name.FullName);
 
             for (var skip = 1; skip <= labels.Length; skip++)
             {
@@ -286,24 +286,30 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             // settles the question without any closest-encloser reasoning.
             var match = FindMatch(QName, usable, reference);
 
+            if (match is not null && !SpeaksFor(match.TypeBitMaps, QName, QType))
+                return DenialOfExistence.NotProven;
+
             if (match is not null)
-                return ADNSResourceRecord.TypeBitMapContains(match.TypeBitMaps, QType) ||
-                       ADNSResourceRecord.TypeBitMapContains(match.TypeBitMaps, DNSResourceRecordTypes.CNAME)
+                return HasTypeOrAlias(match.TypeBitMaps, QType)
                            ? DenialOfExistence.NotProven      // the type is there; nothing is being denied
                            : DenialOfExistence.NoDataForType;
 
             // §8.3 — the closest encloser proof. Walk up from QNAME to find the
             // longest ancestor that has a matching NSEC3; the name one label
             // longer than that ("next closer") must be covered.
-            var labels = QName.FullName.TrimEnd('.').Split('.');
+            var labels = DNSServiceName.PresentationLabelsOf(QName.FullName);
 
             for (var skip = 1; skip <= labels.Length; skip++)
             {
 
                 var candidate = DomainName.ParseLenient(String.Join('.', labels.Skip(skip)) + ".");
 
-                if (FindMatch(candidate, usable, reference) is null)
+                if (FindMatch(candidate, usable, reference) is not { } encloser)
                     continue;
+
+                // What lies below a zone cut or a DNAME is not this zone's to deny.
+                if (!SpeaksForNamesBelow(encloser.TypeBitMaps))
+                    return DenialOfExistence.NotProven;
 
                 // Found the closest encloser.
                 var nextCloser  = DomainName.ParseLenient(String.Join('.', labels.Skip(skip - 1)) + ".");
@@ -322,7 +328,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 var wildcardMatch = FindMatch(wildcard, usable, reference);
 
                 if (wildcardMatch is not null)
-                    return ADNSResourceRecord.TypeBitMapContains(wildcardMatch.TypeBitMaps, QType)
+                    return HasTypeOrAlias(wildcardMatch.TypeBitMaps, QType)
                                ? DenialOfExistence.NotProven
                                : DenialOfExistence.NoDataForType;
 
@@ -351,12 +357,21 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             // queried type absent from its bitmap.
             foreach (var nsec in Records)
             {
-                if (CompareCanonical(nsec.DomainName.ToString(), QName.FullName) == 0)
-                    return ADNSResourceRecord.TypeBitMapContains(nsec.TypeBitMaps, QType) ||
-                           ADNSResourceRecord.TypeBitMapContains(nsec.TypeBitMaps, DNSResourceRecordTypes.CNAME)
+                if (CompareCanonical(nsec.DomainName.FullName, QName.FullName) == 0 &&
+                    SpeaksFor(nsec.TypeBitMaps, QName, QType))
+                {
+                    return HasTypeOrAlias(nsec.TypeBitMaps, QType)
                                ? DenialOfExistence.NotProven
                                : DenialOfExistence.NoDataForType;
+                }
             }
+
+            // No NSEC at the name: one that covers it, and that may be used for a
+            // name below its own.
+            var covering = CoveringNSEC(QName.FullName, Records);
+
+            if (covering is null)
+                return DenialOfExistence.NotProven;
 
             // An empty non-terminal owns no NSEC: it exists only because a name
             // below it does. The NSEC whose span holds it names that descendant
@@ -365,34 +380,198 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             // instead, it made the name one that does not exist, and every DS
             // query for a label between a zone and a delegation below it
             // unprovable.
-            var queryName = QName.FullName.TrimEnd('.').ToLowerInvariant();
-
-            if (queryName.Length > 0 &&
-                Records.Any(nsec => Covers(nsec, QName.FullName) &&
-                                    nsec.NextDomainName.FullName.TrimEnd('.').ToLowerInvariant().EndsWith("." + queryName, StringComparison.Ordinal)))
+            if (IsStrictlyBelow(covering.NextDomainName.FullName, QName.FullName))
                 return DenialOfExistence.NoDataForType;
 
-            // §5.4 — NXDOMAIN: one NSEC covering QNAME, and one covering the
-            // wildcard that could otherwise have synthesised it.
-            var coversName = Records.Any(nsec => Covers(nsec, QName.FullName));
+            // §5.4 — NXDOMAIN needs more: "it is possible that a wildcard could be
+            // used to match the requested RR owner name and type, so proving that the
+            // requested RRset does not exist also requires proving that no possible
+            // wildcard RRset exists". The one wildcard possible is that of the closest
+            // encloser (RFC 4592 §3.3.1), and the covering NSEC names it: of the two
+            // names at its ends, which exist, the one that shares more labels with
+            // QNAME. Another ancestor's wildcard being absent says nothing.
+            var wildcard          = WildcardAt(ClosestEncloserOf(QName.FullName, covering));
+            var atWildcard        = Records.FirstOrDefault(nsec => CompareCanonical(nsec.DomainName.FullName, wildcard) == 0);
 
-            if (!coversName)
+            // The wildcard is there. Then it is what answers, and its bitmap says
+            // whether it holds the type.
+            if (atWildcard is not null)
+                return HasTypeOrAlias(atWildcard.TypeBitMaps, QType)
+                           ? DenialOfExistence.NotProven
+                           : DenialOfExistence.NoDataForType;
+
+            var coveringWildcard  = CoveringNSEC(wildcard, Records);
+
+            if (coveringWildcard is null)
                 return DenialOfExistence.NotProven;
 
-            var labels = QName.FullName.TrimEnd('.').Split('.');
+            // An empty non-terminal wildcard (RFC 4592 §4.9): no data.
+            return IsStrictlyBelow(coveringWildcard.NextDomainName.FullName, wildcard)
+                       ? DenialOfExistence.NoDataForType
+                       : DenialOfExistence.NameDoesNotExist;
 
-            for (var skip = 1; skip <= labels.Length; skip++)
+        }
+
+        #endregion
+
+        #region (private static) SpeaksFor(...) / SpeaksForNamesBelow(...) / HasTypeOrAlias(...)
+
+        /// <summary>
+        /// Whether the NSEC or NSEC3 at a name may be read for a type there.
+        /// </summary>
+        /// <remarks>
+        /// RFC 6840 §4.1: the one of a zone cut, seen from the parent, "MUST NOT be used to
+        /// assume nonexistence of any RRs below that zone cut, which include all RRs at that
+        /// (original) owner name other than DS RRs". And the other way round: the one at the
+        /// apex of a zone never lists DS, which is the parent's to hold (RFC 4035 §3.1.4.1),
+        /// so it denies none. The root has no parent.
+        /// </remarks>
+        private static Boolean SpeaksFor(Byte[]                  TypeBitMaps,
+                                         DomainName              Name,
+                                         DNSResourceRecordTypes  QType)
+
+            => QType == DNSResourceRecordTypes.DS
+                   ? !ADNSResourceRecord.TypeBitMapContains(TypeBitMaps, DNSResourceRecordTypes.SOA) || Name.FullName == "."
+                   : !IsDelegation(TypeBitMaps);
+
+
+        /// <summary>
+        /// Whether the NSEC or NSEC3 at a name may be used for the names below that name:
+        /// not that of a zone cut, and "An NSEC or NSEC3 RR with the DNAME bit set MUST NOT
+        /// be used to assume the nonexistence of any subdomain" of it (RFC 6840 §4.1).
+        /// </summary>
+        private static Boolean SpeaksForNamesBelow(Byte[] TypeBitMaps)
+
+            => !IsDelegation(TypeBitMaps) &&
+               !ADNSResourceRecord.TypeBitMapContains(TypeBitMaps, DNSResourceRecordTypes.DNAME);
+
+
+        private static Boolean HasTypeOrAlias(Byte[]                  TypeBitMaps,
+                                              DNSResourceRecordTypes  QType)
+
+            => ADNSResourceRecord.TypeBitMapContains(TypeBitMaps, QType) ||
+               ADNSResourceRecord.TypeBitMapContains(TypeBitMaps, DNSResourceRecordTypes.CNAME);
+
+        #endregion
+
+        #region (private static) CoveringNSEC(...) / ClosestEncloserOf(...) / WildcardAt(...) / IsStrictlyBelow(...)
+
+        /// <summary>
+        /// The NSEC that covers a name, and that may be used for it.
+        /// </summary>
+        private static NSEC? CoveringNSEC(String             Name,
+                                          IEnumerable<NSEC>  Records)
+
+            => Records.FirstOrDefault(nsec => Covers(nsec, Name) &&
+                                              (SpeaksForNamesBelow(nsec.TypeBitMaps) ||
+                                               !IsStrictlyBelow(Name, nsec.DomainName.FullName)));
+
+
+        /// <summary>
+        /// The closest encloser of a name that an NSEC covers: the longest ancestor it
+        /// shares with the names at the two ends of the NSEC, both of which exist.
+        /// </summary>
+        private static String[] ClosestEncloserOf(String  Name,
+                                                  NSEC    Covering)
+        {
+
+            var name   = DNSServiceName.PresentationLabelsOf(Name);
+            var shared = Math.Max(SharedLabels(name, Covering.DomainName.    FullName),
+                                  SharedLabels(name, Covering.NextDomainName.FullName));
+
+            return name[(name.Length - Math.Min(shared, name.Length - 1))..];
+
+        }
+
+
+        /// <summary>
+        /// How many labels two names have in common, counted from the root.
+        /// </summary>
+        private static Int32 SharedLabels(String[]  Name,
+                                          String    Other)
+        {
+
+            var other = DNSServiceName.PresentationLabelsOf(Other);
+            var count = 0;
+
+            while (count < Name.Length  &&
+                   count < other.Length &&
+                   CompareCanonical(Name[^(count + 1)], other[^(count + 1)]) == 0)
             {
-
-                var wildcard = "*." + String.Join('.', labels.Skip(skip)) + ".";
-
-                if (Records.Any(nsec => Covers(nsec, wildcard)) ||
-                    Records.Any(nsec => CompareCanonical(nsec.DomainName.ToString(), wildcard) == 0))
-                    return DenialOfExistence.NameDoesNotExist;
-
+                count++;
             }
 
-            return DenialOfExistence.NotProven;
+            return count;
+
+        }
+
+
+        private static String WildcardAt(String[] ClosestEncloser)
+
+            => $"*.{String.Concat(ClosestEncloser.Select(label => label + "."))}";
+
+
+        /// <summary>
+        /// Whether a name is a proper subdomain of another.
+        /// </summary>
+        private static Boolean IsStrictlyBelow(String  Name,
+                                               String  Ancestor)
+        {
+
+            var name      = DNSServiceName.PresentationLabelsOf(Name);
+            var ancestor  = DNSServiceName.PresentationLabelsOf(Ancestor).Length;
+
+            return name.Length > ancestor &&
+                   SharedLabels(name, Ancestor) == ancestor;
+
+        }
+
+        #endregion
+
+        #region (static) VerifyWildcardExpansion(Owner, Labels, Records)
+
+        /// <summary>
+        /// Check whether the given records prove that an RRset at <paramref name="Owner"/>
+        /// was rightly made from a wildcard: that there is neither the name itself nor a
+        /// wildcard closer to it.
+        /// </summary>
+        /// <remarks>
+        /// RFC 4035 §5.3.4: "If the number of labels in an RRset's owner name is greater than
+        /// the Labels field of the covering RRSIG RR, then the RRset and its covering RRSIG RR
+        /// were created as a result of wildcard expansion. Once the validator has verified the
+        /// signature [...] it must take additional steps to verify the non-existence of an
+        /// exact match or closer wildcard match for the query." The signature is the same for
+        /// every name the wildcard could stand for, so without this whoever has seen one
+        /// answer of it can put its data at any name below, one that exists included.
+        /// </remarks>
+        /// <param name="Owner">The owner name of the RRset as it arrived.</param>
+        /// <param name="Labels">The Labels field of the RRSIG that covers it.</param>
+        /// <param name="Records">NSEC and NSEC3 records with verified signatures of the zone that signed the RRset.</param>
+        public static Boolean VerifyWildcardExpansion(DomainName                       Owner,
+                                                      Byte                             Labels,
+                                                      IEnumerable<IDNSResourceRecord>  Records)
+        {
+
+            var records = Records.ToArray();
+            var labels  = DNSServiceName.PresentationLabelsOf(Owner.FullName);
+
+            if (Labels >= labels.Length)
+                return false;
+
+            // RFC 5155 §8.8: "Validators MUST verify that there is an NSEC3 RR that
+            // covers the "next closer" name to QNAME present in the response."
+            var nsec3s  = UsableNSEC3s(records);
+
+            if (nsec3s.Length > 0)
+                return FindCover(DomainName.ParseLenient(String.Join('.', labels[(labels.Length - Labels - 1)..]) + "."),
+                                 nsec3s,
+                                 nsec3s[0]) is not null;
+
+            // An NSEC that covers the name proves it absent, and its closest encloser is
+            // where the wildcard has to have been.
+            return CoveringNSEC(Owner.FullName, records.OfType<NSEC>()) is NSEC covering &&
+                   !IsStrictlyBelow(covering.NextDomainName.FullName, Owner.FullName)   &&
+                   ClosestEncloserOf(Owner.FullName, covering).Length <= Labels;
 
         }
 
@@ -475,7 +654,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         private static Byte[]? OwnerHashOf(NSEC3 Record)
         {
 
-            var label = Record.DomainName.ToString().TrimEnd('.').Split('.').FirstOrDefault();
+            var label = DNSServiceName.PresentationLabelsOf(Record.DomainName.FullName).FirstOrDefault();
 
             if (label is null || label.Length == 0)
                 return null;
@@ -549,11 +728,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         public static Int32 CompareCanonical(String Left, String Right)
         {
 
-            var leftLabels   = Left. ToLowerInvariant().TrimEnd('.').Split('.');
-            var rightLabels  = Right.ToLowerInvariant().TrimEnd('.').Split('.');
-
-            if (Left.TrimEnd('.').Length  == 0) leftLabels  = [];
-            if (Right.TrimEnd('.').Length == 0) rightLabels = [];
+            var leftLabels   = DNSServiceName.PresentationLabelsOf(Left);
+            var rightLabels  = DNSServiceName.PresentationLabelsOf(Right);
 
             var index = 0;
 
@@ -567,7 +743,18 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 if (leftIndex < 0)                    return -1;   // a prefix sorts first
                 if (rightIndex < 0)                   return  1;
 
-                var comparison = String.CompareOrdinal(leftLabels[leftIndex], rightLabels[rightIndex]);
+                // "unsigned left-justified octet strings": the octets on the wire, so
+                // without the escapes of the presentation form, and with no letters but
+                // those of US-ASCII lowercased.
+                var left       = leftLabels [leftIndex];
+                var right      = rightLabels[rightIndex];
+
+                var comparison = left. All(IsPlain) &&
+                                 right.All(IsPlain)
+                                     ? String.CompareOrdinal  (DNSServiceName. ASCIICaseFold         (left),
+                                                               DNSServiceName. ASCIICaseFold         (right))
+                                     : DNSSECCanonical.Compare(DNSTools.       SerializeCanonicalName(left) [1..],
+                                                               DNSTools.       SerializeCanonicalName(right)[1..]);
 
                 if (comparison != 0)
                     return comparison < 0 ? -1 : 1;
@@ -575,6 +762,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 index++;
 
             }
+
+            static Boolean IsPlain(Char Character)
+                => Character is < (Char) 0x80 and not '\\';
 
         }
 

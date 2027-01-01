@@ -152,7 +152,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                     continue;
 
                 addressFound  = true;
-                addressStatus = await dnssecValidator.ValidateAsync(addresses, CancellationToken: CancellationToken).ConfigureAwait(false);
+                addressStatus = await dnssecValidator.ValidateAsync(addresses, (DomainName.Parse(host), type), CancellationToken: CancellationToken).ConfigureAwait(false);
 
                 if (ExpandCNAME)
                     expanded = Expanded(host, type, addresses);
@@ -275,7 +275,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             }
 
             // The records only count if the zone is DNSSEC-signed and validates.
-            var dnssec = await dnssecValidator.ValidateAsync(response, CancellationToken: CancellationToken).ConfigureAwait(false);
+            var dnssec = await dnssecValidator.ValidateAsync(response,
+                                                             (DomainName.ParseLenient(owner), DNSResourceRecordTypes.TLSA),
+                                                             CancellationToken: CancellationToken).ConfigureAwait(false);
 
             logger.Log(LogLevel.Debug,
                        $"DANE: '{owner}' returned {tlsaRecords.Count} TLSA record(s), DNSSEC={dnssec}");
@@ -329,9 +331,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
             var records = response.Answers.Where(record => record.Type == Type).ToList();
 
-            var status  = records.Count == 0
-                              ? await dnssecValidator.ValidateAsync(response, (DomainName.ParseLenient(Name.FullName), Type), CancellationToken: CancellationToken).ConfigureAwait(false)
-                              : await dnssecValidator.ValidateAsync(response,                                                    CancellationToken: CancellationToken).ConfigureAwait(false);
+            var status  = await dnssecValidator.ValidateAsync(response, (DomainName.ParseLenient(Name.FullName), Type), CancellationToken: CancellationToken).ConfigureAwait(false);
 
             return (records, status, null);
 

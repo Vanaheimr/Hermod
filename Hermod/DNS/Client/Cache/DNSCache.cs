@@ -45,7 +45,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         //
         // The response is kept with the entry, because it is the answer: its authority
         // section holds the SOA and, signed, the NSEC or NSEC3 proof of the absence.
-        private readonly ConcurrentDictionary<String, (DateTimeOffset EndOfLife, DNSInfo? Response)>  noDataCache  = new(StringComparer.OrdinalIgnoreCase);
+        private readonly ConcurrentDictionary<String, (DateTimeOffset EndOfLife, DNSInfo? Response)>  noDataCache  = new(DNSNameComparer.Instance);
         private readonly Timer                                                cleanUpTimer;
         private readonly Object                                               cleanUpLock    = new();
 
@@ -55,7 +55,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// Cached NSEC records for aggressive negative caching (RFC 8198).
         /// Key: zone name (e.g. "example.com."), Value: list of NSEC records with expiry.
         /// </summary>
-        private readonly ConcurrentDictionary<String, List<(NSEC Record, DateTimeOffset Expiry)>> nsecRangeCache = new(StringComparer.OrdinalIgnoreCase);
+        private readonly ConcurrentDictionary<String, List<(NSEC Record, DateTimeOffset Expiry)>> nsecRangeCache = new(DNSNameComparer.Instance);
 
         /// <summary>
         /// The default interval for removing outdated entries from the DNS cache.
@@ -561,7 +561,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
             var now      = Timestamp.Now;
             var answers  = new List<IDNSResourceRecord>();
-            var visited  = new HashSet<String>(StringComparer.OrdinalIgnoreCase);
+            var visited  = new HashSet<String>(DNSNameComparer.Instance);
             var owner    = DomainName;
 
             while (visited.Add(owner.FullName))
@@ -583,6 +583,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                         return false;
 
                     answers.AddRange(rrset);
+
+                    // What a wildcard gave is proven by NSEC or NSEC3 records beside it
+                    // (RFC 4035 §3.1.3.3), which belong to the "single atomic entry" §4.5
+                    // asks for: without them a validator finds the answer forged.
+                    if (answers.OfType<RRSIG>().Any(signature => signature.Labels < DNSSECCanonical.LabelCount(signature.DomainName.FullName)) &&
+                        response.Authorities.Any(rr => IsDenial(rr) && rr.EndOfLife <= now))
+                    {
+                        return false;
+                    }
 
                     DNSInfo = new DNSInfo(
                                   response.Origin,
@@ -649,6 +658,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             return false;
 
         }
+
+        #endregion
+
+        #region (internal static) IsDenial(ResourceRecord)
+
+        /// <summary>
+        /// Whether a record is part of a proof that something does not exist: an NSEC or
+        /// NSEC3, or the signature over one.
+        /// </summary>
+        internal static Boolean IsDenial(IDNSResourceRecord ResourceRecord)
+
+            => RRsetType(ResourceRecord) is DNSResourceRecordTypes.NSEC
+                                         or DNSResourceRecordTypes.NSEC3;
 
         #endregion
 
@@ -876,7 +898,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                     // Remove expired entries and duplicates, then add the new one
                     var now = Timestamp.Now;
                     existing.RemoveAll(e => e.Expiry <= now ||
-                                            e.Record.DomainName.FullName.Equals(NSECRecord.DomainName.FullName, StringComparison.OrdinalIgnoreCase));
+                                            DNSNameComparer.Instance.Equals(e.Record.DomainName.FullName, NSECRecord.DomainName.FullName));
                     existing.Add(entry);
                     return existing;
                 }
@@ -904,7 +926,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             // that is a.b.example., b.example., example. and the root. Bounded
             // by the label count, and it removes the need to guess a zone from
             // the shape of the name, which cannot be done reliably.
-            var labels = DomainName.TrimEnd('.').Split('.');
+            var labels = DNSServiceName.PresentationLabelsOf(DomainName);
 
             for (var skip = 0; skip <= labels.Length; skip++)
                 if (IsNameNegativelyCachedByNSEC(DomainName, String.Join('.', labels.Skip(skip)) + "."))
@@ -928,7 +950,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 return false;
 
             var now       = Timestamp.Now;
-            var queryName = DomainName.ToLowerInvariant();
+            var queryName = DNSServiceName.ASCIICaseFold(DomainName);
 
             foreach (var (record, expiry) in ranges)
             {

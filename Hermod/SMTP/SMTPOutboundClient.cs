@@ -402,7 +402,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                     {
 
                         var dnssec = _dnssecValidator is not null
-                                         ? await _dnssecValidator.ValidateAsync(mxAnswer, CancellationToken: ct)
+                                         ? await _dnssecValidator.ValidateAsync(mxAnswer, (DomainName.ParseLenient(targetDomain), DNSResourceRecordTypes.MX), CancellationToken: ct)
                                          : DNSSECValidationResult.Insecure;
 
                         if (dnssec is DNSSECValidationResult.Bogus or DNSSECValidationResult.Indeterminate)
@@ -427,7 +427,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                 if (mxAnswer is not null && _daneResolver is not null && _dnssecValidator is not null)
                 {
 
-                    var mxValidation = await _dnssecValidator.ValidateAsync(mxAnswer, CancellationToken: ct);
+                    var mxValidation = await _dnssecValidator.ValidateAsync(mxAnswer, (DomainName.ParseLenient(targetDomain), DNSResourceRecordTypes.MX), CancellationToken: ct);
 
                     // RFC 7672 §2.1.2: "When a DNS lookup failure (an error, "bogus", or
                     // "indeterminate", as defined above) prevents an SMTP client from determining which

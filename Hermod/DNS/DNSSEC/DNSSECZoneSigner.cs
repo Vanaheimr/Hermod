@@ -89,7 +89,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             if (records.Any(record => record.Type != type))
                 throw new ArgumentException("An RRset holds one type; these do not.", nameof(RRSet));
 
-            if (records.Any(record => !String.Equals(record.DomainName.FullName, owner, StringComparison.OrdinalIgnoreCase)))
+            if (records.Any(record => !DNSNameComparer.Instance.Equals(record.DomainName.FullName, owner)))
                 throw new ArgumentException("An RRset holds one owner name; these do not.", nameof(RRSet));
 
             // RFC 2181 §5.2: every record of an RRset has the same TTL, and it is
@@ -174,7 +174,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
             var apex      = Normalize(Origin.FullName);
             var signed    = new List<IDNSResourceRecord>();
-            var unsigned  = Records.ToList();
+
+            // A record that is there twice is there once: "an RRset is not allowed to
+            // contain duplicate records" (RFC 4034 §6.3), and the signature covers one.
+            var unsigned  = Records.
+                                DistinctBy(record => (DNSServiceName.ASCIICaseFold(Normalize(record.DomainName.FullName)),
+                                                      record.Type,
+                                                      record.Class,
+                                                      Convert.ToHexString(DNSSECCanonical.CanonicalRData(record)))).
+                                ToList();
 
             // The DNSKEY RRset is part of the zone and is signed like the rest of
             // it, so it has to be in place before anything is grouped.
@@ -187,18 +195,40 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             // delegation is, because it belongs to the parent.
             var delegations = unsigned.
                                   Where (record => record.Type == DNSResourceRecordTypes.NS &&
-                                                  !Normalize(record.DomainName.FullName).Equals(apex, StringComparison.OrdinalIgnoreCase)).
+                                                  !DNSNameComparer.Instance.Equals(Normalize(record.DomainName.FullName), apex)).
                                   Select(record => Normalize(record.DomainName.FullName)).
-                                  ToHashSet(StringComparer.OrdinalIgnoreCase);
+                                  ToHashSet(DNSNameComparer.Instance);
+
+            // Nor is anything below a DNAME: "those names below the DNAME RR will be
+            // occluded as described in RFC 2136" (RFC 6672 §2.4). No query gets there.
+            var occluding = unsigned.
+                                Where  (record => record.Type == DNSResourceRecordTypes.DNAME).
+                                Select (record => Normalize(record.DomainName.FullName)).
+                                Concat (delegations).
+                                ToHashSet(DNSNameComparer.Instance);
 
             Boolean IsBelowADelegation(String Name)
-                => delegations.Any(delegation => !Name.Equals(delegation, StringComparison.OrdinalIgnoreCase) &&
-                                                  Name.EndsWith("." + delegation, StringComparison.OrdinalIgnoreCase));
+            {
+
+                var labels = DNSServiceName.PresentationLabelsOf(Name);
+
+                for (var i = 1; i <= labels.Length; i++)
+                    if (occluding.Contains(i == labels.Length ? "." : String.Join('.', labels[i..]) + "."))
+                        return true;
+
+                return false;
+
+            }
 
             Boolean IsAuthoritative(IDNSResourceRecord Record)
             {
 
                 var name = Normalize(Record.DomainName.FullName);
+
+                // The hashed names are of the zone's own making, and not below the DNAME that
+                // may be at its apex (RFC 6672 §2.3).
+                if (Record is NSEC3)
+                    return true;
 
                 if (IsBelowADelegation(name))
                     return false;
@@ -231,7 +261,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
             foreach (var rrset in unsigned.
                                       Where  (IsAuthoritative).
-                                      GroupBy(record => (Name: Normalize(record.DomainName.FullName).ToLowerInvariant(),
+                                      GroupBy(record => (Name: DNSServiceName.ASCIICaseFold(Normalize(record.DomainName.FullName)),
                                                          record.Type)))
             {
 
@@ -270,10 +300,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             var names = Records.
                             Select(record => Normalize(record.DomainName.FullName)).
                             Where (name   => !IsBelowADelegation(name)).
-                            Distinct(StringComparer.OrdinalIgnoreCase).
+                            Distinct(DNSNameComparer.Instance).
                             ToList();
 
             names.Sort(DenialOfExistenceValidator.CompareCanonical);
+
+            var typesOf = TypesByName(Records);
 
             for (var i = 0; i < names.Count; i++)
             {
@@ -281,11 +313,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 var name  = names[i];
                 var next  = names[(i + 1) % names.Count];
 
-                var types = Records.
-                                Where (record => Normalize(record.DomainName.FullName).Equals(name, StringComparison.OrdinalIgnoreCase)).
-                                Select(record => record.Type).
-                                Distinct().
-                                ToList();
+                var types = typesOf[name].ToList();
 
                 // Unlike NSEC3, an NSEC does announce itself (RFC 4034 §4.1.2).
                 types.Add(DNSResourceRecordTypes.NSEC);
@@ -349,12 +377,23 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             var owners = Records.
                              Select(record => Normalize(record.DomainName.FullName)).
                              Where (name   => !IsBelowADelegation(name)).
-                             ToHashSet(StringComparer.OrdinalIgnoreCase);
+                             ToHashSet(DNSNameComparer.Instance);
 
-            // What every name inside the zone ends in. The apex keeps its trailing
-            // dot, so for any zone but the root that is a dot and the apex; the root's
-            // name is the dot alone, and every name ends in it (finding 77).
-            var insideTheZone = Apex == "." ? "." : "." + Apex;
+            #region Opt-out
+
+            // §6: a delegation with no DS beside it is insecure, and opt-out lets
+            // the signer leave it out of the chain rather than prove it exists. That
+            // comes first, since an empty non-terminal that only such a delegation is
+            // below may be left out with it.
+            if (Parameters.OptOut)
+                foreach (var delegation in Delegations)
+                    if (!Records.Any(record => record.Type == DNSResourceRecordTypes.DS &&
+                                               DNSNameComparer.Instance.Equals(Normalize(record.DomainName.FullName), delegation)))
+                    {
+                        owners.Remove(delegation);
+                    }
+
+            #endregion
 
             #region Empty non-terminals
 
@@ -373,7 +412,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 // there leaves the zone, and the name it would reach first is the
                 // parent zone's. An NSEC3 for that is a claim about somebody
                 // else's data, and dnssec-verify says so.
-                if (owner.Equals(Apex, StringComparison.OrdinalIgnoreCase))
+                if (DNSNameComparer.Instance.Equals(owner, Apex))
                     continue;
 
                 var name = owner;
@@ -381,19 +420,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 while (true)
                 {
 
-                    var dot = name.IndexOf('.');
+                    var labels = DNSServiceName.PresentationLabelsOf(name);
 
-                    if (dot < 0 || dot + 1 >= name.Length)
+                    if (labels.Length < 2)
                         break;
 
-                    name = name[(dot + 1)..];
+                    name = name[(labels[0].Length + 1)..];
 
-                    if (name.Equals(Apex, StringComparison.OrdinalIgnoreCase))
+                    if (DNSNameComparer.Instance.Equals(name, Apex))
                         break;
 
                     // Belt as well as braces: every empty non-terminal is inside
                     // the zone by construction, and anything else is a bug.
-                    if (!name.EndsWith(insideTheZone, StringComparison.OrdinalIgnoreCase))
+                    if (!DNSNameComparer.IsAtOrBelow(name, Apex))
                         break;
 
                     owners.Add(name);
@@ -401,20 +440,6 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 }
 
             }
-
-            #endregion
-
-            #region Opt-out
-
-            // §6: a delegation with no DS beside it is insecure, and opt-out lets
-            // the signer leave it out of the chain rather than prove it exists.
-            if (Parameters.OptOut)
-                foreach (var delegation in Delegations)
-                    if (!Records.Any(record => record.Type == DNSResourceRecordTypes.DS &&
-                                               Normalize(record.DomainName.FullName).Equals(delegation, StringComparison.OrdinalIgnoreCase)))
-                    {
-                        owners.Remove(delegation);
-                    }
 
             #endregion
 
@@ -428,17 +453,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                             OrderBy(entry => entry.Hash, Comparer<Byte[]>.Create(DNSSECCanonical.Compare)).
                             ToArray();
 
+            var typesOf      = TypesByName(Records);
+            var signedNames  = Records.
+                                   Where    (IsAuthoritative).
+                                   Select   (record => Normalize(record.DomainName.FullName)).
+                                   ToHashSet(DNSNameComparer.Instance);
+
             for (var i = 0; i < chain.Length; i++)
             {
 
                 var (name, hash) = chain[i];
                 var next         = chain[(i + 1) % chain.Length].Hash;
 
-                var types = Records.
-                                Where (record => Normalize(record.DomainName.FullName).Equals(name, StringComparison.OrdinalIgnoreCase)).
-                                Select(record => record.Type).
-                                Distinct().
-                                ToList();
+                var types = typesOf[name].ToList();
 
                 // §7.1: "NSEC3 RRs are not present in the bitmap" — the record does
                 // not announce itself, which is the opposite of NSEC. An empty
@@ -448,8 +475,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 // signed. At a delegation nothing is — the NS RRset is the
                 // child's — so claiming an RRSIG there is a bitmap that promises
                 // a signature the zone does not contain.
-                if (Records.Any(record => Normalize(record.DomainName.FullName).Equals(name, StringComparison.OrdinalIgnoreCase) &&
-                                          IsAuthoritative(record)))
+                if (signedNames.Contains(name))
                 {
                     types.Add(DNSResourceRecordTypes.RRSIG);
                 }
@@ -481,13 +507,27 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         #region (private static) MinimumTTL(Records), Normalize(Name)
 
+        /// <summary>
+        /// The TTL of the NSEC and NSEC3 records: "the lesser of the MINIMUM field of the
+        /// SOA record and the TTL of the SOA itself" (RFC 9077 §3.1 to §3.3).
+        /// </summary>
         private static UInt32 MinimumTTL(IEnumerable<IDNSResourceRecord> Records)
 
             => (UInt32) Records.
-                            Where (record => record.Type == DNSResourceRecordTypes.SOA).
-                            Select(record => ((SOA) record).Minimum.TotalSeconds).
+                            OfType<SOA>().
+                            Select(soa => Math.Min(soa.Minimum.TotalSeconds, soa.TimeToLive.TotalSeconds)).
                             DefaultIfEmpty(3600).
                             Min();
+
+        /// <summary>
+        /// The types at each name.
+        /// </summary>
+        private static ILookup<String, DNSResourceRecordTypes> TypesByName(IEnumerable<IDNSResourceRecord> Records)
+
+            => Records.
+                   Select  (record => (Name: Normalize(record.DomainName.FullName), record.Type)).
+                   DistinctBy(entry => (DNSServiceName.ASCIICaseFold(entry.Name), entry.Type)).
+                   ToLookup(entry => entry.Name, entry => entry.Type, DNSNameComparer.Instance);
 
         private static String Normalize(String Name)
             => Name.EndsWith('.') ? Name : Name + ".";

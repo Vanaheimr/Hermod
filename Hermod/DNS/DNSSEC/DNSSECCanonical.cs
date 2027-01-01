@@ -116,8 +116,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             // aa.example. (02 'a' 'a') rather than precede it.
             canonical.Sort((left, right) => Compare(left.RData, right.RData));
 
-            foreach (var (_, record) in canonical)
-                stream.Write(record, 0, record.Length);
+            // The same section on a record that is there twice: an implementation that is
+            // liberal in what it accepts "MUST remove all but one of the duplicate RR(s)
+            // for the purposes of calculating the canonical form of the RRset".
+            for (var i = 0; i < canonical.Count; i++)
+                if (i == 0 || Compare(canonical[i - 1].RData, canonical[i].RData) != 0)
+                    stream.Write(canonical[i].Record, 0, canonical[i].Record.Length);
 
             return stream.ToArray();
 
@@ -314,12 +318,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                                              Byte    Labels)
         {
 
-            var labels = OwnerName.TrimEnd('.').Split('.');
-
-            // The root name splits into a single empty label; there is nothing to
-            // reconstruct, and treating it as one real label would be wrong.
-            if (labels.Length == 1 && labels[0].Length == 0)
-                return OwnerName;
+            var labels = DNSServiceName.PresentationLabelsOf(OwnerName);
 
             // Not a wildcard expansion: the owner name is what was signed. Labels
             // greater than the actual count means the RRSIG disagrees with the
@@ -349,13 +348,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         public static Byte LabelCount(String OwnerName)
         {
 
-            var trimmed = OwnerName.TrimEnd('.');
-
-            if (trimmed.Length == 0)
-                return 0;
-
-            var labels = trimmed.Split('.');
+            var labels = DNSServiceName.PresentationLabelsOf(OwnerName);
             var count  = labels.Length;
+
+            if (count == 0)
+                return 0;
 
             if (labels[0] == "*")
                 count--;

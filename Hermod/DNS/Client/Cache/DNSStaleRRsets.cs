@@ -478,9 +478,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 return DNSServiceName.TryParse(Kept.Records.OfType<CNAME>().First().CName.FullName, out Target, out _);
 
             // A DNAME is at a name above.
-            for (var dot = Owner.FullName.IndexOf('.'); dot >= 0 && dot < Owner.FullName.Length - 1; dot = Owner.FullName.IndexOf('.', dot + 1))
+            for (var skip = 1; skip < Owner.Labels.Count; skip++)
             {
-                if (DNSServiceName.TryParse(Owner.FullName[(dot + 1)..], out var above, out _)          &&
+                if (DNSServiceName.FromLabels([.. Owner.Labels.Skip(skip)]) is DNSServiceName above                 &&
                     TryKept(above, DNSResourceRecordTypes.DNAME, Now, MaxStale, out Kept)               &&
                     Kept.Records.OfType<DNAME>().First() is DNAME dname                                 &&
                     DNAME.TrySubstitute(Owner, dname.DomainName, dname.Target, out Target) == DNAMESubstitution.Redirected &&

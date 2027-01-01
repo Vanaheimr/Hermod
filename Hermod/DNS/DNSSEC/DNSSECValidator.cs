@@ -491,7 +491,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// when the answer section is empty.
         /// </summary>
         /// <param name="Response">The response to validate.</param>
-        /// <param name="Question">What was asked. Without it a negative answer cannot be checked, because the proof is a statement about a specific name and type.</param>
+        /// <param name="Question">What was asked. Without it a negative answer cannot be checked, because the proof is a statement about a specific name and type, nor whether the answer is one to the question: then only the records themselves are validated, whatever their names.</param>
         /// <param name="Now">
         /// The time to check RFC 4034 §3.1.5's validity windows against; the
         /// current time when omitted. A signature does not know what time it is,
@@ -514,6 +514,22 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             try
             {
 
+                // The records that answer the question, where it is known.
+                var chain        = Question is not null &&
+                                   Response.Answers.Any()
+                                       ? DNSAnswerChain.Of(
+                                             DNSServiceName.Parse(Question.Value.QName.FullName),
+                                             [ Question.Value.QType ],
+                                             Response.Answers
+                                         )
+                                       : null;
+
+                // A signature says whose records these are and not that they were asked
+                // for: whoever has a signed zone of their own could answer for any other
+                // name with the records of that zone.
+                if (chain is not null && Response.Answers.Any(rr => !chain.Contains(rr)))
+                    return DNSSECValidationResult.Bogus;
+
                 // Extract RRSIG records from the answer section
                 var rrsigRecords = Response.Answers.OfType<RRSIG>().ToList();
 
@@ -525,7 +541,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                     // section by definition, and carries its proof in the
                     // authority section instead. Reporting Insecure here without
                     // looking would accept every NXDOMAIN ever forged.
-                    if (Question is not null &&
+                    if (Question is not null     &&
+                        !Response.Answers.Any()  &&
                         Response.Authorities.Any(rr => rr is NSEC or NSEC3))
                         return await ValidateDenialAsync(
                                          Response,
@@ -568,7 +585,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                     // Find the RRSet covered by this RRSIG
                     var rrSet = answerRecords
                                     .Where(rr => rr.Type == rrsig.TypeCovered &&
-                                                 rr.DomainName.FullName.Equals(rrsig.DomainName.FullName, StringComparison.OrdinalIgnoreCase))
+                                                 DNSNameComparer.Instance.Equals(rr.DomainName.FullName, rrsig.DomainName.FullName))
                                     .Cast<IDNSResourceRecord>()
                                     .ToList();
 
@@ -591,7 +608,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
                     // Fetch the DNSKEY for the signer zone
                     var dnskeyResponse = await dnsClient.Query(
-                                                  DomainName.Parse(rrsig.SignerName.FullName),
+                                                  DomainName.ParseLenient(rrsig.SignerName.FullName),
                                                   [DNSResourceRecordTypes.DNSKEY],
                                                   CancellationToken: CancellationToken
                                               ).ConfigureAwait(false);
@@ -614,6 +631,21 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
                     if (chainResult != DNSSECValidationResult.Secure)
                         return chainResult;
+
+                    // The signature of a wildcard holds for every name the wildcard could
+                    // stand for, and so for none of them by itself (RFC 4035 §5.3.4).
+                    if (WasExpanded(rrsig) &&
+                        !DenialOfExistenceValidator.VerifyWildcardExpansion(
+                             DomainName.ParseLenient(rrsig.DomainName.FullName),
+                             rrsig.Labels,
+                             DenialSignedBy(Response,
+                                            Normalize(rrsig.SignerName.FullName),
+                                            ApexKeys(dnskeyResponse, rrsig.SignerName.FullName),
+                                            now)
+                         ))
+                    {
+                        return DNSSECValidationResult.Bogus;
+                    }
 
                     verified.Add((Normalize(rrsig.DomainName.FullName), rrsig.TypeCovered));
 
@@ -645,6 +677,30 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
                 if (unsigned.Count > 0)
                     return await ProveAllUnsigned(unsigned, now, CancellationToken).ConfigureAwait(false);
+
+                // Aliases, and nothing of the type at the end of them: that is a denial
+                // like any other, about the last name, and needs the proof of one (RFC 4035
+                // §5.4) - or that the name lies in an unsigned zone. Otherwise the records
+                // at the end of every chain could be taken away unnoticed.
+                if (chain is not null && !chain.HasData)
+                {
+
+                    var end     = DomainName.ParseLenient(chain.End.FullName);
+                    var denial  = Response.Authorities.Any(rr => rr is NSEC or NSEC3)
+                                      ? await ValidateDenialAsync(
+                                                  Response,
+                                                  end,
+                                                  Question!.Value.QType,
+                                                  now,
+                                                  CancellationToken
+                                              ).ConfigureAwait(false)
+                                      : DNSSECValidationResult.Bogus;
+
+                    return denial == DNSSECValidationResult.Bogus
+                               ? await ProveAllUnsigned([ end.FullName ], now, CancellationToken).ConfigureAwait(false)
+                               : denial;
+
+                }
 
                 return DNSSECValidationResult.Secure;
 
@@ -710,18 +766,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         private Boolean CoveredByATrustAnchor(DomainName Name)
         {
 
-            var name = Name.FullName.TrimEnd('.');
-
-            return trustAnchors.Any(anchor => {
-
-                var anchorName = anchor.DomainName.ToString().TrimEnd('.');
-
-                // The root anchor covers everything.
-                return anchorName.Length == 0 ||
-                       name.Equals(anchorName, StringComparison.OrdinalIgnoreCase) ||
-                       name.EndsWith("." + anchorName, StringComparison.OrdinalIgnoreCase);
-
-            });
+            // The root anchor covers everything.
+            return trustAnchors.Any(anchor => DNSNameComparer.IsAtOrBelow(Name.FullName, anchor.DomainName.ToString()));
 
         }
 
@@ -767,8 +813,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
                 var rrSet = authorities.OfType<ADNSResourceRecord>().
                                         Where(rr => rr.Type == rrsig.TypeCovered &&
-                                                    rr.DomainName.FullName.Equals(rrsig.DomainName.FullName,
-                                                                                  StringComparison.OrdinalIgnoreCase)).
+                                                    DNSNameComparer.Instance.Equals(rr.DomainName.FullName, rrsig.DomainName.FullName)).
                                         Cast<IDNSResourceRecord>().
                                         ToList();
 
@@ -782,8 +827,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 if (!WithinValidityWindow(rrsig, Now))
                     return DNSSECValidationResult.Bogus;
 
+                // §5.4: an NSEC speaks for its owner name only if "the number of labels in
+                // an authenticated NSEC RR's owner name equals the Labels field of the
+                // covering RRSIG RR". A wildcard's own NSEC, given any other name below
+                // it, verifies all the same.
+                if (WasExpanded(rrsig))
+                    return DNSSECValidationResult.Bogus;
+
                 var dnskeyResponse = await dnsClient.Query(
-                                               DomainName.Parse(rrsig.SignerName.FullName),
+                                               DomainName.ParseLenient(rrsig.SignerName.FullName),
                                                [DNSResourceRecordTypes.DNSKEY],
                                                CancellationToken: CancellationToken
                                            ).ConfigureAwait(false);
@@ -1137,7 +1189,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
                 // Fetch the DS record for the current zone from the parent
                 var dsResponse = await dnsClient.Query(
-                                          DomainName.Parse(currentZone + "."),
+                                          DomainName.ParseLenient(currentZone + "."),
                                           [DNSResourceRecordTypes.DS],
                                           CancellationToken: CancellationToken
                                       ).ConfigureAwait(false);
@@ -1166,7 +1218,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
                     // Outside every anchor there is nothing the proof could chain
                     // to, and nothing that said the zone should be signed.
-                    if (!CoveredByATrustAnchor(DomainName.Parse(currentZone + ".")))
+                    if (!CoveredByATrustAnchor(DomainName.ParseLenient(currentZone + ".")))
                         return DNSSECValidationResult.Insecure;
 
                     var (proof, provenBy) = await ProveNoDelegationSigner(currentZone,
@@ -1208,7 +1260,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                     {
 
                         signerKeyResponse = await dnsClient.Query(
-                                                      DomainName.Parse(signer + "."),
+                                                      DomainName.ParseLenient(signer + "."),
                                                       [DNSResourceRecordTypes.DNSKEY],
                                                       CancellationToken: CancellationToken
                                                   ).ConfigureAwait(false);
@@ -1256,7 +1308,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 if (!HasUsableDelegationSigner(dsRecords))
                 {
 
-                    if (!CoveredByATrustAnchor(DomainName.Parse(currentZone + ".")))
+                    if (!CoveredByATrustAnchor(DomainName.ParseLenient(currentZone + ".")))
                         return DNSSECValidationResult.Insecure;
 
                     outcome             = DNSSECValidationResult.Insecure;
@@ -1354,7 +1406,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             {
 
                 parentKeyResponse = await dnsClient.Query(
-                                              DomainName.Parse(parent + "."),
+                                              DomainName.ParseLenient(parent + "."),
                                               [DNSResourceRecordTypes.DNSKEY],
                                               CancellationToken: CancellationToken
                                           ).ConfigureAwait(false);
@@ -1368,7 +1420,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
             var verified = DenialSignedBy(DSResponse, parent, ApexKeys(parentKeyResponse, parent), Now);
 
-            return DenialOfExistenceValidator.VerifyNoDelegationSigner(DomainName.Parse(Zone + "."), verified) switch {
+            return DenialOfExistenceValidator.VerifyNoDelegationSigner(DomainName.ParseLenient(Zone + "."), verified) switch {
 
                 DenialOfExistence.NoDataForType  => (DNSSECValidationResult.Insecure, parent),
 
@@ -1381,6 +1433,18 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             };
 
         }
+
+        #endregion
+
+        #region (private static) WasExpanded(Signature)
+
+        /// <summary>
+        /// Whether the RRset a signature covers was made from a wildcard: its owner name has
+        /// more labels than the one that was signed (RFC 4035 §5.3.4).
+        /// </summary>
+        private static Boolean WasExpanded(RRSIG Signature)
+
+            => Signature.Labels < DNSSECCanonical.LabelCount(Signature.DomainName.FullName);
 
         #endregion
 
@@ -1404,6 +1468,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             var denialSigs   = authorities.OfType<RRSIG>().
                                            Where(rrsig => (rrsig.TypeCovered is DNSResourceRecordTypes.NSEC
                                                                              or DNSResourceRecordTypes.NSEC3) &&
+                                                          !WasExpanded(rrsig)                                 &&
                                                           Normalize(rrsig.SignerName.FullName) == Zone);
 
             foreach (var rrSetSigs in denialSigs.GroupBy(rrsig => (Owner: Normalize(rrsig.DomainName.FullName), rrsig.TypeCovered)))
@@ -1566,8 +1631,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
             var zone    = anchor;
             var keys    = step.Keys;
-            var labels  = owner. Length == 0 ? [] : owner. Split('.');
-            var depth   = anchor.Length == 0 ? 0  : anchor.Split('.').Length;
+            var labels  = DNSServiceName.PresentationLabelsOf(owner);
+            var depth   = DNSServiceName.PresentationLabelsOf(anchor).Length;
 
             for (var index = labels.Length - depth - 1; index >= 0; index--)
             {
@@ -1865,7 +1930,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// </summary>
         private static String Normalize(String Name)
 
-            => Name.TrimEnd('.').ToLowerInvariant();
+            => DNSServiceName.ASCIICaseFold(Name.TrimEnd('.'));
 
 
         /// <summary>
@@ -1873,16 +1938,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// </summary>
         private static Boolean IsAtOrBelow(String  Name,
                                            String  Zone)
-        {
 
-            var name = Normalize(Name);
-            var zone = Normalize(Zone);
-
-            return zone.Length == 0 ||
-                   name == zone     ||
-                   name.EndsWith("." + zone, StringComparison.Ordinal);
-
-        }
+            => DNSNameComparer.IsAtOrBelow(Name, Zone);
 
         #endregion
 
@@ -2142,17 +2199,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         private static String? GetParentZone(String Zone)
         {
 
-            var normalized = Zone.TrimEnd('.');
+            var labels = DNSServiceName.PresentationLabelsOf(Zone);
 
-            if (String.IsNullOrEmpty(normalized) || normalized == ".")
-                return null;
-
-            var dotIndex = normalized.IndexOf('.');
-
-            if (dotIndex < 0)
-                return ".";
-
-            return normalized[(dotIndex + 1)..] + ".";
+            return labels.Length switch {
+                       0  => null,
+                       1  => ".",
+                       _  => String.Join('.', labels[1..]) + "."
+                   };
 
         }
 

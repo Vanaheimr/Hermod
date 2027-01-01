@@ -288,7 +288,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                                         IReadOnlyList<String> B)
 
             => A.Count == B.Count &&
-               A.Zip(B).All(pair => String.Equals(pair.First, pair.Second, StringComparison.OrdinalIgnoreCase));
+               A.Zip(B).All(pair => DNSNameComparer.Instance.Equals(pair.First, pair.Second));
 
         #endregion
 

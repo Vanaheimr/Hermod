@@ -117,7 +117,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
             if (records.Count == 0)
                 return SshfpLookupResult.Empty;
 
-            return new SshfpLookupResult(records, await IsDnssecSecureAsync(response, CancellationToken).ConfigureAwait(false));
+            return new SshfpLookupResult(records, await IsDnssecSecureAsync(response, domainName, CancellationToken).ConfigureAwait(false));
 
         }
 
@@ -153,7 +153,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
         #region (private) IsDnssecSecureAsync(Response, CancellationToken)
 
-        private async ValueTask<Boolean> IsDnssecSecureAsync(DNSInfo Response, CancellationToken CancellationToken)
+        private async ValueTask<Boolean> IsDnssecSecureAsync(DNSInfo            Response,
+                                                           DomainName         Host,
+                                                           CancellationToken  CancellationToken)
         {
 
             if (dnssecValidator is null)
@@ -161,7 +163,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
             try
             {
-                return await dnssecValidator.ValidateAsync(Response, CancellationToken: CancellationToken).ConfigureAwait(false)
+                return await dnssecValidator.ValidateAsync(Response, (Host, DNSResourceRecordTypes.SSHFP), CancellationToken: CancellationToken).ConfigureAwait(false)
                            == DNSSECValidationResult.Secure;
             }
             catch (OperationCanceledException) when (CancellationToken.IsCancellationRequested)

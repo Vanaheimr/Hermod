@@ -1229,6 +1229,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                         if (CancellationToken.IsCancellationRequested)
                             throw new OperationCanceledException(CancellationToken);
 
+                        // What the answer section holds besides the answer is not handed on
+                        // and not kept: a record of another name would answer for that name
+                        // from the cache, with nobody having asked about it.
+                        firstResponse = firstResponse?.OnlyAnswersTo(DNSServiceName, resourceRecordTypes);
+
                         // RFC 8198: cache the NSEC records from the authority
                         // section, so one proven gap can answer for every name
                         // inside it.
@@ -1420,6 +1425,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                     {
 
                         var allAnswers        = new List<IDNSResourceRecord>(firstResponse.Answers);
+
+                        // The proof that an alias was rightly made from a wildcard comes with
+                        // the response that has the alias (RFC 4035 §3.1.3.3), and is needed
+                        // to validate the whole.
+                        var denials           = new List<IDNSResourceRecord>();
                         var currentResponse   = firstResponse;
                         var currentName       = DNSServiceName.ToString();
                         var isStale           = false;
@@ -1487,6 +1497,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                             if (cnameTarget is null || !chase.Visited.Add(cnameTarget))
                                 break;   // No CNAME/DNAME or loop detected
 
+                            denials.AddRange(currentResponse.Authorities.Where(DNSCache.IsDenial));
+
                             chase.HopsLeft--;
                             currentName = cnameTarget;
 
@@ -1536,7 +1548,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                                             RecursionAvailable:     currentResponse.RecursionAvailable,
                                             ResponseCode:           currentResponse.ResponseCode,
                                             Answers:                allAnswers,
-                                            Authorities:            currentResponse.Authorities,
+                                            Authorities:            [.. denials.Where(record => !currentResponse.Authorities.Contains(record)),
+                                                                     .. currentResponse.Authorities],
                                             AdditionalRecords:      currentResponse.AdditionalRecords,
                                             IsValid:                currentResponse.IsValid,
                                             IsTimeout:              currentResponse.IsTimeout,
@@ -1825,7 +1838,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         {
 
             /// <summary>The names this request has already asked about.</summary>
-            public HashSet<String>  Visited    { get; } = new (StringComparer.OrdinalIgnoreCase);
+            public HashSet<String>  Visited    { get; } = new (DNSNameComparer.Instance);
 
             /// <summary>How many more hops the whole descent may take.</summary>
             public Int32            HopsLeft   { get; set; } = Budget;

@@ -118,9 +118,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             // §4.1: "MUST be at the Child zone apex." A CDS below the apex is not
             // a statement about this delegation, and treating it as one would let
             // any subdomain speak for the zone.
-            if (records.Any(record => !String.Equals(record.DomainName.FullName.TrimEnd('.'),
-                                                     ChildApex.FullName.TrimEnd('.'),
-                                                     StringComparison.OrdinalIgnoreCase)))
+            if (records.Any(record => !DNSNameComparer.Instance.Equals(record.DomainName.FullName.TrimEnd('.'),
+                                                                       ChildApex.FullName.TrimEnd('.'))))
             {
                 return CDSAcceptanceResult.NotAtApex;
             }
