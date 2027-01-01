@@ -998,8 +998,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             {
 
                 // Return cached negative responses (NXDOMAIN, Refused)
+                //
+                // Where an alias led to it, NXDOMAIN is about the name at the end: RFC 2308 §1
+                // takes QNAME for "the data field of the last CNAME". The alias is there, and
+                // has what was not asked for.
                 if (cachedResults.ResponseCode is DNSResponseCodes.NameError or
-                                                    DNSResponseCodes.Refused)
+                                                    DNSResponseCodes.Refused &&
+                    !(resourceRecordTypes[0] is DNSResourceRecordTypes.CNAME or
+                                                DNSResourceRecordTypes.NSEC  or
+                                                DNSResourceRecordTypes.RRSIG or
+                                                DNSResourceRecordTypes.Any &&
+                      cachedResults.Answers.Any(record => record.DomainName == DNSServiceName)))
                 {
                     logger.LogDebug(
                         "DNS cache hit for '{DNSServiceName}' with negative response {ResponseCode}",
@@ -1572,6 +1581,38 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                             );
 
                     }
+
+                }
+
+            }
+
+            #endregion
+
+
+            #region Keep that an alias leads to nothing of the type (RFC 2308 §5)
+
+            // As for a name without an alias, above. The SOA has to be that of the zone the
+            // last name is in: another one says nothing about it.
+            if (firstResponse is { IsValid: true, IsTruncated: false, IsStale: false, ResponseCode: DNSResponseCodes.NoError } &&
+                firstResponse.Answers.Any())
+            {
+
+                var chain = DNSAnswerChain.Of(DNSServiceName, resourceRecordTypes, firstResponse.Answers);
+
+                if (!chain.HasData &&
+                    chain.End != DNSServiceName &&
+                    firstResponse.Authorities.OfType<SOA>().Any(soa => DNSNameComparer.IsAtOrBelow(chain.End.FullName, soa.DomainName.FullName)))
+                {
+
+                    var negativeTTL  = DNSCache.ComputeNegativeCacheTTL(firstResponse);
+                    var aliasTTL     = firstResponse.Answers.Min(record => record.TimeToLive);
+
+                    DNSCache.AddNoData(
+                        DNSServiceName,
+                        resourceRecordTypes[0],
+                        negativeTTL < aliasTTL ? negativeTTL : aliasTTL,
+                        firstResponse
+                    );
 
                 }
 

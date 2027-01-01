@@ -254,7 +254,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
             #endregion
 
-            var endOfLife      = Timestamp.Now + DNSInformation.Answers.Min(dnsResourceRecord => dnsResourceRecord.TimeToLive);
+            var timeToLive     = DNSInformation.Answers.Min(dnsResourceRecord => dnsResourceRecord.TimeToLive);
+
+            // An alias, and no such name at its end: the answer stands on both, the record and
+            // the denial, and "upon reaching zero (0) indicates the cached negative answer MUST
+            // NOT be used again" (RFC 2308 §5).
+            if (IsNegative(DNSInformation) && ComputeNegativeCacheTTL(DNSInformation) < timeToLive)
+                timeToLive     = ComputeNegativeCacheTTL(DNSInformation);
+
+            var endOfLife      = Timestamp.Now + timeToLive;
 
             var newAnswerTypes = DNSInformation.Answers.
                                      Select(RRsetType).
@@ -485,10 +493,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             {
 
                 // A negative entry has no answer records whose TTLs could be
-                // filtered, so its lifetime lives on the entry itself. Without this
-                // check the entry is returned until the cleanup timer happens to
-                // sweep it — however short a life RFC 2308 §4 gave it.
-                if (!dnsCacheEntry.DNSInfo.Answers.Any() &&
+                // filtered, or only those of the aliases that led to it, so its
+                // lifetime lives on the entry itself. Without this check the entry
+                // is returned until the cleanup timer happens to sweep it — however
+                // short a life RFC 2308 §4 gave it.
+                if ((!dnsCacheEntry.DNSInfo.Answers.Any() || IsNegative(dnsCacheEntry.DNSInfo)) &&
                      dnsCacheEntry.EndOfLife <= Timestamp.Now)
                 {
                     dnsCache.TryRemove(DomainName, out _);
@@ -658,6 +667,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             return false;
 
         }
+
+        #endregion
+
+        #region (private static) IsNegative(DNSInfo)
+
+        private static Boolean IsNegative(DNSInfo Response)
+
+            => Response.ResponseCode is DNSResponseCodes.NameError
+                                     or DNSResponseCodes.Refused;
 
         #endregion
 
