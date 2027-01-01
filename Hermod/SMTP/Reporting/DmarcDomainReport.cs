@@ -33,13 +33,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         String            Rua,
         String            RequestedPolicy,
         String?           SubdomainPolicy,
-        Int32             Percent,
+        Int32             Percent,        // pct=, historic: RFC 9990 reports it no more
         String            Adkim,          // r|s
         String            Aspf,           // r|s
         DateTimeOffset    WindowBegin,
         DateTimeOffset    WindowEnd,
         IReadOnlyList<DmarcReportRow> Rows,
-        String            FailureOptions  = "0"   // fo= as published; "0" by default (RFC 7489 §6.3)
+        String            FailureOptions     = "0",    // fo= as published; "0" by default, and without ruf= (RFC 9989 §4.7)
+        String?           NonExistentPolicy  = null,   // np=
+        Boolean           TestMode           = false   // t=y
     );
 
 }

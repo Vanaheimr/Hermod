@@ -1663,12 +1663,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         #region DMARC Verification
 
         /// <summary>
-        /// Evaluate DMARC (RFC 7489) for the RFC5322.From domain: locate the policy record
-        /// (falling back to the organizational domain), then test SPF/DKIM identifier
-        /// alignment. DMARC passes when at least one of SPF or DKIM produced a "pass" whose
-        /// authenticated domain is aligned with the From domain. On failure the applicable
-        /// policy (p or, for a sub-domain using the org-domain record, sp) is returned after
-        /// pct sampling.
+        /// Evaluate DMARC (RFC 9989, which obsoletes RFC 7489) for the RFC5322.From domain: find the
+        /// policy record by the DNS Tree Walk, then test SPF/DKIM identifier alignment. DMARC passes
+        /// when at least one of SPF or DKIM produced a "pass" whose authenticated domain is aligned
+        /// with the From domain. The policy returned is the one that applies to the message: p=, or
+        /// for a subdomain sp= or np=, and under t=y the one a level below.
         /// </summary>
         /// <param name="fromDomain">The RFC5322.From header domain.</param>
         /// <param name="spfAuthDomain">The MAIL FROM domain SPF authenticated.</param>
@@ -1701,53 +1700,54 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                 // looked up is the A-labels', and the identifiers are aligned by their A-labels.
                 fromDomain = Idna.ToAscii(fromDomain);
 
-                // DMARC record for the From domain itself, else the organizational domain
-                // (RFC 7489 §6.6.3). The org-domain record's sp= governs sub-domains. The
-                // Organizational Domain is asked "If the set is now empty": when the From domain
-                // answered that it has no record - a lookup that failed answered nothing, and its
-                // record, which may say otherwise, is not replaced by another one.
-                var lookup        = await LookupDmarcRecordsAsync($"_dmarc.{fromDomain}", ct);
+                // RFC 9989 §4.10.1: the record "found at any of the following locations, listed from
+                // highest preference to lowest": the Author Domain, its Organizational Domain, and the
+                // Public Suffix Domain above that. A lookup that failed answered nothing: its record,
+                // which may be the one that applies, is not replaced by another one (§5.3.6).
+                var lookups       = new DmarcLookups(this, Logger, ct);
                 var policyDomain  = fromDomain;
-                var usedOrgRecord = false;
+                var published     = await lookups.RecordOfAsync(fromDomain);
+                var record        = published.Record;
+                var failed        = published.Failed;
 
-                if (!lookup.Failed && lookup.Records.Length == 0)
+                if (!failed && record is null)
                 {
-                    var orgDomain = PublicSuffixList.GetOrganizationalDomain(fromDomain);
-                    if (!orgDomain.Equals(fromDomain, StringComparison.OrdinalIgnoreCase))
+
+                    var walk      = await lookups.WalkAsync(fromDomain);
+
+                    // The Organizational Domain's, which is a domain below a "psd=y" one - and may be
+                    // without a record. Then the record of that one applies, the last of the walk.
+                    var found     = walk.Records.LastOrDefault(entry => entry.Domain.Equals(walk.OrganizationalDomain, StringComparison.OrdinalIgnoreCase));
+
+                    if (found.Domain is null && walk.Records.Count > 0 && walk.Records[^1].Record.Psd == "y")
+                        found     = walk.Records[^1];
+
+                    failed        = walk.Failed;
+
+                    if (found.Domain is not null)
                     {
-                        lookup        = await LookupDmarcRecordsAsync($"_dmarc.{orgDomain}", ct);
-                        policyDomain  = orgDomain;
-                        usedOrgRecord = true;
+                        policyDomain  = found.Domain;
+                        record        = found.Record;
                     }
+
                 }
 
-                if (lookup.Failed)
+                if (failed)
                 {
-                    Logger.Log(LogLevel.Info, $"DMARC: the record of {policyDomain} could not be read - no policy applied");
+                    Logger.Log(LogLevel.Info, $"DMARC: the records of {fromDomain} or of a domain above it could not be read - no policy applied");
                     return (DmarcResult.TempError, null, null);
                 }
 
-                // "If the remaining set contains multiple records or no records, policy discovery
-                // terminates and DMARC processing is not applied to this message."
-                if (lookup.Records.Length != 1)
-                {
-                    if (lookup.Records.Length > 1)
-                        Logger.Log(LogLevel.Info, $"DMARC: {lookup.Records.Length} records at {policyDomain} - no policy applied");
+                // "If the set produced by the DNS Tree Walk contains no DMARC Policy Record (...), Mail
+                // Receivers MUST NOT apply the DMARC mechanism to the message."
+                if (record is not { } dmarc)
                     return (DmarcResult.None, null, null);
-                }
 
-                var record = lookup.Records[0];
-
-                Logger.Log(LogLevel.Debug, $"DMARC record for {fromDomain}: {record}");
-
-                var dmarc  = ParseDmarcRecord(record);
-
-                // "If a retrieved policy record does not contain a valid "p" tag, or contains an
-                // "sp" tag that is not valid, then: 1. if a "rua" tag is present and contains at
-                // least one syntactically valid reporting URI, the Mail Receiver SHOULD act as if a
-                // record containing a valid "v" tag and "p=none" was retrieved, and continue
-                // processing; 2. otherwise, the Mail Receiver applies no DMARC processing to this
-                // message."
+                // "If a retrieved DMARC Policy Record does not contain a valid "p" tag, or contains an
+                // "sp" or "np" tag that is not valid, then: If a "rua" tag is present and contains at
+                // least one syntactically valid reporting URI, the Mail Receiver MUST act as if a record
+                // containing "p=none" was retrieved and continue processing. Otherwise, the Mail
+                // Receiver applies no DMARC processing to this message."
                 if (!dmarc.PolicyValid)
                 {
 
@@ -1757,33 +1757,85 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                         return (DmarcResult.None, null, null);
                     }
 
-                    dmarc = dmarc with { Policy = "none", SubdomainPolicy = null };
+                    dmarc = dmarc with { Policy = "none", SubdomainPolicy = null, NonExistentPolicy = null };
 
                 }
 
-                var policy = (usedOrgRecord && dmarc.SubdomainPolicy is not null)
-                                 ? dmarc.SubdomainPolicy
-                                 : dmarc.Policy;
+                // §4.10.1, of a subdomain of the domain whose record it is: "the "sp" tag (if any) if the
+                // Author Domain exists or the "np" tag (if any) if the Author Domain does not exist. In
+                // the absence of applicable "sp" or "np" tags, the "p" tag policy is used" - and §4.7,
+                // np: without it, sp= is the policy of those that do not exist as well.
+                var policy         = dmarc.Policy;
+                var policyUnknown  = false;
 
-                // --- identifier alignment (RFC 7489 §3.1) - any DKIM signature that holds will do (§4.2) ---
-                var dkimDomain  = dkimPassing.FirstOrDefault(domain => IsAligned(domain, fromDomain, dmarc.StrictDkim)) ??
-                                  dkimPassing.FirstOrDefault();
-                var spfAligned  = spfResult  == SPFResult.Pass  && IsAligned(spfAuthDomain, fromDomain, dmarc.StrictSpf);
-                var dkimAligned = dkimResult == DkimResult.Pass && IsAligned(dkimDomain,    fromDomain, dmarc.StrictDkim);
+                if (!policyDomain.Equals(fromDomain, StringComparison.OrdinalIgnoreCase))
+                {
 
+                    policy = dmarc.SubdomainPolicy ?? dmarc.Policy;
+
+                    if (dmarc.NonExistentPolicy is { } nonExistent && nonExistent != policy)
+                    {
+
+                        var exists = await DomainExistsAsync(fromDomain, ct);
+
+                        if (exists == false)
+                            policy        = nonExistent;
+
+                        policyUnknown     = exists is null;
+
+                    }
+
+                }
+
+                // --- identifier alignment (RFC 9989 §4.4) - any DKIM signature that holds will do (§4.4.1) ---
+                Boolean? spfAlignment   = spfResult == SPFResult.Pass
+                                              ? await lookups.AreAlignedAsync(spfAuthDomain, fromDomain, dmarc.StrictSpf)
+                                              : false;
+                Boolean? dkimAlignment  = false;
+                String?  alignedSigner  = null;
+
+                foreach (var signer in dkimResult == DkimResult.Pass ? dkimPassing : [])
+                {
+
+                    var alignment = await lookups.AreAlignedAsync(signer, fromDomain, dmarc.StrictDkim);
+
+                    if (alignment == true)
+                    {
+                        dkimAlignment = true;
+                        alignedSigner = signer;
+                        break;
+                    }
+
+                    // One that could not be settled leaves it open, unless another one is aligned.
+                    if (alignment is null)
+                        dkimAlignment = null;
+
+                }
+
+                var dkimDomain      = alignedSigner ?? dkimPassing.FirstOrDefault();
+                var spfAligned      = spfAlignment  == true;
+                var dkimAligned     = dkimAlignment == true;
                 var pass            = spfAligned || dkimAligned;
 
-                // RFC 7489 §6.6.2: "If neither passes and one or both of them fail due to a
-                // temporary error, the Receiver evaluating the message is unable to conclude that
-                // the DMARC mechanism had a permanent failure; they therefore cannot apply the
-                // advertised DMARC policy." A temporary error of a check whose domain is not
-                // aligned changes nothing: it could not have passed DMARC.
+                // RFC 9989 §5.3.6: "If one or more DNS queries required to perform DMARC validation on
+                // the message do not complete due to temporary or permanent DNS errors, the message
+                // cannot be considered to pass or fail the DMARC mechanism check. In such cases, the
+                // Domain Owner Assessment Policy cannot be applied to the message". A temporary error
+                // of a check whose domain is not aligned changes nothing: it could not have passed DMARC.
                 var temporary       = !pass &&
-                                      ((spfResult == SPFResult.TempError && IsAligned(spfAuthDomain, fromDomain, dmarc.StrictSpf)) ||
-                                       dkimSignatures.Any(signature => signature.Result == DkimResult.TempError &&
-                                                                       IsAligned(signature.Domain, fromDomain, dmarc.StrictDkim)));
+                                      (policyUnknown || spfAlignment is null || dkimAlignment is null ||
+                                       (spfResult == SPFResult.TempError &&
+                                        await lookups.AreAlignedAsync(spfAuthDomain, fromDomain, dmarc.StrictSpf) != false));
 
-                var effectivePolicy = pass || temporary ? policy : ApplyPct(policy, dmarc.Percent);
+                if (!pass && !temporary)
+                    foreach (var signature in dkimSignatures.Where(signature => signature.Result == DkimResult.TempError))
+                        if (await lookups.AreAlignedAsync(signature.Domain, fromDomain, dmarc.StrictDkim) != false)
+                        {
+                            temporary = true;
+                            break;
+                        }
+
+                var effectivePolicy = dmarc.TestMode ? OneLevelBelow(policy) : policy;
                 var disposition     = !pass && !temporary
                                           ? effectivePolicy switch {
                                                 "reject"     => DmarcDisposition.Reject,
@@ -1818,7 +1870,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                     SpfOnHelo:          envelopeFromDomain.Length == 0,
                     SpfRecord:          spfRecord,
                     DkimSignatures:     dkimSignatures,
-                    SpfRecordsLedTo:    spfRecordsLedTo
+                    SpfRecordsLedTo:    spfRecordsLedTo,
+                    NonExistentPolicy:  dmarc.NonExistentPolicy,
+                    TestMode:           dmarc.TestMode,
+                    OfPublicSuffix:     dmarc.Psd == "y",
+                    PolicyRequested:    policy
                 );
 
                 return (detail.Result, effectivePolicy, detail);
@@ -1830,8 +1886,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             }
         }
 
-        // RFC 7489 §3.1.1/§3.1.2: an authenticated identifier is aligned with the From domain
-        // if it matches exactly (strict) or shares the same organizational domain (relaxed).
+        // Whether two domains are the same one, or below the same registered domain of the Public Suffix
+        // List - where there is no DMARC record to go by, which decides that by the DNS Tree Walk.
         private static bool IsAligned(string? authDomain, string fromDomain, bool strict)
         {
             if (string.IsNullOrEmpty(authDomain) || string.IsNullOrEmpty(fromDomain))
@@ -1851,22 +1907,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                        .Equals(PublicSuffixList.GetOrganizationalDomain(fromDomain), StringComparison.OrdinalIgnoreCase);
         }
 
-        // pct% of failing messages get the published policy; the remainder are demoted one
-        // step: reject -> quarantine, quarantine -> none (RFC 7489 §6.6.4: "If the email is not
-        // subject to the "reject" policy (due to the "pct" tag), the Mail Receiver SHOULD treat
-        // the email as though the "quarantine" policy applies"). pct=0 selects no message, so
-        // under p=reject every one is quarantined - not let through as under p=none.
-        private static string ApplyPct(string policy, int percent)
-        {
-            if (percent >= 100) return policy;
-            if (percent >  0 && Random.Shared.Next(100) < percent) return policy;
+        // RFC 9989 §4.7, t=y: "the policy applied to any failing messages will be one level below the
+        // specified policy. That is, if the policy is "quarantine" and the value of the "t" tag is "y",
+        // a policy of "none" will be applied to failing messages; if the policy is "reject" and the
+        // value of the "t" tag is "y", a policy of "quarantine" will be applied".
+        private static String OneLevelBelow(String Policy)
 
-            return policy switch {
-                "reject"     => "quarantine",
-                "quarantine" => "none",
-                _            => "none"
-            };
-        }
+            => Policy == "reject"
+                   ? "quarantine"
+                   : "none";
 
         private readonly record struct DmarcRecord(
             bool    PolicyValid,
@@ -1877,11 +1926,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             int     Percent,
             string? Rua,
             string? Ruf,
-            string? FailureOptions
+            string? FailureOptions,
+            string? NonExistentPolicy,
+            string  Psd,
+            bool    TestMode
         );
 
         /// <summary>
-        /// RFC 7489 §7.1: before sending a report to a destination outside the policy domain's
+        /// RFC 9990 §4: before sending a report to a destination outside the policy domain's
         /// organizational domain, verify the destination has consented by publishing a
         /// "v=DMARC1" TXT record at <c>&lt;policy-domain&gt;._report._dmarc.&lt;destination&gt;</c>.
         /// Destinations within the same organizational domain are authorized implicitly.
@@ -1894,7 +1946,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             => (await CheckExternalReportingAsync(policyDomain, destinationDomain, ct)).Authorized;
 
         /// <summary>
-        /// RFC 7489 §7.1: whether a destination outside the policy domain's organizational
+        /// RFC 9990 §4: whether a destination outside the policy domain's organizational
         /// domain consented to its reports (see <see cref="IsExternalReportingAuthorizedAsync"/>),
         /// and the rua and ruf its own record carries: "If a "rua" or "ruf" tag is thus
         /// discovered, replace the corresponding value extracted from the domain's DMARC policy
@@ -1908,11 +1960,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             CancellationToken ct = default)
         {
 
-            policyDomain       = Idna.ToAscii(policyDomain);
-            destinationDomain  = Idna.ToAscii(destinationDomain);
+            policyDomain       = Idna.ToAscii(policyDomain.TrimEnd('.'));
+            destinationDomain  = Idna.ToAscii(destinationDomain.TrimEnd('.'));
 
-            if (PublicSuffixList.GetOrganizationalDomain(policyDomain)
-                    .Equals(PublicSuffixList.GetOrganizationalDomain(destinationDomain), StringComparison.OrdinalIgnoreCase))
+            // RFC 9990 §4: consent is asked for when "the Organizational Domain at which that record was
+            // discovered is not identical to the Organizational Domain of the host part" of the URI -
+            // as the DNS Tree Walk has them (RFC 9989 §4.10.2). One the DNS did not tell is no reason
+            // to do without it.
+            if (await new DmarcLookups(this, Logger, ct).AreAlignedAsync(destinationDomain, policyDomain, Strict: false) == true)
                 return (true, null, null);
 
             var authName = $"{policyDomain}._report._dmarc.{destinationDomain}";
@@ -1934,20 +1989,21 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                     tags[part[..eq].Trim()] = part[(eq + 1)..].Trim();
             }
 
-            // RFC 7489 §6.3, §6.4: p= is required, and p= and sp= are "none", "quarantine" or
-            // "reject" (dmarc-request).
+            // RFC 9989 §4.7, §4.8: p=, sp= and np= are "none", "quarantine" or "reject"
+            // (dmarc-request).
             static bool IsPolicy(string? value) => value?.ToLowerInvariant() is "none" or "quarantine" or "reject";
 
             tags.TryGetValue("p",  out var requested);
             tags.TryGetValue("sp", out var subPolicy);
+            tags.TryGetValue("np", out var nonExistent);
 
-            var valid  = IsPolicy(requested) && (subPolicy is null || IsPolicy(subPolicy));
+            var valid  = IsPolicy(requested) &&
+                         (subPolicy   is null || IsPolicy(subPolicy)) &&
+                         (nonExistent is null || IsPolicy(nonExistent));
             var policy = IsPolicy(requested) ? requested!.ToLowerInvariant() : "none";
 
-            // RFC 7489 §6.3: "pct:  (plain-text integer between 0 and 100, inclusive; OPTIONAL;
-            // default is 100)"; §6.4: dmarc-percent = "pct" *WSP "=" *WSP 1*3DIGIT - no sign. "Syntax
-            // errors in the remainder of the record SHOULD be discarded in favor of default values
-            // (if any) or ignored outright": a pct= that is not 0 to 100 in digits is 100.
+            // pct= is "historic" since RFC 9989 (§9.3, Appendix A.6): it takes no message out of the
+            // policy, and is kept only as published - 0 to 100 in digits, or 100.
             var percent = tags.TryGetValue("pct", out var pctStr) &&
                           DmarcPercent.IsMatch(pctStr) &&
                           Int32.Parse(pctStr, System.Globalization.CultureInfo.InvariantCulture) is var pctVal && pctVal <= 100
@@ -1966,9 +2022,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                 percent,
                 tags.GetValueOrDefault("rua"),
                 tags.GetValueOrDefault("ruf"),
-                // §6.3: "fo:  Failure reporting options (plain-text; OPTIONAL; default is "0")" - a fo=
-                // outside dmarc-fo is discarded for the default.
-                tags.TryGetValue("fo", out var fo) && IsFailureOptions(fo) ? fo : null
+                // §4.7, fo: "This tag's content MUST be ignored if a "ruf" tag (below) is not also
+                // specified" - and one outside dmarc-fo is discarded for the default, "0".
+                tags.ContainsKey("ruf") && tags.TryGetValue("fo", out var fo) && IsFailureOptions(fo) ? fo : null,
+                IsPolicy(nonExistent) ? nonExistent!.ToLowerInvariant() : null,
+                // dmarc-psd = "y" / "n" / "u", and "u" is the default; dmarc-yorn = "y" / "n", "n" the default.
+                tags.GetValueOrDefault("psd")?.ToLowerInvariant() is "y" or "n" ? tags["psd"].ToLowerInvariant() : "u",
+                tags.GetValueOrDefault("t")?.Equals("y", StringComparison.OrdinalIgnoreCase) == true
             );
         }
 

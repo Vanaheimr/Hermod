@@ -31,7 +31,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
     public sealed record DmarcReportRow(
         String   SourceIp,
         Int64    Count,
-        String   Disposition,   // none|quarantine|reject
+        String   Disposition,   // none|pass|quarantine|reject
         String   DkimAligned,   // pass|fail  (policy_evaluated/dkim)
         String   SpfAligned,    // pass|fail  (policy_evaluated/spf)
         String   HeaderFrom,
@@ -40,9 +40,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         String?  SpfAuthDomain,
         String   SpfAuthResult,
         String   EnvelopeFrom   = "",       // RFC5321.MailFrom domain; empty for a null reverse-path
-        String   SpfAuthScope   = "mfrom",  // mfrom|helo  (the identity SPF checked)
+        String   SpfAuthScope   = "mfrom",  // "The only valid value" (RFC 9990 §3.1.1.13)
         IReadOnlyList<DmarcDkimAuthResult>?  DkimAuthResults  = null,   // every DKIM signature evaluated; null: only DkimAuthDomain and DkimAuthResult are known
-        String?  PolicyOverride = null      // why the disposition is not the policy requested: sampled_out|local_policy|...  (policy_evaluated/reason/type)
+        String?  PolicyOverride = null      // why the disposition is not the policy requested: policy_test_mode|local_policy|...  (policy_evaluated/reason/type)
     );
 
     /// <summary>

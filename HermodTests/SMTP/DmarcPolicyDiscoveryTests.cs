@@ -34,7 +34,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
     /// wherever it is applied.
     /// </summary>
     [TestFixture]
-    public class DmarcPolicyDiscoveryTests
+    public partial class DmarcPolicyDiscoveryTests
     {
 
         #region Setup
@@ -299,8 +299,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
         }
 
 
-        [Test(Description = "RFC 7489 §6.6.3: two records at the From domain end policy discovery - the Organizational Domain is not asked, its set was not empty")]
-        public async Task Two_records_at_the_From_domain_do_not_fall_back()
+        [Test(Description = "RFC 9989 §4.10: two records of one name \"are all discarded\", as if there were none - and the walk goes on, where RFC 7489 §6.6.3 had it end")]
+        public async Task Two_records_at_the_From_domain_are_none()
         {
 
             var dns = new ZoneDNS().
@@ -310,7 +310,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
             var result = await Verify(dns, Message(FromDomain: "news." + Author));
 
-            Assert.That(result.Dmarc, Is.EqualTo(DmarcResult.None));
+            Assert.That(result.Dmarc,                      Is.EqualTo(DmarcResult.Fail));
+            Assert.That(result.DmarcDetail?.PolicyDomain,  Is.EqualTo(Author));
 
         }
 

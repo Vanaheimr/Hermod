@@ -26,7 +26,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
     /// <summary>
     /// Where the DMARC reports of client.example go when its record names an internationalized
-    /// domain, or several mailboxes. The findings R-26 to R-29 of SMTPConformanceTests.
+    /// domain, or several mailboxes. The findings R-26 to R-28 of SMTPConformanceTests.
     /// </summary>
     public partial class DmarcReportTests
     {
@@ -111,37 +111,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
         [TestCase("mailto:DMARC@client.example,mailto:dmarc@client.example",                new[] { "DMARC@client.example", "dmarc@client.example" },  TestName = "rua: two local-parts that differ in case are two mailboxes")]
         [TestCase($"mailto:dmarc@{PercentEncoded},mailto:dmarc@{InALabels}",                new[] { "dmarc@" + InALabels },                            TestName = "rua: one mailbox, its domain in both forms")]
         [TestCase("mailto:dmarc@client.example,mailto:dmarc@CLIENT.example",                new[] { "dmarc@client.example" },                          TestName = "rua: one mailbox, its domain in another case (a guard)")]
-        [Description("R-28 - RFC 7489 §7.2.1: \"An attempt MUST be made to deliver an aggregate report to every remaining URI\"; RFC 5321 §2.4: \"The local-part of a mailbox MUST BE treated as case sensitive\"")]
+        [Description("R-28 - RFC 9990 §3.5: \"An attempt MUST be made to deliver an aggregate report to every remaining URI\"; RFC 5321 §2.4: \"The local-part of a mailbox MUST BE treated as case sensitive\"")]
         public async Task An_aggregate_report_goes_to_each_mailbox_once(String Rua, String[] Addresses)
             => Assert.That(await DestinationsOfTheAggregate(Rua, IdnConsent), Is.EqualTo(Addresses));
-
-
-        [TestCase(2)]
-        [TestCase(20)]
-        [Description("R-29 - RFC 5322 §2.1.1: \"Each line of characters MUST be no more than 998 characters\" - the report on an aggregate report that is too large for each of its destinations names them all, in lines every server takes")]
-        public async Task The_report_on_a_report_that_is_too_large_has_short_lines(Int32 Destinations)
-        {
-
-            var uris = Enumerable.Range(10, Destinations).Select(i => $"mailto:aggregate-reports-{i}@mail-{i}.reports.client.example").ToArray();
-
-            using var reporter = new Reporter($"v=DMARC1; p=none; rua={String.Join(",", uris.Select(uri => uri + "!3k"))}");
-
-            var evaluation = await reporter.Evaluate(Letter());
-
-            var queued = await reporter.Aggregate([ .. Enumerable.Range(0, 1000).
-                                                           Select(i => (evaluation, new System.Net.IPAddress([ 198, (Byte) (18 + i % 2), (Byte) (i * 197 % 251), (Byte) (i * 89 % 241) ]))) ]);
-
-            Assert.That(queued, Has.Count.EqualTo(Destinations));
-
-            var text   = queued[0].MessageContent;
-            var fields = text[(text.IndexOf("\r\n\r\n", StringComparison.Ordinal) + 4)..];
-
-            Assert.Multiple(() => {
-                Assert.That(text.Split("\r\n").Max(line => line.Length),                    Is.LessThanOrEqualTo(998), text);
-                Assert.That(fields.Replace("\r\n ", " ").Split("\r\n"),                     Has.Member("Submitting-URI: " + String.Join(", ", uris)));
-            });
-
-        }
 
     }
 

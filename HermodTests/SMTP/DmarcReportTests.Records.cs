@@ -28,9 +28,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
     /// <summary>
     /// What a record of the aggregate report says of its messages (RFC 7489 §7.2, Appendix C):
-    /// a dkim result for every DKIM signature evaluated, and the reason sampled_out of a
-    /// disposition the pct= tag made weaker than the policy requested. The findings R-17 and
-    /// R-18 of SMTPConformanceTests.
+    /// a dkim result for every DKIM signature evaluated, and the reason of a disposition that is
+    /// not the policy's: policy_test_mode under t=y, local_policy for what the receiver decided.
+    /// The findings R-17, R-18 and R-31 of SMTPConformanceTests.
     /// </summary>
     public partial class DmarcReportTests
     {
@@ -56,6 +56,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
                                ($"{Selector}._domainkey.{Domain}", $"v=DKIM1; k=rsa; p={Convert.ToBase64String(rsa.ExportSubjectPublicKeyInfo())}"));
 
         }
+
+        private static XDocument Parsed(String Xml)
+            => WithoutNamespace(XDocument.Parse(Xml));
 
         /// <summary>
         /// The domain, the selector and the result of each dkim element of a record's auth_results.
@@ -153,47 +156,47 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
         #endregion
 
-        #region R-18: the reason sampled_out
+        #region R-31: the reason policy_test_mode
 
-        [TestCase("reject",     "quarantine", TestName = "A failing message the pct sampled out has the reason sampled_out: p=reject, quarantined")]
-        [TestCase("quarantine", "none",       TestName = "A failing message the pct sampled out has the reason sampled_out: p=quarantine, delivered")]
-        [Description("RFC 7489 Appendix C: \"sampled_out: The message was exempted from application of policy by the \\\"pct\\\" setting in the DMARC policy record\" - §7.2: \"the policy actually applied (if different)\"")]
-        public async Task A_failing_message_the_pct_sampled_out_has_the_reason_sampled_out(String Policy, String Disposition)
+        [TestCase("reject",     "quarantine", TestName = "A failing message under t=y has the reason policy_test_mode: p=reject, quarantined")]
+        [TestCase("quarantine", "none",       TestName = "A failing message under t=y has the reason policy_test_mode: p=quarantine, delivered")]
+        [Description("RFC 9990 §3.1.1.9: \"If alignment fails and the policy applied does not match the DMARC Policy Domain's configured policy, the \"reason\" element MUST be included\"; RFC 9989 §4.7: t=y has the policy one level below applied")]
+        public async Task A_failing_message_under_t_y_has_the_reason_policy_test_mode(String Policy, String Disposition)
         {
 
-            using var reporter = new Reporter($"v=DMARC1; p={Policy}; pct=0; rua=mailto:dmarc@client.example");
+            using var reporter = new Reporter($"v=DMARC1; p={Policy}; t=y; rua=mailto:dmarc@client.example");
 
             var record = Xml((await reporter.Aggregate(await reporter.Evaluate(Letter(), Client: elsewhere))).Single()).Root?.Element("record");
 
             Assert.Multiple(() => {
                 Assert.That(Value(record, "row/policy_evaluated/disposition"), Is.EqualTo(Disposition), record?.ToString());
-                Assert.That(ReasonTypes(record),                               Is.EqualTo(new[] { "sampled_out" }), record?.ToString());
+                Assert.That(ReasonTypes(record),                               Is.EqualTo(new[] { "policy_test_mode" }), record?.ToString());
             });
 
         }
 
 
-        [Test(Description = "RFC 7489 §6.3: sp= is the policy of the subdomains - p=reject; sp=quarantine; pct=0: a failing message of a subdomain is delivered, sampled out of quarantine")]
-        public async Task A_failing_message_of_a_subdomain_the_pct_sampled_out_of_sp_has_the_reason_sampled_out()
+        [Test(Description = "RFC 9989 §4.7: sp= is the policy of the subdomains - p=reject; sp=quarantine; t=y: a failing message of a subdomain is delivered, in test mode of quarantine")]
+        public async Task A_failing_message_of_a_subdomain_under_t_y_has_the_reason_policy_test_mode()
         {
 
-            using var reporter = new Reporter("v=DMARC1; p=reject; sp=quarantine; pct=0; rua=mailto:dmarc@client.example");
+            using var reporter = new Reporter("v=DMARC1; p=reject; sp=quarantine; t=y; rua=mailto:dmarc@client.example");
 
             var record = Xml((await reporter.Aggregate(await reporter.Evaluate(Letter(From: "sender@sub.client.example"), Client: elsewhere))).Single()).Root?.Element("record");
 
             Assert.Multiple(() => {
                 Assert.That(Value(record, "row/policy_evaluated/disposition"), Is.EqualTo("none"), record?.ToString());
-                Assert.That(ReasonTypes(record),                               Is.EqualTo(new[] { "sampled_out" }), record?.ToString());
+                Assert.That(ReasonTypes(record),                               Is.EqualTo(new[] { "policy_test_mode" }), record?.ToString());
             });
 
         }
 
 
-        [Test(Description = "RFC 7489 §6.3: under p=quarantine; sp=none a failing message of a subdomain is delivered as sp= asks - not sampled out, pct=0 notwithstanding")]
+        [Test(Description = "RFC 9989 §4.7: under p=quarantine; sp=none a failing message of a subdomain is delivered as sp= asks - t=y has nothing below it")]
         public async Task A_failing_message_of_a_subdomain_delivered_as_sp_asks_has_no_reason()
         {
 
-            using var reporter = new Reporter("v=DMARC1; p=quarantine; sp=none; pct=0; rua=mailto:dmarc@client.example");
+            using var reporter = new Reporter("v=DMARC1; p=quarantine; sp=none; t=y; rua=mailto:dmarc@client.example");
 
             var record = Xml((await reporter.Aggregate(await reporter.Evaluate(Letter(From: "sender@sub.client.example"), Client: elsewhere))).Single()).Root?.Element("record");
 
@@ -206,8 +209,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
 
         [TestCase("v=DMARC1; p=reject; rua=mailto:dmarc@client.example",         "reject", "elsewhere", TestName = "A disposition with no reason: a failing message rejected as p=reject asks")]
-        [TestCase("v=DMARC1; p=none; pct=0; rua=mailto:dmarc@client.example",   "none",   "elsewhere", TestName = "A disposition with no reason: a failing message delivered as p=none asks")]
-        [TestCase("v=DMARC1; p=reject; pct=0; rua=mailto:dmarc@client.example",  "none",   "client",    TestName = "A disposition with no reason: a message that passed DMARC")]
+        [TestCase("v=DMARC1; p=none; t=y; rua=mailto:dmarc@client.example",     "none",   "elsewhere", TestName = "A disposition with no reason: a failing message delivered as p=none asks")]
+        [TestCase("v=DMARC1; p=reject; t=y; rua=mailto:dmarc@client.example",   "pass",   "client",    TestName = "A disposition with no reason: a message that passed DMARC")]
         [Description("RFC 7489 Appendix C: reason minOccurs=\"0\" - a disposition as the policy asks has none")]
         public async Task A_disposition_as_the_policy_asks_has_no_reason(String Dmarc, String Disposition, String From)
         {
@@ -224,19 +227,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
         }
 
 
-        [TestCase("",        TestName = "A message the receiver exempted from p=reject has the reason local_policy")]
-        [TestCase("pct=50; ", TestName = "A message the pct selected and the receiver exempted has the reason local_policy")]
+        [Test]
         [Description("RFC 7489 Appendix C: \"local_policy: The Mail Receiver's local policy exempted the message from being subjected to the Domain Owner's requested policy action.\"")]
-        public async Task A_message_the_receiver_exempted_has_the_reason_local_policy(String Pct)
+        public async Task A_message_the_receiver_exempted_has_the_reason_local_policy()
         {
 
-            using var reporter = new Reporter($"v=DMARC1; p=reject; {Pct}rua=mailto:dmarc@client.example");
+            using var reporter = new Reporter("v=DMARC1; p=reject; rua=mailto:dmarc@client.example");
 
-            // The pct= tag selects at random: until it has selected one for "reject".
-            DmarcEvaluation failing;
-            do
-                failing = await reporter.Evaluate(Letter(), Client: elsewhere);
-            while (failing.Disposition != DmarcDisposition.Reject);
+            var failing        = await reporter.Evaluate(Letter(), Client: elsewhere);
 
             var record = Xml((await reporter.Aggregate(failing with { Disposition = DmarcDisposition.Quarantine, ExemptedByLocalPolicy = true })).Single()).Root?.Element("record");
 
@@ -256,7 +254,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
         {
 
             var key            = DkimKey.Make();
-            using var reporter = new Reporter("v=DMARC1; p=reject; pct=0; rua=mailto:dmarc@client.example", key.Record);
+            using var reporter = new Reporter("v=DMARC1; p=reject; t=y; rua=mailto:dmarc@client.example", key.Record);
             var directory      = Directory.CreateTempSubdirectory("hermod-dmarc-state-").FullName;
 
             try
@@ -269,14 +267,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
                 before.Record(evaluation, elsewhere);
                 before.Flush();
 
-                var report = XDocument.Parse(DmarcReportXml.Build(new DmarcAggregator(state, new QuietLogger()).Drain().Single(),
+                var report = Parsed(DmarcReportXml.Build(new DmarcAggregator(state, new QuietLogger()).Drain().Single(),
                                                                   "Hermod", "dmarc-reports@mx.hermod.test", "1"));
                 var record = report.Root?.Element("record");
 
                 Assert.Multiple(() => {
                     Assert.That(DkimResults(record),                               Is.EqualTo(new[] { "client.example test fail" }), report.ToString());
                     Assert.That(Value(record, "row/policy_evaluated/disposition"), Is.EqualTo("quarantine"),                         report.ToString());
-                    Assert.That(ReasonTypes(record),                               Is.EqualTo(new[] { "sampled_out" }),              report.ToString());
+                    Assert.That(ReasonTypes(record),                               Is.EqualTo(new[] { "policy_test_mode" }),         report.ToString());
                 });
 
             }
@@ -308,7 +306,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
                               "EnvelopeFrom":"client.example","SpfAuthScope":"mfrom","Count":3}}}}
                     """);
 
-                var report = XDocument.Parse(DmarcReportXml.Build(new DmarcAggregator(state, new QuietLogger()).Drain().Single(),
+                var report = Parsed(DmarcReportXml.Build(new DmarcAggregator(state, new QuietLogger()).Drain().Single(),
                                                                   "Hermod", "dmarc-reports@mx.hermod.test", "1"));
                 var record = report.Root?.Element("record");
 

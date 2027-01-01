@@ -296,7 +296,25 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
                                               CompressionMode.Decompress);
             using var reader = new StreamReader(gzip, Encoding.UTF8);
 
-            return XDocument.Parse(reader.ReadToEnd());
+            var report       = XDocument.Parse(reader.ReadToEnd());
+
+            // RFC 9990 §3.1.1.1: every element is in the DMARC namespace. The tests name them without it.
+            Assert.That(report.Descendants().Where(element => element.Name.Namespace != DmarcReportXml.Namespace), Is.Empty);
+
+            return WithoutNamespace(report);
+
+        }
+
+        private static XDocument WithoutNamespace(XDocument Report)
+        {
+
+            foreach (var element in Report.Descendants().ToArray())
+            {
+                element.Attributes().Where(attribute => attribute.IsNamespaceDeclaration).Remove();
+                element.Name = element.Name.LocalName;
+            }
+
+            return Report;
 
         }
 
@@ -381,8 +399,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
         }
 
 
-        [Test(Description = "RFC 7208 §2.4: a null reverse-path is checked on the HELO identity - RFC 7489 Appendix C: SPF scope \"helo\", and envelope_from, the RFC5321.MailFrom domain, empty")]
-        public async Task A_null_senders_SPF_result_has_the_scope_helo_and_no_envelope_from()
+        [Test(Description = "RFC 7208 §2.4: a null reverse-path is checked on the HELO identity - RFC 9990 §3.1.1: \"The only valid value for the \"scope\" element is \"mfrom\"\" - and envelope_from, the RFC5321.MailFrom domain, is empty")]
+        public async Task A_null_senders_SPF_result_has_the_HELO_domain_and_no_envelope_from()
         {
 
             using var reporter = new Reporter("v=DMARC1; p=reject; rua=mailto:dmarc@client.example");
@@ -392,14 +410,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
             Assert.Multiple(() => {
                 Assert.That(Value(record, "identifiers/envelope_from"),  Is.Empty);
                 Assert.That(Value(record, "auth_results/spf/domain"),    Is.EqualTo("client.example"), "the HELO identity");
-                Assert.That(Value(record, "auth_results/spf/scope"),     Is.EqualTo("helo"));
+                Assert.That(Value(record, "auth_results/spf/scope"),     Is.EqualTo("mfrom"));
                 Assert.That(Value(record, "auth_results/spf/result"),    Is.EqualTo("pass"));
             });
 
         }
 
 
-        [Test(Description = "RFC 7489 Appendix C: a record is the messages alike in its identifiers and auth_results - a null sender and a letter with the same SPF domain differ in envelope_from and scope")]
+        [Test(Description = "RFC 7489 Appendix C: a record is the messages alike in its identifiers and auth_results - a null sender and a letter with the same SPF domain differ in envelope_from")]
         public async Task A_null_sender_and_a_letter_are_two_records()
         {
 
@@ -408,8 +426,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
             var report = Xml((await reporter.Aggregate(await reporter.Evaluate(Letter(), MailFrom: "sender@client.example", Helo: "client.example"),
                                                        await reporter.Evaluate(Letter(), MailFrom: "",                      Helo: "client.example"))).Single());
 
-            Assert.That(report.Root!.Elements("record").Select(record => Value(record, "auth_results/spf/scope") + " " + Value(record, "row/count")),
-                        Is.EquivalentTo(new[] { "mfrom 1", "helo 1" }));
+            Assert.That(report.Root!.Elements("record").Select(record => Value(record, "identifiers/envelope_from") + " " + Value(record, "row/count")),
+                        Is.EquivalentTo(new[] { "client.example 1", " 1" }));
 
         }
 
@@ -479,49 +497,78 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
         }
 
 
-        [Test(Description = "RFC 7489 §7.2.1: \"Any reporting URI that includes a size limitation exceeded by the generated report ... MUST NOT be used\" - !10 is ten octets, and no error report fits either")]
-        public async Task A_destination_whose_size_limit_the_report_exceeds_receives_none()
+        [TestCase("!10",  TestName = "A size behind a report address is ignored: 10 octets")]
+        [TestCase("!1k",  TestName = "A size behind a report address is ignored: 1 kilobyte")]
+        [TestCase("!10m", TestName = "A size behind a report address is ignored: 10 megabytes")]
+        [TestCase("",     TestName = "A report address without a size gets the report (a guard)")]
+        [Description("RFC 9989 §4.8: \"Obsolete syntax, reporters should ignore the obs-dmarc-report-size if it is found in a DMARC Policy Record\"; RFC 9990 §3.5: \"An attempt MUST be made to deliver an aggregate report to every remaining URI\" - and there is no error report any more in its place")]
+        public async Task A_size_behind_a_report_address_is_ignored(String Size)
         {
 
-            using var reporter = new Reporter("v=DMARC1; p=reject; rua=mailto:dmarc@client.example!10");
-
-            Assert.That(await reporter.Aggregate(await reporter.Evaluate(Letter())), Is.Empty);
-
-        }
-
-
-        [Test(Description = "RFC 7489 §7.2.1: \"An attempt MUST be made to deliver an aggregate report to every remaining URI\" - the one whose limit, 10m, the report keeps to")]
-        public async Task Only_the_destination_whose_size_limit_the_report_keeps_to_receives_it()
-        {
-
-            using var reporter = new Reporter("v=DMARC1; p=reject; rua=mailto:small@client.example!10,mailto:large@client.example!10m");
-
-            var queued = await reporter.Aggregate(await reporter.Evaluate(Letter()));
-
-            Assert.That(queued.SelectMany(mail => mail.EnvelopeTo), Is.EqualTo(new[] { "large@client.example" }));
-
-        }
-
-
-        [Test(Description = "RFC 7489 §7.2.1: where \"all provided URIs specify size limits exceeded by the generated record, the Mail Receiver SHOULD send a short report (see Section 7.2.2)\" - with Report-Date, Report-Domain, Report-ID, Report-Size, Submitter and Submitting-URI")]
-        public async Task A_report_too_large_for_every_destination_is_announced_by_a_short_report()
-        {
-
-            using var reporter = new Reporter("v=DMARC1; p=reject; rua=mailto:dmarc@client.example!2k");
+            using var reporter = new Reporter($"v=DMARC1; p=reject; rua=mailto:dmarc@client.example{Size},mailto:other@client.example");
 
             // Four hundred sources: a report of some kilobytes, even gzipped.
             var evaluation = await reporter.Evaluate(Letter());
             var queued     = await reporter.Aggregate([.. Enumerable.Range(0, 400).Select(i => (evaluation, System.Net.IPAddress.Parse($"10.0.{i / 256}.{i % 256}")))]);
-            var mail       = queued.Single();
-            var report     = Headers(mail.MessageContent.Split("\r\n\r\n", 2)[1] + "\r\n");   // its body: fields as of a DSN
+
+            Assert.That(queued.SelectMany(mail => mail.EnvelopeTo), Is.EqualTo(new[] { "dmarc@client.example", "other@client.example" }));
+            Assert.That(queued.Select(mail => Xml(mail).Root!.Elements("record").Count()), Has.All.EqualTo(400));
+
+        }
+
+
+        [TestCase("aggregate", TestName = "Another customer of a registry is asked before it gets a report: aggregate")]
+        [TestCase("failure",   TestName = "Another customer of a registry is asked before it gets a report: failure")]
+        [Description("RFC 9990 §4, RFC 9991 §5: a destination whose Organizational Domain is another one has to consent - and below a record with psd=y every name is an organization of its own")]
+        public async Task Another_customer_of_a_registry_is_asked_before_it_gets_a_report(String Kind)
+        {
+
+            const String tag   = "mailto:dmarc@two.registry";
+
+            async Task<IReadOnlyList<QueuedMail>> Reports(params (String, String)[] Consent)
+            {
+                using var reporter = new Reporter("v=DMARC1; p=none",
+                                                  [ ("_dmarc.one.registry", $"v=DMARC1; p=reject; rua={tag}; ruf={tag}"), ("_dmarc.registry", "v=DMARC1; p=none; psd=y"), .. Consent ]);
+                var message        = Letter(From: "sender@one.registry");
+                var evaluation     = await reporter.Evaluate(message);
+                return Kind == "aggregate" ? await reporter.Aggregate(evaluation) : await reporter.FailureReport(evaluation, message);
+            }
+
+            Assert.That(await Reports(),                                                            Is.Empty);
+            Assert.That(await Reports(("one.registry._report._dmarc.two.registry", "v=DMARC1;")),   Has.Count.EqualTo(1));
+
+        }
+
+
+        [TestCase("; psd=y", 0, TestName = "The ruf of a public suffix gets no failure report")]
+        [TestCase("; psd=n", 1, TestName = "The ruf of an organization gets its failure reports: psd=n")]
+        [TestCase("",        1, TestName = "The ruf of an organization gets its failure reports: no psd")]
+        [Description("RFC 9991 §2: \"Report generators MUST NOT consider \"ruf\" tags in DMARC Policy Records that have a \"psd=y\" tag\"")]
+        public async Task The_ruf_of_a_public_suffix_gets_no_failure_report(String Psd, Int32 Reports)
+        {
+
+            using var reporter = new Reporter("v=DMARC1; p=none", ("_dmarc.registry", $"v=DMARC1; p=reject; ruf=mailto:ruf@registry{Psd}"));
+            var message        = Letter(From: "sender@one.registry");
+
+            Assert.That(await reporter.FailureReport(await reporter.Evaluate(message), message), Has.Count.EqualTo(Reports));
+
+        }
+
+
+        [Test(Description = "RFC 9990 §3.1.1.5: policy_published has np, testing and discovery_method, and the disposition of a message that passes an enforcing policy is pass (Appendix A)")]
+        public async Task The_report_has_the_tags_of_RFC_9989()
+        {
+
+            using var reporter = new Reporter("v=DMARC1; p=quarantine; np=reject; t=y; fo=1; rua=mailto:dmarc@client.example");
+
+            var report = Xml((await reporter.Aggregate(await reporter.Evaluate(Letter()))).Single());
 
             Assert.Multiple(() => {
-                Assert.That(mail.EnvelopeTo,                                   Is.EqualTo(new[] { "dmarc@client.example" }));
-                Assert.That(Headers(mail.MessageContent)["Content-Type"],      Does.StartWith("text/plain"));
-                Assert.That(report.Keys,                                       Is.SupersetOf(new[] { "Report-Date", "Report-Domain", "Report-ID", "Report-Size", "Submitter", "Submitting-URI" }));
-                Assert.That(report.GetValueOrDefault("Report-Domain"),         Is.EqualTo("client.example"));
-                Assert.That(Int64.Parse(report.GetValueOrDefault("Report-Size") ?? "0"), Is.GreaterThan(2048));
-                Assert.That(report.GetValueOrDefault("Submitting-URI"),        Is.EqualTo("mailto:dmarc@client.example"));
+                Assert.That(Value(report, "policy_published/np"),                       Is.EqualTo("reject"));
+                Assert.That(Value(report, "policy_published/testing"),                  Is.EqualTo("y"));
+                Assert.That(Value(report, "policy_published/discovery_method"),         Is.EqualTo("treewalk"));
+                Assert.That(Value(report, "policy_published/fo"),                       Is.Null.Or.EqualTo("0"), "of no meaning without a ruf (RFC 9989 §4.7)");
+                Assert.That(Value(report, "record/row/policy_evaluated/disposition"),   Is.EqualTo("pass"));
             });
 
         }

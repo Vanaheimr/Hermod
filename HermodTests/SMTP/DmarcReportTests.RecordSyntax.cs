@@ -33,66 +33,25 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
     public partial class DmarcReportTests
     {
 
-        #region V-42: a pct= outside its syntax is 100
+        #region V-49: pct= is no tag any more
 
-        [TestCase("-1",   TestName = "A pct outside its syntax is 100: p=reject rejects (pct=-1)")]
-        [TestCase("-100", TestName = "A pct outside its syntax is 100: p=reject rejects (pct=-100)")]
-        [TestCase("+0",   TestName = "A pct outside its syntax is 100: p=reject rejects (pct=+0)")]
-        [TestCase("0050", TestName = "A pct outside its syntax is 100: p=reject rejects (pct=0050, four digits)")]
-        [TestCase("150",  TestName = "A pct outside its syntax is 100: p=reject rejects (pct=150, over 100)")]
-        [TestCase("abc",  TestName = "A pct outside its syntax is 100: p=reject rejects (pct=abc)")]
-        [Description("RFC 7489 §6.4: dmarc-percent = \"pct\" *WSP \"=\" *WSP 1*3DIGIT; §6.3: \"plain-text integer between 0 and 100, inclusive; OPTIONAL; default is 100\" - a failing message under p=reject is rejected")]
-        public async Task A_pct_outside_its_syntax_is_100(String Pct)
+        [TestCase("0",    TestName = "A pct takes no message out of the policy: pct=0")]
+        [TestCase("50",   TestName = "A pct takes no message out of the policy: pct=50")]
+        [TestCase("100",  TestName = "A pct takes no message out of the policy: pct=100")]
+        [TestCase("-1",   TestName = "A pct takes no message out of the policy: pct=-1")]
+        [TestCase("abc",  TestName = "A pct takes no message out of the policy: pct=abc")]
+        [Description("RFC 9989 §9.3 has pct among the tags that are \"historic\", and §4.7: \"unknown tags MUST be ignored\" - a failing message under p=reject is one for p=reject, and the report has no pct")]
+        public async Task A_pct_takes_no_message_out_of_the_policy(String Pct)
         {
 
             using var reporter = new Reporter($"v=DMARC1; p=reject; pct={Pct}; rua=mailto:dmarc@client.example");
 
-            var evaluation = await reporter.Evaluate(Letter(), Client: elsewhere);
-
-            Assert.Multiple(() => {
-                Assert.That(evaluation.Failed,       Is.True);
-                Assert.That(evaluation.Percent,      Is.EqualTo(100));
-                Assert.That(evaluation.Disposition,  Is.EqualTo(DmarcDisposition.Reject));
-            });
-
-        }
-
-
-        [TestCase("0",   0,   TestName = "A pct of one to three digits is read: pct=0")]
-        [TestCase("000", 0,   TestName = "A pct of one to three digits is read: pct=000")]
-        [TestCase("50",  50,  TestName = "A pct of one to three digits is read: pct=50")]
-        [TestCase("100", 100, TestName = "A pct of one to three digits is read: pct=100")]
-        [Description("RFC 7489 §6.3, §6.4 (a guard): pct= of 1*3DIGIT, 0 to 100, is the percentage")]
-        public async Task A_pct_of_one_to_three_digits_is_read(String Pct, Int32 Expected)
-        {
-
-            using var reporter = new Reporter($"v=DMARC1; p=reject; pct={Pct}; rua=mailto:dmarc@client.example");
-
-            Assert.That((await reporter.Evaluate(Letter(), Client: elsewhere)).Percent, Is.EqualTo(Expected));
-
-        }
-
-
-        [Test(Description = "RFC 7489 §6.6.4 (a guard): pct=0 samples no message - under p=reject the failing one is quarantined")]
-        public async Task Under_pct_0_a_failing_message_is_quarantined()
-        {
-
-            using var reporter = new Reporter("v=DMARC1; p=reject; pct=0; rua=mailto:dmarc@client.example");
-
-            Assert.That((await reporter.Evaluate(Letter(), Client: elsewhere)).Disposition, Is.EqualTo(DmarcDisposition.Quarantine));
-
-        }
-
-
-        [Test(Description = "RFC 7489 Appendix C: policy_published says the pct in effect - of pct=-1, the default, 100")]
-        public async Task The_published_policy_of_a_pct_outside_its_syntax_says_100()
-        {
-
-            using var reporter = new Reporter("v=DMARC1; p=reject; pct=-1; rua=mailto:dmarc@client.example");
+            for (var i = 0; i < 10; i++)
+                Assert.That((await reporter.Evaluate(Letter(), Client: elsewhere)).Disposition, Is.EqualTo(DmarcDisposition.Reject));
 
             var report = Xml((await reporter.Aggregate(await reporter.Evaluate(Letter(), Client: elsewhere))).Single());
 
-            Assert.That(Value(report, "policy_published/pct"), Is.EqualTo("100"), report.ToString());
+            Assert.That(Value(report, "policy_published/pct"), Is.Null, report.ToString());
 
         }
 
