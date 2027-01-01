@@ -21,6 +21,7 @@ using System.IO.Pipelines;
 
 using NUnit.Framework;
 
+using org.GraphDefined.Vanaheimr.Hermod.Tests;
 using org.GraphDefined.Vanaheimr.Hermod.SSH;
 
 #endregion
@@ -283,6 +284,48 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
                 });
 
             }
+
+        }
+
+        #endregion
+
+        #region Closing_Cuts_Off_What_A_Cancelled_Send_Left
+
+        /// <summary>
+        /// A send to a peer that takes nothing more is cancelled: nothing is in flight any more, but the
+        /// packet is still in the pipe, and completing the writer of a socket's pipe writes it first,
+        /// without a token. Whoever closed the connection waited for that for ever.
+        /// </summary>
+        [Test]
+        [CancelAfter(20000)]
+        public async Task Closing_Cuts_Off_What_A_Cancelled_Send_Left(CancellationToken CancellationToken)
+        {
+
+            var clientToServer  = new Pipe();
+            var serverToClient  = new Pipe();
+            var stream          = new StandingStream(clientToServer.Writer.AsStream());
+
+            var clientPipe      = new DuplexPipe(serverToClient.Reader, PipeWriter.Create(stream)) { Abort = stream.Dispose };
+            var serverPipe      = new DuplexPipe(clientToServer.Reader, serverToClient.Writer);
+
+            var clientTask      = SshTransport.ClientHandshakeAsync(clientPipe, VerifyHostKey: SshHostKeyVerification.AcceptAnyUnsafe).AsTask();
+            var serverTask      = SshTransport.ServerHandshakeAsync(serverPipe, Ed25519KeyPair.Generate()).AsTask();
+
+            using var client    = await clientTask;
+            using var server    = await serverTask;
+            using var cut       = new CancellationTokenSource();
+
+            stream.Stand();
+
+            var sending         = client.SendPacketAsync(new Byte[] { 94, 1, 2, 3 }, cut.Token).AsTask();
+
+            await stream.Stuck.WaitAsync(CancellationToken);
+            await cut.CancelAsync();
+
+            Assert.That(async () => await sending, Throws.InstanceOf<OperationCanceledException>());
+
+            Assert.That(async () => await client.CloseOutputAsync(TimeSpan.FromMilliseconds(300)).AsTask().WaitAsync(TimeSpan.FromSeconds(10), CancellationToken),
+                        Throws.Nothing);
 
         }
 

@@ -154,6 +154,8 @@ charging station tells its CSMS with a security event once it is connected again
 ## The end
 
 - A side that ends the connection sends **CLOSE** and closes the channel. Nothing follows a CLOSE.
+  - Hermod waits for the CLOSE to leave only while the other side takes anything: after 30 s
+    (`CloseTimeout`) without, it closes the channel without one.
 - A side that receives a CLOSE answers with its own CLOSE carrying the same code, where it has sent
   none yet, and closes the channel.
 - A server that stops sends CLOSE `1001` (going away).

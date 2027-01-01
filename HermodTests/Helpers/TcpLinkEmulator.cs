@@ -142,6 +142,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests
                 }
             }
 
+            /// <summary>
+            /// Nobody waits for room any more: there is nobody left to send to.
+            /// </summary>
+            public void Open()
+            {
+
+                lock (sync)
+                    onTheWay = Int64.MinValue / 2;
+
+                room.Release();
+
+            }
+
             public void OnSent(Int32 Bytes)
             {
                 lock (sync)
@@ -206,7 +219,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests
         private readonly List<Task>               connections   = [];
         private readonly List<Socket>             sockets       = [];
         private readonly Object                   sync          = new ();
+        private readonly TaskCompletionSource     standing      = new (TaskCreationOptions.RunContinuationsAsynchronously);
         private          Task?                    accepting;
+        private volatile Boolean                  stands;
         private          Int32                    accepted;
         private          Int64                    lostUp;
         private          Int64                    lostDown;
@@ -288,6 +303,18 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests
         #endregion
 
 
+        #region Stand()
+
+        /// <summary>
+        /// From here on nothing arrives any more, in either direction, and no connection is closed: a
+        /// link that was cut somewhere on the way. What is sent fills the sender's buffers.
+        /// </summary>
+        public void Stand()
+            => stands = true;
+
+        #endregion
+
+
         #region (private) AcceptAsync(CancellationToken)
 
         private async Task AcceptAsync(CancellationToken CancellationToken)
@@ -346,13 +373,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests
 
             var window    = new CongestionWindow(Direction);
             var segments  = Channel.CreateUnbounded<(TimeSpan Arrival, Byte[] Data)>(new UnboundedChannelOptions { SingleReader = true, SingleWriter = true });
-            var delivery  = DeliverAsync(segments.Reader, To, window, CancellationToken);
+            var delivery  = DeliverAsync(segments.Reader, From, To, window, CancellationToken);
             var last      = TimeSpan.Zero;
             var buffer    = new Byte[Direction.SegmentSize];
 
             try
             {
-                while (true)
+                while (!delivery.IsCompleted)
                 {
 
                     await window.WaitForRoomAsync(CancellationToken).ConfigureAwait(false);
@@ -405,9 +432,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests
 
         #endregion
 
-        #region (private) DeliverAsync(Segments, To, Window, CancellationToken)
+        #region (private) DeliverAsync(Segments, From, To, Window, CancellationToken)
 
         private async Task DeliverAsync(ChannelReader<(TimeSpan Arrival, Byte[] Data)>  Segments,
+                                        Socket                                           From,
                                         Socket                                           To,
                                         CongestionWindow                                 Window,
                                         CancellationToken                                CancellationToken)
@@ -422,6 +450,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests
                     if (wait > TimeSpan.Zero)
                         await Task.Delay(wait, CancellationToken).ConfigureAwait(false);
 
+                    if (stands)
+                        await standing.Task.WaitAsync(CancellationToken).ConfigureAwait(false);
+
                     await To.SendAsync(data, SocketFlags.None, CancellationToken).ConfigureAwait(false);
 
                     Window.OnDelivered(data.Length);
@@ -429,8 +460,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests
                 }
             }
             catch (OperationCanceledException) { }
-            catch (SocketException)            { }
-            catch (ObjectDisposedException)    { }
+
+            // The other end is gone. The sender is told so, as TCP would with a reset: read no further
+            // and left open, its connection stood, and whoever closed it waited for it to take the rest.
+            catch (Exception exception) when (exception is SocketException or ObjectDisposedException)
+            {
+                From.Dispose();
+                Window.Open();
+            }
         }
 
         #endregion

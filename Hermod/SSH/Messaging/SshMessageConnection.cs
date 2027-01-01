@@ -18,6 +18,7 @@
 #region Usings
 
 using System.Text;
+using System.Diagnostics;
 using System.Collections.Concurrent;
 using System.Security.Cryptography;
 
@@ -303,6 +304,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
         #region Data
 
+        /// <summary>
+        /// How long a peer that takes nothing more is waited for when the connection is closed: 30 seconds.
+        /// It gives its window back a megabyte at a time, and on a slow link that is a while.
+        /// </summary>
+        public  static readonly TimeSpan                             DefaultCloseTimeout  = TimeSpan.FromSeconds(30);
+
+        // How long the channel's own close has to leave, once the connection is given up or done with.
+        private static readonly TimeSpan                             ChannelCloseTimeout  = TimeSpan.FromSeconds(2);
+
         private static readonly UTF8Encoding                         StrictUTF8  = new (encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
         private readonly ASshMessageEndpoint                         endpoint;
@@ -395,6 +405,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
         /// <inheritdoc/>
         public SshMessageCloseInfo?  CloseInfo          => closeInfo;
+
+        /// <summary>
+        /// How long <see cref="Close"/> waits for a peer that takes nothing more.
+        /// </summary>
+        public TimeSpan              CloseTimeout       { get; init; } = DefaultCloseTimeout;
 
         /// <summary>
         /// Fires once the connection has ended.
@@ -527,6 +542,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         /// End the connection: a CLOSE frame with the given code and reason, and the channel is closed.
         /// The other side's CLOSE in answer is not waited for - the channel's own close is a handshake.
         /// </summary>
+        /// <remarks>
+        /// The CLOSE waits behind the message being sent, and for the peer's window. Where the peer takes
+        /// nothing at all for the <see cref="CloseTimeout"/>, the connection ends without one
+        /// (<see cref="AbortAsync"/>), and the message being sent is not sent.
+        /// </remarks>
         /// <param name="Code">Why.</param>
         /// <param name="Reason">An optional text for the other side.</param>
         /// <param name="CancellationToken">An optional cancellation token.</param>
@@ -541,7 +561,24 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
             if (closeInfo is null)
                 closeInfo = new SshMessageCloseInfo(Code, Reason, ByPeer: false);
 
-            await SendFrameAsync(SshMessageFrameType.Close, SshMessageFraming.EncodeClose(Code, Reason), CancellationToken).ConfigureAwait(false);
+            var closing   = SendFrameAsync(SshMessageFrameType.Close, SshMessageFraming.EncodeClose(Code, Reason), CancellationToken);
+            var poll      = CloseTimeout < TimeSpan.FromSeconds(1) ? CloseTimeout : TimeSpan.FromSeconds(1);
+            var taken     = Channel.BytesSent;
+            var since     = Stopwatch.GetTimestamp();
+
+            while (await Task.WhenAny(closing, Task.Delay(poll)).ConfigureAwait(false) != closing)
+            {
+
+                if (Channel.BytesSent is var now && now != taken)
+                {
+                    taken = now;
+                    since = Stopwatch.GetTimestamp();
+                }
+
+                else if (Stopwatch.GetElapsedTime(since) >= CloseTimeout)
+                    break;
+
+            }
 
             await EndAsync().ConfigureAwait(false);
 
@@ -810,9 +847,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
             if (Interlocked.Exchange(ref ended, 1) != 0)
                 return;
 
+            // Nor is this waited for without a limit: where the link stands, not even a close gets away.
             try
             {
-                await Channel.CloseAsync(CancellationToken.None).ConfigureAwait(false);
+                await Channel.CloseAsync(CancellationToken.None).AsTask().WaitAsync(ChannelCloseTimeout).ConfigureAwait(false);
             }
             catch
             { }
