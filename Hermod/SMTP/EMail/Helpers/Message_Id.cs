@@ -443,7 +443,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
         /// <param name="MessageId">An object to compare with.</param>
         public Int32 CompareTo(Message_Id MessageId)
 
-            => String.Compare(ToString(), MessageId.ToString(), StringComparison.OrdinalIgnoreCase);
+            => String.Compare(ToString(), MessageId.ToString(), StringComparison.Ordinal);
 
         #endregion
 
@@ -476,14 +476,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
         #region Equals(MessageId)
 
         /// <summary>
-        /// Compares two MessageIds for equality.
+        /// Compares two MessageIds for equality: they are one id when every character of them is the
+        /// same. RFC 5322 §3.6.4: "A message identifier pertains to exactly one version of a
+        /// particular message", and whoever made two that differ in a capital made them for two.
         /// </summary>
         /// <param name="MessageId">A message identification to compare with.</param>
         /// <returns>True if both match; False otherwise.</returns>
         public Boolean Equals(Message_Id MessageId)
 
-            => RandomPart.ToLower().Equals(MessageId.RandomPart.ToLower()) &&
-               DomainPart.ToLower().Equals(MessageId.DomainPart.ToLower());
+            => String.Equals(RandomPart, MessageId.RandomPart, StringComparison.Ordinal) &&
+               String.Equals(DomainPart, MessageId.DomainPart, StringComparison.Ordinal);
 
         #endregion
 
@@ -496,8 +498,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
         /// </summary>
         public override Int32 GetHashCode()
 
-            => RandomPart.GetHashCode() ^
-               DomainPart.GetHashCode();
+            => HashCode.Combine(RandomPart, DomainPart);
 
         #endregion
 

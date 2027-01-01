@@ -110,6 +110,27 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
         }
 
+        /// <summary>
+        /// The address of an ORCPT, addr-type ";" address, as it is written into an Original-Recipient
+        /// field: decoded from xtext (RFC 3461 §4) - but for the UTF-8 address type, which "avoids the
+        /// need to use the xtext encoding" (RFC 6533 §3) and has "\x{HEXPOINT}" for what an ORCPT may
+        /// not have; those are decoded where the field may be in UTF-8, and only there.
+        /// </summary>
+        /// <param name="Utf8">Whether the field may be in UTF-8.</param>
+        internal static String OriginalAddressOf(String Orcpt, Boolean Utf8)
+        {
+
+            var semicolon  = Orcpt.IndexOf(';');
+            var address    = Orcpt[(semicolon + 1)..].Trim();
+
+            return !Orcpt[..Math.Max(semicolon, 0)].Trim().Equals("utf-8", StringComparison.OrdinalIgnoreCase)
+                       ? DecodeXtext(address)
+                       : Utf8
+                             ? DsnCommands.Utf8AddressOf(address)
+                             : address;
+
+        }
+
         private static DsnNotify ParseNotifyValue(string value)
         {
             if (value.Equals("NEVER", StringComparison.OrdinalIgnoreCase))

@@ -65,7 +65,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
             {
                 if (!mx.TryGetValue(Name, out var list))
                     mx[Name] = list = [];
-                list.Add(new MX(DomainName.Parse(Name), DNSQueryClasses.IN, TimeSpan.FromMinutes(5), Preference, DomainName.Parse(Host)));
+                list.Add(new MX(DomainName.Parse(Name), DNSQueryClasses.IN, TimeSpan.FromMinutes(5), Preference, DomainName.ParseLenient(Host)));
                 return this;
             }
 
@@ -207,6 +207,24 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
                 Assert.That(none.Status,              Is.EqualTo(SendStatus.PermFail), "two MX hosts, NXDOMAIN and no records");
                 Assert.That(none.ResponseText,        Does.StartWith("5.4.4 "));
                 Assert.That(implicitMx.Status,        Is.EqualTo(SendStatus.PermFail), "the implicit MX without an address");
+            });
+
+        }
+
+        [TestCase("mx_1.next.example")]
+        [TestCase("_mx.next.example")]
+        [Test(Description = "RFC 2181 §11: \"Implementations of the DNS protocols must not place any restrictions on the labels that can be used\" - an MX host with an underscore in its name is no host name, and has an address as any other: it is asked for, and the message does not bounce when the lookup fails for now")]
+        public async Task An_MX_host_with_an_underscore_is_looked_up(String Host)
+        {
+
+            var dns    = new ZoneDNS().Mx("next.example", 10, Host).
+                                       Error(Host, DNSResourceRecordTypes.A).
+                                       Error(Host, DNSResourceRecordTypes.AAAA);
+            var result = await Send(dns);
+
+            Assert.Multiple(() => {
+                Assert.That(dns.LookedUpAddressOf(Host),  Is.True);
+                Assert.That(result.Status,                Is.EqualTo(SendStatus.TempFail), result.ResponseText);
             });
 
         }

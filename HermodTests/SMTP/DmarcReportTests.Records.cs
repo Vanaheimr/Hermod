@@ -326,6 +326,27 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
         #endregion
 
+
+        #region R-36: the address of the client, without a zone
+
+        [TestCase("fe80::1%3",           "fe80::1")]
+        [TestCase("2001:db8::25",        "2001:db8::25")]
+        [TestCase("::ffff:192.0.2.25",   "192.0.2.25")]
+        [TestCase("192.0.2.25",          "192.0.2.25")]
+        [Test(Description = "RFC 9990 §3.1.1.8: source_ip is \"The connecting IP address. IPv4address or IPv6address as defined in Section 3.2.2 of [RFC3986]\" - which has no zone: the number of an interface of this host means nothing to anybody else")]
+        public async Task The_source_ip_has_no_zone(String Client, String SourceIp)
+        {
+
+            using var reporter = new Reporter("v=DMARC1; p=none; rua=mailto:dmarc@client.example");
+
+            var record = Xml((await reporter.Aggregate((await reporter.Evaluate(Letter()), System.Net.IPAddress.Parse(Client)))).Single()).Root?.Element("record");
+
+            Assert.That(record?.Element("row")?.Element("source_ip")?.Value, Is.EqualTo(SourceIp), record?.ToString());
+
+        }
+
+        #endregion
+
     }
 
 }

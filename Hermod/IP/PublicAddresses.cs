@@ -149,14 +149,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod
         /// <param name="Host">A host name, an IP address, or an SMTP address literal.</param>
         /// <param name="DNSClient">The DNS client a host name is resolved with.</param>
         /// <param name="CancellationToken">A cancellation token.</param>
+        /// <param name="AnyName">Whether a name of the DNS that is no host name is looked up as well.</param>
         /// <exception cref="DNS.NameResolutionException">A host name without a DNS client, or one it found no address for.</exception>
         public static async Task<NetAddress[]> ResolveAsync(String             Host,
                                                            DNS.IDNSClient?    DNSClient,
-                                                           CancellationToken  CancellationToken   = default)
+                                                           CancellationToken  CancellationToken   = default,
+                                                           Boolean            AnyName             = false)
 
             => TryParseLiteral(Host, out var literal)
                    ? [ literal ]
-                   : [.. await DNS.NameResolution.ResolveAsync(Host, DNSClient, CancellationToken)];
+                   : [.. await DNS.NameResolution.ResolveAsync(Host, DNSClient, CancellationToken, AnyName)];
 
         #endregion
 

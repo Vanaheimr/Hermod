@@ -127,9 +127,6 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         private static Boolean Certified(TLSA record, X509Certificate2 Leaf, X509Chain? Chain, ILogger Logger)
         {
 
-            if (Chain is null)
-                return false;
-
             // RFC 5280 §4.2.1.12, of the extended key usage: "If the extension is present, then the
             // certificate MUST only be used for one of the purposes indicated" - id-kp-serverAuth, or
             // the anyExtendedKeyUsage of a CA that "does not wish to restrict usages of the key". The
@@ -140,12 +137,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                 return false;
             }
 
-            var known   = Chain.ChainElements.Select(element => element.Certificate).
-                                Concat(Chain.ChainPolicy.ExtraStore).
-                                ToList();
+            var known   = Chain is null
+                              ? []
+                              : Chain.ChainElements.Select(element => element.Certificate).
+                                      Concat(Chain.ChainPolicy.ExtraStore).
+                                      ToList();
 
-            foreach (var anchor in known.Where(certificate => SelectedDataMatches(record, certificate)).
-                                         DistinctBy(certificate => certificate.Thumbprint))
+            var anchors = known.Where(certificate => SelectedDataMatches(record, certificate)).ToList();
+
+            // A server that does not send the anchor along, and a record that has it.
+            if (anchors.Count == 0 && AnchorOf(record, Leaf, known, Logger) is { } published)
+                anchors.Add(published);
+
+            foreach (var anchor in anchors.DistinctBy(certificate => certificate.Thumbprint))
             {
 
                 using var path = new X509Chain();
@@ -177,6 +181,76 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             }
 
             return false;
+
+        }
+
+        /// <summary>
+        /// The trust anchor a DANE-TA(2) record has in it, not a digest of: the certificate of a
+        /// Cert(0) Full(0) record, or one for the key of an SPKI(1) Full(0) record.
+        /// </summary>
+        /// <remarks>
+        /// RFC 7671 §5.2.2: "DANE-TA(2) Cert(0) Full(0)" is "the only type of DANE-TA(2) record for
+        /// which the client MUST be able to verify the server's certificate chain even if the TA
+        /// certificate appears only in DNS and is absent from the TLS handshake server certificate
+        /// message". Of SPKI(1) Full(0), §5.2.3: "it is RECOMMENDED that clients check to see whether
+        /// or not the topmost certificate in the chain is signed by the provided public key". The
+        /// platform verifies a certificate with that of its issuer, so the key is given one: with the
+        /// issuer's name of the topmost certificate, and a signature that is none - it is the trust
+        /// anchor, and nothing of it but its name and its key is looked at (RFC 5280 §6.1.1).
+        /// </remarks>
+        private static X509Certificate2? AnchorOf(TLSA record, X509Certificate2 Leaf, IReadOnlyList<X509Certificate2> Known, ILogger Logger)
+        {
+
+            if ((TLSA_MatchingType) record.MatchingType != TLSA_MatchingType.Full)
+                return null;
+
+            try
+            {
+
+                if ((TLSA_Selector) record.Selector == TLSA_Selector.FullCertificate)
+                    return X509CertificateLoader.LoadCertificate(record.CertificateAssociationData);
+
+                if ((TLSA_Selector) record.Selector != TLSA_Selector.SubjectPublicKeyInfo)
+                    return null;
+
+                // The topmost certificate the server sent: the last whose issuer it did not send.
+                var top = Leaf;
+                for (var i = 0; i < 16; i++)
+                {
+                    var issuer = Known.FirstOrDefault(certificate => certificate.SubjectName.RawData.AsSpan().SequenceEqual(top.IssuerName.RawData) &&
+                                                                     !certificate.RawDataMemory.Span.SequenceEqual(top.RawDataMemory.Span));
+                    if (issuer is null)
+                        break;
+                    top = issuer;
+                }
+
+                using var nobody = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+                var request      = new CertificateRequest(top.IssuerName,
+                                                          PublicKey.CreateFromSubjectPublicKeyInfo(record.CertificateAssociationData, out _),
+                                                          HashAlgorithmName.SHA256);
+
+                request.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
+
+                // What the topmost certificate says of the one it was issued with (RFC 5280 §4.2.1.1).
+                var issuedWith = top.Extensions.OfType<X509AuthorityKeyIdentifierExtension>().FirstOrDefault();
+
+                if (issuedWith?.KeyIdentifier is { } keyIdentifier)
+                    request.CertificateExtensions.Add(new X509SubjectKeyIdentifierExtension(keyIdentifier.Span, false));
+
+                return request.Create(issuedWith?.NamedIssuer ?? top.IssuerName,
+                                      X509SignatureGenerator.CreateForECDsa(nobody),
+                                      DateTimeOffset.UtcNow.AddDays(-1),
+                                      DateTimeOffset.UtcNow.AddDays(1),
+                                      issuedWith?.SerialNumber is { Length: > 0 } serialNumber
+                                          ? serialNumber.ToArray()
+                                          : RandomNumberGenerator.GetBytes(8));
+
+            }
+            catch (Exception e) when (e is CryptographicException or ArgumentException)
+            {
+                Logger.Log(LogLevel.Warning, $"DANE: the DANE-TA record has no usable trust anchor in it: {e.Message}");
+                return null;
+            }
 
         }
 

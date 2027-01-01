@@ -179,6 +179,22 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
         }
 
+
+        [TestCase( "utf-8;jörg+a@example.test",            @"utf-8;j\x{F6}rg\x{2B}a@example.test")]
+        [TestCase(@"utf-8;j\x{F6}rg\x{2B}a@example.test",  @"utf-8;j\x{F6}rg\x{2B}a@example.test")]
+        [TestCase( "rfc822;joerg+a@example.test",           "rfc822;joerg+a@example.test")]
+        [Test(Description = "RFC 8098 §3.2.3: the Original-Recipient of the message \"MUST be included\"; RFC 6533 §3: in a 7-bit transport environment the utf-8-address form \"MUST NOT be used\" - \"utf-8-addr-xtext MUST be used instead\"")]
+        public void A_confirmed_receipt_returns_an_Original_Recipient_in_UTF_8_in_its_7_bit_form(String Field, String Expected)
+        {
+
+            var message = MimeMessage.Parse(Encoding.UTF8.GetBytes($"Original-Recipient: {Field}\r\n" +
+                                                                   "From: bernd@example.net\r\nTo: anna@example.test\r\nMessage-ID: <1@example.net>\r\n" +
+                                                                   "Disposition-Notification-To: bernd@example.net\r\nSubject: x\r\n\r\nx\r\n"));
+
+            Assert.That(Report(message), Does.Contain($"Original-Recipient: {Expected}\r\n"));
+
+        }
+
     }
 
 }

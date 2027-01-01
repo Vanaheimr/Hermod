@@ -96,6 +96,28 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
         #endregion
 
 
+        #region ORCPT in a report
+
+        [TestCase("jörg@sink.example",  "utf-8;j\\x{F6}rg\\x{2B}a@sink.example",  "utf-8; jörg+a@sink.example")]
+        [TestCase("jörg@sink.example",  "utf-8;\\x{D800}x@sink.example",           "utf-8; \\x{D800}x@sink.example")]
+        [TestCase("jörg@sink.example",  "utf-8;jörg@sink.example",                 "utf-8; jörg@sink.example")]
+        [TestCase("jörg@sink.example",  "rfc822;joerg+2Ba@sink.example",           "rfc822; joerg+a@sink.example")]
+        [TestCase("joe@sink.example",   "utf-8;j\\x{F6}rg@sink.example",           "utf-8; j\\x{F6}rg@sink.example")]
+        [Test(Description = "RFC 6533 §3: in a message/global-delivery-status \"the utf-8-addr-xtext form of the UTF-8 address type SHOULD be converted to the utf-8-address form (see the ABNF below) by removing the unitext encoding\" - and in a message/delivery-status the 7-bit form stays")]
+        public void The_Original_Recipient_of_a_report(String Recipient, String Orcpt, String Field)
+        {
+
+            var report = new DsnGenerator(new SMTPServerConfig { Hostname = "relay.hermod.test" }).
+                             Generate("sender@client.example", null, null, DateTimeOffset.UtcNow, "Subject: test\r\n\r\nbody\r\n",
+                                      [ new DsnRecipient(Recipient, DsnAction.Failed, "5.1.1", OriginalRecipient: Orcpt) ]);
+
+            Assert.That(report, Does.Contain($"\r\nOriginal-Recipient: {Field}\r\n"));
+
+        }
+
+        #endregion
+
+
         #region The report of an SMTPUTF8 message
 
         private static String Report(String Recipient, String Message, DsnRet? Ret = null)

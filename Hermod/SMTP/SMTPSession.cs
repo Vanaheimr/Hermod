@@ -2237,7 +2237,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                 return null;
 
             var addressType  = orcpt[..semicolon].Trim();
-            var address      = DsnParser.DecodeXtext(orcpt[(semicolon + 1)..].Trim());
+
+            // RFC 6533 §5: "a delivery agent writing a UTF-8 header message in native format SHOULD
+            // convert the utf-8-addr-xtext or the utf-8-addr-unitext form of a UTF-8 address type in
+            // the ORCPT parameter to the corresponding utf-8-address form".
+            var address      = DsnParser.OriginalAddressOf(orcpt, _smtpUtf8);
 
             // xtext carries any octet: a CR LF in it would end the field and begin one the client chose.
             if (address.Length == 0 || address.Any(Char.IsControl))
@@ -2422,8 +2426,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
             var reverseDns   = reverseName is not null && Domain.IsMatch(reverseName)
                                    ? reverseName
                                    : "unknown";
+            // Without the zone of a link-local address, "fe80::1%3": RFC 5321 §4.1.3 has none in an
+            // address literal, and the number is one of an interface of this host.
             var addrLiteral  = _clientIp.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6
-                                   ? $"[IPv6:{_clientIp}]"
+                                   ? $"[IPv6:{AddressLiteralText(_clientIp)}]"
                                    : $"[{_clientIp}]";
             // RFC 5321 §4.4: Extended-Domain = Domain / ( Domain FWS "(" TCP-info ")" ) /
             // ( address-literal FWS "(" TCP-info ")" ), and TCP-info is "Information derived by
@@ -2749,7 +2755,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
 
         }
 
-        private static System.Net.IPAddress Plain(System.Net.IPAddress Address)
+        /// <summary>
+        /// The address as it goes into an address literal: with no zone (RFC 5321 §4.1.3).
+        /// </summary>
+        internal static String AddressLiteralText(System.Net.IPAddress Address)
+            => new System.Net.IPAddress(Address.GetAddressBytes()).ToString();
+
+        internal static System.Net.IPAddress Plain(System.Net.IPAddress Address)
 
             => Address.IsIPv4MappedToIPv6
                    ? Address.MapToIPv4()
@@ -2848,20 +2860,23 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
         private async Task SendResponseAsync(int code, string message, bool multiline = false)
         {
             var separator = multiline ? '-' : ' ';
-            var response = $"{code}{separator}{WithoutControls(message)}";
+            var response = $"{code}{separator}{TextString(message)}";
             logger.Log(LogLevel.Debug, $"S: {response}");
             await _writer.WriteLineAsync(response);
         }
 
         /// <summary>
-        /// The text of a reply with a "?" in the place of every control character: RFC 5321 §4.2
-        /// has textstring = 1*(%d09 / %d32-126). A reply that says what is wrong with a command
-        /// repeats a piece of it, and so whatever octets the client had put there.
+        /// The text of a reply with a "?" in the place of every character that is none of a reply's:
+        /// RFC 5321 §4.2 has textstring = 1*(%d09 / %d32-126). A reply that says what is wrong with a
+        /// command repeats a piece of it, and so whatever octets the client had put there. With
+        /// SMTPUTF8 as well, RFC 6531 §3.7.4.2: "SMTPUTF8-aware SMTP servers MUST NOT include
+        /// non-ASCII characters in replies except in the limited cases specifically permitted in this
+        /// section" - a 251 or 551, and a VRFY or EXPN with SMTPUTF8, none of which is answered here.
         /// </summary>
-        private static String WithoutControls(String Text)
+        private static String TextString(String Text)
 
-            => Text.Any(character => Char.IsControl(character) && character != '\t')
-                   ? String.Concat(Text.Select(character => Char.IsControl(character) && character != '\t' ? '?' : character))
+            => Text.Any(character => character is not ('\t' or >= ' ' and <= '~'))
+                   ? String.Concat(Text.EnumerateRunes().Select(rune => rune.Value is '\t' or >= ' ' and <= '~' ? (Char) rune.Value : '?'))
                    : Text;
 
         private async Task<SMTPLine?> ReadLineAsync(Int32 maxLength, CancellationToken ct)

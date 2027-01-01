@@ -80,7 +80,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
         public LocalDelivery                         LocalDelivery
             => new (serverConfig.IsLocalDomain, _storage);
 
-        private readonly ConcurrentBag<Task>         _sessionTasks = [];
+        private readonly ConcurrentDictionary<Task, Boolean>  _sessionTasks = new();
         private readonly CancellationTokenSource     _cts = new();
 
         /// <param name="recipientValidator">Decides at RCPT whether a recipient on a local domain
@@ -393,7 +393,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                         // (RFC 5321 §3.1) - away from this loop, which goes on accepting.
                         if (rateLimitResult == RateLimitResult.Blacklisted)
                         {
-                            _sessionTasks.Add(RefuseAsync(client, ct));
+                            Track(RefuseAsync(client, ct));
                             continue;
                         }
 
@@ -443,7 +443,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
 
                     var task      = session.HandleAsync(ct);
 
-                    _sessionTasks.Add(task);
+                    Track(task);
 
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -455,6 +455,25 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                     _logger.Log(LogLevel.Error, $"Accept error: {ex.Message}");
                 }
             }
+        }
+
+        /// <summary>
+        /// The sessions, and refusals, that are not over: what Stop waits for. One that is over is
+        /// forgotten - a server runs for months, and each of its sessions would stay in memory.
+        /// </summary>
+        internal Int32 SessionsUnderWay
+            => _sessionTasks.Count;
+
+        private void Track(Task Session)
+        {
+
+            _sessionTasks.TryAdd(Session, true);
+
+            Session.ContinueWith(over => _sessionTasks.TryRemove(over, out _),
+                                 CancellationToken.None,
+                                 TaskContinuationOptions.ExecuteSynchronously,
+                                 TaskScheduler.Default);
+
         }
 
         /// <summary>
@@ -564,7 +583,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                 listener.Stop();
             }
 
-            await Task.WhenAll(_sessionTasks.ToArray());
+            await Task.WhenAll(_sessionTasks.Keys);
 
             // The loop keeps what was counted when it is told to end, which may be before the last
             // sessions are through: what these were evaluated to is kept here. Once Stop returns

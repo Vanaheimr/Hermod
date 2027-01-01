@@ -112,6 +112,26 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
         #endregion
 
+
+        [TestCase("CAF0aBcD@mail.example",  "CAF0aBcD@mail.example",  true)]
+        [TestCase("CAF0aBcD@mail.example",  "CAF0AbCd@mail.example",  false)]
+        [TestCase("1.2@mail.example",       "1.2@MAIL.example",       false)]
+        [TestCase("1.2@mail.example",       "1.3@mail.example",       false)]
+        [Test(Description = "RFC 5322 §3.6.4: \"A message identifier pertains to exactly one version of a particular message\" - two that differ in a capital are two, and equal ones have one hash code")]
+        public void Message_ids_are_equal_as_they_are(String One, String Other, Boolean Same)
+        {
+
+            var one    = Message_Id.Parse(One);
+            var other  = Message_Id.Parse(Other);
+
+            Assert.Multiple(() => {
+                Assert.That(one == other,                                     Is.EqualTo(Same));
+                Assert.That(one.CompareTo(other) == 0,                        Is.EqualTo(Same));
+                Assert.That(new HashSet<Message_Id> { one }.Contains(other),  Is.EqualTo(Same));
+            });
+
+        }
+
     }
 
 }

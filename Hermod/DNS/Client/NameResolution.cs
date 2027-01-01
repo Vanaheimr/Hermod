@@ -124,10 +124,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// <param name="Host">A host name, an IP address (an IPv6 address in brackets, or with its zone, too), or "localhost".</param>
         /// <param name="DNSClient">The DNS client a host name is resolved with.</param>
         /// <param name="CancellationToken">A cancellation token.</param>
+        /// <param name="AnyName">Whether a name of the DNS that is no host name - one with an underscore in it - is looked up as well (RFC 2181 §11): one the DNS itself named, the host of an MX record, say.</param>
         /// <exception cref="NameResolutionException">A host name without a DNS client, no host name at all, an "invalid" name, a .onion name, or one it found no address for.</exception>
         public static async Task<IReadOnlyList<System.Net.IPAddress>> ResolveAsync(String             Host,
                                                                                    IDNSClient?        DNSClient,
-                                                                                   CancellationToken  CancellationToken = default)
+                                                                                   CancellationToken  CancellationToken = default,
+                                                                                   Boolean            AnyName           = false)
         {
 
             if (TryLiteral(Host, out var literal))
@@ -153,7 +155,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             if (DNSClient is null)
                 throw new NameResolutionException(Host, $"'{Host}' is a host name, and no DNS client was given to resolve it; the resolver of the operating system is not asked.");
 
-            if (!DomainName.TryParse(host, out var domainName, out var notAName))
+            if (!DomainName.TryParse(host, out var domainName, out var notAName) &&
+                !(AnyName && DomainName.TryParseLenient(host, out domainName, out notAName)))
                 throw new NameResolutionException(Host, $"'{Host}' is neither an IP address nor a host name: {notAName}");
 
             var addresses = (await DNSClient.Query_IPAddressesToConnect(

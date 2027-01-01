@@ -615,7 +615,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             // system - and the internet's only, when so configured, for an MX host, never for a smart
             // host. Asked before anything else is looked up for this host; connected to are then
             // these addresses, not the name, which could have others a moment later.
-            var all       = await PublicAddresses.ResolveAsync(mxHost, _dnsClient, ct);
+            // The name is the DNS's own: an MX host with an underscore in its name has its address
+            // there as any other (RFC 2181 §11), though it is no host name.
+            var all       = await PublicAddresses.ResolveAsync(mxHost, _dnsClient, ct, AnyName: true);
             var addresses = all;
 
             if (route.Host is null && _config.PublicAddressesOnly)
@@ -891,7 +893,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
                     // RFC 5321 §3.2: a server that does not know EHLO answers 500, 501, 502, 504 or 550,
                     // and the client falls back to HELO. Anything else - a 421 that ends the session, a
-                    // 554 - is the server's answer to the attempt.
+                    // 554 - is the server's answer to the attempt. What it refuses is the session, as
+                    // with the greeting: it knows of no message yet, and another MX host may take it.
                     if (ehloResponse.Code is 500 or 501 or 502 or 504 or 550)
                     {
 
@@ -901,7 +904,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                     }
 
                     if (!ehloResponse.IsPositiveCompletion)
-                        return Refused(ehloResponse, mxHost);
+                        return Refused(ehloResponse, mxHost) with { SessionRefused = true };
 
                     var extensions = Extensions(ehloResponse);
 
@@ -1101,7 +1104,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                             await connection.WriteLineAsync($"EHLO {EhloName}", ct);
                             ehloResponse = await connection.ReadReplyAsync(ct);
                             if (!ehloResponse.IsPositiveCompletion)
-                                return Refused(ehloResponse, mxHost);
+                                return Refused(ehloResponse, mxHost) with { SessionRefused = true };
 
                             // RFC 3207 §4.2: what was offered before TLS counts no more.
                             extensions = Extensions(ehloResponse);
@@ -1558,7 +1561,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             try
             {
                 response = await _dnsClient.Query(
-                                     DomainName.Parse(domain),
+                                     DomainName.ParseLenient(domain),
                                      [ DNSResourceRecordTypes.MX ],
                                      CancellationToken: ct
                                  );
@@ -1608,7 +1611,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         private async Task<Boolean> HasNoAddressAsync(String host, CancellationToken ct)
         {
 
-            if (!DomainName.TryParse(host.TrimEnd('.'), out var name, out _))
+            if (!DomainName.TryParseLenient(host.TrimEnd('.'), out var name, out _))
                 return true;
 
             foreach (var type in new[] { DNSResourceRecordTypes.A, DNSResourceRecordTypes.AAAA })

@@ -224,6 +224,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             var status       = Status(EnvId, ArrivalDate, Recipients);
             var global       = status.Any(c => c > '\x7F');
 
+            // §4.1: "These systems SHOULD up-convert the utf-8-addr-xtext or the utf-8-addr-unitext
+            // form of a UTF-8 address type in the ORCPT parameter to the utf-8-address form" - in a
+            // message/global-delivery-status, and in that alone: in a message/delivery-status the
+            // 7-bit form "MUST be used instead" (§3).
+            if (global)
+                status       = Status(EnvId, ArrivalDate, Recipients, Global: true);
+
             Line($"Content-Type: multipart/report; report-type={(global ? "global-delivery-status" : "delivery-status")}; boundary=\"{boundary}\"");
             Line();
 
@@ -296,7 +303,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         /// use the utf-8-address form of the UTF-8 address type for all addresses containing
         /// characters outside the ASCII repertoire").
         /// </summary>
-        private String Status(String? EnvId, DateTimeOffset ArrivalDate, IReadOnlyList<DsnRecipient> Recipients)
+        /// <param name="Global">Whether the addresses of the UTF-8 address type are written in UTF-8,
+        /// whichever form their ORCPT had.</param>
+        private String Status(String? EnvId, DateTimeOffset ArrivalDate, IReadOnlyList<DsnRecipient> Recipients, Boolean Global = false)
         {
 
             var dsn = new StringBuilder();
@@ -319,7 +328,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                 {
                     var semicolon = orcpt.IndexOf(';');
                     Line(semicolon > 0
-                             ? $"Original-Recipient: {orcpt[..semicolon].Trim()}; {OneLine(DsnParser.DecodeXtext(orcpt[(semicolon + 1)..].Trim()))}"
+                             ? $"Original-Recipient: {orcpt[..semicolon].Trim()}; {OneLine(DsnParser.OriginalAddressOf(orcpt, Global))}"
                              : $"Original-Recipient: unknown; {OneLine(DsnParser.DecodeXtext(orcpt))}");
                 }
 

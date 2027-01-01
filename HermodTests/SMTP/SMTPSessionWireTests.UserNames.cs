@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2010-2026 GraphDefined GmbH <achim.friedland@graphdefined.com>
+ * Copyright (c) 2010-2027 GraphDefined GmbH <achim.friedland@graphdefined.com>
  * This file is part of Hermod <https://www.github.com/Vanaheimr/Hermod>
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
@@ -82,6 +82,30 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
             Assert.That(await wire.CommandAsync("AUTH LOGIN"),     Is.EqualTo(334));
             Assert.That(await wire.CommandAsync(Base64(Name)),     Is.EqualTo(334));
             Assert.That(await wire.CommandAsync(Base64(password)), Is.EqualTo(Code));
+
+        }
+
+
+        [TestCase("ju\u0308rgen",  "jürgen",        235,  TestName = "PLAIN: an authorization identity that is the name, decomposed")]
+        [TestCase("jürgen",        "ju\u0308rgen",  235,  TestName = "PLAIN: an authorization identity that is the name, composed")]
+        [TestCase("jürgen",        "jürgen",        235,  TestName = "PLAIN: an authorization identity that is the name")]
+        [TestCase("anna",          "jürgen",        535,  TestName = "PLAIN: an authorization identity of somebody else")]
+        [TestCase("\u00AD",        "jürgen",        535,  TestName = "PLAIN: an authorization identity of which nothing is left")]
+        [TestCase("jürgen\u0007",  "jürgen",        535,  TestName = "PLAIN: an authorization identity that cannot be prepared")]
+        [Description("RFC 4954 §4: \"both client and server SHOULD (*) use the [SASLprep] profile of the [StringPrep] algorithm to prepare these names for transmission or comparison. If preparation of the authorization identity fails or results in an empty string (unless it was transmitted as the empty string), the server MUST fail the authentication\"")]
+        public async Task The_authorization_identity_is_prepared(String ActAs, String Name, Int32 Code)
+        {
+
+            const String password = "correct horse battery staple";
+
+            await using var server = new Server(Configure: WithServerCertificate, UserStore: new OneUser("jürgen", password));
+            using var wire = await server.ConnectAsync();
+
+            Assert.That(await wire.CommandAsync("EHLO client.example"), Is.EqualTo(250));
+            Assert.That(await wire.CommandAsync("STARTTLS"),            Is.EqualTo(220));
+            (await wire.StartTlsAsync())?.Dispose();
+            Assert.That(await wire.CommandAsync("EHLO client.example"), Is.EqualTo(250));
+            Assert.That(await wire.CommandAsync("AUTH PLAIN " + Base64($"{ActAs}\0{Name}\0{password}")), Is.EqualTo(Code));
 
         }
 

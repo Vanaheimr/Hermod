@@ -65,15 +65,6 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                 var authcid = parts[1];  // Authentication identity (username)
                 var password = parts[2];
 
-                // The password is the authentication identity's (RFC 4616 §2). Acting as somebody
-                // else - an authzid of another - is nothing this server grants: refused, instead of
-                // checking that password against the other's, as it was.
-                if (!string.IsNullOrEmpty(authzid) && !authzid.Equals(authcid, StringComparison.OrdinalIgnoreCase))
-                {
-                    logger.Log(LogLevel.Warning, $"PLAIN auth: '{authcid}' asked to act as '{authzid}' - refused");
-                    return new AuthResponse(AuthResult.Fail, ErrorCode: "535 5.7.8 Authentication credentials invalid");
-                }
-
                 // RFC 4616 §2: "The presented authentication identity and password strings, as well as
                 // the database authentication identity and password strings, are to be prepared before
                 // being used in the verification process", with SASLprep, and "if preparation fails or
@@ -82,6 +73,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                 if (SaslPrep.Prepare(authcid) is not { Length: > 0 } username)
                 {
                     logger.Log(LogLevel.Warning, "PLAIN auth: a user name that cannot be prepared (RFC 4013)");
+                    return new AuthResponse(AuthResult.Fail, ErrorCode: "535 5.7.8 Authentication credentials invalid");
+                }
+
+                // The password is the authentication identity's (RFC 4616 §2). Acting as somebody
+                // else - an authzid of another - is nothing this server grants: refused, instead of
+                // checking that password against the other's, as it was. RFC 4954 §4: both sides
+                // "SHOULD (*) use the [SASLprep] profile [...] to prepare these names for transmission
+                // or comparison", and one whose preparation "fails or results in an empty string" is
+                // refused - it is no user name's equal either.
+                if (!string.IsNullOrEmpty(authzid) &&
+                    !String.Equals(SaslPrep.Prepare(authzid), username, StringComparison.OrdinalIgnoreCase))
+                {
+                    logger.Log(LogLevel.Warning, $"PLAIN auth: '{username}' asked to act as '{authzid}' - refused");
                     return new AuthResponse(AuthResult.Fail, ErrorCode: "535 5.7.8 Authentication credentials invalid");
                 }
 
