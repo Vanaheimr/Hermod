@@ -744,6 +744,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod
 
                     tcpListenerIPv4.Listen((Int32) this.MaxClientConnections);
 
+                    // On 127.0.0.1 alone there was no IPv6 socket to choose the
+                    // port, and it is this one that did. Beside an IPv6 socket
+                    // this is the number it was given, and nothing changes.
+                    this.TCPPort             = IPPort.Parse(tcpListenerIPv4.BoundTo.Port);
+
                     break;
 
                 }
