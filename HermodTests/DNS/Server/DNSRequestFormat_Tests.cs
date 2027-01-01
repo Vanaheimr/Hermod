@@ -95,7 +95,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Server
                              SetName("AFormatError_SaysWhatCouldBeRead(nothing)");
 
             // An OPT record behind another additional one.
-            yield return new TestCaseData(Request(1, 2, [ .. Question, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 1, 7, .. OPT() ]), (Byte[]) [ .. Question, .. OPT() ]).
+            yield return new TestCaseData(Request(1, 2, [ .. Question, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 4, 192, 0, 2, 1, .. OPT() ]), (Byte[]) [ .. Question, .. OPT() ]).
                              SetName("AFormatError_SaysWhatCouldBeRead(an OPT record behind another)");
 
             // The longest name there is.

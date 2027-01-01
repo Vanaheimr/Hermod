@@ -242,7 +242,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                         stream.ReadUInt16BE();
 
                     stream.Position += 6;                // CLASS and TTL
-                    stream.Position += stream.ReadUInt16BE();
+
+                    // Read before the position is: "Position += Read()" adds to the one of before.
+                    var length = stream.ReadUInt16BE();
+                    stream.Position += length;
 
                 }
 
