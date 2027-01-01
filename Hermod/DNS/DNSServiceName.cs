@@ -417,6 +417,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             var text = Label.Replace("\\", "\\\\", StringComparison.Ordinal).
                              Replace(".",  "\\.",   StringComparison.Ordinal);
 
+            // Whoever reads a name out of a configuration trims it.
+            if (text.Length > 0 && Char.IsWhiteSpace(text[0]))
+                text = "\\" + text;
+
             if (!text.Any(DNSLabelText.IsOctet))
                 return text;
 

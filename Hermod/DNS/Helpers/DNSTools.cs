@@ -192,15 +192,31 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         public static DNSServiceName ExtractDNSServiceName(Stream           DNSStream)
             => DNSServiceName.Parse(ExtractName(DNSStream));
 
-        public static String         ExtractName          (Stream           DNSStream,
-                                                           HashSet<Int64>?  VisitedOffsets   = null)
+        /// <summary>
+        /// The longest way through a message a name can have: each pointer behind at least one
+        /// label of two octets, in the 255 that a name has room for (RFC 1035 §3.1).
+        /// </summary>
+        private const Int32 MaxCompressionPointers = 127;
+
+
+        /// <summary>
+        /// Read a domain name, and follow its compression pointers (RFC 1035 §4.1.4).
+        /// </summary>
+        /// <remarks>
+        /// Everything here is bounded by what a name can be, and nothing by the length of the
+        /// message: somebody can send 8,000 pointers, each to the one before it. Following
+        /// them one call within the other ended the process, with a stack overflow that
+        /// nothing catches.
+        /// </remarks>
+        /// <param name="DNSStream">A stream positioned at the start of a name.</param>
+        public static String         ExtractName          (Stream           DNSStream)
         {
 
-            // Track visited offsets to prevent infinite recursion
-            VisitedOffsets ??= [];
-
-            var dnsNameBuilder  = new StringBuilder();
-            var buffer          = new Byte[64]; // Max DNS label length is 63 + null terminator
+            var  dnsNameBuilder  = new StringBuilder();
+            var  buffer          = new Byte[63];
+            var  octets          = 1;                       // that of the root
+            var  pointers        = 0;
+            Int64? end           = null;                    // where the name ends in the stream
 
             while (true)
             {
@@ -223,34 +239,28 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                     if (secondByte == -1)
                         throw new IOException("Unexpected end of stream in compression pointer");
 
-                    // Calculate the 14-bit offset
-                    var offset = ((lengthByte & 0x3F) << 8) | (secondByte & 0xFF);
-                    if (!VisitedOffsets.Add(offset))
-                        throw new InvalidDataException("Cyclic compression pointer detected");
+                    // A compression pointer terminates the name, where it stands.
+                    end ??= DNSStream.Position;
 
-                    // Save current position and move to offset
-                    var currentPosition = DNSStream.Position;
+                    if (++pointers > MaxCompressionPointers)
+                        throw new InvalidDataException("Too many compression pointers in one name, or a loop of them");
+
+                    // Calculate the 14-bit offset
+                    var offset = ((lengthByte & 0x3F) << 8) | secondByte;
                     if (offset >= DNSStream.Length)
                         throw new InvalidDataException("Invalid compression pointer offset");
 
                     DNSStream.Position = offset;
-                    var referencedName = ExtractName(DNSStream, [.. VisitedOffsets]);
-
-                    // Append dot if dnsName is not empty
-                    if (dnsNameBuilder.Length > 0 && !String.IsNullOrEmpty(referencedName))
-                        dnsNameBuilder.Append('.');
-
-                    dnsNameBuilder.Append(referencedName);
-                    DNSStream.Position = currentPosition; // Restore position
-
-                    // A compression pointer terminates the name!
-                    break;
+                    continue;
 
                 }
 
                 // Validate label length (0–63 per RFC 1035)
                 if (lengthByte > 63)
                     throw new InvalidDataException($"Invalid DNS label length: {lengthByte}");
+
+                if ((octets += 1 + lengthByte) > 255)
+                    throw new InvalidDataException("A domain name has no more than 255 octets (RFC 1035 §3.1)");
 
                 // Append dot if the name is not empty
                 if (dnsNameBuilder.Length > 0)
@@ -264,11 +274,39 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
             }
 
-            var result = dnsNameBuilder.ToString();
+            if (end.HasValue)
+                DNSStream.Position = end.Value;
 
-            return String.IsNullOrEmpty(result)
+            return dnsNameBuilder.Length == 0
                        ? "."
-                       : result;
+                       : dnsNameBuilder.ToString();
+
+        }
+
+
+        /// <summary>
+        /// Go to the octet behind a name that was read before, without following its pointer.
+        /// </summary>
+        internal static void SkipName(Stream DNSStream)
+        {
+
+            while (true)
+            {
+
+                var length = DNSStream.ReadOctet();
+
+                if (length == 0)
+                    return;
+
+                if (length >= 0xC0)
+                {
+                    DNSStream.Position++;
+                    return;
+                }
+
+                DNSStream.Position += length;
+
+            }
 
         }
 

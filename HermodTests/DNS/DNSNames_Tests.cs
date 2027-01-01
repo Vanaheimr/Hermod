@@ -88,6 +88,94 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS
 
         #endregion
 
+        #region ABlank_IsAnOctetOfALabel()
+
+        /// <summary>
+        /// At the beginning of a name as well, where it was trimmed away.
+        /// </summary>
+        [Test]
+        public void ABlank_IsAnOctetOfALabel()
+        {
+
+            var wire  = Wire(" a"u8.ToArray(), "t"u8.ToArray());
+            var name  = DNSTools.ExtractDNSServiceName(new MemoryStream(wire));
+
+            Assert.That(Written(name)[..wire.Length],                                               Is.EqualTo(wire));
+            Assert.That(Written(DNSServiceName.Parse(DomainName.ParseLenient(name.FullName).FullName))[..wire.Length], Is.EqualTo(wire));
+            Assert.That(DomainName.ParseLenient(" a.t. ").FullName,                                 Is.EqualTo("a.t."), "and what is around a name in a text is not part of it");
+
+        }
+
+        #endregion
+
+        #region AChainOfPointers_IsNotFollowedForever(Pointers, IsAName)
+
+        /// <summary>
+        /// Each pointer leads to the one before. Following them one call within the other
+        /// ended the process at some thousands, and one datagram has room for them.
+        /// </summary>
+        [TestCase(   1, true)]
+        [TestCase( 127, true)]
+        [TestCase( 128, false)]
+        [TestCase(8000, false)]
+        public void AChainOfPointers_IsNotFollowedForever(Int32 Pointers, Boolean IsAName)
+        {
+
+            var message = new List<Byte> { 1, 0x61, 0 };
+
+            for (var i = 0; i < Pointers; i++)
+            {
+                var target = i == 0 ? 0 : message.Count - 2;
+                message.AddRange([ (Byte) (0xC0 | target >> 8), (Byte) target ]);
+            }
+
+            var stream = new MemoryStream(message.ToArray()) { Position = message.Count - 2 };
+
+            if (IsAName)
+            {
+                Assert.That(DNSTools.ExtractName(stream),  Is.EqualTo("a"));
+                Assert.That(stream.Position,               Is.EqualTo(message.Count));
+            }
+            else
+                Assert.That(() => DNSTools.ExtractName(stream), Throws.InstanceOf<InvalidDataException>());
+
+        }
+
+        #endregion
+
+        #region APointerToItself_IsNoName()
+
+        [Test]
+        public void APointerToItself_IsNoName()
+        {
+            Assert.That(() => DNSTools.ExtractName(new MemoryStream([ 0xC0, 0x00 ])), Throws.InstanceOf<InvalidDataException>());
+        }
+
+        #endregion
+
+        #region ACAA_WithAnUnusualTag_IsKept()
+
+        /// <summary>
+        /// RFC 8659 §4.1 allows letters and digits in a tag. A record with another one is not
+        /// worth the response it is in, and is written in the generic form of RFC 3597 §5.
+        /// </summary>
+        [Test]
+        public void ACAA_WithAnUnusualTag_IsKept()
+        {
+
+            Byte[] wire  = [ .. Wire("a"u8.ToArray()), 1, 1, 0, 1, 0, 0, 0, 0, 0, 8, 0, 5, .. "x-foo"u8, 0x79 ];
+            var    record = DNSInfo.ReadResourceRecord(new MemoryStream(wire))!;
+
+            using var stream = new MemoryStream();
+            record.Serialize(stream, false, null);
+
+            Assert.That(stream.ToArray(),                                   Is.EqualTo(wire));
+            Assert.That(((ADNSResourceRecord) record).ToZoneFileString(),   Does.EndWith(@"\# 8 0005782d666f6f79"));
+
+        }
+
+        #endregion
+
     }
 
 }

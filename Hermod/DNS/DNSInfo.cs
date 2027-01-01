@@ -537,7 +537,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             var end       = DNSStream.Position;
 
             DNSStream.Position  = start;
-            DNSTools.ExtractName(DNSStream);
+            DNSTools.SkipName(DNSStream);
             DNSStream.Position += 8;
 
             var rdLength  = DNSStream.ReadUInt16BE();
