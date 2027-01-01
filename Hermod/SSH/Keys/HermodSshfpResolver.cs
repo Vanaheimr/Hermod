@@ -110,7 +110,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
             var records = new List<SshfpRecord>();
 
-            foreach (var sshfp in response.Answers.OfType<SSHFP>())
+            foreach (var sshfp in RecordsOf(domainName, response.Answers))
                 if (TryMap(sshfp, out var record))
                     records.Add(record!);
 
@@ -123,6 +123,36 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
         #endregion
 
+
+        #region (internal) RecordsOf(Host, Answers)
+
+        /// <summary>
+        /// The SSHFP records of an answer that are the host's: under its own name, or under the one that name
+        /// is an alias of. Whoever can write an answer can put more into it, and a signature says which zone a
+        /// record is from, not that it was asked for.
+        /// </summary>
+        internal static IEnumerable<SSHFP> RecordsOf(DomainName Host, IEnumerable<IDNSResourceRecord> Answers)
+        {
+
+            static String Normalized(String Name)
+                => Name.TrimEnd('.').ToLowerInvariant();
+
+            var answers = Answers.ToArray();
+            var names   = new HashSet<String>(StringComparer.Ordinal);
+            var name    = Normalized(Host.FullName);
+
+            // An alias of an alias, and so on - until there is none, or one that was there before.
+            while (name is not null && names.Add(name))
+                name = answers.OfType<CNAME>().
+                               Where (alias => Normalized(alias.DomainName.FullName) == name).
+                               Select(alias => Normalized(alias.CName.FullName)).
+                               FirstOrDefault();
+
+            return answers.OfType<SSHFP>().Where(record => names.Contains(Normalized(record.DomainName.FullName)));
+
+        }
+
+        #endregion
 
         #region (private) TryMap(SSHFP, out SshfpRecord)
 

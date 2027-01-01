@@ -182,9 +182,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         /// <param name="RequestedBlobs">The key blobs the client wants proven.</param>
         /// <param name="HostKeys">The host keys this server holds.</param>
         /// <param name="SessionId">The session identifier.</param>
+        /// <param name="HostKeyAlgorithm">
+        /// The host key algorithm of the key exchange, with which a key that has several - RSA - signs:
+        /// OpenSSH verifies with that one, and no other. By default the first of the key's own.
+        /// </param>
         public static Byte[]? SignProofs(IReadOnlyList<Byte[]>       RequestedBlobs,
                                          IReadOnlyList<ISshHostKey>  HostKeys,
-                                         ReadOnlySpan<Byte>          SessionId)
+                                         ReadOnlySpan<Byte>          SessionId,
+                                         String?                     HostKeyAlgorithm   = null)
         {
 
             if (RequestedBlobs.Count == 0)
@@ -192,6 +197,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
             var abw = new ArrayBufferWriter<Byte>();
             var w   = new SshPacketWriter(abw);
+
+            var negotiated = HostKeyAlgorithm is null ? null : SshSignature.SignatureAlgorithmFor(HostKeyAlgorithm);
 
             foreach (var blob in RequestedBlobs)
             {
@@ -201,7 +208,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
                 if (key is null)
                     return null;
 
-                w.WriteBinaryString(key.Sign(key.AlgorithmNames[0], ProofData(SessionId, blob)));
+                w.WriteBinaryString(key.Sign(negotiated is not null && key.AlgorithmNames.Contains(negotiated) ? negotiated : key.AlgorithmNames[0], ProofData(SessionId, blob)));
 
             }
 
@@ -237,7 +244,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
                 try
                 {
-                    var signatures = SignProofs(DecodeKeyList(info.Data), HostKeys, sessionId);
+                    var signatures = SignProofs(DecodeKeyList(info.Data), HostKeys, sessionId, Multiplexer.HostKeyAlgorithm);
                     return ValueTask.FromResult<SshGlobalRequestReply?>(
                                signatures is null
                                    ? SshGlobalRequestReply.Failed
@@ -348,7 +355,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
             if (!Advertises(announced, CurrentHostKeyBlob))
                 return new SshHostKeyUpdate(announced, [], false);
 
-            var proven = await RequestProofAsync(Multiplexer, announced, CancellationToken).ConfigureAwait(false);
+            // A key of a kind that is not known here could prove nothing, and its proof would void the others'.
+            var proven = await RequestProofAsync(Multiplexer, [.. announced.Where(blob => SshSignature.CanVerify(blob))], CancellationToken).ConfigureAwait(false);
 
             return new SshHostKeyUpdate(announced, proven, true);
 

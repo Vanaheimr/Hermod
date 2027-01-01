@@ -377,7 +377,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         {
             Boolean send;
             lock (sync) { send = !sentEof; sentEof = true; }
-            if (send) await mux.SendAsync(SshChannelWire.Eof(remoteId), CancellationToken, beforeData).ConfigureAwait(false);
+            if (send) await SendUnlessClosedAsync(SshChannelWire.Eof(remoteId), CancellationToken).ConfigureAwait(false);
         }
 
         /// <summary>
@@ -387,7 +387,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         {
             Boolean sendEof, sendClose;
             lock (sync) { sendEof = !sentEof; sentEof = true; sendClose = !sentClose; sentClose = true; }
-            if (sendEof)   await mux.SendAsync(SshChannelWire.Eof(remoteId),   CancellationToken, beforeData). ConfigureAwait(false);
+            if (sendEof)   await SendUnlessClosedAsync(SshChannelWire.Eof(remoteId), CancellationToken).ConfigureAwait(false);
             if (sendClose) await mux.SendAsync(SshChannelWire.Close(remoteId), CancellationToken, beforeClose).ConfigureAwait(false);
         }
 
@@ -413,7 +413,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         /// Reply to the most recent want-reply request (rarely needed directly; used by request handlers).
         /// </summary>
         public ValueTask ReplyAsync(Boolean Success, CancellationToken CancellationToken = default)
-            => mux.SendAsync(Success ? SshChannelWire.ChannelSuccess(remoteId) : SshChannelWire.ChannelFailure(remoteId), CancellationToken);
+            => SendUnlessClosedAsync(Success ? SshChannelWire.ChannelSuccess(remoteId) : SshChannelWire.ChannelFailure(remoteId), CancellationToken);
+
+        // An EOF and an answer say nothing any more on a channel that is closed - by the peer, often enough, who
+        // asked for something and then left. They are not sent, and that is no error of whoever sent them.
+        private async ValueTask SendUnlessClosedAsync(Byte[] Packet, CancellationToken CancellationToken)
+        {
+            try
+            {
+                await mux.SendAsync(Packet, CancellationToken, beforeData).ConfigureAwait(false);
+            }
+            catch (SshChannelClosedException) when (closeWritten)
+            { }
+        }
 
         #endregion
 

@@ -189,6 +189,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
                 if (SshCertificate.IsCertificateAlgorithm(prompt.PublicKey.Algorithm))
                 {
 
+                    // Revoked is the key, whether it is shown with a certificate or without - and so is every
+                    // certificate of a CA whose key is.
+                    if (SshCertificate.TryParse(prompt.PublicKey.Blob, out var shown) &&
+                        matches.Any(e => e.Marker == KnownHostMarker.Revoked &&
+                                         (e.PublicKey.Blob.AsSpan().SequenceEqual(shown!.SubjectPublicKey) ||
+                                          e.PublicKey.Blob.AsSpan().SequenceEqual(shown.SignatureKey)      ||
+                                          e.PublicKey.Blob.AsSpan().SequenceEqual(shown.Blob))))
+                        return new HostKeyDecision(false, source, "the key of the certificate, or of its CA, is revoked");
+
                     var caEntries = matches.Where(e => e.Marker == KnownHostMarker.CertAuthority).ToList();
                     if (caEntries.Count == 0)
                         return SshCertificate.TryParse(prompt.PublicKey.Blob, out _)
@@ -274,7 +283,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
             if (!SshCertificate.TryParse(Prompt.PublicKey.Blob, out var certificate))
                 return new HostKeyDecision(false, Source, "the certificate cannot be read");
 
-            var validation = SshCertificateValidator.Validate(certificate!, SshCertType.Host, Prompt.Host, Trust, Now);
+            // A host's name knows no case; the validator compares to the letter, as it has to for users.
+            var principal  = certificate!.Principals.FirstOrDefault(name => name.Equals(Prompt.Host, StringComparison.OrdinalIgnoreCase)) ?? Prompt.Host;
+
+            var validation = SshCertificateValidator.Validate(certificate, SshCertType.Host, principal, Trust, Now);
 
             return validation.IsValid
                        ? new HostKeyDecision(true,  Source)

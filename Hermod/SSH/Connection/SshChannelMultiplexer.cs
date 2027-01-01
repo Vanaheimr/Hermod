@@ -156,6 +156,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         public Byte[] SessionId => transport.SessionId;
 
         /// <summary>
+        /// The host key algorithm of the last key exchange.
+        /// </summary>
+        internal String HostKeyAlgorithm => transport.Algorithms.HostKey;
+
+        /// <summary>
         /// Whether this end is the server.
         /// </summary>
         public Boolean IsServer => transport.IsServer;

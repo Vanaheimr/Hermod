@@ -52,6 +52,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         private const Byte SSH_AGENTC_SIGN_REQUEST         = 13;
         private const Byte SSH_AGENT_SIGN_RESPONSE         = 14;
 
+        // The longest answer that is taken, as by ssh.
+        private const Int32 MaxAnswerLength                = 256 * 1024;
+
         /// <summary>
         /// The <c>SSH_AGENT_RSA_SHA2_256</c> signing flag.
         /// </summary>
@@ -67,6 +70,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
         private readonly Stream         stream;
         private readonly SemaphoreSlim  gate = new (1, 1);
+
+        // Whether a question went out whose answer was not read: what comes next is not the answer to the
+        // next question, and nothing in it would say so.
+        private          Boolean        outOfStep;
 
         #endregion
 
@@ -93,14 +100,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
             if (OperatingSystem.IsWindows())
             {
                 var pipe = new NamedPipeClientStream(".", "openssh-ssh-agent", PipeDirection.InOut, PipeOptions.Asynchronous);
-                await pipe.ConnectAsync(CancellationToken).ConfigureAwait(false);
+                try   { await pipe.ConnectAsync(CancellationToken).ConfigureAwait(false); }
+                catch { await pipe.DisposeAsync().ConfigureAwait(false); throw; }
                 return new SshAgentClient(pipe);
             }
 
             var sock = Environment.GetEnvironmentVariable("SSH_AUTH_SOCK")
                        ?? throw new InvalidOperationException("SSH_AUTH_SOCK is not set — no ssh-agent available.");
             var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
-            await socket.ConnectAsync(new UnixDomainSocketEndPoint(sock), CancellationToken).ConfigureAwait(false);
+            try   { await socket.ConnectAsync(new UnixDomainSocketEndPoint(sock), CancellationToken).ConfigureAwait(false); }
+            catch { socket.Dispose(); throw; }
             return new SshAgentClient(new NetworkStream(socket, ownsSocket: true));
 
         }
@@ -119,13 +128,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
             await gate.WaitAsync(CancellationToken).ConfigureAwait(false);
             try
             {
-                await SendAsync(SSH_AGENTC_REQUEST_IDENTITIES, ReadOnlyMemory<Byte>.Empty, CancellationToken).ConfigureAwait(false);
-                var (type, body) = await ReceiveAsync(CancellationToken).ConfigureAwait(false);
+                var (type, body) = await AskAsync(SSH_AGENTC_REQUEST_IDENTITIES, ReadOnlyMemory<Byte>.Empty, CancellationToken).ConfigureAwait(false);
                 if (type != SSH_AGENT_IDENTITIES_ANSWER)
                     throw new SshAgentException($"Unexpected agent reply {type} to REQUEST_IDENTITIES.");
 
                 var reader  = new SshPacketReader(body);
                 var count   = reader.ReadUInt32();
+
+                // Each is two lengths at the least.
+                if (count > body.Length / 8)
+                    throw new SshAgentException($"The agent names {count} identities in {body.Length} bytes.");
+
                 var result  = new List<SshAgentIdentity>((Int32) count);
                 for (var i = 0U; i < count; i++)
                 {
@@ -159,8 +172,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
             await gate.WaitAsync(CancellationToken).ConfigureAwait(false);
             try
             {
-                await SendAsync(SSH_AGENTC_SIGN_REQUEST, abw.WrittenMemory, CancellationToken).ConfigureAwait(false);
-                var (type, body) = await ReceiveAsync(CancellationToken).ConfigureAwait(false);
+                var (type, body) = await AskAsync(SSH_AGENTC_SIGN_REQUEST, abw.WrittenMemory, CancellationToken).ConfigureAwait(false);
                 if (type == SSH_AGENT_FAILURE)
                     throw new SshAgentException("The agent refused to sign (SSH_AGENT_FAILURE).");
                 if (type != SSH_AGENT_SIGN_RESPONSE)
@@ -198,6 +210,23 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
             await stream.FlushAsync(CancellationToken).ConfigureAwait(false);
         }
 
+        // One question and its answer. Whoever stops in between - cancelled, or the agent said something that
+        // cannot be read - leaves a connection on which questions and answers no longer match.
+        private async ValueTask<(Byte Type, Byte[] Body)> AskAsync(Byte Type, ReadOnlyMemory<Byte> Body, CancellationToken CancellationToken)
+        {
+
+            if (outOfStep)
+                throw new SshAgentException("An earlier request was abandoned before the agent answered it; connect anew.");
+
+            outOfStep   = true;
+            await SendAsync(Type, Body, CancellationToken).ConfigureAwait(false);
+            var answer  = await ReceiveAsync(CancellationToken).ConfigureAwait(false);
+            outOfStep   = false;
+
+            return answer;
+
+        }
+
         private async ValueTask<(Byte Type, Byte[] Body)> ReceiveAsync(CancellationToken CancellationToken)
         {
             var lengthBytes = new Byte[4];
@@ -205,6 +234,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
             var length = BinaryPrimitives.ReadUInt32BigEndian(lengthBytes);
             if (length == 0)
                 throw new SshAgentException("Empty agent message.");
+            if (length > MaxAnswerLength)
+                throw new SshAgentException($"The agent's answer is of {length} bytes, more than {MaxAnswerLength}.");
 
             var message = new Byte[length];
             await stream.ReadExactlyAsync(message, CancellationToken).ConfigureAwait(false);
@@ -257,7 +288,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         /// <inheritdoc />
         public Byte[] Sign(String AlgorithmName, ReadOnlySpan<Byte> Data)
         {
-            var flags = AlgorithmName switch {
+            var flags = SshSignature.SignatureAlgorithmFor(AlgorithmName) switch {
                             "rsa-sha2-256" => SshAgentClient.FlagRsaSha2_256,
                             "rsa-sha2-512" => SshAgentClient.FlagRsaSha2_512,
                             _              => 0u
@@ -271,6 +302,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
             var keyType = reader.ReadString();
             return keyType switch {
                        "ssh-rsa"  => [ "rsa-sha2-512", "rsa-sha2-256" ],   // prefer the SHA-2 variants
+                       SshAlgorithmNames.HostKey.SshRsaCert
+                                  => [ SshAlgorithmNames.HostKey.RsaSha2_512Cert, SshAlgorithmNames.HostKey.RsaSha2_256Cert ],
                        _          => [ keyType ]
                    };
         }

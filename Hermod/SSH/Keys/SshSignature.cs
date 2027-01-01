@@ -149,7 +149,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
                 };
 
             }
-            catch (SshWireException)
+            // A number that is negative, a point on no curve, a modulus nothing can be done with: what the peer
+            // sent is no signature, by whichever exception it shows.
+            catch (Exception exception) when (exception is SshWireException or CryptographicException or ArgumentException or OverflowException or PlatformNotSupportedException)
             {
                 return false;
             }
@@ -160,6 +162,25 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
 
         #region (internal) ECDSA
+
+        /// <summary>
+        /// Whether signatures of this key can be verified at all: a plain key of a known kind.
+        /// </summary>
+        internal static Boolean CanVerify(ReadOnlySpan<Byte> PublicKeyBlob)
+        {
+            try
+            {
+                return new SshPacketReader(PublicKeyBlob).ReadString() is SshAlgorithmNames.HostKey.Ed25519       or
+                                                                          SshAlgorithmNames.HostKey.EcdsaNistP256 or
+                                                                          SshAlgorithmNames.HostKey.EcdsaNistP384 or
+                                                                          SshAlgorithmNames.HostKey.EcdsaNistP521 or
+                                                                          SshAlgorithmNames.HostKey.SshRsa;
+            }
+            catch (SshWireException)
+            {
+                return false;
+            }
+        }
 
         internal static (HashAlgorithmName Hash, ECCurve Curve, String CurveId, Int32 FieldSize) EcdsaParametersFor(String Algorithm)
             => Algorithm switch {
@@ -214,11 +235,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
                    _                                     => throw new SshWireException($"Unsupported RSA algorithm '{Algorithm}'.")
                };
 
+        /// <summary>
+        /// The shortest RSA key that proves anything, in bits: OpenSSH's own minimum.
+        /// </summary>
+        public const Int32 MinRSAKeySize = 1024;
+
         private static Boolean VerifyRsa(String Algorithm, ref SshPacketReader KeyReader, ReadOnlySpan<Byte> Data, Byte[] SignatureData)
         {
 
             var e = KeyReader.ReadMPInt();
             var n = KeyReader.ReadMPInt();
+
+            if (n.Sign <= 0 || n.GetBitLength() < MinRSAKeySize)
+                return false;
 
             using var rsa = RSA.Create(new RSAParameters {
                                 Exponent = e.ToByteArray(isUnsigned: true, isBigEndian: true),
