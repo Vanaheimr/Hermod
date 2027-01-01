@@ -70,6 +70,36 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
         }
 
 
+        [TestCase("gone@next.example",   ".",     "5.1.1",  TestName = "Refused for good, the connection lost after the message: one is reported, the other tried again")]
+        [TestCase("gone@next.example",   "DATA",  "5.1.1",  TestName = "Refused for good, the connection lost at DATA: one is reported, the other tried again")]
+        [TestCase("gone@next.example",   "here",  "5.1.1",  TestName = "Refused for good, the connection lost at the next RCPT: one is reported, the other tried again")]
+        [TestCase("later@next.example",  ".",     null,     TestName = "Refused for now, the connection lost after the message: both are tried again")]
+        [TestCase("other@next.example",  ".",     null,     TestName = "Both accepted, the connection lost after the message: both are tried again")]
+        [Description("RFC 5321 §4.2.1, 5yz: \"The SMTP client SHOULD NOT repeat the exact request (in the same sequence)\" - O-57: a connection that is lost takes no reply back")]
+        public async Task O57_The_reply_to_RCPT_outlives_the_connection(String Other, String LostAt, String? OfTheOther)
+        {
+
+            using var nextHop = new NextHop(line => line == LostAt ||
+                                                    Recipient(line)?.StartsWith(LostAt) == true  ? throw new IOException("the connection is lost")
+                                                  : Recipient(line) is not { } recipient         ? null
+                                                  : recipient.StartsWith("gone")                 ? "550 5.1.1 No such user"
+                                                  : recipient.StartsWith("later")                ? "450 4.2.1 Mailbox busy"
+                                                  :                                                null);
+
+            await using var relay = new Relaying(ClientFor(nextHop));
+
+            await Done(await QueueFor(relay.Queue, Other, "here@next.example"));
+
+            Assert.Multiple(() => {
+                Assert.That(StatusOfReport(relay, Other),                   Is.EqualTo(OfTheOther),                 "the report of the one");
+                Assert.That(StatusOfReport(relay, "here@next.example"),     Is.Null,                                "the report of the other");
+                Assert.That(WaitingFor(relay, Other).Length,                Is.EqualTo(OfTheOther is null ? 1 : 0), "the retry of the one");
+                Assert.That(WaitingFor(relay, "here@next.example").Length,  Is.EqualTo(1),                          "the retry of the other");
+            });
+
+        }
+
+
         [TestCase("250 2.0.0 Ok")]
         [TestCase("250 Ok")]
         [Description("RFC 3463 §3.1, 2.XXX.XXX: \"Success specifies that the DSN is reporting a positive delivery action\" - a next hop that answers DATA with 250, where RFC 5321 §4.3.2 has 354, took no message, and the report of that failure has no status of a success")]

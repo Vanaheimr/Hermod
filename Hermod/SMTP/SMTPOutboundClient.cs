@@ -449,6 +449,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                 // Try each MX host in priority order
                 Exception?  lastException  = null;
                 SendResult? lastResult     = null;
+
+                // What the last MX host said of the recipients, whose connection was lost after that.
+                IReadOnlyList<RecipientOutcome>? saidBefore = null;
                 var         notPublic      = new List<String>();
                 var         noAddress      = new List<String>();
 
@@ -527,6 +530,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                     catch (Exception ex)
                     {
                         lastException = ex;
+                        saidBefore    = (ex as ConnectionLostException)?.Outcomes ?? saidBefore;
                         _logger.Log(LogLevel.Warning, $"MX {mx.Host} connection failed: {ex.Message}");
                     }
                 }
@@ -558,15 +562,38 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                                                   $"{OnOneLine(lastResult)}; and not reached: {lastException.Message}",
                                                   lastResult.RemoteMx);
 
-                // All MX hosts failed: the last answer as it was - with its recipients' answers.
-                return lastResult
-                           ?? SendResult.TempFail($"All MX hosts unreachable: {lastException?.Message}");
+                // All MX hosts failed: the last answer as it was - with its recipients' answers, or
+                // those of a host whose connection was lost after them.
+                var failure = lastResult
+                                  ?? SendResult.TempFail($"All MX hosts unreachable: {lastException?.Message}");
+
+                return saidBefore is not null && failure.Status == SendStatus.TempFail && failure.Recipients.Count == 0
+                           ? failure.After(saidBefore)
+                           : failure;
             }
             catch (Exception ex)
             {
                 _logger.Log(LogLevel.Error, $"Send failed to {targetDomain}: {ex.Message}");
                 return SendResult.TempFail($"Send error: {ex.Message}");
             }
+        }
+
+        /// <summary>
+        /// A connection that was lost after recipients were refused. RFC 5321 §3.3: every RCPT has a
+        /// reply of its own, and this takes none of them back.
+        /// </summary>
+        private sealed class ConnectionLostException(Exception                        Cause,
+                                                     IReadOnlyList<RecipientOutcome>  Outcomes)
+
+            : Exception(Cause.Message, Cause)
+
+        {
+
+            /// <summary>
+            /// The replies to RCPT. A recipient that had none yet counts as one not refused.
+            /// </summary>
+            public IReadOnlyList<RecipientOutcome> Outcomes { get; } = Outcomes;
+
         }
 
         /// <summary>
@@ -875,6 +902,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                 // Whether the session can still be ended with QUIT: from the greeting on, until the
                 // connection is lost, a read times out, or a TLS handshake fails halfway.
                 var sessionOpen = false;
+
+                // The replies to RCPT, as far as the session got.
+                var outcomes    = new List<RecipientOutcome>();
 
                 try
                 {
@@ -1256,7 +1286,6 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                         return Refused(mailResponse, mxHost);
 
                     // RCPT TO for each recipient (with NOTIFY/ORCPT when requested and supported)
-                    var outcomes = new List<RecipientOutcome>();
                     foreach (var recipient in recipients)
                     {
 
@@ -1330,11 +1359,20 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                                : delivery.After(outcomes);
 
                 }
-                catch
+                catch (Exception ex)
                 {
+
                     // A lost connection, a timeout: nothing to say QUIT on.
                     sessionOpen = false;
+
+                    if (!ct.IsCancellationRequested && outcomes.Any(outcome => outcome.Status != SendStatus.Success))
+                        throw new ConnectionLostException(
+                                  ex,
+                                  [ .. outcomes, .. recipients.Skip(outcomes.Count).Select(recipient => new RecipientOutcome(recipient, 250, "", "")) ]
+                              );
+
                     throw;
+
                 }
                 finally
                 {
