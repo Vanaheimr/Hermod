@@ -22,6 +22,7 @@ using System.Net.Sockets;
 
 using org.GraphDefined.Vanaheimr.Styx.Arrows;
 using org.GraphDefined.Vanaheimr.Illias;
+using org.GraphDefined.Vanaheimr.Hermod.TCP;
 
 #endregion
 
@@ -319,6 +320,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.UDP
 
             var LocalIPEndPoint               = new IPEndPoint(new System.Net.IPAddress(this.IPAddress.GetBytes()), this.TCPPort.ToInt32());
             this.LocalDotNetSocket            = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+
+            // The port of a multicast group is shared by whoever listens to the group.
+            if (!IsMulticast)
+                this.LocalDotNetSocket.KeepPortToItself();
+
             this.LocalDotNetSocket.Bind(LocalIPEndPoint);
 
             // Where the socket was bound: on port 0, the port the operating system chose.

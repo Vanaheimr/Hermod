@@ -752,7 +752,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod
                     break;
 
                 }
-                catch (SocketException e) when (e.SocketErrorCode == SocketError.AddressAlreadyInUse &&
+                catch (SocketException e) when (e.SaysPortIsTaken() &&
                                                 attempt < portAttempts)
                 {
 
@@ -1026,7 +1026,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod
                     }
 
                 }
-                catch (SocketException e) when (e.SocketErrorCode == SocketError.AddressAlreadyInUse &&
+                catch (SocketException e) when (e.SaysPortIsTaken() &&
                                                 portChosenBySystem)
                 {
 

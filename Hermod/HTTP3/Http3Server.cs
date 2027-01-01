@@ -27,6 +27,7 @@ using org.GraphDefined.Vanaheimr.Hermod.Quic.Connection;
 using org.GraphDefined.Vanaheimr.Hermod.Quic.Packets;
 using org.GraphDefined.Vanaheimr.Hermod.Quic.Tls;
 using org.GraphDefined.Vanaheimr.Hermod.Quic.Tls.Handshake;
+using org.GraphDefined.Vanaheimr.Hermod.TCP;
 
 #endregion
 
@@ -239,10 +240,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.HTTP3
                 }
                 catch (Exception e) when (e is SocketException or NotSupportedException)
                 { }
-                _udp.Client.Bind(new IPEndPoint(_address, _requestedPort.ToInt32()));
             }
             else
-                _udp = new UdpClient(new IPEndPoint(_address, _requestedPort.ToInt32()));
+                _udp = new UdpClient(_address.AddressFamily);
+            _udp.Client.KeepPortToItself();
+            _udp.Client.Bind(new IPEndPoint(_address, _requestedPort.ToInt32()));
             DisableIcmpUnreachableException(_udp);
             Port = IPPort.Parse(((IPEndPoint)_udp.Client.LocalEndPoint!).Port);
             _loopTask = Task.Run(LoopAsync, CancellationToken.None);

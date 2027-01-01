@@ -20,6 +20,8 @@
 using System.Buffers;
 using System.Net.Sockets;
 
+using org.GraphDefined.Vanaheimr.Hermod.TCP;
+
 #endregion
 
 namespace org.GraphDefined.Vanaheimr.Hermod.SSH
@@ -118,6 +120,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
                 if (endPoint.AddressFamily == AddressFamily.InterNetworkV6)
                     socket.DualMode = true;
 
+                socket.KeepPortToItself();
                 socket.Bind(endPoint);
                 socket.Listen(128);
 

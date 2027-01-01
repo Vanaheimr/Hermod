@@ -23,6 +23,7 @@ using System.Diagnostics;
 
 using org.GraphDefined.Vanaheimr.Illias;
 using org.GraphDefined.Vanaheimr.Hermod.HTTP;
+using org.GraphDefined.Vanaheimr.Hermod.TCP;
 
 #endregion
 
@@ -444,7 +445,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.TCP
                                );
 
                     }
-                    catch (SocketException e) when (e.SocketErrorCode == SocketError.AddressAlreadyInUse && attempt < 16)
+                    catch (SocketException e) when (e.SaysPortIsTaken() && attempt < 16)
                     {
 
                         foreach (var listener in started)

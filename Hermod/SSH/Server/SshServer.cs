@@ -1334,14 +1334,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Server
 
                     return (channel, token) => {
                         Interlocked.Exchange(ref started, 1);
-                        return UntilItEndsAsync(ServeSftpAsync(channel, sftp, Session.ClientIdentification, Connection.Audit, token));
+                        return UntilItEndsAsync(() => ServeSftpAsync(channel, sftp, Session.ClientIdentification, Connection.Audit, token));
                     };
 
                 };
 
             else if (options.SftpFileSystem is not null)
                 subsystems = new () {
-                    ["sftp"] = (ch, ct) => UntilItEndsAsync(ServeSftpAsync(ch, options.SftpFileSystem, options.SftpProfile, options.SftpLimits, Session.ClientIdentification, Connection.Audit, ct))
+                    ["sftp"] = (ch, ct) => UntilItEndsAsync(() => ServeSftpAsync(ch, options.SftpFileSystem, options.SftpProfile, options.SftpLimits, Session.ClientIdentification, Connection.Audit, ct))
                 };
 
             // Every other subsystem, where the server serves any: asked after SFTP, and never for "sftp",
@@ -1397,20 +1397,24 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Server
                     await DisposeFileSystemAsync(answered.FileSystem).ConfigureAwait(false);
             }
 
-            async ValueTask UntilItEndsAsync(ValueTask Served)
+            // Known to the connection before it begins: a session runs until it first has to wait, and may
+            // have opened files by then. The end of the connection would not wait for one it is told of
+            // only afterwards, and its files would be missing in the audit, or come after the connection.
+            async ValueTask UntilItEndsAsync(Func<ValueTask> Serve)
             {
 
-                var served = Served.AsTask();
+                var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
-                Connection.ServingSftp.TryAdd(served, true);
+                Connection.ServingSftp.TryAdd(ended.Task, true);
 
                 try
                 {
-                    await served.ConfigureAwait(false);
+                    await Serve().ConfigureAwait(false);
                 }
                 finally
                 {
-                    Connection.ServingSftp.TryRemove(served, out _);
+                    Connection.ServingSftp.TryRemove(ended.Task, out _);
+                    ended.SetResult();
                 }
 
             }

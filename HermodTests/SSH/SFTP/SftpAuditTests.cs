@@ -432,6 +432,59 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
 
         #endregion
 
+        #region AFileLeftOpen_IsRecorded_BeforeTheConnectionsEnd_ThoughTheSessionHasNotPausedYet(OneByOne)
+
+        /// <summary>
+        /// A client need not wait for an answer before it goes on: here the first packets of the session are
+        /// there before the session is, so that it opens the file without having waited for anything. The
+        /// connection ends while the file system is still at it - and waits for a session it has not seen
+        /// pause as for any other.
+        /// </summary>
+        [Test]
+        [CancelAfter(20000)]
+        public async Task AFileLeftOpen_IsRecorded_BeforeTheConnectionsEnd_ThoughTheSessionHasNotPausedYet([Values] Boolean   OneByOne,
+                                                                                                            CancellationToken  CancellationToken)
+        {
+
+            await using var server = await StartAsync(CancellationToken, SessionBySession: OneByOne);
+
+            var opening = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            // Busy until the connection has ended without this session, or has had the time to.
+            server.Files.Opening = () => {
+                opening.TrySetResult();
+                SpinWait.SpinUntil(() => server.Audit.Events.OfType<DisconnectedEvent>().    Any(), TimeSpan.FromSeconds(10));
+                SpinWait.SpinUntil(() => server.Audit.Events.OfType<ConnectionClosedEvent>().Any(), TimeSpan.FromMilliseconds(200));
+            };
+
+            await using (var client = await server.ConnectAsync(CancellationToken))
+            {
+
+                var channel = await client.Multiplexer.OpenChannelAsync("session", CancellationToken: CancellationToken);
+
+                // SSH_FXP_INIT, version 3 - and SSH_FXP_OPEN, id 7, of "/a", to create and write it.
+                await channel.SendDataAsync(new Byte[] { 0, 0, 0,  5,  1,  0, 0, 0, 3 }, CancellationToken);
+                await channel.SendDataAsync(new Byte[] { 0, 0, 0, 19,  3,  0, 0, 0, 7,  0, 0, 0, 2, 47, 97,  0, 0, 0, 10,  0, 0, 0, 0 }, CancellationToken);
+
+                Assert.That(await channel.SendRequestAsync("subsystem", true, SshSessionChannel.EncodeString("sftp"), CancellationToken), Is.True);
+
+                await opening.Task.WaitAsync(CancellationToken);
+
+            }
+
+            await server.UntilAsync(() => server.Audit.Events.OfType<ConnectionClosedEvent>().Any(), CancellationToken);
+
+            Assert.That(server.Audit.Events.Select(auditEvent => auditEvent switch {
+                                                       SftpOperationEvent ended  => $"{ended.Operation} {ended.Path}: {ended.Result}",
+                                                       ConnectionClosedEvent     => "the connection",
+                                                       _                         => null
+                                                   }).OfType<String>(),
+                        Is.EqualTo(new[] { "open /a: Ok", "close /a: Abandoned", "the connection" }));
+
+        }
+
+        #endregion
+
         #region OnlyARefusedLook_IsRecorded
 
         /// <summary>
@@ -537,6 +590,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
 
             public String?  Forbidden  { get; set; }
             public Int64    FullAt     { get; set; } = Int64.MaxValue;
+            public Action?  Opening    { get; set; }
 
             public void AddFile(String Path, Byte[] Content)
                 => inner.AddFile(Path, Content);
@@ -568,7 +622,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
                        : throw new SftpException(SftpStatusCode.PermissionDenied, "Path escapes the root jail.");
 
             public ValueTask<String> OpenAsync(String Path, SftpOpenFlags Flags, CancellationToken CancellationToken = default)
-                => inner.OpenAsync(Path, Flags, CancellationToken);
+            {
+                Opening?.Invoke();
+                return inner.OpenAsync(Path, Flags, CancellationToken);
+            }
 
             public ValueTask<Byte[]> ReadAsync(String Handle, Int64 Offset, Int32 Length, CancellationToken CancellationToken = default)
                 => inner.ReadAsync(Handle, Offset, Length, CancellationToken);

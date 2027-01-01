@@ -92,6 +92,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.TCP
         public void Listen(Int32 Waiting = Int32.MaxValue)
         {
 
+            Server.KeepPortToItself();
+
             if (!OperatingSystem.IsWindows() || Waiting <= WindowsBacklog)
             {
                 Start(Waiting);

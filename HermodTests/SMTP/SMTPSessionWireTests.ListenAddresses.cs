@@ -99,6 +99,22 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
         }
 
 
+        /// <summary>
+        /// On every address, the server has its ports for itself: Windows would let somebody
+        /// else have them on 127.0.0.1, see ExclusivePortsTests.
+        /// </summary>
+        [Test]
+        public async Task Nobody_else_gets_a_port_of_the_server_on_the_loopback()
+        {
+
+            var (server, stop) = await ListeningOn(System.Net.IPAddress.Any);
+            await using var _  = stop;
+
+            SomebodyElse.DoesNotGet(ProtocolType.Tcp, IPPort.Parse(server.MtaEndPoints[0].Port));
+            SomebodyElse.DoesNotGet(ProtocolType.Tcp, IPPort.Parse(server.SubmissionEndPoints[0].Port));
+
+        }
+
         [Test]
         public async Task Port_0_binds_a_free_port_and_the_server_tells_which()
         {
