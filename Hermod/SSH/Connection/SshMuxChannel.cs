@@ -107,6 +107,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         private UInt32                         remoteId;
         private UInt32                         remoteMaxPacket = SshChannelMultiplexer.MaxPacket;
         private Int64                          remoteWindow;
+        private Int64                          bytesSent;
         private Int64                          localWindow     = SshChannelMultiplexer.InitialWindow;
         private UInt32                         pendingWindowAdjust;
         private TaskCompletionSource?          windowGrew;
@@ -149,6 +150,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         public Task     Closed  => closeTcs.Task;
 
         internal Task   OpenAwaitable => openTcs.Task;
+
+        /// <summary>
+        /// How much data has left on this channel: whether the peer still takes any.
+        /// </summary>
+        internal Int64  BytesSent => Interlocked.Read(ref bytesSent);
 
         /// <summary>
         /// Whether the peer closed the channel or the connection failed. True from the moment a send fails
@@ -235,6 +241,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
                 await mux.SendAsync(packet, CancellationToken).ConfigureAwait(false);
                 offset += chunk;
+                Interlocked.Add(ref bytesSent, chunk);
             }
         }
 

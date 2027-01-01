@@ -116,6 +116,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         public TimeSpan?                                        PingEvery          { get; init; }
 
         /// <summary>
+        /// How long closing a channel waits for another end that takes nothing more.
+        /// </summary>
+        public TimeSpan                                         CloseTimeout       { get; init; } = SshMessageConnection.DefaultCloseTimeout;
+
+        /// <summary>
         /// Where the channels' message clients log.
         /// </summary>
         public ILogger?                                         Logger             { get; init; }
@@ -253,7 +258,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
                                     Subprotocols     = subprotocols,
                                     HelloProperties  = SshChannelHello.For(Opening)?.AddTo(Options.HelloProperties) ?? Options.HelloProperties,
                                     WelcomeTimeout   = Options.WelcomeTimeout,
-                                    PingEvery        = Options.PingEvery
+                                    PingEvery        = Options.PingEvery,
+                                    CloseTimeout     = Options.CloseTimeout
                                 }) {
                                     Logger           = Options.Logger
                                 };

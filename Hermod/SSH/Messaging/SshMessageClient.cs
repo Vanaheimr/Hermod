@@ -143,6 +143,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         public UInt32                                    MaxOutstandingPings { get; init; } = SshMessageServerOptions.DefaultMaxOutstandingPings;
 
         /// <summary>
+        /// How long closing waits for a server that takes nothing more, before the connection ends without
+        /// a CLOSE: 30 seconds by default.
+        /// </summary>
+        public TimeSpan                                  CloseTimeout       { get; init; } = SshMessageConnection.DefaultCloseTimeout;
+
+        /// <summary>
         /// How the client connects again after a connection ended that it did not end itself - or failed
         /// to be made; null to stay disconnected.
         /// </summary>
@@ -425,7 +431,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
                                    welcome,
                                    Options.MaxMessageSizeIn,
                                    Math.Min(Options.MaxMessageSizeOut, welcome.MaxMessageSize ?? Options.MaxMessageSizeOut)
-                               );
+                               ) {
+                                   CloseTimeout = Options.CloseTimeout
+                               };
 
                     // The connection before - ended, or it would not be replaced - and its SSH client go.
                     var previous    = sshClient;

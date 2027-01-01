@@ -18,6 +18,7 @@
 #region Usings
 
 using System.Collections.Concurrent;
+using System.Diagnostics;
 
 using NUnit.Framework;
 
@@ -25,6 +26,7 @@ using Newtonsoft.Json.Linq;
 
 using org.GraphDefined.Vanaheimr.Illias;
 using org.GraphDefined.Vanaheimr.Hermod;
+using org.GraphDefined.Vanaheimr.Hermod.Tests;
 using org.GraphDefined.Vanaheimr.Hermod.SSH;
 using org.GraphDefined.Vanaheimr.Hermod.SSH.Client;
 using org.GraphDefined.Vanaheimr.Hermod.SSH.Server;
@@ -122,11 +124,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
         /// <summary>
         /// The binding of "cs001": the login "cs001" for the session's own role, "cs001-&lt;role&gt;" for another.
         /// </summary>
-        private SshChannelBinding Binding(Running Running)
+        private SshChannelBinding Binding(Running Running, SshChannelShape? Shape = null, TimeSpan? CloseTimeout = null)
 
             => new (new SshChannelBindingOptions {
+                        ShapeOf       = options => Shape is SshChannelShape shape && options.Class != ChannelClass.Control
+                                                       ? shape
+                                                       : SshChannelBindingOptions.DefaultShapeOf(options),
                         Host          = "127.0.0.1",
                         Port          = Running.Port,
+                        CloseTimeout  = CloseTimeout ?? SshMessageConnection.DefaultCloseTimeout,
                         Subprotocols  = [ "ocpp2.0.1", "ocpp2.1" ],
                         Login         = role => new SSHClientOptions {
                                                     Username       = User_Id.Parse(role is null ? Station : $"{Station}-{role}"),
@@ -223,6 +229,82 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
                 Assert.That(security.Exporter,                             Is.Not.Null);
                 Assert.That(security.ExportKeyingMaterial("EXPORTER-x", 32), Is.Null);
             });
+
+        }
+
+        #endregion
+
+        #region ASessionEnds_ThoughThePeerTakesNothingMore
+
+        /// <summary>
+        /// Whoever closes a session gets it closed: also where the server's application is stuck in a
+        /// message and the window of the channel is used up, and where the link stands and the buffers of
+        /// the connection are full. The CLOSE that cannot leave was waited for without a limit.
+        /// </summary>
+        [Test]
+        [CancelAfter(90000)]
+        [TestCase(false, SshChannelShape.Shared)]
+        [TestCase(false, SshChannelShape.OwnConnection)]
+        [TestCase(true,  SshChannelShape.Shared)]
+        [TestCase(true,  SshChannelShape.OwnConnection)]
+        public async Task ASessionEnds_ThoughThePeerTakesNothingMore(Boolean TheLinkStands, SshChannelShape Shape, CancellationToken CancellationToken)
+        {
+
+            await using var running  = await StartAsync(CancellationToken);
+
+            // Plenty of everything: it is there to stand.
+            var direction            = new LinkDirection(1_000_000_000, TimeSpan.Zero, TimeSpan.FromSeconds(10));
+            await using var link     = TcpLinkEmulator.Start(running.Port, direction, direction);
+
+            var stuck                = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            if (!TheLinkStands)
+                running.Messages.OnBinaryMessageReceived += (timestamp, sender, connection, bytes, ct) => stuck.Task;
+
+            await using var binding  = Binding(running with { Port = link.Port }, Shape, TimeSpan.FromSeconds(3));
+            var session              = Session(binding);
+
+            try
+            {
+
+                await session.StartAsync(CancellationToken);
+
+                var logs  = await session.OpenChannelAsync(Bulk(), CancellationToken);
+                var sent  = 0;
+
+                if (TheLinkStands)
+                    link.Stand();
+
+                // 64 KiB at a time, until one does not get away.
+                var sending = Task.Run(async () => {
+                                  while (true)
+                                  {
+                                      await logs.SendBinaryAsync(new Byte[64 * 1024], CancellationToken);
+                                      Interlocked.Increment(ref sent);
+                                  }
+                              }, CancellationToken);
+
+                for (var before = -1; before != Volatile.Read(ref sent); )
+                {
+                    before = Volatile.Read(ref sent);
+                    await Task.Delay(1000, CancellationToken);
+                }
+
+                var clock = Stopwatch.StartNew();
+
+                await session.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(30), CancellationToken);
+                await binding.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(30), CancellationToken);
+
+                TestContext.Out.WriteLine($"{sent} messages were sent; the session and its connections were closed within {clock.Elapsed.TotalSeconds:F1} s.");
+
+                // The message under way is not sent, and its sender learns it.
+                await Assert.ThatAsync(async () => await sending.WaitAsync(TimeSpan.FromSeconds(5), CancellationToken), Throws.InvalidOperationException);
+
+            }
+            finally
+            {
+                stuck.TrySetResult();
+            }
 
         }
 

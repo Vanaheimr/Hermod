@@ -232,7 +232,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
                 await Task.Delay(20, CancellationToken);
 
             await bulkDone.CancelAsync();
-            await bulk;
+            await bulk.WaitAsync(CancellationToken);
 
             var latencies = sent.Where (message => received.ContainsKey(message.Key)).
                                  Select(message => received[message.Key] - message.Value).

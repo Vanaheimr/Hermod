@@ -18,6 +18,8 @@
 #region Usings
 
 using System.Text;
+using System.Net.Sockets;
+using System.IO.Pipelines;
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
 
@@ -27,6 +29,7 @@ using Newtonsoft.Json.Linq;
 
 using org.GraphDefined.Vanaheimr.Illias;
 using org.GraphDefined.Vanaheimr.Hermod;
+using org.GraphDefined.Vanaheimr.Hermod.Tests;
 using org.GraphDefined.Vanaheimr.Hermod.SSH;
 using org.GraphDefined.Vanaheimr.Hermod.SSH.Client;
 using org.GraphDefined.Vanaheimr.Hermod.SSH.Server;
@@ -1279,6 +1282,52 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Tests
 
         #endregion
 
+
+        #region Close_Ends_WhereNothingGetsAwayAnyMore
+
+        /// <summary>
+        /// The connection stands in the middle of a message: neither the CLOSE gets away, nor the close of
+        /// the channel after it. The client is closed nevertheless, and so is the SSH connection it was given.
+        /// </summary>
+        [Test]
+        [CancelAfter(60000)]
+        public async Task Close_Ends_WhereNothingGetsAwayAnyMore(CancellationToken CancellationToken)
+        {
+
+            await using var running  = await StartAsync(CancellationToken);
+
+            var socket               = new Socket(SocketType.Stream, ProtocolType.Tcp);
+            await socket.ConnectAsync(System.Net.IPAddress.Loopback, running.Port.ToInt32(), CancellationToken);
+
+            var stream               = new StandingStream(new NetworkStream(socket, ownsSocket: true));
+            var ssh                  = await SSHClient.ConnectOver(new DuplexPipe(PipeReader.Create(stream), PipeWriter.Create(stream)) { Abort = stream.Dispose },
+                                                                   Login(),
+                                                                   CancellationToken);
+
+            var client               = new SshMessageClient(new SshMessageClientOptions {
+                                           Host          = "nowhere.invalid",
+                                           Connection    = ct => ValueTask.FromResult(ssh),
+                                           Subsystem     = OCPP,
+                                           Subprotocols  = [ "ocpp2.1" ],
+                                           CloseTimeout  = TimeSpan.FromSeconds(1)
+                                       });
+
+            var connection           = await client.ConnectAsync(CancellationToken);
+
+            stream.Stand();
+
+            var sending              = connection.SendTextMessage("[2,\"1\",\"Heartbeat\",{}]", CancellationToken);
+
+            await Within(stream.Stuck, "The write that waits");
+            await Within(client.Close(), "The end of the client");
+
+            Assert.That(await Within(sending, "The end of the message"), Is.EqualTo(SentStatus.FatalError));
+
+            await Within(ssh.DisposeAsync().AsTask(), "The end of the SSH connection");
+
+        }
+
+        #endregion
 
         #region SharedConnection_IsMadeByWhoeverAsksFirst_AndOutlivesTheMessages
 

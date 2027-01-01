@@ -569,9 +569,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         /// connection of the process. Completed while a window adjust or a DISCONNECT was still being
         /// written into it, a buffer went back in use - or twice - and a later connection of another
         /// test read a packet whose bytes had changed after they were sealed: a bad Poly1305 tag.
+        ///
+        /// Completing it also writes what a cancelled send left in the pipe, without a token and for as
+        /// long as it takes. So that has the same limit, and the connection is cut off after it: a peer
+        /// that took nothing more, over a link that stood, held up whoever closed the connection for ever.
         /// </remarks>
-        /// <param name="Within">How long the send in flight is waited for, first, and again after the
-        /// connection is cut off; two seconds where nothing is said.</param>
+        /// <param name="Within">How long the send in flight is waited for, and how long what is left in
+        /// the pipe has to leave - each first, and again after the connection is cut off; two seconds
+        /// where nothing is said.</param>
         public async ValueTask CloseOutputAsync(TimeSpan? Within = null)
         {
 
@@ -598,9 +603,22 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
             try
             {
+
                 outputClosed = true;
-                try   { await pipe.Output.CompleteAsync().ConfigureAwait(false); }
-                catch { }
+
+                var completing = pipe.Output.CompleteAsync().AsTask();
+
+                if (!await EndsWithin(completing, within).ConfigureAwait(false) &&
+                    pipe is DuplexPipe { Abort: { } cut })
+                {
+
+                    try   { cut(); }
+                    catch { }
+
+                    await EndsWithin(completing, within).ConfigureAwait(false);
+
+                }
+
             }
             finally
             {
@@ -611,6 +629,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
         private Task<Boolean> TakeSendLock(TimeSpan Within)
             => sendLock.WaitAsync(Within);
+
+        // However it ended: what could not be written any more is nobody's concern.
+        private static async Task<Boolean> EndsWithin(Task Task, TimeSpan Within)
+        {
+
+            _ = Task.ContinueWith(static ended => _ = ended.Exception,
+                                  CancellationToken.None,
+                                  TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                                  TaskScheduler.Default);
+
+            return await System.Threading.Tasks.Task.WhenAny(Task, System.Threading.Tasks.Task.Delay(Within)).ConfigureAwait(false) == Task;
+
+        }
 
         #endregion
 
