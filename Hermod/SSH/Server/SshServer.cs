@@ -1806,6 +1806,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH.Server
         private static Boolean IsConnectionLost(Exception Exception)
 
             => Innermost(Exception) is SshConnectionClosedException
+                                    or SshDisconnectedException
                                     or SshChannelClosedException
                                     or IOException
                                     or SocketException

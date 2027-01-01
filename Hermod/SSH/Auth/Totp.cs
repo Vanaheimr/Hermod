@@ -69,6 +69,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
             if (Digits is < 6 or > 10)
                 throw new ArgumentOutOfRangeException(nameof(Digits), "TOTP length must be between 6 and 10 digits.");
 
+            if (StepSeconds < 1)
+                throw new ArgumentOutOfRangeException(nameof(StepSeconds), "A TOTP time step is at least one second.");
+
             this.secret        = Secret;
             this.digits        = Digits;
             this.algorithm     = Algorithm ?? HashAlgorithmName.SHA1;
@@ -137,6 +140,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
                 {
                     if (!consumedCounters.Add(counter))
                         return false;   // already used within its window (replay)
+
+                    // What no clock skew accepts any more need not be remembered.
+                    consumedCounters.RemoveWhere(consumed => consumed < center - SkewSteps - 10);
                 }
 
                 return true;

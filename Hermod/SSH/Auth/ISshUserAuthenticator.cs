@@ -228,18 +228,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
             var keys   = AuthorizedKeys.ToArray();
             var clock  = TimeProvider ?? System.TimeProvider.System;
 
-            AuthorizedKey? Match(SshPublicKeyAuthRequest request)
-            {
-                var now = clock.GetUtcNow();
-                return keys.FirstOrDefault(key => !key.IsCertAuthority &&
-                                                   key.Matches(request.PublicKeyBlob) &&
-                                                   key.IsValidAt(now));
-            }
-
-            return new SshUserAuthenticator((request, _) => ValueTask.FromResult(Match(request) is not null)) {
+            return new SshUserAuthenticator((request, _) => ValueTask.FromResult(AuthorizedKey.Match(keys, request.PublicKeyBlob, clock.GetUtcNow()) is not null)) {
                        // The entry that matched carries the line's command=/from=/restrict/no-* options
                        // into the session; without this they would be parsed and then ignored.
-                       Restrictions = request => ValueTask.FromResult(Match(request)?.Restrictions ?? SshSessionRestrictions.None)
+                       Restrictions = request => ValueTask.FromResult(AuthorizedKey.RestrictionsOf(keys, request.PublicKeyBlob, clock.GetUtcNow()))
                    };
 
         }

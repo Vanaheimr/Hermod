@@ -72,6 +72,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         /// </summary>
         public const String NoneMethod          = "none";
 
+        /// <summary>
+        /// The most requests a client may make before it is in, whatever they are: a question for the methods
+        /// or for a key costs no attempt, and would be answered for ever. As OpenSSH's.
+        /// </summary>
+        private const Int32  MaxRequests         = 1024;
+
         #endregion
 
 
@@ -114,6 +120,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
             // 2. Process authentication requests, tracking the methods completed for a multi-factor chain.
             var      failedAttempts    = 0;
+            var      requests          = 0;
+            Byte[]?  instead           = null;
             var      completedMethods  = new HashSet<String>(StringComparer.Ordinal);
             User_Id? authenticatedUser = null;
 
@@ -128,8 +136,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
             while (true)
             {
 
-                var payload  = await Transport.ReceiveMessageAsync(CancellationToken).ConfigureAwait(false);
+                // The request a client made rather than answering the questions of the last one, if it did.
+                var payload  = instead ?? await Transport.ReceiveMessageAsync(CancellationToken).ConfigureAwait(false);
                 var request  = ParseAuthRequest(payload);   // fully parse before any await (ref struct)
+                instead      = null;
+
+                if (++requests > MaxRequests)
+                {
+                    await EmitAsync(AuditSink, new AuthenticationFailedEvent(clock.GetUtcNow(), request.Username, failedAttempts), CancellationToken).ConfigureAwait(false);
+                    throw new SshAuthenticationException($"Not authenticated after {MaxRequests} requests.");
+                }
 
                 // RFC 4252 §5: once a factor has succeeded in a multi-factor exchange, pin the
                 // username for the remainder of the exchange so factors from different accounts
@@ -141,16 +157,57 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
                     throw new SshAuthenticationException("Username changed during authentication.");
                 }
 
+                var rejected = request.ChangesPassword
+                                   ? "changing the password is not supported"
+                                   : "rejected";
+
+                if (request.Method == KeyboardInteractiveMethod)
+                {
+
+                    var (answered, another) = await EvaluateKeyboardInteractiveAsync(Transport, Authenticator, request.Username, CancellationToken).ConfigureAwait(false);
+
+                    // RFC 4256 §3.1: another request ends the questions of this one, and is what is answered.
+                    if (another is not null)
+                    {
+                        instead = another;
+                        continue;
+                    }
+
+                    request = request with { Answered = answered };
+
+                }
+
                 var (succeeded, isQueryOnly) = request.Method switch {
                     PublicKeyMethod            => await EvaluatePublicKeyAsync(Transport, Authenticator, request, CancellationToken).ConfigureAwait(false),
+                    PasswordMethod when request.ChangesPassword
+                                               => (false, false),
                     PasswordMethod             => (await Authenticator.AuthorizePasswordAsync(request.Username, request.Password, Client, CancellationToken).ConfigureAwait(false), false),
                     SessionBoundTotpMethod     => (await EvaluateSessionBoundTotpAsync(Transport, Authenticator, request.Username, request.Password, Client, CancellationToken).ConfigureAwait(false), false),
-                    KeyboardInteractiveMethod  => (await EvaluateKeyboardInteractiveAsync(Transport, Authenticator, request.Username, CancellationToken).ConfigureAwait(false), false),
+                    KeyboardInteractiveMethod  => (request.Answered, false),
                     _                          => (false, false)
                 };
 
                 if (isQueryOnly)
                     continue;   // a publickey probe answered with PK_OK — no attempt consumed
+
+                if (succeeded)
+                {
+
+                    var confinedTo = await ConfinedToAsync(Authenticator, request, CancellationToken).ConfigureAwait(false);
+
+                    // Two commands that are forced cannot both be kept, and to run one of them would be to
+                    // forget the other: nobody is let in, as by sshd.
+                    if (restrictions.Contradicts(confinedTo.OfTheCertificate) ||
+                        restrictions.Contradicts(confinedTo.OfTheEntry)       ||
+                        confinedTo.OfTheCertificate.Contradicts(confinedTo.OfTheEntry))
+                    {
+                        succeeded     = false;
+                        rejected      = "two different commands are forced";
+                    }
+                    else
+                        restrictions  = restrictions.And(confinedTo.OfTheCertificate).And(confinedTo.OfTheEntry);
+
+                }
 
                 if (succeeded)
                 {
@@ -162,29 +219,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
                                                 }, request.Username, CancellationToken).ConfigureAwait(false);
 
                     if (request.Method == PublicKeyMethod)
-                    {
-
                         authenticatedKey = request.PublicKeyBlob;
-
-                        // A certificate carries the CA's constraints; an authorized_keys entry carries
-                        // the administrator's. Both can apply, and the stricter side wins — a credential
-                        // may only ever narrow what another source already permits.
-                        if (SshCertificate.IsCertificateAlgorithm(request.Algorithm) &&
-                            SshCertificate.TryParse(request.PublicKeyBlob, out var authenticatedCert))
-                            restrictions = restrictions.And(SshCertificateRestrictions.FromCertificate(authenticatedCert!));
-
-                        var fromEntry = await Authenticator.GetRestrictionsAsync(
-                                                  new SshPublicKeyAuthRequest(request.Username, request.Algorithm, request.PublicKeyBlob),
-                                                  CancellationToken).ConfigureAwait(false);
-
-                        restrictions = restrictions.And(fromEntry);
-
-                    }
-
-                    // What a login is confined to does not depend on a key having let it in: a
-                    // password or a one-time password narrows the session as an entry does.
-                    else
-                        restrictions = restrictions.And(await Authenticator.GetRestrictionsAsync(request.Username, request.Method, CancellationToken).ConfigureAwait(false));
 
                     var remaining = Authenticator.RemainingMethods(request.Username, completedMethods);
 
@@ -202,14 +237,18 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
                 }
 
                 if (request.Method != NoneMethod)
-                    await EmitAsync(AuditSink, new AuthMethodFailedEvent(clock.GetUtcNow(), request.Username, request.Method, "rejected") {
+                    await EmitAsync(AuditSink, new AuthMethodFailedEvent(clock.GetUtcNow(), request.Username, request.Method, rejected) {
                                                    Identity = request.Method == PublicKeyMethod && request.PublicKeyBlob.Length > 0 ? SshFingerprint.Sha256(request.PublicKeyBlob) : null
                                                }, CancellationToken).ConfigureAwait(false);
 
-                await Transport.SendPacketAsync(BuildFailure(Authenticator.OfferedMethods, PartialSuccess: false), CancellationToken).ConfigureAwait(false);
+                // After a factor has succeeded, what can continue is what is still missing.
+                await Transport.SendPacketAsync(BuildFailure(authenticatedUser is User_Id user
+                                                                 ? Authenticator.RemainingMethods(user, completedMethods)
+                                                                 : Authenticator.OfferedMethods,
+                                                             PartialSuccess: false), CancellationToken).ConfigureAwait(false);
 
-                // "none" probes don't burn the budget; a real failed attempt does.
-                if (request.Method != NoneMethod)
+                // To ask for the methods first ("none") costs no attempt; to ask again does, as with sshd.
+                if (request.Method != NoneMethod || requests > 1)
                 {
                     failedAttempts++;
                     if (failedAttempts >= MaxAuthTries)
@@ -289,7 +328,29 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
         }
 
-        private static async ValueTask<Boolean> EvaluateKeyboardInteractiveAsync(SshTransport           Transport,
+        // What a login is confined to, in two parts: a certificate carries the CA's constraints, an
+        // authorized_keys entry the administrator's. Both can apply, and the stricter side wins - a credential
+        // may only ever narrow what another source already permits. It does not depend on a key having let
+        // somebody in: a password or a one-time password narrows the session as an entry does.
+        private static async ValueTask<(SshSessionRestrictions OfTheCertificate, SshSessionRestrictions OfTheEntry)> ConfinedToAsync(ISshUserAuthenticator  Authenticator,
+                                                                                                                                     AuthRequest            Request,
+                                                                                                                                     CancellationToken      CancellationToken)
+        {
+
+            if (Request.Method != PublicKeyMethod)
+                return (SshSessionRestrictions.None,
+                        await Authenticator.GetRestrictionsAsync(Request.Username, Request.Method, CancellationToken).ConfigureAwait(false));
+
+            return (SshCertificate.IsCertificateAlgorithm(Request.Algorithm) && SshCertificate.TryParse(Request.PublicKeyBlob, out var certificate)
+                        ? SshCertificateRestrictions.FromCertificate(certificate!)
+                        : SshSessionRestrictions.None,
+                    await Authenticator.GetRestrictionsAsync(new SshPublicKeyAuthRequest(Request.Username, Request.Algorithm, Request.PublicKeyBlob),
+                                                             CancellationToken).ConfigureAwait(false));
+
+        }
+
+        // Whether the answers were the right ones - or the request the client made rather than answering.
+        private static async ValueTask<(Boolean Succeeded, Byte[]? Instead)> EvaluateKeyboardInteractiveAsync(SshTransport           Transport,
                                                                                  ISshUserAuthenticator  Authenticator,
                                                                                  User_Id                Username,
                                                                                  CancellationToken      CancellationToken)
@@ -297,14 +358,23 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
             var factor = Authenticator.GetKeyboardInteractive(Username);
             if (factor is null)
-                return false;
+                return (false, null);
 
-            await Transport.SendPacketAsync(BuildInfoRequest(factor), CancellationToken).ConfigureAwait(false);
+            var prompts         = factor.Prompts;
+
+            await Transport.SendPacketAsync(BuildInfoRequest(factor, prompts), CancellationToken).ConfigureAwait(false);
 
             var responsePayload = await Transport.ReceiveMessageAsync(CancellationToken).ConfigureAwait(false);
+
+            if (responsePayload[0] == (Byte) SshMessageNumber.UserAuthRequest)
+                return (false, responsePayload);
+
             var responses       = ParseInfoResponse(responsePayload);
 
-            return await factor.ValidateAsync(responses, CancellationToken).ConfigureAwait(false);
+            // RFC 4256 §3.4: fewer or more answers than questions is a failure, whatever they are.
+            return (responses.Length == prompts.Count &&
+                    await factor.ValidateAsync(responses, CancellationToken).ConfigureAwait(false),
+                    null);
 
         }
 
@@ -662,6 +732,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
                     continue;
                 }
 
+                // RFC 8308 §2.4: right before its success a server may announce further extensions.
+                if (Transport.TryHandleExtInfo(payload))
+                    continue;
+
                 return (message, payload);
 
             }
@@ -684,12 +758,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         }
 
         // Prefer a signature algorithm the server advertised (server-sig-algs); otherwise the key's default.
+        // A certificate goes by what signs with it: server-sig-algs names rsa-sha2-256, and not its certificates.
         private static String ChooseAlgorithm(ISshHostKey Key, String[]? ServerSignatureAlgorithms)
         {
 
             if (ServerSignatureAlgorithms is not null)
                 foreach (var candidate in Key.AlgorithmNames)
-                    if (Array.IndexOf(ServerSignatureAlgorithms, candidate) >= 0)
+                    if (Array.IndexOf(ServerSignatureAlgorithms, candidate)                                    >= 0 ||
+                        Array.IndexOf(ServerSignatureAlgorithms, SshSignature.SignatureAlgorithmFor(candidate)) >= 0)
                         return candidate;
 
             return Key.AlgorithmNames[0];
@@ -706,7 +782,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
                                                    String   Algorithm,
                                                    Byte[]   PublicKeyBlob,
                                                    Byte[]   Signature,
-                                                   String   Password);
+                                                   String   Password,
+                                                   Boolean  ChangesPassword  = false,
+                                                   Boolean  Answered         = false);
 
         // Fully parse a USERAUTH_REQUEST synchronously — the ref-struct reader must not cross an await.
         private static AuthRequest ParseAuthRequest(ReadOnlySpan<Byte> Payload)
@@ -718,8 +796,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
             if (messageNumber != (Byte) SshMessageNumber.UserAuthRequest)
                 throw new SshWireException($"Expected SSH_MSG_USERAUTH_REQUEST (50) during authentication, but found {(SshMessageNumber) messageNumber} ({messageNumber}).");
 
-            var username  = User_Id.Parse(reader.ReadString());
-            _             = reader.ReadString();   // service name ("ssh-connection")
+            var name      = reader.ReadString();
+            var service   = reader.ReadString();
+
+            if (!User_Id.TryParse(name, out var username))
+                throw new SshWireException("The client gave no user name.");
+
+            // RFC 4252 §5: what the login is for is part of it, and there is but one service here.
+            if (service != ConnectionService)
+                throw new SshWireException($"The client wants to sign in to the service '{SshText.Printable(service)}', which is not here.");
+
             var method    = reader.ReadString();
 
             if (method == PublicKeyMethod)
@@ -733,9 +819,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
             if (method == PasswordMethod)
             {
-                _             = reader.ReadBoolean();   // change-password flag (unsupported)
+                // With the flag, the old password is followed by a new one (RFC 4252 §8).
+                var changes   = reader.ReadBoolean();
                 var pw        = reader.ReadString();
-                return new AuthRequest(username, method, false, "", [], [], pw);
+                return new AuthRequest(username, method, false, "", [], [], pw, changes);
             }
 
             // string totp - and nothing else: there is no password to change.
@@ -788,7 +875,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
             return abw.WrittenSpan.ToArray();
         }
 
-        private static Byte[] BuildInfoRequest(ISshKeyboardInteractiveFactor Factor)
+        private static Byte[] BuildInfoRequest(ISshKeyboardInteractiveFactor Factor, IReadOnlyList<SshPrompt> Prompts)
         {
 
             var abw     = new ArrayBufferWriter<Byte>();
@@ -798,9 +885,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
             writer.WriteString(Factor.Name);
             writer.WriteString(Factor.Instruction);
             writer.WriteString("");                                 // language tag
-            writer.WriteUInt32((UInt32) Factor.Prompts.Count);
+            writer.WriteUInt32((UInt32) Prompts.Count);
 
-            foreach (var prompt in Factor.Prompts)
+            foreach (var prompt in Prompts)
             {
                 writer.WriteString(prompt.Text);
                 writer.WriteBoolean(prompt.Echo);

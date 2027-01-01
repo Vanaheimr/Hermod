@@ -126,6 +126,28 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         #endregion
 
 
+        #region (internal static) Match / RestrictionsOf(Keys, PublicKeyBlob, Now)
+
+        /// <summary>
+        /// The entry that lets the given key in now; null if none does. A certificate authority's does not.
+        /// </summary>
+        internal static AuthorizedKey? Match(IEnumerable<AuthorizedKey> Keys, Byte[] PublicKeyBlob, DateTimeOffset Now)
+
+            => Keys.FirstOrDefault(key => !key.IsCertAuthority &&
+                                           key.Matches(PublicKeyBlob) &&
+                                           key.IsValidAt(Now));
+
+        /// <summary>
+        /// What the entry for the given key confines its session to. One that has run out since it let the
+        /// key in confines it all the same.
+        /// </summary>
+        internal static SshSessionRestrictions RestrictionsOf(IReadOnlyList<AuthorizedKey> Keys, Byte[] PublicKeyBlob, DateTimeOffset Now)
+
+            => (Match(Keys, PublicKeyBlob, Now) ??
+                Keys.FirstOrDefault(key => !key.IsCertAuthority && key.Matches(PublicKeyBlob)))?.Restrictions ?? SshSessionRestrictions.None;
+
+        #endregion
+
         #region (static) ParseTimestamp(Value)
 
         /// <summary>

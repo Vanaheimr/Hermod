@@ -35,6 +35,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         #region Data
 
         private Func<SshPublicKeyAuthRequest, CancellationToken, ValueTask<Boolean>>?  publicKey;
+        private Func<SshPublicKeyAuthRequest, SshSessionRestrictions>?                 publicKeyRestrictions;
         private Func<String, String, CancellationToken, ValueTask<Boolean>>?           password;
         private Func<String, ISshKeyboardInteractiveFactor?>?                          keyboardInteractive;
         private Func<String, String, ReadOnlyMemory<Byte>, CancellationToken, ValueTask<Boolean>>?  sessionBoundTotp;
@@ -70,22 +71,23 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
         /// </summary>
         public SshAuthenticationPolicy WithPublicKey(Func<SshPublicKeyAuthRequest, CancellationToken, ValueTask<Boolean>> AuthorizePublicKey)
         {
-            publicKey = AuthorizePublicKey;
+            publicKey              = AuthorizePublicKey;
+            publicKeyRestrictions  = null;
             return this;
         }
 
         /// <summary>
-        /// Enable <c>publickey</c> against parsed authorized-keys entries (validity windows enforced).
+        /// Enable <c>publickey</c> against parsed authorized-keys entries (validity windows enforced). The
+        /// options of the entry - <c>command=</c>, <c>from=</c>, <c>restrict</c> - confine the session.
         /// </summary>
         public SshAuthenticationPolicy WithAuthorizedKeys(IEnumerable<AuthorizedKey> AuthorizedKeys, TimeProvider? TimeProvider = null)
         {
             var keys   = AuthorizedKeys.ToArray();
             var clock  = TimeProvider ?? System.TimeProvider.System;
-            publicKey  = (request, _) =>
-            {
-                var now = clock.GetUtcNow();
-                return ValueTask.FromResult(keys.Any(key => !key.IsCertAuthority && key.Matches(request.PublicKeyBlob) && key.IsValidAt(now)));
-            };
+
+            publicKey              = (request, _) => ValueTask.FromResult(AuthorizedKey.Match(keys, request.PublicKeyBlob, clock.GetUtcNow()) is not null);
+            publicKeyRestrictions  = request      => AuthorizedKey.RestrictionsOf(keys, request.PublicKeyBlob, clock.GetUtcNow());
+
             return this;
         }
 
@@ -187,6 +189,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
 
         public ValueTask<Boolean> AuthorizePublicKeyAsync(SshPublicKeyAuthRequest Request, CancellationToken CancellationToken = default)
             => publicKey?.Invoke(Request, CancellationToken) ?? ValueTask.FromResult(false);
+
+        public ValueTask<SshSessionRestrictions> GetRestrictionsAsync(SshPublicKeyAuthRequest Request, CancellationToken CancellationToken = default)
+            => ValueTask.FromResult(publicKeyRestrictions?.Invoke(Request) ?? SshSessionRestrictions.None);
 
         public ValueTask<Boolean> AuthorizePasswordAsync(User_Id Username, String Password, CancellationToken CancellationToken = default)
             => password?.Invoke(Username.ToString(), Password, CancellationToken) ?? ValueTask.FromResult(false);
