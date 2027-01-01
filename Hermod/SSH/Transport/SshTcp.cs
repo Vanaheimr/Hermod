@@ -287,9 +287,6 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
             var dotNetAddress  = EndPoint.IPAddress.ToDotNet();
             var socket         = new Socket(dotNetAddress.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
 
-            if (!OperatingSystem.IsWindows())
-                socket.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
-
             if (dotNetAddress.AddressFamily == AddressFamily.InterNetworkV6)
                 socket.DualMode = true;   // accept IPv4-mapped connections too
 

@@ -113,9 +113,6 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SSH
             try
             {
 
-                if (!OperatingSystem.IsWindows())
-                    socket.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
-
                 // An IPv6 address listens for IPv4 too, as with SshTcpListener.
                 if (endPoint.AddressFamily == AddressFamily.InterNetworkV6)
                     socket.DualMode = true;

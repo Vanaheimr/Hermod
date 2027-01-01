@@ -99,6 +99,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.TCP
         /// address and one on 127.0.0.1. Linux shares no port somebody listens on.
         /// </para>
         /// <para>
+        /// No unicast socket is to be given SocketOptionName.ReuseAddress: outside of Windows
+        /// that is SO_REUSEPORT as well, and two sockets that have it listen on the very same
+        /// address and port, on Linux and on macOS, each with a part of the clients. What .NET
+        /// sets by itself is enough to bind a port again at once.
+        /// </para>
+        /// <para>
         /// For a TcpListener, its Server and before every start: a stopped one gets a new
         /// socket. Not its own ExclusiveAddressUse, which it sets again whenever its Server is
         /// asked for, and that throws once the socket is bound.

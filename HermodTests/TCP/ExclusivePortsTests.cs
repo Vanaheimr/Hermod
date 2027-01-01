@@ -237,9 +237,20 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.TCP
                                        Credentials    = [ userKey ]
                                    });
 
-                    var port     = Kind == Kind.SSHLocalForward
-                                       ? client.StartLocalForward(new IPSocket(IPv4Address.Any, Port), "127.0.0.1", IPPort.Parse(9)).LocalEndPoint.Port
-                                       : (await client.RequestRemoteForward("0.0.0.0", Port, "127.0.0.1", IPPort.Parse(9))).BoundPort;
+                    IPPort port;
+
+                    try
+                    {
+                        port = Kind == Kind.SSHLocalForward
+                                   ? client.StartLocalForward(new IPSocket(IPv4Address.Any, Port), "127.0.0.1", IPPort.Parse(9)).LocalEndPoint.Port
+                                   : (await client.RequestRemoteForward("0.0.0.0", Port, "127.0.0.1", IPPort.Parse(9))).BoundPort;
+                    }
+                    catch
+                    {
+                        await client.DisposeAsync();
+                        await server.DisposeAsync();
+                        throw;
+                    }
 
                     return new (ProtocolType.Tcp, port, async () => {
                                    await client.DisposeAsync();
@@ -351,7 +362,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.TCP
 
         #endregion
 
-        #region (private static) IsUDP(Kind) / SkipWhereItCannotBe(Kind)
+        #region (private static) IsUDP(Kind) / SkipWhereItCannotBe(Kind) / SkipWithoutIPv6(Kind)
 
         private static Boolean IsUDP(Kind Kind)
             => Kind is Kind.HTTP3 or Kind.HTTP3OnBothFamilies or Kind.DNSOverUDP or Kind.UDP;
@@ -362,9 +373,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.TCP
             if (OperatingSystem.IsMacOS() && !IsUDP(Kind))
                 Assert.Ignore(SomebodyElse.NotOnMacOS);
 
+            SkipWithoutIPv6(Kind);
+
+        }
+
+        private static void SkipWithoutIPv6(Kind Kind)
+        {
             if (Kind is Kind.TCPOnBothFamilies or Kind.HTTP3OnBothFamilies or Kind.SSHOnBothFamilies && !Socket.OSSupportsIPv6)
                 Assert.Ignore("This machine has no IPv6.");
-
         }
 
         #endregion
@@ -424,6 +440,45 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.TCP
                                                 await using var server = await Start(Kind, SomebodyElse.PortOf(somebodyElse));
                                             },
                                             "the server started on a port somebody else has on 127.0.0.1");
+
+            Assert.That(thrown!.SaysPortIsTaken(), Is.True, thrown.ToString());
+
+        }
+
+        #endregion
+
+        #region ASecondServerDoesNotStartOnThePortOfTheFirst(Kind)
+
+        /// <summary>
+        /// Two servers do not share a port, each with a part of the clients: the second says that
+        /// it is taken, on macOS too. Those of SSH did share it, everywhere but on Windows.
+        /// </summary>
+        /// <remarks>
+        /// Without the DNS server, which binds within a task of its own, and without the remote
+        /// forward of SSH, whose client is told by the server.
+        /// </remarks>
+        [Test]
+        public async Task ASecondServerDoesNotStartOnThePortOfTheFirst([Values(Kind.TCP,
+                                                                               Kind.TCPOnBothFamilies,
+                                                                               Kind.HTTP2,
+                                                                               Kind.HTTP3,
+                                                                               Kind.HTTP3OnBothFamilies,
+                                                                               Kind.SSH,
+                                                                               Kind.SSHOnBothFamilies,
+                                                                               Kind.SSHLocalForward,
+                                                                               Kind.ACME,
+                                                                               Kind.Modbus,
+                                                                               Kind.UDP)] Kind Kind)
+        {
+
+            SkipWithoutIPv6(Kind);
+
+            await using var first  = await Start(Kind, IPPort.Zero);
+
+            var thrown             = await Assert.CatchAsync<SocketException>(async () => {
+                                               await using var second = await Start(Kind, first.Port);
+                                           },
+                                           "a second server started on the port of the first");
 
             Assert.That(thrown!.SaysPortIsTaken(), Is.True, thrown.ToString());
 
