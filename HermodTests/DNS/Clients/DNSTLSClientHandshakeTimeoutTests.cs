@@ -80,6 +80,101 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.DNS.Clients
 
         }
 
+
+        /// <summary>
+        /// A query whose own time runs out in the handshake timed out, as one whose time runs out behind it.
+        /// </summary>
+        [Test]
+        public async Task A_query_whose_time_runs_out_in_the_handshake_reports_a_timeout()
+        {
+
+            using var server        = new SilentTLSServer();
+            await using var client  = new DNSTLSClient(
+                                          IPv4Address.Localhost,
+                                          TCPPort:                     server.Port,
+                                          ConnectTimeout:              Guard,
+                                          RemoteCertificateValidator:  (_, _, _, _, _) => TLSValidationResult.Success()
+                                      );
+
+            var response = await client.Query<A>(DomainName.Parse("api.example.test."), Timeout: TimeSpan.FromSeconds(1)).
+                                        WaitAsync(Guard);
+
+            Assert.Multiple(() => {
+                Assert.That(server.ClientHellos,  Is.EqualTo(1),  "control: the client was in the handshake");
+                Assert.That(response.IsTimeout,   Is.True);
+            });
+
+        }
+
+        /// <summary>
+        /// And so does one whose time runs out before the TCP connection is there: a server whose queue of
+        /// connections is full answers no SYN on Linux, and on Windows refuses it until the client has sent
+        /// a few.
+        /// </summary>
+        [TestCase(true)]
+        [TestCase(false)]
+        public async Task A_query_whose_time_runs_out_while_connecting_reports_a_timeout(Boolean OverTLS)
+        {
+
+            using var listener  = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+            listener.Start(1);
+
+            var endpoint        = (System.Net.IPEndPoint) listener.LocalEndpoint;
+            var port            = IPPort.Parse((UInt16) endpoint.Port);
+            var waiting         = new List<System.Net.Sockets.TcpClient>();
+
+            try
+            {
+
+                // Nobody accepts, and the queue is full once a connection does not come about.
+                for (var full = false; !full; )
+                {
+
+                    Assert.That(waiting, Has.Count.LessThan(50), "control: the queue of connections gets full");
+
+                    var one = new System.Net.Sockets.TcpClient();
+                    waiting.Add(one);
+
+                    using var patience = new CancellationTokenSource(TimeSpan.FromMilliseconds(300));
+
+                    try
+                    {
+                        await one.ConnectAsync(endpoint, patience.Token);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        full = true;
+                    }
+
+                }
+
+                var timeout  = TimeSpan.FromMilliseconds(300);
+                var name     = DomainName.Parse("api.example.test.");
+
+                DNSInfo response;
+
+                if (OverTLS)
+                {
+                    await using var client = new DNSTLSClient(IPv4Address.Localhost, TCPPort: port, RemoteCertificateValidator: (_, _, _, _, _) => TLSValidationResult.Success());
+                    response = await client.Query<A>(name, Timeout: timeout).WaitAsync(Guard);
+                }
+                else
+                {
+                    await using var client = new DNSTCPClient(IPv4Address.Localhost, Port: port);
+                    response = await client.Query<A>(name, Timeout: timeout).WaitAsync(Guard);
+                }
+
+                Assert.That(response.IsTimeout, Is.True);
+
+            }
+            finally
+            {
+                foreach (var one in waiting)
+                    one.Dispose();
+            }
+
+        }
+
     }
 
 }

@@ -706,8 +706,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                                                              ConfigureAwait(false);
 
                             if (connectionResult.IsFailure)
+                            {
+
+                                // The connect makes one failure of everything that ends it,
+                                // this query's deadline included - and that one is a timeout.
+                                deadline.Token.ThrowIfCancellationRequested();
+
                                 return await ConnectionFailed(connectionResult, dnsQuery, effectiveTimeout, Stopwatch.GetElapsedTime(asked)).
                                                  ConfigureAwait(false);
+
+                            }
 
                             Volatile.Write(ref opened, tcpClient is TcpClient made && tlsStream is SslStream session
                                                            ? new Opened(number, made, session)

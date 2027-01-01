@@ -504,7 +504,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
                             keepalive.Connected(number);
 
-                            await ReconnectAsync(deadline.Token).ConfigureAwait(false);
+                            var connectionResult = await ReconnectAsync(deadline.Token).
+                                                             ConfigureAwait(false);
+
+                            // Ended by this query's deadline, it is a timeout - see DNSTLSClient.
+                            if (connectionResult.IsFailure)
+                                deadline.Token.ThrowIfCancellationRequested();
 
                             Volatile.Write(ref opened, tcpClient is TcpClient made
                                                            ? new Opened(number, made)
