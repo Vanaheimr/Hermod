@@ -94,6 +94,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Rendezvous
         public IPPort            MaxDataPort             { get; set; } = IPPort.Parse(65535);
 
         /// <summary>
+        /// Additional TCP ports that must never be used for a rendezvous, e.g.
+        /// ports held by other listeners in the same process or on the same host.
+        /// </summary>
+        public List<IPPort>      ExcludedDataPorts       { get; set; } = [];
+
+        /// <summary>
         /// The maximum number of concurrent rendezvous.
         /// </summary>
         public Int32             MaxSessions             { get; set; } = 256;
@@ -179,7 +185,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Rendezvous
 
             => Port >= MinDataPort &&
                Port <= MaxDataPort &&
-               Port != ControlPort;
+               Port != ControlPort &&
+              !ExcludedDataPorts.Contains(Port);
 
         #endregion
 
@@ -217,6 +224,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Rendezvous
 
             if (MinDataPort > MaxDataPort)
                 errors.Add($"{SectionName}.{nameof(MinDataPort)} ({MinDataPort}) must not be greater than {nameof(MaxDataPort)} ({MaxDataPort})!");
+
+            if (ExcludedDataPorts.Any(port => port.IsZero))
+                errors.Add($"{SectionName}.{nameof(ExcludedDataPorts)} must not contain port zero!");
 
             if (MaxSessions           < 1)
                 errors.Add($"{SectionName}.{nameof(MaxSessions)} must be at least 1, but is {MaxSessions}!");

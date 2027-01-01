@@ -229,6 +229,29 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.Rendezvous
 
         }
 
+        [Test]
+        public void IsAllowedDataPort_ExcludesConfiguredPortsAndRejectsZero()
+        {
+
+            var options = new RendezvousOptions {
+                              MinDataPort        = IPPort.Parse(20000),
+                              MaxDataPort        = IPPort.Parse(30000),
+                              ExcludedDataPorts  = [ IPPort.Parse(28500), IPPort.Parse(29000) ]
+                          };
+
+            Assert.Multiple(() => {
+                Assert.That(options.Validate(),                             Is.Empty);
+                Assert.That(options.IsAllowedDataPort(IPPort.Parse(28500)), Is.False);
+                Assert.That(options.IsAllowedDataPort(IPPort.Parse(29000)), Is.False);
+                Assert.That(options.IsAllowedDataPort(IPPort.Parse(28501)), Is.True);
+            });
+
+            options.ExcludedDataPorts.Add(IPPort.Zero);
+
+            Assert.That(options.Validate(), Has.Exactly(1).Contains("ExcludedDataPorts"));
+
+        }
+
         #endregion
 
     }

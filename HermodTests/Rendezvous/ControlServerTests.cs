@@ -65,7 +65,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.Rendezvous
 
             public static ControlTestHost Start(Action<RendezvousOptions>?  Configure      = null,
                                                 ControlSigner?              ClientSigner   = null,
-                                                Boolean                     TrustTheKey    = true)
+                                                Boolean                     TrustTheKey    = true,
+                                                TimeProvider?               TimeProvider   = null)
             {
 
                 var configuration = new RendezvousOptions {
@@ -77,8 +78,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.Rendezvous
 
                 Configure?.Invoke(configuration);
 
-                var manager  = new RendezvousManager(configuration, TimeProvider.System, NullLoggerFactory.Instance);
-                var server   = new ControlServer   (manager, configuration, NullLoggerFactory.Instance);
+                var clock    = TimeProvider ?? System.TimeProvider.System;
+                var manager  = new RendezvousManager(configuration, clock, NullLoggerFactory.Instance);
+                var server   = new ControlServer   (manager, configuration, NullLoggerFactory.Instance, TimeProvider: clock);
                 var signer   = ClientSigner ?? ControlSigner.GenerateEd25519("test-client");
 
                 if (TrustTheKey)
@@ -133,6 +135,65 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.Rendezvous
                 Assert.That(host.Server.LocalSocket!.Value.Port.ToUInt16(), Is.GreaterThan(0), "A control port of zero must be replaced by a free port!");
                 Assert.That(host.Server.LocalSocket!.Value.IPAddress.IsLocalhost, Is.True);
                 Assert.That(host.Server.ResponseKey.KeyType,             Is.EqualTo(SignatureKeyType.Ed25519), "Without a configured key the endpoint generates an ephemeral one.");
+            });
+
+        }
+
+        [Test]
+        public async Task ControlEndpoint_OnIPv6Any_AcceptsBothIPv4AndIPv6Clients()
+        {
+
+            await using var host = ControlTestHost.Start(options => options.ControlAddress = "::");
+
+            var port       = host.Server.LocalSocket!.Value.Port;
+            var serverKeys = new ControlKeyRing();
+            serverKeys.Add(host.Server.ResponseKey);
+
+            using var ipv4Client = new RendezvousControlClient(
+                                       new IPSocket(IPAddress.Parse("127.0.0.1"), port),
+                                       host.ClientSigner,
+                                       serverKeys,
+                                       TimeSpan.FromSeconds(15)
+                                   );
+
+            using var ipv6Client = new RendezvousControlClient(
+                                       new IPSocket(IPAddress.Parse("::1"), port),
+                                       host.ClientSigner,
+                                       serverKeys,
+                                       TimeSpan.FromSeconds(15)
+                                   );
+
+            var fromV4 = await ipv4Client.ConnectPortsAsync([PortSpecification.Random, PortSpecification.Random]);
+            var fromV6 = await ipv6Client.ConnectPortsAsync([PortSpecification.Random, PortSpecification.Random]);
+
+            Assert.Multiple(() => {
+                Assert.That(fromV4.IsSuccess,   Is.True, fromV4.Error ?? fromV4.Message);
+                Assert.That(fromV6.IsSuccess,   Is.True, fromV6.Error ?? fromV6.Message);
+                Assert.That(host.Manager.Count, Is.EqualTo(2));
+            });
+
+        }
+
+        [Test]
+        public async Task ControlEndpoint_ReservesItsDynamicControlPortAgainstRendezvous()
+        {
+
+            await using var host = ControlTestHost.Start();
+
+            // ControlPort was 0 in the configuration, so only the bound socket
+            // knows which port the operating system handed out.
+            var controlPort = host.Server.LocalSocket!.Value.Port;
+
+            var allowed = host.Manager.TryConnectPorts(
+                              new ConnectPortsCommand([PortSpecification.Fixed(controlPort), PortSpecification.Random]),
+                              out _,
+                              out var response
+                          );
+
+            Assert.Multiple(() => {
+                Assert.That(allowed,       Is.False);
+                Assert.That(response.Code, Is.EqualTo(ResponseCode.PortNotAllowed),
+                            "The dynamic control port must be rejected as reserved, not only fail later on bind.");
             });
 
         }

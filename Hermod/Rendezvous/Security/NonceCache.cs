@@ -66,14 +66,32 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Rendezvous
         public Boolean TryUse(Byte[]          Nonce,
                               DateTimeOffset  Timestamp,
                               TimeSpan        Window)
+
+            => TryUse(Nonce, Timestamp, Timestamp + Window, Window);
+
+        #endregion
+
+        #region TryUse(Nonce, Now, RememberUntil, CleanupWindow)
+
+        /// <summary>
+        /// Try to use the given nonce: returns false when it was used before.
+        /// </summary>
+        /// <param name="Nonce">The nonce of a control request.</param>
+        /// <param name="Now">The current timestamp.</param>
+        /// <param name="RememberUntil">Until when this nonce must be remembered.</param>
+        /// <param name="CleanupWindow">The time window used to pace periodic cleanups.</param>
+        public Boolean TryUse(Byte[]          Nonce,
+                              DateTimeOffset  Now,
+                              DateTimeOffset  RememberUntil,
+                              TimeSpan        CleanupWindow)
         {
 
             ArgumentNullException.ThrowIfNull(Nonce);
 
-            Cleanup(Timestamp, Window);
+            Cleanup(Now, CleanupWindow);
 
             // A nonce is remembered until it could no longer be replayed anyway.
-            return nonces.TryAdd(Convert.ToHexString(Nonce), Timestamp + Window);
+            return nonces.TryAdd(Convert.ToHexString(Nonce), RememberUntil);
 
         }
 
@@ -106,7 +124,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Rendezvous
 
             foreach (var nonce in nonces)
             {
-                if (nonce.Value <= Timestamp)
+                // Strict '<': at the exact expiry boundary the clock-skew check
+                // still accepts age == MaxClockSkew, so the nonce must survive it.
+                if (nonce.Value < Timestamp)
                     nonces.TryRemove(nonce.Key, out _);
             }
 

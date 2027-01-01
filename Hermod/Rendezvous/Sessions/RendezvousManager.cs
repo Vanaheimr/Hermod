@@ -48,9 +48,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Rendezvous
         private readonly ILoggerFactory                                   loggerFactory;
         private readonly ILogger<RendezvousManager>                       logger;
 
-        private readonly ConcurrentDictionary<Guid,   RendezvousSession>  sessions    = [];
-        private readonly ConcurrentDictionary<IPPort, RendezvousSession>  portOwners  = [];
-        private readonly Lock                                             createLock  = new();
+        private readonly ConcurrentDictionary<Guid,   RendezvousSession>  sessions           = [];
+        private readonly ConcurrentDictionary<IPPort, RendezvousSession>  portOwners         = [];
+        private readonly ConcurrentDictionary<IPPort, Int32>              reservedPorts      = [];
+        private readonly Lock                                             createLock         = new();
+        private readonly Lock                                             reservedPortsLock  = new();
         private readonly SessionJanitor?                                  janitor;
 
         #endregion
@@ -340,9 +342,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Rendezvous
                 if (port.Port is not IPPort fixedPort)
                     continue;
 
-                if (!options.IsAllowedDataPort(fixedPort))
-                    return (CommandResponse.Error(ResponseCode.PortNotAllowed,
-                                                  $"TCP port {fixedPort} is not within the allowed port range {options.MinDataPort} - {options.MaxDataPort}!"), null);
+                if (!IsAllowedDataPort(fixedPort))
+                {
+                    var message = fixedPort < options.MinDataPort || fixedPort > options.MaxDataPort
+                                      ? $"TCP port {fixedPort} is not within the allowed port range {options.MinDataPort} - {options.MaxDataPort}!"
+                                      : $"TCP port {fixedPort} is reserved and may not be used for a rendezvous!";
+
+                    return (CommandResponse.Error(ResponseCode.PortNotAllowed, message), null);
+                }
 
                 if (!requestedPorts.Add(fixedPort))
                     return (CommandResponse.Error(ResponseCode.InvalidSyntax,
@@ -563,6 +570,66 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Rendezvous
 
         #endregion
 
+        #region IsAllowedDataPort(Port) / ReserveDataPort(Port) / ReleaseDataPort(Port)
+
+        /// <summary>
+        /// Whether the given TCP port may currently be used for a rendezvous:
+        /// allowed by the configuration and not reserved by a running endpoint
+        /// such as the control endpoint or an SSH command line.
+        /// </summary>
+        /// <param name="Port">A TCP port.</param>
+        public Boolean IsAllowedDataPort(IPPort Port)
+
+            => options.IsAllowedDataPort(Port) &&
+              !reservedPorts.ContainsKey(Port);
+
+        /// <summary>
+        /// Prevent the given TCP port from being handed out to a rendezvous
+        /// until <see cref="ReleaseDataPort"/> is called as many times.
+        /// </summary>
+        /// <param name="Port">A TCP port.</param>
+        public void ReserveDataPort(IPPort Port)
+        {
+
+            if (Port.IsZero)
+                return;
+
+            lock (reservedPortsLock)
+            {
+                reservedPorts[Port] = reservedPorts.TryGetValue(Port, out var count)
+                                          ? count + 1
+                                          : 1;
+            }
+
+        }
+
+        /// <summary>
+        /// Release one reservation placed by <see cref="ReserveDataPort"/>.
+        /// </summary>
+        /// <param name="Port">A TCP port.</param>
+        public void ReleaseDataPort(IPPort Port)
+        {
+
+            if (Port.IsZero)
+                return;
+
+            lock (reservedPortsLock)
+            {
+
+                if (!reservedPorts.TryGetValue(Port, out var count))
+                    return;
+
+                if (count <= 1)
+                    reservedPorts.TryRemove(Port, out _);
+                else
+                    reservedPorts[Port] = count - 1;
+
+            }
+
+        }
+
+        #endregion
+
         #region TryGetSessionByPort(Port, out Session)
 
         /// <summary>
@@ -595,8 +662,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Rendezvous
 
             var endpoint = SessionEndpoint.Bind(Address, IPPort.Parse(0), PortSpecification.Random, Backlog);
 
-            if ( options.IsAllowedDataPort(endpoint.Port) &&
-                !portOwners.ContainsKey(endpoint.Port)    &&
+            if ( IsAllowedDataPort(endpoint.Port)  &&
+                !portOwners.ContainsKey(endpoint.Port) &&
                  UsedPorts.Add(endpoint.Port))
             {
                 return endpoint;
@@ -618,7 +685,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Rendezvous
 
                 if (portOwners.ContainsKey(candidate) ||
                     UsedPorts.Contains(candidate)     ||
-                   !options.IsAllowedDataPort(candidate))
+                   !IsAllowedDataPort(candidate))
                 {
                     continue;
                 }

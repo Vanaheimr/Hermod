@@ -454,6 +454,31 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Rendezvous
 
         #endregion
 
+        #region (internal, static) TryExtractNonce(Bytes)
+
+        /// <summary>
+        /// Best-effort extraction of a valid nonce from a CBOR control request
+        /// payload that failed full parsing, so an InvalidSyntax response can
+        /// still be bound to the request it answers.
+        /// </summary>
+        /// <param name="Bytes">The CBOR payload bytes.</param>
+        internal static Byte[]? TryExtractNonce(ReadOnlySpan<Byte> Bytes)
+        {
+
+            if (!CBORValue.TryParse(Bytes, out var cbor, out _) || cbor.Kind != CBORValueKind.Map)
+                return null;
+
+            if (!cbor.ParseMandatoryBytes(keyNonce, "nonce", out var nonce, out _))
+                return null;
+
+            return nonce.Length is >= MinNonceLength and <= MaxNonceLength
+                       ? nonce
+                       : null;
+
+        }
+
+        #endregion
+
         #region (private, static) TryParsePort(CBOR, out Port, out ErrorResponse)
 
         private static Boolean TryParsePort(CBORValue                         CBOR,

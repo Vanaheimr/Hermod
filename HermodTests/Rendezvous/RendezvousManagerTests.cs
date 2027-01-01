@@ -135,6 +135,66 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.Rendezvous
 
         }
 
+        [Test]
+        public async Task ConnectPorts_OnIPv6Any_AcceptsBothIPv4AndIPv6Clients()
+        {
+
+            await using var host = RendezvousTestHost.Create(options => options.DataAddress = "::");
+
+            var ports = TestNet.ParsePorts(host.ExecuteOk("ConnectPorts([?,?])"));
+
+            using var ipv4Client = await TestNet.ConnectAsync    (ports[0]);
+            using var ipv6Client = await TestNet.ConnectIPv6Async(ports[1]);
+
+            await TestNet.WaitUntilAsync(() => host.Session.State == SessionState.Established,
+                                         "The dual-stack rendezvous was not established!");
+
+            await TestNet.SendAsync(ipv4Client, "from-v4");
+            await TestNet.SendAsync(ipv6Client, "from-v6");
+
+            var toV6 = await TestNet.ReceiveAsync(ipv6Client, 7);
+            var toV4 = await TestNet.ReceiveAsync(ipv4Client, 7);
+
+            Assert.Multiple(() => {
+                Assert.That(toV6, Is.EqualTo("from-v4"));
+                Assert.That(toV4, Is.EqualTo("from-v6"));
+                Assert.That(host.Session.Endpoints[0].RemoteSocket?.IPAddress.IsIPv4, Is.True,
+                            "An IPv4 client on a dual-stack [::] listener must be reported as IPv4, not ::ffff:a.b.c.d.");
+                Assert.That(host.Session.Endpoints[1].RemoteSocket?.IPAddress.IsIPv6, Is.True);
+            });
+
+        }
+
+        [Test]
+        public async Task ConnectPorts_RespectsDynamicDataPortReservations()
+        {
+
+            await using var host = RendezvousTestHost.Create();
+
+            using var port = new ClosedPort();
+
+            host.Manager.ReserveDataPort(port.Number);
+            host.Manager.ReserveDataPort(port.Number);
+
+            var refused = host.Execute($"ConnectPorts([{port}, ?])");
+
+            Assert.Multiple(() => {
+                Assert.That(refused.Code,                            Is.EqualTo(ResponseCode.PortNotAllowed));
+                Assert.That(host.Manager.IsAllowedDataPort(port.Number), Is.False);
+            });
+
+            // Two reservations require two releases before the port becomes available again.
+            host.Manager.ReleaseDataPort(port.Number);
+            Assert.That(host.Manager.IsAllowedDataPort(port.Number), Is.False);
+
+            host.Manager.ReleaseDataPort(port.Number);
+            Assert.That(host.Manager.IsAllowedDataPort(port.Number), Is.True);
+
+            TestNet.HandOver(port);
+            host.ExecuteOk($"ConnectPorts([{port}, ?])");
+
+        }
+
         #endregion
 
         #region ConnectPorts errors

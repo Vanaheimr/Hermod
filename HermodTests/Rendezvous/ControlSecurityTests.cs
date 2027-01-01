@@ -303,6 +303,90 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.Rendezvous
 
         }
 
+        [Test]
+        public async Task AFutureTimestampedRequestCanNotBeReplayedAfterMaxClockSkew()
+        {
+
+            var clock = new FakeTimeProvider();
+
+            await using var host = ControlServerTests.ControlTestHost.Start(
+                                       options => options.MaxClockSkew = TimeSpan.FromMinutes(5),
+                                       TimeProvider: clock
+                                   );
+
+            // A request timestamped nearly MaxClockSkew in the future is accepted
+            // now, and remains inside the server's skew window until
+            // request.Timestamp + MaxClockSkew (almost 2 * MaxClockSkew from now).
+            var requestTimestamp = clock.GetUtcNow().AddMinutes(4).AddSeconds(59);
+            var signed           = SignedMessage.Create(
+                                       ConnectPortsRequest(requestTimestamp).ToByteArray(),
+                                       host.ClientSigner
+                                   );
+
+            var first = await SendRawAsync(host, signed);
+
+            Assert.Multiple(() => {
+                Assert.That(first?.Code,        Is.EqualTo(ResponseCode.OK));
+                Assert.That(host.Manager.Count, Is.EqualTo(1));
+            });
+
+            // Past one MaxClockSkew from arrival, the request's timestamp is only
+            // 2 seconds old and still accepted by the clock-skew check.
+            clock.Advance(TimeSpan.FromMinutes(5).Add(TimeSpan.FromSeconds(1)));
+
+            var replayAfterOneSkew = await SendRawAsync(host, signed);
+
+            Assert.Multiple(() => {
+                Assert.That(replayAfterOneSkew?.Code, Is.EqualTo(ResponseCode.Unauthorized),
+                            "The nonce must not be evicted before the request's timestamp leaves the skew window!");
+                Assert.That(host.Manager.Count,       Is.EqualTo(1));
+            });
+
+            // At the exact upper edge (now == request.Timestamp + MaxClockSkew),
+            // age == MaxClockSkew is still accepted by the timestamp check.
+            clock.Advance(TimeSpan.FromMinutes(4).Add(TimeSpan.FromSeconds(58)));
+
+            var replayAtUpperEdge = await SendRawAsync(host, signed);
+
+            Assert.Multiple(() => {
+                Assert.That(replayAtUpperEdge?.Code, Is.EqualTo(ResponseCode.Unauthorized),
+                            "The nonce must still be remembered at the exact expiry boundary!");
+                Assert.That(host.Manager.Count,      Is.EqualTo(1));
+            });
+
+            // Once past request.Timestamp + MaxClockSkew, the timestamp check
+            // rejects the old request outright.
+            clock.Advance(TimeSpan.FromSeconds(2));
+
+            var replayPastSkew = await SendRawAsync(host, signed);
+
+            Assert.Multiple(() => {
+                Assert.That(replayPastSkew?.Code,    Is.EqualTo(ResponseCode.Unauthorized));
+                Assert.That(replayPastSkew?.Message, Does.Contain("timestamp"));
+                Assert.That(host.Manager.Count,      Is.EqualTo(1));
+            });
+
+            // After the cleanup pacing interval (MaxClockSkew / 10 = 30s), the
+            // next valid request evicts the expired nonce.
+            clock.Advance(TimeSpan.FromSeconds(30));
+
+            var fresh = await SendRawAsync(
+                                  host,
+                                  SignedMessage.Create(
+                                      ConnectPortsRequest(clock.GetUtcNow()).ToByteArray(),
+                                      host.ClientSigner
+                                  )
+                              );
+
+            Assert.Multiple(() => {
+                Assert.That(fresh?.Code,              Is.EqualTo(ResponseCode.OK));
+                Assert.That(host.Manager.Count,       Is.EqualTo(2));
+                Assert.That(host.Server.Nonces.Count, Is.EqualTo(1),
+                            "The expired nonce must be evicted once its replay window has passed.");
+            });
+
+        }
+
         #endregion
 
         #region Several mandatory signatures
@@ -585,6 +669,133 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.Rendezvous
             Assert.Multiple(() => {
                 Assert.That(response.HasResponse, Is.False);
                 Assert.That(response.Error,       Does.Contain("signed"));
+            });
+
+        }
+
+        #region (private) SendThroughFakeServerAsync(Response, ServerSigner)
+
+        /// <summary>
+        /// Serve a single signed response from a minimal loopback listener, so
+        /// tests can replay or forge responses that a real server would never send.
+        /// </summary>
+        private static async Task<ControlClientResponse> SendThroughFakeServerAsync(ControlResponse  Response,
+                                                                                    ControlSigner    ServerSigner)
+        {
+
+            using var listener = new TcpListener(System.Net.IPAddress.Loopback, 0);
+            listener.Start();
+
+            var port = IPPort.Parse(((System.Net.IPEndPoint) listener.LocalEndpoint).Port);
+
+            var serveTask = Task.Run(async () => {
+
+                using var socket       = await listener.AcceptSocketAsync().ConfigureAwait(false);
+                await using var stream = new NetworkStream(socket, ownsSocket: false);
+
+                var header = new Byte[4];
+                await stream.ReadExactlyAsync(header).ConfigureAwait(false);
+
+                var length = BinaryPrimitives.ReadInt32BigEndian(header);
+                var body   = new Byte[length];
+                await stream.ReadExactlyAsync(body).ConfigureAwait(false);
+
+                var signed = SignedMessage.Create(Response.ToByteArray(), ServerSigner).ToByteArray();
+                var frame  = new Byte[4 + signed.Length];
+
+                BinaryPrimitives.WriteInt32BigEndian(frame, signed.Length);
+                signed.CopyTo(frame, 4);
+
+                await stream.WriteAsync(frame).ConfigureAwait(false);
+                await stream.FlushAsync().ConfigureAwait(false);
+
+            });
+
+            using var clientSigner = ControlSigner.GenerateEd25519("operator-1");
+
+            var serverKeys = new ControlKeyRing();
+            serverKeys.Add(ServerSigner.ToControlKey());
+
+            using var client = new RendezvousControlClient(
+                                   new IPSocket(IPAddress.Parse("127.0.0.1"), port),
+                                   clientSigner,
+                                   serverKeys,
+                                   TimeSpan.FromSeconds(15)
+                               );
+
+            var result = await client.ConnectPortsAsync([PortSpecification.Random, PortSpecification.Random]);
+
+            await serveTask.WaitAsync(TestNet.Timeout);
+
+            return result;
+
+        }
+
+        #endregion
+
+        [Test]
+        [TestCase(ResponseCode.OK)]
+        [TestCase(ResponseCode.InvalidSyntax)]
+        public async Task AResponseWithoutRequestNonceIsRejectedByTheClient(ResponseCode Code)
+        {
+
+            using var serverSigner = ControlSigner.GenerateEd25519("server-key");
+
+            // Even a response signed by the server itself can be harvested from
+            // an unrelated error and replayed by a MITM when it carries no nonce.
+            var forged = new ControlResponse(
+                             Code,
+                             Code == ResponseCode.OK ? "ConnectPorts([20000, 20001])" : "Replayed syntax error",
+                             Ports:        Code == ResponseCode.OK ? [IPPort.Parse(20000), IPPort.Parse(20001)] : null,
+                             RequestNonce: null
+                         );
+
+            var response = await SendThroughFakeServerAsync(forged, serverSigner);
+
+            Assert.Multiple(() => {
+                Assert.That(response.HasResponse, Is.False);
+                Assert.That(response.Error,       Does.Contain("nonce"));
+            });
+
+        }
+
+        [Test]
+        public async Task AResponseWithADifferentRequestNonceIsRejectedByTheClient()
+        {
+
+            using var serverSigner = ControlSigner.GenerateEd25519("server-key");
+
+            var mismatched = new ControlResponse(
+                                 ResponseCode.OK,
+                                 "ConnectPorts([20000, 20001])",
+                                 Ports:        [IPPort.Parse(20000), IPPort.Parse(20001)],
+                                 RequestNonce: new Byte[16]
+                             );
+
+            var response = await SendThroughFakeServerAsync(mismatched, serverSigner);
+
+            Assert.Multiple(() => {
+                Assert.That(response.HasResponse, Is.False);
+                Assert.That(response.Error,       Does.Contain("different request"));
+            });
+
+        }
+
+        [Test]
+        public async Task AnInvalidCommandThroughTheClientStillReceivesInvalidSyntax()
+        {
+
+            await using var host   = ControlServerTests.ControlTestHost.Start();
+            using var       client = host.CreateClient();
+
+            // Only one port: ControlRequest.TryParse rejects it, yet the server
+            // echoes the request nonce so the client can still verify the error.
+            var response = await client.ConnectPortsAsync([PortSpecification.Random]);
+
+            Assert.Multiple(() => {
+                Assert.That(response.HasResponse, Is.True, response.Error);
+                Assert.That(response.IsSuccess,   Is.False);
+                Assert.That(response.Code,        Is.EqualTo(ResponseCode.InvalidSyntax));
             });
 
         }

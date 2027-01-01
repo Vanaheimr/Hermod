@@ -109,7 +109,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Rendezvous
         public async Task RunAsync(CancellationToken CancellationToken)
         {
 
-            var remoteSocket = IPSocket.FromIPEndPoint(socket.RemoteEndPoint);
+            var remoteSocket = IPSocket.FromAcceptedEndPoint(socket.RemoteEndPoint);
 
             logger.LogDebug("Control connection from {RemoteSocket} accepted.", remoteSocket);
 
@@ -220,7 +220,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Rendezvous
                 return new ControlResponse(ResponseCode.InvalidSyntax, errorResponse);
 
             if (!ControlRequest.TryParse(message.Payload, out var request, out errorResponse))
-                return new ControlResponse(ResponseCode.InvalidSyntax, errorResponse);
+                return new ControlResponse(
+                           ResponseCode.InvalidSyntax,
+                           errorResponse,
+                           RequestNonce: ControlRequest.TryExtractNonce(message.Payload)
+                       );
 
             #endregion
 
@@ -268,7 +272,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Rendezvous
 
             #region ...and it must not be a replay
 
-            if (!nonceCache.TryUse(request.Nonce, now, options.MaxClockSkew))
+            // A request whose timestamp is ahead of our clock remains within the
+            // accepted skew window until request.Timestamp + MaxClockSkew (up to
+            // 2 * MaxClockSkew from now), so remember its nonce for that full span.
+            if (!nonceCache.TryUse(request.Nonce, now, request.Timestamp + options.MaxClockSkew, options.MaxClockSkew))
             {
 
                 logger.LogWarning("Rejected a replayed control request from {RemoteSocket}, signed by {Keys}!",

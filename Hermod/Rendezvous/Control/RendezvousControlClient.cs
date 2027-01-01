@@ -264,11 +264,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Rendezvous
 
                 #region The response must answer *this* request
 
-                if (response.RequestNonce is not null &&
-                    !CryptographicOperations.FixedTimeEquals(response.RequestNonce, request.Nonce))
-                {
+                // A signed response without the request's nonce (for instance a
+                // harvested InvalidSyntax or CommandTooLong error) is not bound
+                // to this request and could be replayed by an active attacker.
+                if (response.RequestNonce is null)
+                    return ControlClientResponse.Failed(request, "The response does not carry the request nonce!");
+
+                if (!CryptographicOperations.FixedTimeEquals(response.RequestNonce, request.Nonce))
                     return ControlClientResponse.Failed(request, "The response answers a different request!");
-                }
 
                 #endregion
 
@@ -325,7 +328,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Rendezvous
         #region Dispose()
 
         /// <summary>
-        /// Dispose the signers of this client.
+        /// Mark this client as disposed. The signers passed to the constructor
+        /// remain owned by the caller and are not disposed here.
         /// </summary>
         public void Dispose()
         {

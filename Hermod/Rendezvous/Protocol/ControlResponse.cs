@@ -47,8 +47,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Rendezvous
     /// request a response belongs to - and that a captured response can not
     /// be replayed as the answer to a different request.
     ///
-    /// Keys 7 to 9 report back what the service recorded about a rendezvous:
-    /// what it is for, when it was opened and who owns it.
+    /// Keys 7 to 10 report back what the service recorded about a rendezvous:
+    /// what it is for, when it was opened, who owns it and whether it echoes.
     /// </summary>
     public sealed class ControlResponse
     {

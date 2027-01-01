@@ -100,10 +100,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.Rendezvous
 
         #endregion
 
-        #region ConnectAsync(Port)
+        #region ConnectAsync(Port) / ConnectIPv6Async(Port)
 
         /// <summary>
-        /// Connect to the given TCP port on the loopback interface.
+        /// Connect to the given TCP port on the IPv4 loopback interface.
         /// </summary>
         /// <param name="Port">A TCP port.</param>
         public static async Task<TcpClient> ConnectAsync(IPPort Port)
@@ -112,6 +112,22 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.Rendezvous
             var client = new TcpClient();
 
             await client.ConnectAsync(System.Net.IPAddress.Loopback, Port.ToUInt16()).
+                         WaitAsync(Timeout);
+
+            return client;
+
+        }
+
+        /// <summary>
+        /// Connect to the given TCP port on the IPv6 loopback interface.
+        /// </summary>
+        /// <param name="Port">A TCP port.</param>
+        public static async Task<TcpClient> ConnectIPv6Async(IPPort Port)
+        {
+
+            var client = new TcpClient(AddressFamily.InterNetworkV6);
+
+            await client.ConnectAsync(System.Net.IPAddress.IPv6Loopback, Port.ToUInt16()).
                          WaitAsync(Timeout);
 
             return client;

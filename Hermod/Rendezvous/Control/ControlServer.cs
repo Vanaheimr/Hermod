@@ -30,7 +30,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Rendezvous
 
     /// <summary>
     /// The control endpoint of the rendezvous service: a TCP listener accepting
-    /// UTF-8 commands, one command per line.
+    /// length prefixed signed CBOR requests and answering each with a signed
+    /// CBOR response.
     ///
     /// This is a plain object with Start() and StopAsync(), not a hosted service.
     /// Whoever wants it within a generic host wraps it into an IHostedService of
@@ -54,6 +55,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Rendezvous
 
         private          TcpListener?                        listener;
         private          Task?                               acceptTask;
+        private          IPPort?                             reservedPort;
         private          Int32                               connectionCount;
         private          Int64                               connectionCounter;
 
@@ -157,16 +159,41 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Rendezvous
             if (acceptTask is not null)
                 return;
 
-            var tcpListener = new TcpListener(options.ControlIPAddress.ToDotNet(),
-                                              options.ControlPort.ToUInt16());
+            var dotNetAddress = options.ControlIPAddress.ToDotNet();
+            var tcpListener   = new TcpListener(dotNetAddress, options.ControlPort.ToUInt16());
 
-            // Do not allow other processes to bind the same port via SO_REUSEADDR.
-            if (OperatingSystem.IsWindows())
-                tcpListener.ExclusiveAddressUse = true;
+            try
+            {
 
-            tcpListener.Start();
+                // When bound to the IPv6 wildcard address (::), accept IPv4
+                // clients too via IPv4-mapped IPv6 addresses.
+                if (dotNetAddress.Equals(System.Net.IPAddress.IPv6Any))
+                    tcpListener.Server.DualMode = true;
+
+                // Do not allow other processes to bind the same port via SO_REUSEADDR.
+                if (OperatingSystem.IsWindows())
+                    tcpListener.ExclusiveAddressUse = true;
+
+                tcpListener.Start();
+
+            }
+            catch
+            {
+                tcpListener.Dispose();
+                throw;
+            }
 
             listener    = tcpListener;
+
+            // Reserve the actually bound port on the manager too, which matters
+            // when ControlPort is 0 and the operating system picks a port inside
+            // the allowed data port range.
+            if (LocalSocket is IPSocket local)
+            {
+                manager.ReserveDataPort(local.Port);
+                reservedPort = local.Port;
+            }
+
             acceptTask  = AcceptLoopAsync(tcpListener, stopSource.Token);
 
             logger.LogInformation("The rendezvous control endpoint is listening on {LocalSocket}.", LocalSocket);
@@ -214,6 +241,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Rendezvous
             }
 
             listener?.Dispose();
+
+            if (reservedPort is IPPort port)
+            {
+                reservedPort = null;
+                manager.ReleaseDataPort(port);
+            }
 
             logger.LogInformation("The rendezvous control endpoint was stopped.");
 

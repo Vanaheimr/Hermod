@@ -105,10 +105,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Rendezvous
                                              Int32              Backlog)
         {
 
-            var listener = new TcpListener(Address.ToDotNet(), Port.ToUInt16());
+            var dotNetAddress = Address.ToDotNet();
+            var listener      = new TcpListener(dotNetAddress, Port.ToUInt16());
 
             try
             {
+
+                // When bound to the IPv6 wildcard address (::), accept IPv4
+                // clients too via IPv4-mapped IPv6 addresses.
+                if (dotNetAddress.Equals(System.Net.IPAddress.IPv6Any))
+                    listener.Server.DualMode = true;
 
                 // Do not allow other processes to bind the same port via SO_REUSEADDR.
                 if (OperatingSystem.IsWindows())
@@ -154,7 +160,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Rendezvous
             if (Interlocked.CompareExchange(ref adopted, 1, 0) != 0)
                 return false;
 
-            RemoteSocket = IPSocket.FromIPEndPoint(Socket.RemoteEndPoint);
+            RemoteSocket = IPSocket.FromAcceptedEndPoint(Socket.RemoteEndPoint);
             Volatile.Write(ref client, Socket);
 
             return true;
