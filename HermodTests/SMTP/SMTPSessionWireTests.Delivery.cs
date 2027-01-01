@@ -195,6 +195,52 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
         }
 
+        [Test(Description = "Copies that want the same name at the same time each get one: a name may be asked for while another copy takes it, and its reservation be gone the moment after")]
+        public void The_file_store_finds_a_name_while_others_take_theirs()
+        {
+
+            const Int32 rounds  = 60;
+            const Int32 copies  = 32;
+
+            var directory = Directory.CreateTempSubdirectory("hermod-filestore-").FullName;
+
+            try
+            {
+
+                var paths = new ConcurrentBag<String>();
+
+                // The names alone, for the message is on the disk by then: whoever waits for
+                // the disk does not meet the others.
+                for (var round = 0; round < rounds; round++)
+                {
+
+                    var name         = $"same{round}";
+                    var temporaries  = Enumerable.Range(0, copies).Select(copy => Path.Combine(directory, $".{round}-{copy}.tmp")).ToArray();
+
+                    foreach (var temporary in temporaries)
+                        File.WriteAllText(temporary, temporary);
+
+                    Parallel.ForEach(temporaries,
+                                     new ParallelOptions { MaxDegreeOfParallelism = copies },
+                                     temporary => {
+                                         var path = FileMailStorage.MoveIntoStore(temporary, directory, name);
+                                         if (File.ReadAllText(path) == temporary)
+                                             paths.Add(path);
+                                     });
+
+                }
+
+                Assert.That(paths.Distinct().Count(),        Is.EqualTo(rounds * copies), "each path names its own copy");
+                Assert.That(Directory.GetFiles(directory),   Has.Length.EqualTo(rounds * copies), "and no reservation is left");
+
+            }
+            finally
+            {
+                Directory.Delete(directory, recursive: true);
+            }
+
+        }
+
         #endregion
 
         #region Recipients that do not exist
