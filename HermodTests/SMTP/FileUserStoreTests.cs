@@ -194,6 +194,65 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
         }
 
+
+        [TestCase("j\u00F6rg",  "p\u00E4ss word",       "j\u00F6rg",   "pa\u0308ss word",       true,  TestName = "The user file, SHA-256: the password decomposed by the client")]
+        [TestCase("j\u00F6rg",  "p\u00E4ss word",       "j\u00F6rg",   "p\u00E4ss\u00A0word",   true,  TestName = "The user file, SHA-256: a no-break space in the password")]
+        [TestCase("j\u00F6rg",  "pa\u0308ss word",      "j\u00F6rg",   "pa\u0308ss word",       true,  TestName = "The user file, SHA-256: a hash of a password that was not prepared still takes it")]
+        [TestCase("jo\u0308rg", "secret",               "j\u00F6rg",   "secret",                true,  TestName = "The user file, SHA-256: the name decomposed in the file, composed by the client")]
+        [TestCase("jo\u0308rg", "secret",               "jo\u0308rg",  "secret",                true,  TestName = "The user file, SHA-256: the name decomposed on both sides")]
+        [TestCase("j\u00F6rg",  "p\u00E4ss word",       "j\u00F6rg",   "pass word",             false, TestName = "The user file, SHA-256: another password")]
+        [TestCase("j\u00F6rg",  "",                     "j\u00F6rg",   "\u00AD",                false, TestName = "The user file, SHA-256: a password that is empty when it is prepared")]
+        [Description("RFC 4616 §2: \"The presented authentication identity and password strings, as well as the database authentication identity and password strings, are to be prepared before being used in the verification process\", and \"if preparation fails or results in an empty string, verification SHALL fail\"")]
+        public async Task Names_and_passwords_of_the_file_are_prepared(String NameInFile, String PasswordInFile, String Name, String Password, Boolean Valid)
+        {
+
+            var store = new FileUserStore(UsersFile($"{NameInFile}:{Sha256Hex(PasswordInFile)}:::::"));
+
+            Assert.That(await store.ValidatePasswordAsync(Name, Password), Is.EqualTo(Valid));
+
+        }
+
+
+        [Test(Description = "An account that is in the file before and after a change of it is known all the time: the accounts are replaced when the file has been read, not cleared before")]
+        public async Task An_account_is_known_while_the_file_is_read_again()
+        {
+
+            var path    = UsersFile([ .. Enumerable.Range(0, 50000).Select(i => $"user{i}:{new String('0', 64)}:::::"), $"alice:{Sha256Hex("secret")}:::::" ]);
+            var store   = new FileUserStore(path);
+            var written = File.GetLastWriteTimeUtc(path);
+            var unknown = 0;
+
+            for (var change = 1; change <= 10; change++)
+            {
+                File.SetLastWriteTimeUtc(path, written.AddSeconds(change));
+                await Parallel.ForEachAsync(Enumerable.Range(0, 64),
+                                            new ParallelOptions { MaxDegreeOfParallelism = 8 },
+                                            async (_, ct) => {
+                                                if (!await store.ValidatePasswordAsync("alice", "secret", ct))
+                                                    Interlocked.Increment(ref unknown);
+                                            });
+            }
+
+            Assert.That(unknown, Is.Zero, "of 640");
+
+        }
+
+
+        [Test(Description = "A file that is put back from a copy has its old time: it is another file all the same")]
+        public async Task A_file_with_an_older_time_is_read_again()
+        {
+
+            var path  = UsersFile($"alice:{Sha256Hex("secret")}:::::");
+            var store = new FileUserStore(path);
+
+            UsersFile($"bob:{Sha256Hex("secret")}:::::");
+            File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddDays(-1));
+
+            Assert.That(await store.ValidatePasswordAsync("bob",   "secret"),  Is.True);
+            Assert.That(await store.ValidatePasswordAsync("alice", "secret"),  Is.False);
+
+        }
+
     }
 
 }

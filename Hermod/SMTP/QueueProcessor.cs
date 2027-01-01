@@ -49,7 +49,6 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
         // The deliveries under way: StopAsync waits for them.
         private readonly ConcurrentDictionary<Task, Boolean>           _deliveries               = new();
-        private readonly HashSet<String>                               _delayNotificationsSent   = [];
 
         // The destinations that failed at their last attempt, by Idna.Key of the target domain.
         private readonly Dictionary<String, FailedDestination>         _failedDestinations       = [];
@@ -263,6 +262,18 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
         }
 
+        /// <summary>
+        /// How many messages that are due are taken at one look at the queue.
+        /// </summary>
+        private const Int32 MaxRetriesPerCheck = 50;
+
+        /// <summary>
+        /// Take the messages that are due. RFC 5321 §4.5.4.1: "mail that cannot be transmitted
+        /// immediately MUST be queued and periodically retried by the sender" - so the limit is one
+        /// of those that are taken. A message whose domain has to wait stays due, and is among the
+        /// first at the next look again: counted, the backlog of one domain would keep the mail for
+        /// every other one from its retry.
+        /// </summary>
         private async Task ProcessDeferredMailsAsync(CancellationToken ct)
         {
 
@@ -270,19 +281,26 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
             await WriteUnwrittenAsync(ct);
 
-            var deferredMails = await mailQueue.GetPendingAsync(50, ct);
+            var deferredMails = await mailQueue.GetPendingAsync(Int32.MaxValue, ct);
 
             if (deferredMails.Count == 0)
                 return;
 
             logger.Log(LogLevel.Debug, $"Processing {deferredMails.Count} deferred mails");
 
+            var taken = 0;
+
             foreach (var mail in deferredMails)
             {
-                if (ct.IsCancellationRequested)
+
+                if (ct.IsCancellationRequested || taken >= MaxRetriesPerCheck)
                     break;
 
+                if (!CanSendToDomain(mail.TargetDomain))
+                    continue;
+
                 await TakeAsync(mail, IsNew: false, ct);
+                taken++;
 
             }
 
@@ -622,7 +640,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         private Unwritten OutcomeOf(QueuedMail mail, SendResult result, Boolean DeliveredHere = false)
         {
 
-            // Accepted for some recipients, refused for others: each gets what it needs.
+            // Accepted for some recipients, refused for others - or refused for good for some, and for
+            // now for others: each gets what it needs.
             if (result.Recipients.Select(outcome => outcome.Status).Distinct().Count() > 1)
                 return MixedOutcomeOf(mail, result);
 
@@ -677,12 +696,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
                         // Send delay notification if applicable
                         if (queueProcessorConfig.SendDelayNotifications && 
-                            !_delayNotificationsSent.Contains(mail.Id) &&
+                            mail.DelayReportedAt is null &&
                             Timestamp.Now - mail.QueuedAt > queueProcessorConfig.DelayNotificationAfter)
                         {
                             deferred.Steps.Enqueue(async () => {
                                 await bounceHandler.SendDelayNotificationAsync(mail, result, giveUpAfter: queueProcessorConfig.GiveUpAfter);
-                                _delayNotificationsSent.Add(mail.Id);
+
+                                // Kept with the message: it is told once, and not once again after
+                                // every restart, or for the copy its other recipients left behind.
+                                mail.DelayReportedAt = Timestamp.Now;
+                                await mailQueue.UpdateAsync(mail);
+
                             });
                         }
 
@@ -856,7 +880,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                    Priority        = mail.Priority,
                    RecipientDsns   = [.. mail.RecipientDsns.Where(recipientDsn => recipients.Contains(recipientDsn.Recipient))],
                    RemoteMx        = mail.RemoteMx,
-                   RemoteResponse  = mail.RemoteResponse
+                   RemoteResponse  = mail.RemoteResponse,
+                   DelayReportedAt = mail.DelayReportedAt
                };
 
         [GeneratedRegex(@"\.(retry|next)-[0-9]+(-[0-9a-f]{16})?$", RegexOptions.CultureInvariant)]
@@ -890,7 +915,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         private static Boolean DestinationFailed(SendResult Result)
 
             => Result.Status == SendStatus.TempFail &&
-               Result.Recipients.Count == 0 &&
+               (Result.Recipients.Count == 0 || Result.MessageRefused) &&
                (Result.SessionRefused || Result.ResponseCode is 0 or 421);
 
         /// <summary>

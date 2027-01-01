@@ -180,6 +180,20 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
 
         #endregion
 
+        #region (private) SevenBit(OriginalRecipient)
+
+        // An Original-Recipient of the UTF-8 address type with "\x{HEXPOINT}" for what is not ASCII,
+        // whichever form it had; any other as it is.
+        private static String SevenBit(String OriginalRecipient)
+
+            => OriginalRecipient.Any(character => character > '\x7F') &&
+               OriginalRecipient.IndexOf(';') is var semicolon and > 0 &&
+               OriginalRecipient[..semicolon].Trim().Equals("utf-8", StringComparison.OrdinalIgnoreCase)
+                   ? SMTP.DsnCommands.OriginalRecipientOf(SMTP.DsnCommands.Utf8AddressOf(OriginalRecipient[(semicolon + 1)..].Trim()))
+                   : OriginalRecipient;
+
+        #endregion
+
         #region (internal) ReportingUA(Domain, Product)
 
         /// <summary>
@@ -297,8 +311,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
             // information about the original recipient is reliably available some other way, then
             // the Original-Recipient field MUST be included." Of several header fields the first,
             // the one the delivering server wrote at the top (§2.3); written only as 7-bit text,
-            // what message/disposition-notification is (§3.1).
-            var originalRecipient = Whitespace.Replace(OriginalRecipient ?? Message.Headers.Get("Original-Recipient") ?? "", " ").Trim();
+            // what message/disposition-notification is (§3.1) - an address of the UTF-8 address type
+            // in its 7-bit form: RFC 6533 §3, in "a 7-bit transport environment ...
+            // (utf-8-addr-xtext MUST be used instead)".
+            var originalRecipient = SevenBit(Whitespace.Replace(OriginalRecipient ?? Message.Headers.Get("Original-Recipient") ?? "", " ").Trim());
 
             if (originalRecipient.Length > 0 && MimeEncoding.IsPrintableAscii(originalRecipient))
                 report.Append($"Original-Recipient: {originalRecipient}\r\n");

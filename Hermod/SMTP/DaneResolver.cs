@@ -137,7 +137,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
                 try
                 {
-                    addresses = await dnsClient.Query(DomainName.Parse(host), [ type ], CancellationToken: CancellationToken).ConfigureAwait(false);
+                    addresses = await dnsClient.Query(DomainName.ParseLenient(host), [ type ], CancellationToken: CancellationToken).ConfigureAwait(false);
                 }
                 catch (Exception ex)
                 {
@@ -152,7 +152,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                     continue;
 
                 addressFound  = true;
-                addressStatus = await dnssecValidator.ValidateAsync(addresses, (DomainName.Parse(host), type), CancellationToken: CancellationToken).ConfigureAwait(false);
+                addressStatus = await dnssecValidator.ValidateAsync(addresses, (DomainName.ParseLenient(host), type), CancellationToken: CancellationToken).ConfigureAwait(false);
 
                 if (ExpandCNAME)
                     expanded = Expanded(host, type, addresses);

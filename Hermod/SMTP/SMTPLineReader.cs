@@ -169,10 +169,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
         /// <param name="Count">The number of octets.</param>
         /// <param name="Destination">Where to copy them, or null to read and discard.</param>
         /// <param name="CancellationToken">A cancellation token.</param>
+        /// <param name="Arrived">Called whenever some of them have arrived - for a timeout that is for the next ones.</param>
         /// <returns>False when the stream ended first.</returns>
         public async Task<Boolean> ReadExactlyAsync(Int64              Count,
                                                     Stream?            Destination,
-                                                    CancellationToken  CancellationToken = default)
+                                                    CancellationToken  CancellationToken = default,
+                                                    Action?            Arrived           = null)
         {
 
             while (Count > 0)
@@ -188,6 +190,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
 
                 start += take;
                 Count -= take;
+
+                Arrived?.Invoke();
 
             }
 

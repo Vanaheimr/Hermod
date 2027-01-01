@@ -32,7 +32,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         Boolean           DkimAligned = false, // a DKIM signature of the From: domain holds - aligned as its DMARC record asks, relaxed without one
         IReadOnlyList<String>? Blocklists = null, // the DNS blocklists (RFC 5782) that name the client's address, without a customer's key in their names (SMTPServerConfig.DnsBlocklists)
         SPFResult         HeloSpf = SPFResult.None, // the HELO identity's own SPF result, checked beside a reverse-path's (RFC 7208 §2.3)
-        String?           HeloSpfDomain = null      // the HELO identity so checked - null where it was not: a null reverse-path, whose Spf is the HELO's already, or a HELO that is no multi-label domain name
+        String?           HeloSpfDomain = null,     // the HELO identity so checked - null where it was not: a null reverse-path, whose Spf is the HELO's already, or a HELO that is no multi-label domain name
+        IReadOnlyList<DkimSignatureOutcome>? DkimSignatures = null // every DKIM signature tried that names its domain, each with a result of its own (RFC 8601 §2.7.1, RFC 6008)
     );
 
 }

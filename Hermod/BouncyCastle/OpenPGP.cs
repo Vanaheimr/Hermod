@@ -708,6 +708,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod
             SignatureGenerator.InitSign(PgpSignature.BinaryDocument,
                                         SecretKey.ExtractPrivateKey(Passphrase.ToCharArray()));
 
+            // RFC 9580 §5.2.3.35: "This subpacket SHOULD be included in all signatures."
+            var subpackets = new PgpSignatureSubpacketGenerator();
+            subpackets.SetIssuerFingerprint(isCritical: false, SecretKey.PublicKey);
+            SignatureGenerator.SetHashedSubpackets(subpackets.Generate());
+
             #endregion
 
             #region Read input and update the signature generator
@@ -834,6 +839,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod
 
             if (publicKey is null)
                 return PgpSignatureVerification.NoMatchingKey(Signature.KeyId);
+
+            // RFC 9580 §5.2.1: a Binary (0x00) and a Text (0x01) Signature of a document mean that
+            // the signer "owns it, created it, or certifies that it has not been modified". The others
+            // are of a key, of a user ID, of a point in time - a Timestamp Signature "is only
+            // meaningful for the timestamp contained in it" - and say nothing of a document, though
+            // the key made them: whoever has data signed as one of these has no signed message.
+            if (Signature.SignatureType is not (PgpSignature.BinaryDocument or PgpSignature.CanonicalTextDocument))
+                return new PgpSignatureVerification(PgpVerificationStatus.Invalid,
+                                                    Signature.KeyId,
+                                                    Signature.HashAlgorithm,
+                                                    Signature.CreationTime);
 
             PgpVerificationStatus status;
 
@@ -1163,13 +1179,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod
             var SignatureGenerator = new PgpSignatureGenerator(SecretKey.PublicKey.Algorithm, HashAlgorithm);
             SignatureGenerator.InitSign(PgpSignature.CanonicalTextDocument, SecretKey.ExtractPrivateKey(Passphrase.ToCharArray()));
 
-            foreach (var UserId in SecretKey.PublicKey.GetUserIds().Cast<String>())
-            {
-                var SignatureSubpacketGenerator = new PgpSignatureSubpacketGenerator();
-                SignatureSubpacketGenerator.AddSignerUserId(isCritical: false, userId: UserId);
-                SignatureGenerator.SetHashedSubpackets(SignatureSubpacketGenerator.Generate());
-                break; //wtf?
-            }
+            // RFC 9580 §5.2.3.35: the fingerprint of the key "SHOULD be included in all signatures" -
+            // a subkey as well, which has no user ID. And the first user ID of the key, if it has one.
+            var subpackets = new PgpSignatureSubpacketGenerator();
+            subpackets.SetIssuerFingerprint(isCritical: false, SecretKey.PublicKey);
+
+            if (SecretKey.PublicKey.GetUserIds().Cast<String>().FirstOrDefault() is { } userId)
+                subpackets.AddSignerUserId(isCritical: false, userId: userId);
+
+            SignatureGenerator.SetHashedSubpackets(subpackets.Generate());
 
             return SignatureGenerator;
 

@@ -38,8 +38,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                                               DateTimeOffset?                      EndDateTime,
                                               IReadOnlyList<TlsRptReceivedPolicy>  Policies)
     {
-        public Int64 TotalSuccess => Policies.Sum(p => p.SuccessCount);
-        public Int64 TotalFailure => Policies.Sum(p => p.FailureCount);
+        public Int64 TotalSuccess => ReportedCounts.Total(Policies.Select(policy => policy.SuccessCount));
+        public Int64 TotalFailure => ReportedCounts.Total(Policies.Select(policy => policy.FailureCount));
     }
 
 }

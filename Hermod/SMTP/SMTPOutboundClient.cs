@@ -449,6 +449,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                 // Try each MX host in priority order
                 Exception?  lastException  = null;
                 SendResult? lastResult     = null;
+
+                // What the last MX host said of the recipients, whose connection was lost after that.
+                IReadOnlyList<RecipientOutcome>? saidBefore = null;
                 var         notPublic      = new List<String>();
                 var         noAddress      = new List<String>();
 
@@ -527,6 +530,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                     catch (Exception ex)
                     {
                         lastException = ex;
+                        saidBefore    = (ex as ConnectionLostException)?.Outcomes ?? saidBefore;
                         _logger.Log(LogLevel.Warning, $"MX {mx.Host} connection failed: {ex.Message}");
                     }
                 }
@@ -558,15 +562,38 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                                                   $"{OnOneLine(lastResult)}; and not reached: {lastException.Message}",
                                                   lastResult.RemoteMx);
 
-                // All MX hosts failed: the last answer as it was - with its recipients' answers.
-                return lastResult
-                           ?? SendResult.TempFail($"All MX hosts unreachable: {lastException?.Message}");
+                // All MX hosts failed: the last answer as it was - with its recipients' answers, or
+                // those of a host whose connection was lost after them.
+                var failure = lastResult
+                                  ?? SendResult.TempFail($"All MX hosts unreachable: {lastException?.Message}");
+
+                return saidBefore is not null && failure.Status == SendStatus.TempFail && failure.Recipients.Count == 0
+                           ? failure.After(saidBefore)
+                           : failure;
             }
             catch (Exception ex)
             {
                 _logger.Log(LogLevel.Error, $"Send failed to {targetDomain}: {ex.Message}");
                 return SendResult.TempFail($"Send error: {ex.Message}");
             }
+        }
+
+        /// <summary>
+        /// A connection that was lost after recipients were refused. RFC 5321 §3.3: every RCPT has a
+        /// reply of its own, and this takes none of them back.
+        /// </summary>
+        private sealed class ConnectionLostException(Exception                        Cause,
+                                                     IReadOnlyList<RecipientOutcome>  Outcomes)
+
+            : Exception(Cause.Message, Cause)
+
+        {
+
+            /// <summary>
+            /// The replies to RCPT. A recipient that had none yet counts as one not refused.
+            /// </summary>
+            public IReadOnlyList<RecipientOutcome> Outcomes { get; } = Outcomes;
+
         }
 
         /// <summary>
@@ -615,7 +642,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             // system - and the internet's only, when so configured, for an MX host, never for a smart
             // host. Asked before anything else is looked up for this host; connected to are then
             // these addresses, not the name, which could have others a moment later.
-            var all       = await PublicAddresses.ResolveAsync(mxHost, _dnsClient, ct);
+            // The name is the DNS's own: an MX host with an underscore in its name has its address
+            // there as any other (RFC 2181 §11), though it is no host name.
+            var all       = await PublicAddresses.ResolveAsync(mxHost, _dnsClient, ct, AnyName: true);
             var addresses = all;
 
             if (route.Host is null && _config.PublicAddressesOnly)
@@ -874,6 +903,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                 // connection is lost, a read times out, or a TLS handshake fails halfway.
                 var sessionOpen = false;
 
+                // The replies to RCPT, as far as the session got.
+                var outcomes    = new List<RecipientOutcome>();
+
                 try
                 {
 
@@ -891,7 +923,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
                     // RFC 5321 §3.2: a server that does not know EHLO answers 500, 501, 502, 504 or 550,
                     // and the client falls back to HELO. Anything else - a 421 that ends the session, a
-                    // 554 - is the server's answer to the attempt.
+                    // 554 - is the server's answer to the attempt. What it refuses is the session, as
+                    // with the greeting: it knows of no message yet, and another MX host may take it.
                     if (ehloResponse.Code is 500 or 501 or 502 or 504 or 550)
                     {
 
@@ -901,7 +934,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                     }
 
                     if (!ehloResponse.IsPositiveCompletion)
-                        return Refused(ehloResponse, mxHost);
+                        return Refused(ehloResponse, mxHost) with { SessionRefused = true };
 
                     var extensions = Extensions(ehloResponse);
 
@@ -1101,7 +1134,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                             await connection.WriteLineAsync($"EHLO {EhloName}", ct);
                             ehloResponse = await connection.ReadReplyAsync(ct);
                             if (!ehloResponse.IsPositiveCompletion)
-                                return Refused(ehloResponse, mxHost);
+                                return Refused(ehloResponse, mxHost) with { SessionRefused = true };
 
                             // RFC 3207 §4.2: what was offered before TLS counts no more.
                             extensions = Extensions(ehloResponse);
@@ -1253,7 +1286,6 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                         return Refused(mailResponse, mxHost);
 
                     // RCPT TO for each recipient (with NOTIFY/ORCPT when requested and supported)
-                    var outcomes = new List<RecipientOutcome>();
                     foreach (var recipient in recipients)
                     {
 
@@ -1303,7 +1335,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                         // A 3yz is the go-ahead for the message: a 350 as a 354. A 2yz to DATA is no
                         // delivery - not a line of the message was sent.
                         if (!dataResponse.IsPositiveIntermediate)
-                            return Refused(dataResponse, mxHost);
+                            return Refused(dataResponse, mxHost).After(outcomes);
 
                         // Send message content with dot-stuffing, and end with <CRLF>.<CRLF>
                         await connection.WriteAsync(messageOctets is not null ? MessageOctets.Data(messageOctets) : DataOctets(messageContent), ct);
@@ -1324,14 +1356,23 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
                     return delivery.Status == SendStatus.Success
                                ? delivery with { Recipients = outcomes }
-                               : delivery;
+                               : delivery.After(outcomes);
 
                 }
-                catch
+                catch (Exception ex)
                 {
+
                     // A lost connection, a timeout: nothing to say QUIT on.
                     sessionOpen = false;
+
+                    if (!ct.IsCancellationRequested && outcomes.Any(outcome => outcome.Status != SendStatus.Success))
+                        throw new ConnectionLostException(
+                                  ex,
+                                  [ .. outcomes, .. recipients.Skip(outcomes.Count).Select(recipient => new RecipientOutcome(recipient, 250, "", "")) ]
+                              );
+
                     throw;
+
                 }
                 finally
                 {
@@ -1558,7 +1599,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             try
             {
                 response = await _dnsClient.Query(
-                                     DomainName.Parse(domain),
+                                     DomainName.ParseLenient(domain),
                                      [ DNSResourceRecordTypes.MX ],
                                      CancellationToken: ct
                                  );
@@ -1608,7 +1649,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         private async Task<Boolean> HasNoAddressAsync(String host, CancellationToken ct)
         {
 
-            if (!DomainName.TryParse(host.TrimEnd('.'), out var name, out _))
+            if (!DomainName.TryParseLenient(host.TrimEnd('.'), out var name, out _))
                 return true;
 
             foreach (var type in new[] { DNSResourceRecordTypes.A, DNSResourceRecordTypes.AAAA })

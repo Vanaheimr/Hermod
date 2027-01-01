@@ -131,6 +131,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
 
         #region (private) DecodeBase64(Text) / DecodeQ(Text)
 
+        private const String Base64Alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
         private static Byte[]? DecodeBase64(String Text)
         {
 
@@ -138,6 +140,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
 
             if (cleaned.Length % 4 == 1)
                 return null;
+
+            // RFC 4648 §3.5: the pad bits behind the last octet "MUST be set to zero by conforming
+            // encoders", and a decoder MAY reject an encoding where they are not - .NET does, and
+            // there is a word to be read here. Without those bits the last character is the same octets.
+            if (cleaned.Length % 4 is var rest and > 1 && Base64Alphabet.IndexOf(cleaned[^1]) is var last and >= 0)
+                cleaned = cleaned[..^1] + Base64Alphabet[last & (rest == 2 ? 0b110000 : 0b111100)];
 
             cleaned = cleaned.PadRight(cleaned.Length + (4 - cleaned.Length % 4) % 4, '=');
 

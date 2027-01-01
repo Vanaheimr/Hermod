@@ -234,6 +234,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
     /// <summary>
     /// An attachment - or an inline picture, with a Content-ID - in base64.
     /// </summary>
+    /// <remarks>
+    /// Not so a message: it is "EXPRESSLY FORBIDDEN to use any encodings other than "7bit",
+    /// "8bit", or "binary" with any composite media type" (RFC 2045 §6.4). One that is attached as
+    /// a file - a saved .eml - goes as the message it is, its octets as they are, as
+    /// <see cref="MimeAttachedMessage"/> writes one. Where that cannot be - a line of more than 998
+    /// octets, octets above 127 in a delivery-status, a multipart, whose boundary nobody gave -
+    /// it is a file of an unknown type, and nothing of it is lost.
+    /// </remarks>
     public sealed class MimeAttachment : MimeEntity
     {
 
@@ -255,6 +263,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
         /// for one that is none.
         /// </summary>
         public String                ContentType  { get; }
+
+        // For an attachment that is a message: "7bit" or "8bit", else null - base64.
+        private readonly String?     asItIs;
 
         /// <summary>
         /// Its file name, or null.
@@ -288,9 +299,40 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
             this.Inline       = Inline;
             this.ContentId    = ContentId is null ? null : CheckContentId(ContentId.Trim().Trim('<', '>'));
 
+            if (this.ContentType.StartsWith("multipart/", StringComparison.Ordinal))
+                this.ContentType = "application/octet-stream";
+
+            else if (this.ContentType.StartsWith("message/", StringComparison.Ordinal))
+            {
+
+                var (type, encoding) = this.ContentType is "message/rfc822" or "message/global" && new MimeAttachedMessage(Content) is var message
+                                           ? (message.EntityType,  message.TransferEncoding)
+                                           : (this.ContentType,    DomainOf(WholeLines(Content)));
+
+                // Of the others only the two above may be 8bit (RFC 2046 §5.2.2, §5.2.3, RFC 3464
+                // §2.1, RFC 5965 §2, RFC 8098 §3).
+                if (encoding == "7bit" || encoding == "8bit" && type is "message/rfc822" or "message/global")
+                {
+                    this.ContentType = type;
+                    asItIs           = encoding;
+                }
+                else
+                    this.ContentType = "application/octet-stream";
+
+            }
+
         }
 
         #endregion
+
+        internal static Byte[] WholeLines(ReadOnlyMemory<Byte> Content)
+        {
+            var body = MimeEncoding.Lines(Content.Span);
+            return body.Length == 0 || body[^1] == '\n' ? body : [ .. body, (Byte) '\r', (Byte) '\n' ];
+        }
+
+        internal override String TransferEncodingOfPart
+            => asItIs ?? "7bit";
 
         internal override String EntityType
             => ContentType;
@@ -324,7 +366,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
         {
 
             yield return MimeEncoding.ParameterizedHeader("Content-Type", ContentType, FileName is null ? [] : [ ("name", FileName) ]);
-            yield return "Content-Transfer-Encoding: base64";
+            yield return $"Content-Transfer-Encoding: {asItIs ?? "base64"}";
             yield return MimeEncoding.ParameterizedHeader("Content-Disposition", Inline ? "inline" : "attachment", FileName is null ? [] : [ ("filename", FileName) ]);
 
             if (ContentId is not null)
@@ -333,7 +375,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
         }
 
         protected override Byte[] Body()
-            => MimeEncoding.Base64(Content.Span);
+            => asItIs is null
+                   ? MimeEncoding.Base64(Content.Span)
+                   : WholeLines(Content);
 
     }
 
@@ -580,10 +624,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
         }
 
         protected override Byte[] Body()
-        {
-            var body = MimeEncoding.Lines(Message.Span);
-            return body.Length == 0 || body[^1] == '\n' ? body : [ .. body, (Byte) '\r', (Byte) '\n' ];
-        }
+            => MimeAttachment.WholeLines(Message);
 
     }
 

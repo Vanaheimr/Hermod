@@ -33,7 +33,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
     /// <remarks>
     /// Accepted besides the standard form: comments anywhere, nested to any depth
     /// ("(CET)"), white space and comments around the colons of the time (§4.3,
-    /// obs-hour, obs-minute, obs-second), no day name
+    /// obs-hour, obs-minute, obs-second), none where the obsolete syntax needs none
+    /// ("21Nov97 09:55:06GMT": [CFWS] around day, month and year), no day name
     /// or a wrong one, two- and three-digit years (§4.3), no seconds, the zone names
     /// UT, GMT and the North American ones of §4.3, a zone written "+01:00", and the
     /// asctime() order "Wed Oct 14 09:30:00 2026". A military zone letter, or no zone
@@ -80,7 +81,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
             if (String.IsNullOrWhiteSpace(Text))
                 return false;
 
-            var text   = WithoutCFWSInTheTime(WithoutComments(Text));
+            var text   = WordsApart(WithoutCFWSInTheTime(WithoutComments(Text)));
 
             // A digit of another script - Arabic-Indic, Devanagari, fullwidth - is no DIGIT
             // (RFC 5234 Appendix B.1: %x30-39), and a date-time with one is none: no token of it
@@ -249,6 +250,35 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
 
                 else
                     result.Append(c);
+
+            }
+
+            return result.ToString();
+
+        }
+
+        #endregion
+
+        #region (private) WordsApart(Text)
+
+        /// <summary>
+        /// The text with a space wherever a letter follows a digit, or a digit a letter: RFC 5322
+        /// §4.3, obs-day = [CFWS] 1*2DIGIT [CFWS], obs-year = [CFWS] 2*DIGIT [CFWS], and month and
+        /// obs-zone have none of their own - "21Nov1997" is a date. No word of a date-time has both.
+        /// </summary>
+        private static String WordsApart(String Text)
+        {
+
+            var result = new StringBuilder(Text.Length + 4);
+
+            for (var i = 0; i < Text.Length; i++)
+            {
+
+                if (i > 0 && (Char.IsAsciiDigit(Text[i - 1]) && Char.IsAsciiLetter(Text[i]) ||
+                              Char.IsAsciiLetter(Text[i - 1]) && Char.IsAsciiDigit(Text[i])))
+                    result.Append(' ');
+
+                result.Append(Text[i]);
 
             }
 

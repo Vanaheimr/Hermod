@@ -225,6 +225,36 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
             => Assert.That(SMTPSubmissionClient.EhloLine(Line), Is.EqualTo(Expected));
 
+
+        [TestCase("SMTPUTF8",           true)]
+        [TestCase("SMTPUTF8 FUTURE=1",  true)]
+        [TestCase("SMTPUTF8X",          false)]
+        [Description("RFC 6531 §3.1, 3: the client \"MUST ignore any parameters if they appear for this keyword\"")]
+        public async Task SMTPUTF8_is_offered_whatever_follows_it(String Extension, Boolean Offered)
+        {
+
+            using var server = new Server("8BITMIME", Extension);
+            using var client = ClientFor(server);
+
+            var result = await client.SendWithResult(new EMailEnvelop(EMail.Parse([
+                                                         "From: Jörg <jörg@client.example>",
+                                                         "To: you@wire.test",
+                                                         "Subject: SMTPUTF8",
+                                                         "Content-Type: text/plain; charset=utf-8",
+                                                         "",
+                                                         "hello"
+                                                     ])), NumberOfRetries: 0);
+            await Task.Delay(100);
+
+            var mail = server.Commands.FirstOrDefault(command => command.StartsWith("MAIL"));
+
+            Assert.Multiple(() => {
+                Assert.That(result.Status,  Is.EqualTo(Offered ? MailSentStatus.ok : MailSentStatus.SmtpUtf8NotSupported));
+                Assert.That(mail,           Offered ? Does.Contain(" SMTPUTF8").And.Not.Contain("FUTURE") : Is.Null);
+            });
+
+        }
+
     }
 
 }

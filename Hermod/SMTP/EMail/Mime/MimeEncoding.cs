@@ -208,7 +208,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
         /// <summary>
         /// A header line - "Name: value" - folded before the pieces that would make
         /// it longer than 78 characters, without its line break. A piece may ask for
-        /// a comma before it: the separator of an address list.
+        /// a comma before it: the separator of an address list, which stands at the end of
+        /// the line before, and is counted there.
         /// </summary>
         /// <remarks>
         /// Folding inserts a line break before the white space between two pieces;
@@ -235,8 +236,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
                     throw new ArgumentException($"A value of {Name} is longer than a line may be (RFC 5322 §2.1.1: {MaximumLineLength} characters).");
             }
 
-            foreach (var (text, comma) in Pieces)
+            var pieces  = Pieces.ToArray();
+
+            for (var i = 0; i < pieces.Length; i++)
             {
+
+                var (text, comma) = pieces[i];
+                var commaBehind   = i + 1 < pieces.Length && pieces[i + 1].Comma ? 1 : 0;
 
                 if (!first && comma)
                 {
@@ -246,7 +252,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
 
                 CheckLength();
 
-                if (!first && column + 1 + text.Length > Limit)
+                if (!first && column + 1 + text.Length + commaBehind > Limit)
                 {
                     line.Append(CRLF).Append(' ');
                     column = 1;

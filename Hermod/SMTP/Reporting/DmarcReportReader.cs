@@ -93,13 +93,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         /// How many messages the report is about.
         /// </summary>
         public Int64 Total
-            => Records.Sum(record => record.Count);
+            => ReportedCounts.Total(Records.Select(record => record.Count));
 
         /// <summary>
         /// How many of them passed DMARC.
         /// </summary>
         public Int64 Passed
-            => Records.Where(record => record.Passed).Sum(record => record.Count);
+            => ReportedCounts.Total(Records.Where(record => record.Passed).Select(record => record.Count));
 
     }
 

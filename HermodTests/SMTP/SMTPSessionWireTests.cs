@@ -180,6 +180,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
             public Func<QueuedMail, Boolean>? QueueFailsFor;
 
             private readonly SMTPServer    server;
+
+            public Int32 SessionsUnderWay
+                => server.SessionsUnderWay;
             private readonly Task          running;
             private readonly String        directory;
 

@@ -42,7 +42,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
         /// A certificate: an authority (basic constraints cA TRUE), an end entity that says it is
         /// none (basic constraints cA FALSE), or a server certificate for "localhost" (no basic
         /// constraints) - issued by <paramref name="Issuer"/>, or self-signed, and signed by
-        /// <paramref name="Signer"/> when given, whatever the issuer named. With key identifiers, as
+        /// <paramref name="Signer"/> when given, whatever the issuer named, and with the
+        /// extended key usages <paramref name="Purposes"/>. With key identifiers, as
         /// real certificates have them: without, the platform matches issuers by name alone.
         /// </summary>
         private static X509Certificate2 Certificate(String             Subject,
@@ -51,7 +52,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
                                                     Boolean            NoAuthority  = false,
                                                     DateTimeOffset?    NotBefore    = null,
                                                     DateTimeOffset?    NotAfter     = null,
-                                                    RSA?               Signer       = null)
+                                                    RSA?               Signer       = null,
+                                                    String[]?          Purposes     = null)
         {
 
             using var key = RSA.Create(2048);
@@ -73,6 +75,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
                 names.AddDnsName("localhost");
                 request.CertificateExtensions.Add(names.Build());
             }
+
+            if (Purposes is not null)
+                request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension([ .. Purposes.Select(purpose => new Oid(purpose)) ], false));
 
             request.CertificateExtensions.Add(new X509SubjectKeyIdentifierExtension(request.PublicKey, false));
 
@@ -302,6 +307,82 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
             var result = await SendToMxWithDane(nextHop, dns, "next.example");
 
             Assert.That(result.Status, Is.EqualTo(SendStatus.Success), result.ResponseText);
+
+        }
+
+        #endregion
+
+
+        #region N-14: a trust anchor that is in the DNS alone (RFC 7671 §5.2.2, §5.2.3)
+
+        /// <summary>
+        /// A message through the smart host "localhost", whose record is DANE-TA(2) with the anchor's
+        /// certificate (Selector 0) or public key (1) as it is; the next hop sends no anchor.
+        /// </summary>
+        private static async Task<(SendResult Result, Boolean Delivered)> SendUnderPublishedAnchor(X509Certificate2           Anchor,
+                                                                                                   TLSA_Selector              Selector,
+                                                                                                   X509Certificate2           Server,
+                                                                                                   params X509Certificate2[]  Chain)
+        {
+            using var nextHop = new NextHop(Certificate: Server, Chain: [ .. Array.ConvertAll(Chain, Sent) ]);
+            using var dns     = new SignedDns();
+            var owner         = $"_{nextHop.Port}._tcp.localhost";
+            dns.Answer(owner, DNSResourceRecordTypes.TLSA, true,
+                       new TLSA(DomainName.ParseLenient(owner), DNSQueryClasses.IN, TimeSpan.FromHours(1),
+                                (Byte) TLSA_CertificateUsage.DANE_TA, (Byte) Selector, (Byte) TLSA_MatchingType.Full,
+                                Selector == TLSA_Selector.FullCertificate ? Anchor.RawData : Anchor.PublicKey.ExportSubjectPublicKeyInfo()));
+            var result = await SendWithDane(nextHop, dns);
+            return (result, Delivered(nextHop));
+        }
+
+
+        [TestCase(TLSA_Selector.FullCertificate,       false)]
+        [TestCase(TLSA_Selector.FullCertificate,       true)]
+        [TestCase(TLSA_Selector.SubjectPublicKeyInfo,  false)]
+        [TestCase(TLSA_Selector.SubjectPublicKeyInfo,  true)]
+        [Test(Description = "RFC 7671 §5.2.2: of a \"DANE-TA(2) Cert(0) Full(0)\" record \"the client MUST be able to verify the server's certificate chain even if the TA certificate appears only in DNS\"; §5.2.3: with SPKI(1) Full(0) \"it is RECOMMENDED that clients check to see whether or not the topmost certificate in the chain is signed by the provided public key\"")]
+        public async Task N14_DANE_TA_takes_the_anchor_from_the_record(TLSA_Selector Selector, Boolean Authority)
+        {
+
+            var (_, anchor) = AnchorUnderRoot();
+            var middle      = Authority ? Certificate($"CN=DANE path authority {Guid.NewGuid():N}", anchor, Authority: true) : null;
+            var server      = Certificate("CN=localhost", middle ?? anchor);
+
+            var (result, delivered) = await SendUnderPublishedAnchor(anchor, Selector, server, middle is null ? [] : [ middle ]);
+
+            Assert.Multiple(() => {
+                Assert.That(result.Status,  Is.EqualTo(SendStatus.Success), result.ResponseText);
+                Assert.That(delivered,      Is.True);
+            });
+
+        }
+
+
+        [TestCase(TLSA_Selector.FullCertificate,       "issuer")]
+        [TestCase(TLSA_Selector.FullCertificate,       "forged")]
+        [TestCase(TLSA_Selector.FullCertificate,       "expired")]
+        [TestCase(TLSA_Selector.SubjectPublicKeyInfo,  "issuer")]
+        [TestCase(TLSA_Selector.SubjectPublicKeyInfo,  "forged")]
+        [TestCase(TLSA_Selector.SubjectPublicKeyInfo,  "expired")]
+        [Test(Description = "RFC 6698 §2.1.1: \"The target certificate MUST pass PKIX certification path validation\" - the anchor in the record certifies what it signed, and no longer than that is valid")]
+        public async Task N14_DANE_TA_with_the_anchor_in_the_record_refuses(TLSA_Selector Selector, String Why)
+        {
+
+            var (_, anchor)  = AnchorUnderRoot();
+            var (_, other)   = AnchorUnderRoot();
+            using var forger = RSA.Create(2048);
+            var server       = Certificate("CN=localhost",
+                                           Why == "issuer" ? other : anchor,
+                                           Signer:    Why == "forged"  ? forger                            : null,
+                                           NotBefore: Why == "expired" ? DateTimeOffset.UtcNow.AddDays(-10) : null,
+                                           NotAfter:  Why == "expired" ? DateTimeOffset.UtcNow.AddDays(-1)  : null);
+
+            var (result, delivered) = await SendUnderPublishedAnchor(anchor, Selector, server);
+
+            Assert.Multiple(() => {
+                Assert.That(result.Status,  Is.EqualTo(SendStatus.TempFail), result.ResponseText);
+                Assert.That(delivered,      Is.False);
+            });
 
         }
 

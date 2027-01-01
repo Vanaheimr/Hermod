@@ -102,7 +102,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             // An obsolete source route ("@relay:joe@example.org") means only the part
             // after the colon (RFC 5322 §4.4, obs-route).
             if (s.StartsWith('@') && s.IndexOf(':') is var routeEnd and > 0)
-                s = s[(routeEnd + 1)..];
+                s = s[(routeEnd + 1)..].Trim();
 
             if (s.Length == 0)
                 return null;
@@ -144,6 +144,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
         }
 
+        // RFC 5322 §3.4.1: domain = dot-atom / domain-literal / obs-domain - any dot-atom, and no host
+        // name only: "ceo@x_y.example.org" is an address in a message, and its author domain is below
+        // example.org, under its DMARC policy (RFC 9989 §4.10.1). Taken for no address, the message
+        // had no author domain, and "p=reject" was nobody's. What the DNS has no name for has no
+        // record of its own; the domains above it may. What an envelope may hold is another question
+        // (RFC 5321 §4.1.2, SmtpPath).
         private static Boolean IsPlausibleDomain(String domain)
         {
 
@@ -152,23 +158,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                 return true;
 
             var d = domain.TrimEnd('.');   // tolerate a single trailing dot (FQDN)
-            if (d.Length == 0 || d.Length > 253)
-                return false;
 
-            foreach (var label in d.Split('.'))
-            {
-                if (label.Length == 0 || label.Length > 63)
-                    return false;
-                if (label[0] == '-' || label[^1] == '-')
-                    return false;
-                foreach (var c in label)
-                    if (!(Char.IsLetterOrDigit(c) || c == '-'))   // IsLetterOrDigit also accepts IDN/UTF-8
-                        return false;
-            }
-
-            return true;
+            return d.Split('.').All(atom => atom.Length > 0 && atom.All(IsAtext));
 
         }
+
+        // RFC 5322 §3.2.3: atext; RFC 6532 §3.2: atext =/ UTF8-non-ascii.
+        private static Boolean IsAtext(Char Character)
+            => Char.IsAsciiLetterOrDigit(Character) || "!#$%&'*+-/=?^_`{|}~".Contains(Character) || (Character > '\x7F' && !Char.IsWhiteSpace(Character) && !Char.IsControl(Character));
 
         #endregion
 
@@ -234,8 +231,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
         }
 
-        // Remove RFC 5322 comments (nested parentheses), honoring quoted strings and escapes.
-        internal static String StripComments(String s)
+        // Remove RFC 5322 comments (nested parentheses), honoring quoted strings and escapes -
+        // and leave a space for each, where words must stay two.
+        internal static String StripComments(String s, Boolean ASpaceForEach = false)
         {
 
             var sb      = new StringBuilder(s.Length);
@@ -258,7 +256,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                 {
                     if (c == '\\' && i + 1 < s.Length) { i++; continue; }
                     if (c == '(') depth++;
-                    else if (c == ')') depth--;
+                    else if (c == ')' && --depth == 0 && ASpaceForEach) sb.Append(' ');
                     continue;
                 }
 

@@ -21,6 +21,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text.RegularExpressions;
 
+using org.GraphDefined.Vanaheimr.Illias;
 using org.GraphDefined.Vanaheimr.Hermod.SMTP;
 using org.GraphDefined.Vanaheimr.Hermod.SMTP.Server;
 
@@ -235,6 +236,163 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
         }
 
         #endregion
+
+
+        [TestCase( 5)]
+        [TestCase(60)]
+        [Test(Description = "RFC 5321 §4.5.4.1: \"mail that cannot be transmitted immediately MUST be queued and periodically retried by the sender\" - also when there are more messages due for a domain that is sent one a minute than one look at the queue takes")]
+        public async Task O53_A_backlog_for_one_domain_does_not_keep_another_from_its_retry(Int32 Backlog)
+        {
+
+            using var nextHop = new NextHop(_ => null);
+            var directory     = Directory.CreateTempSubdirectory("hermod-backlog-").FullName;
+            var logger        = new QuietLogger();
+            var store         = new MemoryStore();
+
+            try
+            {
+
+                using (var before = new FileMailQueue(directory, logger))
+                    for (var i = 0; i <= Backlog; i++)
+                    {
+                        var domain = i < Backlog ? "busy.test" : "other.test";
+                        await before.EnqueueAsync(new QueuedMail {
+                            Id              = $"backlog-{i}",
+                            EnvelopeFrom    = "app@client.example",
+                            EnvelopeTo      = [ $"user{i}@{domain}" ],
+                            MessageContent  = $"From: app@client.example\r\nSubject: to {domain}\r\n\r\nhello\r\n",
+                            TargetDomain    = domain,
+                            Status          = QueueItemStatus.Deferred,
+                            RetryCount      = 1,
+                            NextRetry       = Timestamp.Now.AddHours(-1).AddSeconds(i)
+                        });
+                    }
+
+                // One that is due when the queue is opened is told to the processor at once: these
+                // are read away here, as the retries they are would be if they came due later.
+                using var queue = new FileMailQueue(directory, logger);
+                while (queue.NewMailReader.TryRead(out _));
+
+                await using var processor = new QueueProcessor(queue,
+                                                               ClientFor(nextHop),
+                                                               new BounceHandler(new SMTPServerConfig { Hostname = "mail.hermod.test" }, queue, logger),
+                                                               new QueueProcessorConfig(),
+                                                               logger) {
+                                                LocalDelivery = new LocalDelivery(_ => true, store)
+                                            };
+
+                await processor.StartAsync();
+                queue.SignalRetryCheck();
+
+                var stopwatch = Stopwatch.StartNew();
+                while (stopwatch.Elapsed < TimeSpan.FromSeconds(10) && !store.Stored.Any(message => message.Contains("to other.test")))
+                    await Task.Delay(50);
+
+                await processor.StopAsync();
+
+                Assert.Multiple(() => {
+                    Assert.That(store.Stored.Count(message => message.Contains("to other.test")),  Is.EqualTo(1));
+                    Assert.That(store.Stored.Count(message => message.Contains("to busy.test")),   Is.EqualTo(1));
+                });
+
+            }
+            finally
+            {
+                Directory.Delete(directory, true);
+            }
+
+        }
+
+
+        [TestCase(true)]
+        [TestCase(false)]
+        [Test(Description = "RFC 3461 §5.2.5: an MTA that cannot deliver a message \"for an extended length of time (to be determined by the MTA)\" \"MAY issue a \"delayed\" DSN\" - once, also when it was started anew in between")]
+        public async Task O55_A_delay_is_reported_once(Boolean StartedAnew)
+        {
+
+            using var nextHop = new NextHop(_ => "450 4.2.1 Mailbox busy, try again later");
+            var directory     = Directory.CreateTempSubdirectory("hermod-delay-").FullName;
+            var logger        = new QuietLogger();
+            var store         = new MemoryStore();
+
+            FileMailQueue?   queue      = null;
+            QueueProcessor?  processor  = null;
+
+            async Task Stop()
+            {
+                if (processor is not null)
+                {
+                    await processor.StopAsync();
+                    await processor.DisposeAsync();
+                }
+                queue?.Dispose();
+            }
+
+            try
+            {
+
+                for (var attempt = 1; attempt <= 3; attempt++)
+                {
+
+                    if (queue is null || StartedAnew)
+                    {
+
+                        await Stop();
+
+                        queue      = new FileMailQueue(directory, logger);
+                        processor  = new QueueProcessor(queue,
+                                                        ClientFor(nextHop),
+                                                        new BounceHandler(new SMTPServerConfig { Hostname = "mail.hermod.test" }, queue, logger),
+                                                        new QueueProcessorConfig {
+                                                            DomainCooldownSeconds   = 0,
+                                                            SendDelayNotifications  = true,
+                                                            DelayNotificationAfter  = TimeSpan.Zero,
+                                                            RetryIntervals          = [ TimeSpan.FromMilliseconds(1) ]
+                                                        },
+                                                        logger) {
+                                         LocalDelivery = new LocalDelivery(domain => domain == "client.example", store)
+                                     };
+
+                        await processor.StartAsync();
+
+                    }
+
+                    if (attempt == 1)
+                        await queue.EnqueueAsync(new QueuedMail {
+                                                     Id              = "late",
+                                                     EnvelopeFrom    = "app@client.example",
+                                                     EnvelopeTo      = [ "busy@next.example" ],
+                                                     MessageContent  = "From: app@client.example\r\nSubject: late\r\n\r\nhello\r\n",
+                                                     TargetDomain    = "next.example"
+                                                 });
+                    else
+                        queue.SignalRetryCheck();
+
+                    var stopwatch = Stopwatch.StartNew();
+                    while (stopwatch.Elapsed < TimeSpan.FromSeconds(10) && ((await queue.GetByIdAsync("late"))?.RetryCount ?? 0) < attempt)
+                        await Task.Delay(25);
+
+                    // The report follows the message that is put back.
+                    await Task.Delay(500);
+
+                }
+
+                var late = await queue!.GetByIdAsync("late");
+
+                Assert.Multiple(() => {
+                    Assert.That(late?.RetryCount,       Is.GreaterThanOrEqualTo(3));
+                    Assert.That(late?.DelayReportedAt,  Is.Not.Null);
+                    Assert.That(store.Stored.Count(message => message.Contains("Action: delayed")),  Is.EqualTo(1));
+                });
+
+            }
+            finally
+            {
+                await Stop();
+                Directory.Delete(directory, true);
+            }
+
+        }
 
     }
 

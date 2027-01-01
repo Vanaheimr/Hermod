@@ -61,8 +61,22 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
         [TestCase("her\u00ADmod",                         false)]
         [TestCase("B\u00DCCHER",                          false)]
         [TestCase("bu\u0308cher",                         false)]
+        [TestCase("i\u2665",                              false)]
+        [TestCase("\U0001F600",                           false)]
+        [TestCase("client\u2014mail",                     false)]
+        [TestCase("client\u2019s",                        false)]
+        [TestCase("10\u20AC",                             false)]
+        [TestCase("\u0645\u0640\u062B\u0627\u0644",       false)]
+        [TestCase("\u1100\u1161\uD55C",                   false)]
+        [TestCase("\u4F8B\u5B50",                         true)]
+        [TestCase("\u0939\u093F\u0928\u094D\u0926\u0940", true)]
+        [TestCase("\uD55C\uAD6D",                         true)]
+        [TestCase("l\u00B7l",                             true)]
+        [TestCase("\u30A2\u30FB\u30D5",                   true)]
+        [TestCase("\u3007\u4E00",                         true)]
+        [TestCase("\u03B2\u03CC\u03BB\u03BF\u03C2",       true)]
         [TestCase("",                                     false)]
-        [Description("RFC 5890 §2.3.2.1: a U-label is in NFC, has a non-ASCII character, and is what its A-label converts back to; RFC 5891 §5.4: a label not in NFC or with a DISALLOWED code point - fullwidth, U+3002, U+FF0E, U+00AD, a capital beyond ASCII - is none")]
+        [Description("RFC 5890 §2.3.2.1: a U-label is in NFC, has a non-ASCII character, and is what its A-label converts back to; RFC 5891 §5.4: a label not in NFC or with a DISALLOWED code point - fullwidth, U+3002, U+FF0E, U+00AD, a capital beyond ASCII; symbols, emoji and punctuation, which UTS #46 lets in, the exceptions of RFC 5892 §2.6 and the conjoining Jamo of §2.9 - is none; letters, digits and marks of any script, and what has a contextual rule, are")]
         public void IsULabel(String Label, Boolean ULabel)
             => Assert.That(Idna.IsULabel(Label), Is.EqualTo(ULabel));
 
