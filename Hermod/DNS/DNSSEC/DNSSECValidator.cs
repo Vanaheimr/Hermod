@@ -578,6 +578,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 // The RRsets a signature was verified for, by owner and type
                 var verified = new HashSet<(String Owner, DNSResourceRecordTypes Type)>();
 
+                // Whether one of them is of a zone that is signed, and proven to have no DS
+                // record. That says something about this RRset only: to take it for the
+                // verdict would let whoever adds one have the others ignored.
+                var insecure = false;
+
                 // For each RRSIG, find the matching RRSet and validate
                 foreach (var rrsig in rrsigRecords)
                 {
@@ -628,6 +633,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                                                now,
                                                CancellationToken
                                            ).ConfigureAwait(false);
+
+                    if (chainResult == DNSSECValidationResult.Insecure)
+                    {
+                        insecure = true;
+                        verified.Add((Normalize(rrsig.DomainName.FullName), rrsig.TypeCovered));
+                        continue;
+                    }
 
                     if (chainResult != DNSSECValidationResult.Secure)
                         return chainResult;
@@ -682,7 +694,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                 // like any other, about the last name, and needs the proof of one (RFC 4035
                 // §5.4) - or that the name lies in an unsigned zone. Otherwise the records
                 // at the end of every chain could be taken away unnoticed.
-                if (chain is not null && !chain.HasData)
+                if (chain is not null && !chain.HasData && !chain.IsTooLong)
                 {
 
                     var end     = DomainName.ParseLenient(chain.End.FullName);
@@ -696,13 +708,17 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                                               ).ConfigureAwait(false)
                                       : DNSSECValidationResult.Bogus;
 
-                    return denial == DNSSECValidationResult.Bogus
-                               ? await ProveAllUnsigned([ end.FullName ], now, CancellationToken).ConfigureAwait(false)
-                               : denial;
+                    if (denial == DNSSECValidationResult.Bogus)
+                        denial = await ProveAllUnsigned([ end.FullName ], now, CancellationToken).ConfigureAwait(false);
+
+                    if (denial != DNSSECValidationResult.Secure)
+                        return denial;
 
                 }
 
-                return DNSSECValidationResult.Secure;
+                return insecure
+                           ? DNSSECValidationResult.Insecure
+                           : DNSSECValidationResult.Secure;
 
             }
             catch (Exception)
@@ -787,6 +803,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// a proof check alone proves the records fit the claim, which an
         /// attacker can satisfy by forging them. Only together do they say "the
         /// zone asserted that this name is absent".
+        ///
+        /// And it has to be the zone the name is in. The last NSEC of isc.org. covers every
+        /// name behind z.isc.org. and every name before isc.org., the whole of .com among
+        /// them; and the owner of any zone can publish an NSEC3 whose first label is the hash
+        /// of a name elsewhere. So each zone at or above the name is asked by itself, and the
+        /// records of others are not about this question: a response has those of the earlier
+        /// aliases as well.
         /// </remarks>
         private async Task<DNSSECValidationResult> ValidateDenialAsync(DNSInfo                 Response,
                                                                        DomainName              QName,
@@ -801,17 +824,58 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                                                                             or DNSResourceRecordTypes.NSEC3).
                                            ToList();
 
-            if (denialSigs.Count == 0)
-                return DNSSECValidationResult.Bogus;
+            // The closest zone first. What is above a zone cut does not speak for what is
+            // below it (RFC 6840 §4.1), which the bitmap of the cut says.
+            var zones        = denialSigs.Select           (rrsig => Normalize(rrsig.SignerName.FullName)).
+                                          Where            (zone  => IsAtOrBelow(QName.FullName, zone)).
+                                          Distinct         (DNSNameComparer.Instance).
+                                          OrderByDescending(LabelCount);
+
+            var verdict      = DNSSECValidationResult.Bogus;
+
+            foreach (var zone in zones)
+            {
+
+                var result = await ValidateDenialOfZoneAsync(
+                                       zone,
+                                       authorities,
+                                       denialSigs.Where(rrsig => DNSNameComparer.Instance.Equals(Normalize(rrsig.SignerName.FullName), zone)),
+                                       QName,
+                                       QType,
+                                       Now,
+                                       CancellationToken
+                                   ).ConfigureAwait(false);
+
+                if (result is DNSSECValidationResult.Secure or DNSSECValidationResult.Insecure)
+                    return result;
+
+                if (result == DNSSECValidationResult.Indeterminate)
+                    verdict = result;
+
+            }
+
+            return verdict;
+
+        }
+
+
+        private async Task<DNSSECValidationResult> ValidateDenialOfZoneAsync(String                    Zone,
+                                                                             List<IDNSResourceRecord>  Authorities,
+                                                                             IEnumerable<RRSIG>        Signatures,
+                                                                             DomainName                QName,
+                                                                             DNSResourceRecordTypes    QType,
+                                                                             DateTimeOffset            Now,
+                                                                             CancellationToken         CancellationToken)
+        {
 
             // The records whose signatures verified — the only ones the proof may
             // be read from.
             var verified = new List<IDNSResourceRecord>();
 
-            foreach (var rrsig in denialSigs)
+            foreach (var rrsig in Signatures)
             {
 
-                var rrSet = authorities.OfType<ADNSResourceRecord>().
+                var rrSet = Authorities.OfType<ADNSResourceRecord>().
                                         Where(rr => rr.Type == rrsig.TypeCovered &&
                                                     DNSNameComparer.Instance.Equals(rr.DomainName.FullName, rrsig.DomainName.FullName)).
                                         Cast<IDNSResourceRecord>().
@@ -821,7 +885,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                     return DNSSECValidationResult.Bogus;
 
                 // As for an answer: a zone can deny only names inside it.
-                if (!IsAtOrBelow(rrsig.DomainName.FullName, rrsig.SignerName.FullName))
+                if (!IsInTheChainOf(Zone, rrsig))
                     return DNSSECValidationResult.Bogus;
 
                 if (!WithinValidityWindow(rrsig, Now))
@@ -1436,6 +1500,25 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         #endregion
 
+        #region (private static) LabelCount(Name) / IsInTheChainOf(Zone, Signature)
+
+        private static Int32 LabelCount(String Name)
+
+            => DNSServiceName.PresentationLabelsOf(Name).Length;
+
+        /// <summary>
+        /// Whether the NSEC or NSEC3 record a signature covers has its place in the chain of
+        /// the zone: an NSEC at a name of the zone, an NSEC3 at a hash "prepended as a single
+        /// label to the name of the zone" (RFC 5155 §3).
+        /// </summary>
+        private static Boolean IsInTheChainOf(String Zone, RRSIG Signature)
+
+            => IsAtOrBelow(Signature.DomainName.FullName, Zone) &&
+               (Signature.TypeCovered != DNSResourceRecordTypes.NSEC3 ||
+                LabelCount(Normalize(Signature.DomainName.FullName)) == LabelCount(Zone) + 1);
+
+        #endregion
+
         #region (private static) WasExpanded(Signature)
 
         /// <summary>
@@ -1475,7 +1558,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
             {
 
                 // A zone can deny only names inside it.
-                if (!IsAtOrBelow(rrSetSigs.Key.Owner, Zone))
+                if (!IsInTheChainOf(Zone, rrSetSigs.First()))
                     continue;
 
                 var rrSet = authorities.OfType<ADNSResourceRecord>().

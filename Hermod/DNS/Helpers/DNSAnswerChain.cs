@@ -36,6 +36,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         private readonly HashSet<IDNSResourceRecord> records;
 
+        /// <summary>
+        /// How many aliases are followed. Nobody has as many, and a response of 64 KB has
+        /// room for thousands.
+        /// </summary>
+        private const Int32 MaxAliases = 128;
+
         #endregion
 
         #region Properties
@@ -50,18 +56,27 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// </summary>
         public Boolean         HasData    { get; }
 
+        /// <summary>
+        /// Whether the chain ends at a DNAME that would make the name longer than a name can
+        /// be. The DNAME is the answer then, "as proof for the YXDOMAIN (value 6) RCODE" (RFC
+        /// 6672 §2.2).
+        /// </summary>
+        public Boolean         IsTooLong  { get; }
+
         #endregion
 
         #region Constructor(s)
 
         private DNSAnswerChain(HashSet<IDNSResourceRecord>  Records,
                                DNSServiceName               End,
-                               Boolean                      HasData)
+                               Boolean                      HasData,
+                               Boolean                      IsTooLong   = false)
         {
 
-            this.records  = Records;
-            this.End      = End;
-            this.HasData  = HasData;
+            this.records    = Records;
+            this.End        = End;
+            this.HasData    = HasData;
+            this.IsTooLong  = IsTooLong;
 
         }
 
@@ -92,15 +107,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         {
 
             var types     = QTypes. ToHashSet();
-            var answers   = Answers.ToArray();
+            var answers   = Answers.ToLookup(record => record.DomainName);
+            var dnames    = Answers.OfType<DNAME>().ToArray();
             var records   = new HashSet<IDNSResourceRecord>(ReferenceEqualityComparer.Instance);
             var visited   = new HashSet<DNSServiceName>();
             var name      = QName;
 
-            while (visited.Add(name))
+            while (visited.Count < MaxAliases && visited.Add(name))
             {
 
-                var atName = answers.Where(record => record.DomainName == name).ToArray();
+                var atName = answers[name].ToArray();
 
                 records.UnionWith(atName);
 
@@ -111,23 +127,32 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
                 // The CNAME of a redirection is synthesized, and a server may leave it out;
                 // the DNAME is what it follows from (RFC 6672 §3.1).
-                foreach (var dname in answers.OfType<DNAME>())
+                foreach (var dname in dnames)
                 {
-                    if (DNAME.TrySubstitute(name, dname.DomainName, dname.Target, out var rewritten) == DNAMESubstitution.Redirected &&
-                        rewritten is not null &&
-                        (target is null || rewritten == target))
+
+                    var substitution  = DNAME.TrySubstitute(name, dname.DomainName, dname.Target, out var rewritten);
+                    var isTooLong     = substitution == DNAMESubstitution.ExceedsNameLimit && target is null;
+
+                    if (isTooLong ||
+                        (substitution == DNAMESubstitution.Redirected &&
+                         rewritten is not null &&
+                         (target is null || rewritten == target)))
                     {
 
                         records.UnionWith(
-                            answers.Where(record => record.DomainName == dname.DomainName &&
-                                                    (record.Type == DNSResourceRecordTypes.DNAME ||
-                                                     record is RRSIG { TypeCovered: DNSResourceRecordTypes.DNAME }))
+                            answers[dname.DomainName].
+                                Where(record => record.Type == DNSResourceRecordTypes.DNAME ||
+                                                record is RRSIG { TypeCovered: DNSResourceRecordTypes.DNAME })
                         );
+
+                        if (isTooLong)
+                            return new DNSAnswerChain(records, name, false, true);
 
                         target = rewritten;
                         break;
 
                     }
+
                 }
 
                 if (types.Contains(DNSResourceRecordTypes.Any)
@@ -144,7 +169,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
             }
 
-            // An alias loop.
+            // An alias loop, or as good as one.
             return new DNSAnswerChain(records, name, false);
 
         }
