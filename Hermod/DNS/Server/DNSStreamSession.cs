@@ -509,7 +509,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
         /// <summary>
         /// Send one message, framed by its length, in one write (RFC 7766 §8) -
-        /// unless a Retry Delay has gone out before it.
+        /// unless a Retry Delay has gone out before it. A client that does not read it
+        /// within the <see cref="DNSServerOptions.TCPWriteTimeout"/> loses the
+        /// connection: part of the message may have gone, so nothing can follow it.
         /// </summary>
         /// <param name="Message">The DNS message.</param>
         /// <param name="Sending">What becomes true once the message is sent, made so under the lock just before it is: no other write comes between.</param>
@@ -527,9 +529,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
 
                 Sending?.Invoke();
 
-                await stream.WriteAsync(DNSServer.FramedDNSMessage(Message), Token).ConfigureAwait(false);
-                await stream.FlushAsync(Token).ConfigureAwait(false);
+                // None on an SSH channel, whose time is that of its connection.
+                using var writeTimeout = CancellationTokenSource.CreateLinkedTokenSource(Token);
 
+                if (!carried && options.TCPWriteTimeout > TimeSpan.Zero)
+                    writeTimeout.CancelAfter(options.TCPWriteTimeout);
+
+                await stream.WriteAsync(DNSServer.FramedDNSMessage(Message), writeTimeout.Token).ConfigureAwait(false);
+                await stream.FlushAsync(writeTimeout.Token).ConfigureAwait(false);
+
+            }
+            catch (OperationCanceledException) when (!Token.IsCancellationRequested)
+            {
+                throw Abort($"the client did not read a message within {options.TCPWriteTimeout}");
             }
             finally
             {

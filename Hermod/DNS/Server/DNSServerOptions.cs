@@ -130,7 +130,20 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
         /// </summary>
         public Int32     MaxConcurrentStreams   { get; set; } = 0;
 
+        /// <summary>
+        /// How long the server waits for a client that connected over TCP or TLS: for
+        /// its TLS handshake, for its next message, and for the rest of one that has
+        /// begun. Zero waits for ever.
+        /// </summary>
         public TimeSpan  TCPReadTimeout         { get; init; } = TimeSpan.FromSeconds(30);
+
+        /// <summary>
+        /// How long one message may take to leave the server over TCP or TLS. It takes
+        /// long only when the client does not read, and the buffers between the two are
+        /// full: then the connection is aborted, and does not keep its place among the
+        /// <see cref="MaxConcurrentStreams"/>. Zero waits for ever.
+        /// </summary>
+        public TimeSpan  TCPWriteTimeout        { get; init; } = TimeSpan.FromSeconds(30);
 
         /// <summary>
         /// Whether a client may establish a DNS Stateful Operations session (RFC

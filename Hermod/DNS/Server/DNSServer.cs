@@ -1202,10 +1202,20 @@ namespace org.GraphDefined.Vanaheimr.Hermod.DNS
                         EncryptionPolicy                = EncryptionPolicy.RequireEncryption
                     };
 
-                    await sslStream.AuthenticateAsServerAsync(
-                                        authenticationOptions,
-                                        CancellationToken
-                                    ).ConfigureAwait(false);
+                    // Who connects and then says nothing would keep the connection, and
+                    // its place among the MaxConcurrentStreams, for ever.
+                    using (var handshakeTimeout = CancellationTokenSource.CreateLinkedTokenSource(CancellationToken))
+                    {
+
+                        if (Options.TCPReadTimeout > TimeSpan.Zero)
+                            handshakeTimeout.CancelAfter(Options.TCPReadTimeout);
+
+                        await sslStream.AuthenticateAsServerAsync(
+                                            authenticationOptions,
+                                            handshakeTimeout.Token
+                                        ).ConfigureAwait(false);
+
+                    }
 
                     try
                     {
