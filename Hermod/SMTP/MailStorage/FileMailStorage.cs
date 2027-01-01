@@ -74,7 +74,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
 
                 foreach (var temporary in written)
                 {
-                    var filePath = MoveIntoStore(temporary, message);
+                    var filePath = MoveIntoStore(temporary,
+                                                 basePath,
+                                                 $"{Timestamp.Now:yyyyMMdd_HHmmss_fff}_{FileNameOf(message.MessageId ?? UUIDv7.Generate().ToString("N")[..16])}");
                     logger.Log(LogLevel.Info, $"Stored message: {filePath}");
                     first ??= filePath;
                 }
@@ -206,17 +208,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
 
         #endregion
 
-        #region (private) MoveIntoStore(Temporary, Message)
+        #region (internal static) MoveIntoStore(Temporary, Directory, Name)
 
         /// <summary>
         /// Give a copy that is written the name of a message of the store.
         /// </summary>
-        private String MoveIntoStore(String Temporary, EMailMessage Message)
+        /// <param name="Temporary">The path of the copy.</param>
+        /// <param name="Directory">The directory of the store.</param>
+        /// <param name="Name">The name it is to have, without its ".eml".</param>
+        /// <returns>The path it has now: with a number when the name was taken.</returns>
+        internal static String MoveIntoStore(String Temporary, String Directory, String Name)
         {
 
-            var timestamp  = Timestamp.Now.ToString("yyyyMMdd_HHmmss_fff");
-            var messageId  = FileNameOf(Message.MessageId ?? UUIDv7.Generate().ToString("N")[..16]);
-            var filePath   = Path.Combine(basePath, $"{timestamp}_{messageId}.eml");
+            var filePath = Path.Combine(Directory, $"{Name}.eml");
 
             // One message can be stored more than once in the same millisecond - a copy for each
             // ORCPT, with its own Original-Recipient field (RFC 8098 §2.3), and for each blind
@@ -231,7 +235,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                 // name is reserved there first, which O_EXCL does in one step, for other processes
                 // as well, by a file that no "*.eml" lists and that is gone when the copy is in its
                 // place.
-                var reservation = Path.Combine(basePath, $".{Path.GetFileName(filePath)}.tmp");
+                var reservation = Path.Combine(Directory, $".{Path.GetFileName(filePath)}.tmp");
 
                 try
                 {
@@ -244,9 +248,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                     return filePath;
 
                 }
-                catch (IOException) when (number < 1000 && (File.Exists(filePath) || File.Exists(reservation)))
+                catch (IOException exception) when (number < 1000 && IsNameTaken(exception))
                 {
-                    filePath = Path.Combine(basePath, $"{timestamp}_{messageId}_{number}.eml");
+                    filePath = Path.Combine(Directory, $"{Name}_{number}.eml");
                 }
             }
 
@@ -254,6 +258,26 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
 
         #endregion
 
+
+        #region (private static) IsNameTaken(Exception)
+
+        /// <summary>
+        /// Whether a file could not be made or moved because there is one of that name.
+        /// </summary>
+        /// <remarks>
+        /// The exception says it, and the directory no longer does: between the failure and a
+        /// look whether the name or its reservation is there, the other copy can have been moved
+        /// and its reservation be gone. Neither was seen then, a name that was merely taken was
+        /// an error, and the client was told 451 for a message the store had room for.
+        /// </remarks>
+        private static Boolean IsNameTaken(IOException Exception)
+
+            => OperatingSystem.IsWindows()
+                   ? Exception.HResult is unchecked((Int32) 0x80070050) or     // ERROR_FILE_EXISTS
+                                          unchecked((Int32) 0x800700B7)        // ERROR_ALREADY_EXISTS
+                   : Exception.HResult == 17;                                  // EEXIST, on Linux as on macOS
+
+        #endregion
 
         #region (internal static) EndOfReturnPath(Message)
 
