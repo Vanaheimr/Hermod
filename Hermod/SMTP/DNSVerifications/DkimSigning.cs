@@ -68,8 +68,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         #region IsSignedBy(Message, Domain)
 
         /// <summary>
-        /// Whether the message carries a DKIM-Signature of the given domain (d=) -
-        /// whether it is valid is not asked here.
+        /// Whether the message carries a DKIM-Signature of the given domain (d=), in A-labels
+        /// or in U-labels - whether it is valid is not asked here.
         /// </summary>
         public static Boolean IsSignedBy(String Message, String Domain)
         {
@@ -79,7 +79,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             return DkimCanonicalization.ParseFields(header).
                        Where (field => field.Name.Equals("DKIM-Signature", StringComparison.OrdinalIgnoreCase)).
                        Select(field => DomainTag().Match(field.RawValue.Replace("\r\n", "").Replace("\n", ""))).
-                       Any   (match => match.Success && match.Groups[1].Value.TrimEnd('.').Equals(Domain.TrimEnd('.'), StringComparison.OrdinalIgnoreCase));
+                       Any   (match => match.Success && Idna.SameDomain(match.Groups[1].Value, Domain));
 
         }
 

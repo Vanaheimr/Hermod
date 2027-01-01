@@ -524,7 +524,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                     if (line.Status == SMTPLineStatus.Ok &&
                         line.Text.TrimEnd(' ').Equals("QUIT", StringComparison.OrdinalIgnoreCase))
                     {
-                        await WriteReplyAsync(stream, $"221 2.0.0 {serverConfig.Hostname} closing connection", cts.Token);
+                        await WriteReplyAsync(stream, $"221 2.0.0 {Idna.ToAscii(serverConfig.Hostname)} closing connection", cts.Token);
                         return;
                     }
 

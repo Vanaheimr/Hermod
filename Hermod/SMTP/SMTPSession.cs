@@ -1638,7 +1638,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                 var messageIds = FieldValues(message, "Message-ID");
                 if (messageIds.Length != 1 || !MessageFields.IsMessageId(messageIds[0]))
                 {
-                    completion += $"Message-ID: <{UUIDv7.Generate().ToString("N")}@{config.Hostname}>\r\n";
+                    completion += $"Message-ID: <{UUIDv7.Generate().ToString("N")}@{ServerName}>\r\n";
                     if (messageIds.Length > 0)
                         replaced.Add("Message-ID");
                 }
@@ -1732,7 +1732,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                     if (!String.IsNullOrEmpty(dmarcEval.Ruf) && dmarcReportService is not null)
                     {
                         var headerBlock = ExtractHeaderBlock(rawBytes);
-                        var authResults = $"{config.Hostname}; dmarc={dmarcEval.Result switch { DmarcResult.Pass => "pass", DmarcResult.TempError => "temperror", _ => "fail" }} header.from={dmarcEval.HeaderFromDomain}";
+                        var authResults = $"{ServerName}; dmarc={dmarcEval.Result switch { DmarcResult.Pass => "pass", DmarcResult.TempError => "temperror", _ => "fail" }} header.from={dmarcEval.HeaderFromDomain}";
                         // Fire-and-forget: forensic sending does a DNS consent lookup we don't
                         // want to block the inbound DATA acknowledgement on.
                         _ = dmarcReportService.SendForensicAsync(dmarcEval, _clientIp, headerBlock, _mailFrom ?? "", authResults, ct);
@@ -2400,8 +2400,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
             var timestamp    = DateTimeOffset.UtcNow.ToString("ddd, dd MMM yyyy HH:mm:ss +0000",
                                                               System.Globalization.CultureInfo.InvariantCulture);
 
-            // for-clause only for a single recipient (RFC 5321 §4.4: omit to avoid disclosing the list)
-            var forClause    = _rcptTo.Count == 1 ? $"\r\n\tfor <{_rcptTo[0]}>" : "";
+            // for-clause only for a single recipient (RFC 5321 §4.4: omit to avoid disclosing the list).
+            // Without SMTPUTF8 it is in ASCII as given - but "postmaster" has got this server's name,
+            // and that may be configured in U-labels (RFC 6531 §3.7.3, as for TraceName).
+            var forClause    = _rcptTo.Count == 1
+                                   ? $"\r\n\tfor <{(_smtpUtf8 ? _rcptTo[0] : ArfReport.AsciiMailbox(_rcptTo[0]))}>"
+                                   : "";
 
             // RFC 6710 §4.1: the MTA "SHOULD include the "PRIORITY" clause" - Pri = CFWS "PRIORITY"
             // FWS priority-value (§7), one of the Additional-Registered-Clauses after For (RFC 5321
@@ -2732,7 +2736,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
         }
 
         /// <summary>
-        /// The name the server gives itself in its replies and its Received fields. RFC 6531
+        /// The name the server gives itself in its replies, and in what it writes into a message
+        /// that may go to a server without SMTPUTF8: a Message-ID, a failure report. RFC 6531
         /// §3.7.1: in the greeting and the reply to EHLO "they MUST be in the form of LDH labels or
         /// A-labels" - a server named in U-labels says its A-labels.
         /// </summary>

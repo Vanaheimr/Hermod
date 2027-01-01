@@ -44,15 +44,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
         /// Let a relay report a message as failed, and deliver the report to the given server; the
         /// message is queued as text or as the octets it is.
         /// </summary>
-        private static async Task<(QueuedMail Report, String Arrived)> SendReport(NextHop NextHop, String Message, Boolean AsOctets, DkimSigner? Signer = null)
+        private static async Task<(QueuedMail Report, String Arrived)> SendReport(NextHop NextHop, String Message, Boolean AsOctets, DkimSigner? Signer = null, String Hostname = "relay.hermod.test")
         {
 
             var queue     = new MemoryQueue();
             var logger    = new QuietLogger();
-            var bounces   = new BounceHandler(new SMTPServerConfig { Hostname = "relay.hermod.test" }, queue, logger);
+            var bounces   = new BounceHandler(new SMTPServerConfig { Hostname = Hostname }, queue, logger);
             var processor = new QueueProcessor(queue,
                                                new SMTPOutboundClient(new SmtpOutboundConfig {
-                                                                          LocalHostname     = "relay.hermod.test",
+                                                                          LocalHostname     = Hostname,
                                                                           SmartHost         = "127.0.0.1",
                                                                           SmartHostPort     = NextHop.Port,
                                                                           ConnectTimeoutMs  = 3_000,

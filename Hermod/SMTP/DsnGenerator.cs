@@ -57,7 +57,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
     public sealed partial class DsnGenerator
     {
 
-        private readonly SMTPServerConfig _config;
+        /// <summary>
+        /// The name of this host in a report: its A-labels. A header field in UTF-8 makes the report
+        /// an internationalized message, and "the SMTPUTF8-aware SMTP client MUST NOT transmit" such a
+        /// one to a server without SMTPUTF8 (RFC 6531 §3.2) - the sender of a message in ASCII would
+        /// not learn that it did not arrive.
+        /// </summary>
+        private readonly String _hostname;
 
         /// <summary>
         /// A message above this size is returned with its header only, even for a failure with RET=FULL
@@ -67,7 +73,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
         public DsnGenerator(SMTPServerConfig config)
         {
-            _config = config;
+            _hostname = Idna.ToAscii(config.Hostname);
         }
 
         /// <summary>
@@ -203,11 +209,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                 => dsn.Append(text).Append("\r\n");
 
             // Header
-            Line($"From: Mail Delivery System <MAILER-DAEMON@{_config.Hostname}>");
+            Line($"From: Mail Delivery System <MAILER-DAEMON@{_hostname}>");
             Line($"To: <{OriginalFrom}>");
             Line($"Subject: {GetDsnSubject(action)}");
             Line($"Date: {Rfc5322Date(now)}");
-            Line($"Message-ID: <dsn.{unique}@{_config.Hostname}>");
+            Line($"Message-ID: <dsn.{unique}@{_hostname}>");
             Line( "MIME-Version: 1.0");
             Line( "Auto-Submitted: auto-replied");
             // RFC 6533 §4: "the second part is a 7-bit-only message/delivery-status" (RFC 3464
@@ -298,7 +304,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             void Line(String text = "")
                 => dsn.Append(text).Append("\r\n");
 
-            Line($"Reporting-MTA: dns; {_config.Hostname}");
+            Line($"Reporting-MTA: dns; {_hostname}");
             if (EnvId is not null)
                 Line($"Original-Envelope-Id: {OneLine(DsnParser.DecodeXtext(EnvId))}");     // RFC 3461 §6.3 (a)
             Line($"Arrival-Date: {Rfc5322Date(ArrivalDate)}");
@@ -406,7 +412,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         /// valid Internet domain names. If such domain names are not available, a domain-literal
         /// containing the internet protocol address is acceptable" - a next hop known by its address
         /// alone, a smart host given as one, is "[192.0.2.1]", or "[IPv6:2001:db8::1]" (RFC 5321
-        /// §4.1.3); a name, or a literal already, as it is.
+        /// §4.1.3); a literal already as it is, and a name in its A-labels, as the DNS has it.
         /// </summary>
         internal static String MtaName(String Host)
 
@@ -415,7 +421,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                    : Uri.CheckHostName(Host) switch {
                          UriHostNameType.IPv4  => $"[{Host}]",
                          UriHostNameType.IPv6  => $"[IPv6:{Host}]",
-                         _                     => Host
+                         _                     => Idna.ToAscii(Host)
                      };
 
         // The longest a line of a reply may take in a report, after the name of its field or the
@@ -488,7 +494,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             void Line(String line = "")
                 => text.Append(line).Append("\r\n");
 
-            Line($"This is the mail system at host {_config.Hostname}.");
+            Line($"This is the mail system at host {_hostname}.");
             Line();
 
             foreach (var group in recipients.GroupBy(recipient => recipient.Action))

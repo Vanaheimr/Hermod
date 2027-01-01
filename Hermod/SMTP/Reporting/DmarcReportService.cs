@@ -41,6 +41,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         ILogger                logger)
     {
 
+        // The sender of the reports, as every server on their way takes it.
+        private readonly DmarcReportingOptions _options = ReportSender.InSevenBit(options);
+
         // Simple per-domain hourly cap on forensic reports (they are per-message and noisy).
         private readonly Dictionary<String, (long Hour, int Count)> _forensicBudget = new (StringComparer.OrdinalIgnoreCase);
         private const int MaxForensicPerDomainPerHour = 10;
@@ -77,7 +80,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
             // Tick more often than the reporting period so counts get persisted regularly and
             // the period's end is honoured without a 24 h sleep.
-            var tick     = TimeSpan.FromMinutes(Math.Clamp(options.Interval.TotalMinutes / 12, 1, 15));
+            var tick     = TimeSpan.FromMinutes(Math.Clamp(_options.Interval.TotalMinutes / 12, 1, 15));
 
             while (!ct.IsCancellationRequested)
             {
@@ -123,8 +126,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
             // RFC 7489 §7.2.1.1: the Report-ID of the subject is a msg-id (RFC 5322 §3.6.4),
             // "<" id-left "@" id-right ">"; the report_id of the XML is the same, without its brackets.
-            var reportId = $"{report.PolicyDomain}!{report.WindowBegin.ToUnixTimeSeconds()}!{Guid.NewGuid():N}@{options.ReportingDomain}";
-            var xml      = DmarcReportXml.Build(report, options.OrgName, options.ReportFromAddress, reportId);
+            var reportId = $"{report.PolicyDomain}!{report.WindowBegin.ToUnixTimeSeconds()}!{Guid.NewGuid():N}@{_options.ReportingDomain}";
+            var xml      = DmarcReportXml.Build(report, _options.OrgName, _options.ReportFromAddress, reportId);
 
             // RFC 7489 §7.2.1: "Any reporting URI that includes a size limitation exceeded by the
             // generated report (after compression and after any encoding required by the
@@ -176,12 +179,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             {
 
                 var message = new StringBuilder().
-                                  Append("From: ").Append(options.ReportFromDisplay).Append("\r\n").
+                                  Append("From: ").Append(_options.ReportFromDisplay).Append("\r\n").
                                   Append("To: ").Append(uri).Append("\r\n").
                                   Append("Subject: DMARC aggregate report not sent: Report Domain: ").Append(report.PolicyDomain).
-                                      Append(" Submitter: ").Append(options.ReportingDomain).Append(" Report-ID: <").Append(reportId).Append(">\r\n").
+                                      Append(" Submitter: ").Append(_options.ReportingDomain).Append(" Report-ID: <").Append(reportId).Append(">\r\n").
                                   Append("Date: ").Append(date).Append("\r\n").
-                                  Append("Message-ID: <").Append(UUIDv7.Generate().ToString("N")).Append('@').Append(options.ReportingDomain).Append(">\r\n").
+                                  Append("Message-ID: <").Append(UUIDv7.Generate().ToString("N")).Append('@').Append(_options.ReportingDomain).Append(">\r\n").
                                   Append("Auto-Submitted: auto-generated\r\n").
                                   Append("MIME-Version: 1.0\r\n").
                                   Append("Content-Type: text/plain; charset=us-ascii\r\n").
@@ -190,7 +193,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                                   Append("Report-Domain: ").Append(report.PolicyDomain).Append("\r\n").
                                   Append("Report-ID: <").Append(reportId).Append(">\r\n").
                                   Append("Report-Size: ").Append(size).Append("\r\n").
-                                  Append("Submitter: ").Append(options.ReportingDomain).Append("\r\n").
+                                  Append("Submitter: ").Append(_options.ReportingDomain).Append("\r\n").
                                   Append("Submitting-URI: ").Append(String.Join(", ", destinations.Select(destination => MailtoUri.Of(destination.Address)))).Append("\r\n").
                                   ToString();
 
@@ -209,7 +212,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
             => mailQueue.EnqueueAsync(new QueuedMail {
                                           Id              = UUIDv7.Generate().ToString("N"),
-                                          EnvelopeFrom    = options.ReportFromAddress,
+                                          EnvelopeFrom    = _options.ReportFromAddress,
                                           EnvelopeTo      = [To],
                                           MessageContent  = Message,
                                           TargetDomain    = AddressDomain(To)
@@ -219,20 +222,20 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         private String BuildAggregateMime(DmarcDomainReport report, String toAddress, String reportId, String b64)
         {
 
-            var filename  =$"{options.ReportingDomain}!{report.PolicyDomain}!{report.WindowBegin.ToUnixTimeSeconds()}!{report.WindowEnd.ToUnixTimeSeconds()}.xml.gz";
+            var filename  =$"{_options.ReportingDomain}!{report.PolicyDomain}!{report.WindowBegin.ToUnixTimeSeconds()}!{report.WindowEnd.ToUnixTimeSeconds()}.xml.gz";
             var boundary  = "dmarc-" + UUIDv7.Generate().ToString("N");
             var date      = DateTimeOffset.UtcNow.ToString("ddd, dd MMM yyyy HH:mm:ss +0000",
                                                            System.Globalization.CultureInfo.InvariantCulture);
 
             var sb = new StringBuilder();
-            sb.Append("From: ").Append(options.ReportFromDisplay).Append("\r\n");
+            sb.Append("From: ").Append(_options.ReportFromDisplay).Append("\r\n");
             sb.Append("To: ").Append(toAddress).Append("\r\n");
             // RFC 7489 §7.2.1.1 subject format.
             sb.Append("Subject: Report Domain: ").Append(report.PolicyDomain)
-              .Append(" Submitter: ").Append(options.ReportingDomain)
+              .Append(" Submitter: ").Append(_options.ReportingDomain)
               .Append(" Report-ID: <").Append(reportId).Append(">\r\n");
             sb.Append("Date: ").Append(date).Append("\r\n");
-            sb.Append("Message-ID: <").Append(UUIDv7.Generate().ToString("N")).Append('@').Append(options.ReportingDomain).Append(">\r\n");
+            sb.Append("Message-ID: <").Append(UUIDv7.Generate().ToString("N")).Append('@').Append(_options.ReportingDomain).Append(">\r\n");
             sb.Append("Auto-Submitted: auto-generated\r\n");
             sb.Append("MIME-Version: 1.0\r\n");
             sb.Append("Content-Type: multipart/mixed; boundary=\"").Append(boundary).Append("\"\r\n");
@@ -289,7 +292,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                                             CancellationToken ct = default)
         {
 
-            if (!options.EnableForensic || string.IsNullOrEmpty(eval.Ruf))
+            if (!_options.EnableForensic || string.IsNullOrEmpty(eval.Ruf))
                 return;
 
             // RFC 6650 §6: "If the message under evaluation by the Verifier is an ARF [RFC5965]
@@ -314,7 +317,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
             var authservId = authenticationResults.Split(';')[0].Trim();
             if (authservId.Length == 0)
-                authservId = options.ReportingDomain;
+                authservId = _options.ReportingDomain;
 
             foreach (var (uri, limit) in await DestinationsAsync(eval.PolicyDomain, eval.Ruf!, Aggregate: false, ct))
             {
@@ -331,7 +334,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                                   };
 
                     var message = ArfReport.Build(eval, sourceIp, reportedHeaders, envelopeFrom,
-                                                  options.ReportFromDisplay, uri, options.ReportingDomain,
+                                                  _options.ReportFromDisplay, uri, _options.ReportingDomain,
                                                   results, failure);
 
                     // RFC 7489 §6.2: "Each URI can have associated with it a maximum report size that may

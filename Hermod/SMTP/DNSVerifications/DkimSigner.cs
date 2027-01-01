@@ -187,14 +187,21 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             }
         }
 
+        // d= and s= are in A-labels, however they are configured. RFC 6376 §3.5: "Internationalized
+        // domain names MUST be encoded as A-labels", and "Internationalized selector names MUST be
+        // encoded as A-labels". RFC 8616 §5 relaxes this "only for internationalized message header
+        // fields", where U-labels are a SHOULD and "A-labels remain valid": they are written there as
+        // well, for a verifier that knows RFC 6376 alone finds no key under U-labels. In a message
+        // in ASCII a U-label is worse than that: the signature would make an internationalized
+        // message of it, which goes to no server without SMTPUTF8 (RFC 6531 §3.2).
         private static string BuildDkimHeaderValue(DkimConfig config, string algorithm, string bodyHash, long timestamp, string signedHeaders)
 
             => new StringBuilder().
                    Append("v=1; ").
                    Append($"a={algorithm}; ").
                    Append($"c={config.Canonicalization}; ").
-                   Append($"d={config.Domain}; ").
-                   Append($"s={config.Selector}; ").
+                   Append($"d={Idna.ToAscii(config.Domain)}; ").
+                   Append($"s={Idna.ToAscii(config.Selector)}; ").
                    Append($"t={timestamp}; ").
                    Append($"h={signedHeaders}; ").
                    Append($"bh={bodyHash}; ").
