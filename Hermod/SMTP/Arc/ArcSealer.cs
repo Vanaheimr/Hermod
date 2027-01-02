@@ -134,6 +134,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                 // that authenticated nothing says "none", "used to indicate that no message
                 // authentication was performed".
                 var aarValue = $"i={instance}; {authServId}; " + (string.IsNullOrWhiteSpace(authResults) ? "none" : authResults);
+                    aarValue = FoldAtSpaces("ARC-Authentication-Results", aarValue);
                 var aarField = Field("ARC-Authentication-Results", aarValue);
 
                 // --- ARC-Message-Signature (AMS) --- a DKIM-style signature over the message.
@@ -163,8 +164,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                 signedNames.AddRange(fields.Where (field => field.Name.Equals("DKIM-Signature", StringComparison.OrdinalIgnoreCase)).
                                             Select(_     => "dkim-signature"));
 
-                var amsValue = $"i={instance}; a=rsa-sha256; c=relaxed/relaxed; d={_domain}; s={_selector}; " +
-                               $"t={timestamp}; h={string.Join(":", signedNames)}; bh={bodyHash}; b=";
+                var amsValue = FoldAtSpaces("ARC-Message-Signature",
+                                            $"i={instance}; a=rsa-sha256; c=relaxed/relaxed; d={_domain}; s={_selector}; " +
+                                            $"t={timestamp}; h={FoldNames(signedNames)}; bh={bodyHash};") + "\r\n\tb=";
                 var amsField = Field("ARC-Message-Signature", amsValue);
 
                 var amsInput = DkimCanonicalization.BuildHeaderHashInput(fields, signedNames, amsField, "relaxed");
@@ -179,7 +181,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                 var amsSignedField = Field("ARC-Message-Signature", amsValue + foldedSig);
 
                 // --- ARC-Seal (AS) --- signs the whole chain incl. this instance.
-                var asValue = $"i={instance}; a=rsa-sha256; d={_domain}; s={_selector}; t={timestamp}; cv={cv}; b=";
+                var asValue = FoldAtSpaces("ARC-Seal", $"i={instance}; a=rsa-sha256; d={_domain}; s={_selector}; t={timestamp}; cv={cv};") + "\r\n\tb=";
                 var asField = Field("ARC-Seal", asValue);
 
                 // A failed chain is signed "as if this newest ARC Set was the only set present"
@@ -214,18 +216,86 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         private String Sign(String input)
             => Convert.ToBase64String(_privateKey.SignData(Encoding.UTF8.GetBytes(input), HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1));
 
-        private static String Fold(String base64)
+        // The length of a line from which a field goes on in the next one. RFC 5322 §2.1.1: "Each line
+        // of characters MUST be no more than 998 characters, and SHOULD be no more than 78
+        // characters, excluding the CRLF".
+        private const Int32 LineLength = 78;
+
+        /// <summary>
+        /// A field value with a line break before the white space where a line gets too long: nothing
+        /// is added but the break, and it unfolds to the value it was.
+        /// </summary>
+        private static String FoldAtSpaces(String name, String value)
         {
-            if (base64.Length <= 76)
-                return base64;
-            var sb = new StringBuilder();
-            for (var i = 0; i < base64.Length; i += 76)
+
+            var sb      = new StringBuilder(value.Length + 64);
+            var length  = name.Length + 2;
+            var first   = true;
+
+            foreach (var word in value.Split(' '))
             {
-                if (i > 0) sb.Append("\r\n\t");
-                sb.Append(base64.AsSpan(i, Math.Min(76, base64.Length - i)));
+
+                if (!first)
+                {
+                    if (word.Length > 0 && length + 1 + word.Length > LineLength)
+                    {
+                        sb.Append("\r\n");
+                        length = 0;
+                    }
+                    sb.Append(' ');
+                    length++;
+                }
+
+                sb.Append(word);
+
+                var lineBreak = word.LastIndexOf('\n');
+                length = lineBreak < 0
+                             ? length + word.Length
+                             : word.Length - lineBreak - 1;
+                first  = false;
+
             }
+
             return sb.ToString();
+
         }
+
+        /// <summary>
+        /// The value of h=. RFC 6376 §3.5: sig-h-tag = %x68 [FWS] "=" [FWS] hdr-name *( [FWS] ":"
+        /// [FWS] hdr-name ) - and a message may have any number of DKIM-Signature fields, each of
+        /// which is named.
+        /// </summary>
+        private static String FoldNames(IEnumerable<String> names)
+        {
+
+            var sb      = new StringBuilder();
+            var length  = 3;        // " h="
+
+            foreach (var name in names)
+            {
+
+                if (sb.Length > 0)
+                {
+                    sb.Append(':');
+                    length++;
+                    if (length + name.Length + 1 > LineLength)
+                    {
+                        sb.Append("\r\n\t");
+                        length = 1;
+                    }
+                }
+
+                sb.Append(name);
+                length += name.Length;
+
+            }
+
+            return sb.ToString();
+
+        }
+
+        private static String Fold(String base64)
+            => String.Join("\r\n\t", base64.Chunk(72).Select(line => new String(line)));
 
         #endregion
 

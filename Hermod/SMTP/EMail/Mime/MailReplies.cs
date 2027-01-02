@@ -68,11 +68,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
         // What mail programs put before a subject, in the languages they are most
         // often set to: Re, Aw (de), Sv (da, no, sv), Antw (nl), Fwd, Fw, Wg (de),
         // Tr (fr), Rv (es), Doorst (nl) - with a count, "Re[2]:", or a list tag.
-        [GeneratedRegex(@"^\s*(?:re|aw|sv|antw|fwd?|wg|tr|rv|doorst)\s*(?:\[\d+\]|\(\d+\))?\s*:\s*", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+        [GeneratedRegex(@"\G\s*(?:re|aw|sv|antw|fwd?|wg|tr|rv|doorst)\s*(?:\[\d+\]|\(\d+\))?\s*:\s*", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
         private static partial Regex Prefix();
 
         // The tag a mailing list puts before the subject: "[dev] ".
-        [GeneratedRegex(@"^\s*\[[^\[\]]*\]\s*", RegexOptions.CultureInvariant)]
+        [GeneratedRegex(@"\G\s*\[[^\[\]]*\]\s*", RegexOptions.CultureInvariant)]
         private static partial Regex ListTag();
 
         /// <summary>
@@ -99,20 +99,24 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
         public static String BaseSubject(String Subject)
         {
 
-            var tags = new List<String>();
-            var rest = Subject;
+            // Each is taken off where the last one ended: the subject is not copied for it, and a
+            // tag is looked for among those that were there in one step - whoever wrote the message
+            // wrote its subject, of any length.
+            var tags  = new List<String>();
+            var known = new HashSet<String>(StringComparer.OrdinalIgnoreCase);
+            var start = 0;
 
             while (true)
             {
 
-                if (Prefix().Match(rest) is { Success: true } prefix)
-                    rest = rest[prefix.Length..];
+                if (Prefix().Match(Subject, start) is { Success: true } prefix)
+                    start += prefix.Length;
 
-                else if (ListTag().Match(rest) is { Success: true } tag)
+                else if (ListTag().Match(Subject, start) is { Success: true } tag)
                 {
-                    if (!tags.Contains(tag.Value.Trim(), StringComparer.OrdinalIgnoreCase))
+                    if (known.Add(tag.Value.Trim()))
                         tags.Add(tag.Value.Trim());
-                    rest = rest[tag.Length..];
+                    start += tag.Length;
                 }
 
                 else
@@ -120,7 +124,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
 
             }
 
-            return String.Join(" ", [ .. tags, rest.Trim() ]).Trim();
+            return String.Join(" ", [ .. tags, Subject[start..].Trim() ]).Trim();
 
         }
 

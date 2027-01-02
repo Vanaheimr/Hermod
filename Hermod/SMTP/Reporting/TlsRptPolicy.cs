@@ -37,7 +37,21 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                                       IReadOnlyList<String> RuaHttps)
     {
         public Boolean HasDestination => RuaMailto.Count > 0 || RuaHttps.Count > 0;
-        public static readonly TlsRptPolicy None = new([], []);
+
+        /// <summary>
+        /// Whether the record could not be looked up: nothing is known of the domain then. RFC 8460
+        /// §3 has "If the number of resulting records is not one, senders MUST assume the recipient
+        /// domain does not implement TLSRPT" - a lookup that failed has no number of records.
+        /// </summary>
+        public Boolean LookupFailed { get; init; }
+
+        public static readonly TlsRptPolicy None    = new([], []);
+
+        /// <summary>
+        /// The policy of a domain whose record could not be looked up.
+        /// </summary>
+        public static readonly TlsRptPolicy Unknown = new([], []) { LookupFailed = true };
+
     }
 
 }

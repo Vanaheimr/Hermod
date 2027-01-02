@@ -17,6 +17,8 @@
 
 #region Usings
 
+using System.Text;
+
 using org.GraphDefined.Vanaheimr.Hermod.SMTP;
 
 #endregion
@@ -210,6 +212,47 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
             var (queue, _) = await Relay(nextHop, "here@next.example", "gone@next.example");
 
             Assert.That(queue.Mails.Values, Has.One.Matches<QueuedMail>(mail => mail is not null && mail.EnvelopeFrom.Length == 0));
+
+        }
+
+
+        [TestCase("MAIL", "650 what is this")]
+        [TestCase("MAIL", "150 what is this")]
+        [TestCase("RCPT", "650 what is this")]
+        [TestCase("RCPT", "150 what is this")]
+        [TestCase("DATA", "650 what is this")]
+        [TestCase(".",    "650 what is this")]
+        [Description("O-61 - RFC 5321 §4.2: \"an SMTP server MUST NOT send reply codes whose first digits are other than 2, 3, 4, or 5. Clients that receive such out-of-range codes SHOULD normally treat them as fatal errors and terminate the mail transaction\"")]
+        public async Task A_code_that_is_none_is_a_fatal_error(String Command, String Reply)
+        {
+
+            using var nextHop = new NextHop(Answering(Command, Reply));
+
+            var result = await Send(nextHop);
+
+            Assert.That(result.Status, Is.EqualTo(SendStatus.PermFail), $"{result.ResponseCode} {result.ResponseText}");
+
+        }
+
+
+        [TestCase(true)]
+        [TestCase(false)]
+        [Description("O-59 - RFC 5321 §4.5.3.1.7: \"SMTP client systems that will send large messages SHOULD utilize it when possible\"; RFC 1870 §5: the size of a message counts its octets with every CR LF, and not the dots of dot-stuffing - declared to a next hop that offers SIZE, and to no other")]
+        public async Task The_size_of_a_message_is_declared_with_MAIL(Boolean Offered)
+        {
+
+            using var nextHop = new NextHop(Extensions: Offered ? [ "8BITMIME", "SIZE 1000000" ] : [ "8BITMIME" ]);
+
+            var result = await Send(nextHop, Body: "hello\r\n.stuffed\r\nGr\u00FC\u00DFe");
+
+            var octets = Encoding.UTF8.GetByteCount("Subject: relay\r\n\r\nhello\r\n.stuffed\r\nGr\u00FC\u00DFe\r\n");
+            var mail   = nextHop.Commands.Single(command => command.StartsWith("MAIL", StringComparison.Ordinal)).Split(' ');
+
+            Assert.Multiple(() => {
+                Assert.That(result.Status,                            Is.EqualTo(SendStatus.Success), $"{result.ResponseCode} {result.ResponseText}");
+                Assert.That(mail.Where(word => word.StartsWith("SIZE", StringComparison.Ordinal)),
+                                                                      Is.EqualTo(Offered ? new[] { $"SIZE={octets}" } : []));
+            });
 
         }
 

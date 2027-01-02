@@ -194,17 +194,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
             }
 
-            // §2.2, normalization: form KC.
-            String normalized;
-
-            try
-            {
-                normalized = mapped.ToString().Normalize(NormalizationForm.FormKC);
-            }
-            catch (ArgumentException)
-            {
-                return null;
-            }
+            // §2.2, normalization: form KC - from tables of our own: String.Normalize does nothing where
+            // .NET runs without ICU, and the password would be another one there.
+            var normalized = UnicodeTables.Instance.Normalize(mapped.ToString(), Compatibility: true);
 
             // §2.3, prohibited output; §2.4, bidirectional characters (RFC 3454 §6).
             var runes = normalized.EnumerateRunes().ToArray();

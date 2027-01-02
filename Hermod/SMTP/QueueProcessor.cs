@@ -281,7 +281,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
             await WriteUnwrittenAsync(ct);
 
-            var deferredMails = await mailQueue.GetPendingAsync(Int32.MaxValue, ct);
+            var deferredMails = await mailQueue.GetDueAsync(ct);
 
             if (deferredMails.Count == 0)
                 return;
@@ -290,13 +290,20 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
             var taken = 0;
 
-            foreach (var mail in deferredMails)
+            foreach (var due in deferredMails)
             {
 
                 if (ct.IsCancellationRequested || taken >= MaxRetriesPerCheck)
                     break;
 
-                if (!CanSendToDomain(mail.TargetDomain))
+                if (!CanSendToDomain(due.TargetDomain) || _processingIds.ContainsKey(due.Id))
+                    continue;
+
+                // Read only now that it is taken - and it may have been delivered since.
+                var mail = due.Mail ?? await mailQueue.GetByIdAsync(due.Id, ct);
+
+                if (mail is not { Status: QueueItemStatus.Pending or QueueItemStatus.Deferred } ||
+                    mail.NextRetry > Timestamp.Now)
                     continue;
 
                 await TakeAsync(mail, IsNew: false, ct);

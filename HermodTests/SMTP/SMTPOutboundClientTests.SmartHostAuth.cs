@@ -148,6 +148,85 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
         #endregion
 
+
+        #region Which mechanism is next (O-63), and what a refusal means (O-66)
+
+        [TestCase("534 5.7.9 Authentication mechanism is too weak",  true)]
+        [TestCase("432 4.7.12 A password transition is needed",      true)]
+        [TestCase("504 5.5.4 Unrecognized authentication type",      true)]
+        [TestCase("535 5.7.8 Authentication credentials invalid",    false)]
+        [TestCase("454 4.7.0 Temporary authentication failure",      false)]
+        [Description("O-63 - RFC 4954 §6, 534: \"The client SHOULD retry with a new authentication mechanism\". O-66 - what is wrong with the credentials of this relay is no failure of the message: it waits")]
+        public async Task A_mechanism_the_smart_host_refuses_is_followed_by_the_next_one(String Refusal, Boolean Next)
+        {
+
+            using var smartHost = new NextHop(line => line.StartsWith("AUTH PLAIN", StringComparison.Ordinal)  ? Refusal
+                                                    : line == "AUTH LOGIN"                                      ? "334 VXNlcm5hbWU6"
+                                                    : line == Base64Of("relay-user")                            ? "334 UGFzc3dvcmQ6"
+                                                    : line == Base64Of("relay-secret")                          ? "235 2.7.0 ok"
+                                                    :                                                             null,
+                                              Extensions: [ "8BITMIME", "AUTH PLAIN LOGIN" ]);
+
+            var result = await SignedInTo(smartHost).SendAsync("next.example", "anna@example.org", [ "you@next.example" ], Message());
+
+            await Task.Delay(100);
+
+            Assert.Multiple(() => {
+                Assert.That(smartHost.Commands.Contains("AUTH LOGIN"),                             Is.EqualTo(Next));
+                Assert.That(smartHost.Commands.Any(command => command.StartsWith("MAIL")),         Is.EqualTo(Next));
+                Assert.That(result.Status,                                                         Is.EqualTo(Next ? SendStatus.Success : SendStatus.TempFail), result.ResponseText);
+                if (!Next)
+                    Assert.That(result.ResponseCode,                                               Is.EqualTo(Int32.Parse(Refusal[..3])), "what the smart host said");
+            });
+
+        }
+
+        private static String Base64Of(String Text)
+            => Convert.ToBase64String(Encoding.UTF8.GetBytes(Text));
+
+
+        [TestCase("",               TestName = "O-66: a smart host without AUTH is no failure of the message")]
+        [TestCase("AUTH CRAM-MD5",  TestName = "O-66: a smart host without a mechanism of the relay's is no failure of the message")]
+        [Description("O-66 - RFC 5321 §6.1: a server that took a message \"MUST NOT lose the message for frivolous reasons\" - credentials that do not fit the smart host would return everything in the queue")]
+        public async Task A_smart_host_the_relay_cannot_sign_in_to_is_no_failure_of_the_message(String Auth)
+        {
+
+            using var smartHost = new NextHop(Extensions: Auth.Length == 0 ? [ "8BITMIME" ] : [ "8BITMIME", Auth ]);
+
+            var result = await SignedInTo(smartHost).SendAsync("next.example", "anna@example.org", [ "you@next.example" ], Message());
+
+            await Task.Delay(100);
+
+            Assert.Multiple(() => {
+                Assert.That(result.Status,        Is.EqualTo(SendStatus.TempFail), result.ResponseText);
+                Assert.That(smartHost.Commands,   Has.None.StartsWith("MAIL"));
+            });
+
+        }
+
+        #endregion
+
+        #region The name, prepared with SASLprep (O-64)
+
+        [TestCase("relay\u00ADuser",   "relayuser")]
+        [TestCase("\uFF52elay",        "relay")]
+        [TestCase("relay-user",        "relay-user")]
+        [Description("O-64 - RFC 4954 §4: \"both client and server SHOULD (*) use the [SASLprep] profile of the [StringPrep] algorithm to prepare these names for transmission or comparison\"")]
+        public async Task The_name_at_the_smart_host_goes_as_SASLprep_has_it(String Username, String Sent)
+        {
+
+            using var smartHost = new NextHop(line => line.StartsWith("AUTH", StringComparison.OrdinalIgnoreCase) ? "235 2.7.0 ok" : null,
+                                              Extensions: [ "8BITMIME", "AUTH PLAIN" ]);
+
+            await SignedInTo(smartHost, Username).SendAsync("next.example", "anna@example.org", [ "you@next.example" ], Message());
+            await Task.Delay(100);
+
+            Assert.That(smartHost.Commands, Does.Contain("AUTH PLAIN " + PlainResponse(Sent, "relay-secret")));
+
+        }
+
+        #endregion
+
     }
 
 }

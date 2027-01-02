@@ -413,6 +413,75 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
         }
 
+
+        /// <summary>
+        /// A server that answers each command as it reads it, and has a small window: the group is larger
+        /// than both, and its replies are.
+        /// </summary>
+        [TestCase(10)]
+        [TestCase(30_000)]
+        [Description("C-40 - RFC 2920 §3.1: \"client SMTP implementations MUST also check the TCP window size and make sure that each group of commands fits entirely within the window\", or read while they send: \"Failure to perform this check can lead to deadlock conditions\"")]
+        public async Task A_group_larger_than_the_window_is_sent(Int32 NumberOfRecipients)
+        {
+
+            using var listener = new TcpListener(System.Net.IPAddress.Loopback, 0);
+            listener.Server.ReceiveBufferSize  = 4096;
+            listener.Server.SendBufferSize     = 4096;
+            listener.Start();
+
+            var recipients = 0;
+
+            var serving = Task.Run(async () => {
+
+                using var tcp     = await listener.AcceptTcpClientAsync();
+                var       stream  = tcp.GetStream();
+                using var reader  = new StreamReader(stream, Encoding.ASCII);
+
+                Task Write(String Text)
+                    => stream.WriteAsync(Encoding.ASCII.GetBytes(Text + "\r\n")).AsTask();
+
+                await Write("220 small.test ESMTP");
+
+                while (await reader.ReadLineAsync() is { } line)
+                {
+                    switch (line.Split(' ')[0])
+                    {
+                        case "EHLO":  await Write("250-small.test\r\n250 PIPELINING");                         break;
+                        case "RCPT":  recipients++;
+                                      await Write("250 2.1.5 " + new String('x', 90));                         break;
+                        case "DATA":  await Write("354 go ahead");
+                                      while (await reader.ReadLineAsync() is { } data && data != ".") { }
+                                      await Write("250 2.0.0 queued");                                         break;
+                        case "QUIT":  await Write("221 2.0.0 bye");                                            return;
+                        default:      await Write("250 2.0.0 ok");                                             break;
+                    }
+                }
+
+            });
+
+            using var client = new SMTPSubmissionClient(DomainName.Parse("127.0.0.1"),
+                                                        IPPort.Parse((UInt16) ((System.Net.IPEndPoint) listener.LocalEndpoint).Port),
+                                                        LocalDomain:        "client.example",
+                                                        UseTLS:             TLSUsage.NoTLS,
+                                                        ConnectionTimeout:  TimeSpan.FromSeconds(5),
+                                                        CommandTimeout:     TimeSpan.FromSeconds(20));
+
+            var mail    = EMail.Parse([ "From: app@client.example", "To: you@small.test", "Subject: a large group", "", "hello" ]);
+            var result  = await client.SendWithResult(new EMailEnvelop(new EMailAddress(SimpleEMailAddress.Parse("app@client.example")),
+                                                                       EMailAddressList.Create([ .. Enumerable.Range(1, NumberOfRecipients).Select(i => new EMailAddress(SimpleEMailAddress.Parse($"u{i}@small.test"))) ]),
+                                                                       mail),
+                                                      NumberOfRetries: 0);
+
+            Assert.Multiple(() => {
+                Assert.That(result.Status,            Is.EqualTo(MailSentStatus.ok));
+                Assert.That(result.Recipients.Count,  Is.EqualTo(NumberOfRecipients));
+                Assert.That(recipients,               Is.EqualTo(NumberOfRecipients));
+            });
+
+            await serving.WaitAsync(TimeSpan.FromSeconds(10));
+
+        }
+
     }
 
 }

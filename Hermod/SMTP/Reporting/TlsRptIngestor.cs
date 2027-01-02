@@ -20,6 +20,7 @@
 using org.GraphDefined.Vanaheimr.Illias;
 using org.GraphDefined.Vanaheimr.Hermod.Mail;
 using System.IO.Compression;
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -295,12 +296,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
 
         private static Byte[] DecodeBody(String body, String cte)
         {
+            // RFC 2045 §6.8: "All line breaks or other characters not found in Table 1 must be ignored
+            // by decoding software".
             if (cte.Equals("base64", StringComparison.OrdinalIgnoreCase))
-            {
-                var cleaned = Regex.Replace(body, @"\s+", "");
-                try { return Convert.FromBase64String(cleaned); }
-                catch { return []; }
-            }
+                return TransferEncodings.DecodeBase64(Encoding.UTF8.GetBytes(body));
             // RFC 2049 §2: a MIME-conformant agent MUST "decode all received data encoded by either
             // quoted-printable or base64 implementations" - an uncompressed report is one JSON line
             // longer than the 998 octets RFC 5322 §2.1.1 allows, so a sender may well encode it so.
@@ -393,7 +392,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
 
                 DateTimeOffset? Date(JsonElement e, String prop)
                     => e.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.String &&
-                       DateTimeOffset.TryParse(v.GetString(), out var d) ? d : null;
+                       DateTimeOffset.TryParse(v.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.None, out var d) ? d : null;
 
                 DateTimeOffset? start = null, end = null;
                 if (root.TryGetProperty("date-range", out var dr) && dr.ValueKind == JsonValueKind.Object)
@@ -478,7 +477,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
             {
                 Directory.CreateDirectory(storageDir);
                 var org   = Sanitize(report.OrganizationName ?? "unknown");
-                var stamp = DateTimeOffset.UtcNow.ToString("yyyyMMdd'T'HHmmss'Z'");
+                var stamp = DateTimeOffset.UtcNow.ToString("yyyyMMdd'T'HHmmss'Z'", CultureInfo.InvariantCulture);
                 var name  = $"{stamp}-{org}-{UUIDv7.Generate():N}.json";
                 File.WriteAllText(Path.Combine(storageDir, name), json);
             }

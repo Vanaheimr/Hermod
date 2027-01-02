@@ -143,6 +143,39 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
         #endregion
 
+
+        #region C-43, O-62: a message without a destination field
+
+        [TestCase("From: a@b\r\n\r\nbody",                                   "From: a@b\r\nBcc: \r\n\r\nbody",  TestName = "C-43: a message without To, Cc and Bcc gets an empty Bcc field")]
+        [TestCase("From: a@b\r\n\r\nTo: body",                               "From: a@b\r\nBcc: \r\n\r\nTo: body", TestName = "C-43: a To in the body is no destination field")]
+        [TestCase("From: a@b\r\nX-To: c@d\r\n\r\nbody",                      "From: a@b\r\nX-To: c@d\r\nBcc: \r\n\r\nbody", TestName = "C-43: an X-To is none either")]
+        [TestCase("From: a@b\r\nTo: c@d\r\n\r\nbody",                        null,  TestName = "C-43: a message with To goes as it is")]
+        [TestCase("From: a@b\r\ncc : c@d\r\n\r\nbody",                       null,  TestName = "C-43: a message with a Cc of the obsolete syntax goes as it is")]
+        [TestCase("From: a@b\r\nBCC:\r\n\r\nbody",                           null,  TestName = "C-43: a message with an empty Bcc goes as it is")]
+        [TestCase("\r\nbody",                                                null,  TestName = "C-43: a message without a header section goes as it is")]
+        [TestCase("",                                                        null,  TestName = "C-43: an empty message goes as it is")]
+        [Description("C-43, O-62 - RFC 5321 Appendix B: \"the remaining header fields SHOULD be checked to verify that at least one TO, CC, or BCC header field remains. If none do, then a BCC header field with no additional information SHOULD be inserted\"")]
+        public void A_message_without_a_destination_field_gets_an_empty_Bcc(String Message, String? Written)
+            => Assert.That(MailSender.WithDestination(Message), Is.EqualTo(Written ?? Message));
+
+
+        [Test(Description = "C-43, O-62 - a message to blind copies alone goes with an empty Bcc field, and names none of them; both the queue and the submission client take it from there")]
+        public void A_message_to_blind_copies_alone_names_none()
+        {
+
+            var message = MailSender.MessageOf(new EMailEnvelop(new EMailAddress(SimpleEMailAddress.Parse("app@client.example")),
+                                                                EMailAddressList.Create([ new EMailAddress(SimpleEMailAddress.Parse("secret@example.org")) ]),
+                                                                EMail.Parse([ "From: <app@client.example>", "Bcc: <secret@example.org>", "Subject: hidden", "", "hello" ])));
+
+            Assert.Multiple(() => {
+                Assert.That(message,  Does.Contain("\r\nBcc: \r\n"));
+                Assert.That(message,  Does.Not.Contain("secret@"));
+            });
+
+        }
+
+        #endregion
+
     }
 
 }

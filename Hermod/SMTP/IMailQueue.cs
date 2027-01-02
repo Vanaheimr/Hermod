@@ -40,6 +40,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         Task<IReadOnlyList<QueuedMail>> GetPendingAsync(int maxItems = 50, CancellationToken ct = default);
 
         /// <summary>
+        /// All mails that are ready for delivery now, in the order of their delivery. A queue that
+        /// keeps its messages on a disk names them without their content: there may be more of them
+        /// than the memory holds.
+        /// </summary>
+        async Task<IReadOnlyList<DueMail>> GetDueAsync(CancellationToken ct = default)
+
+            => [.. (await GetPendingAsync(Int32.MaxValue, ct)).Select(mail => new DueMail(mail.Id, mail.TargetDomain, mail))];
+
+        /// <summary>
         /// Get a specific mail by ID
         /// </summary>
         Task<QueuedMail?> GetByIdAsync(string id, CancellationToken ct = default);

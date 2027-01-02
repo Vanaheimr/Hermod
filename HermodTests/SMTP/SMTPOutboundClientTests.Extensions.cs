@@ -111,14 +111,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
 
         [Test]
-        public async Task An_ASCII_message_declares_nothing()
+        public async Task An_ASCII_message_declares_nothing_but_its_size()
         {
 
             using var nextHop = new NextHop();
 
             await Send(nextHop);
 
-            Assert.That(Mail(nextHop), Is.EqualTo("MAIL FROM:<sender@client.example>"));
+            Assert.That(Mail(nextHop), Does.Match(@"^MAIL FROM:<sender@client\.example> SIZE=\d+$"));
 
         }
 

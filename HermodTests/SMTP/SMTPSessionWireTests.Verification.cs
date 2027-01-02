@@ -478,7 +478,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
                 Assert.That(otherDomain.Code,  Is.EqualTo(550));
                 Assert.That(otherDomain.Text,  Does.StartWith("5.7.23 "));
                 Assert.That(changed.Code,      Is.EqualTo(550));
-                Assert.That(changed.Text,      Does.StartWith("5.7.23 "));
+                Assert.That(changed.Text,      Does.StartWith("5.7.26 "), "S-113 - RFC 7372 §4: \"the SMTP server SHOULD use the code that indicates multiple methods failed rather than only reporting the first one that failed\"");
                 Assert.That(server.Storage.Messages, Is.Empty);
             });
 

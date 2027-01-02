@@ -252,7 +252,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             try
             {
                 using var rsa = RSA.Create();
-                rsa.ImportSubjectPublicKeyInfo(Convert.FromBase64String(publicKeyBase64), out _);
+                DkimKeyMaterial.ImportPublicKey(rsa, Convert.FromBase64String(publicKeyBase64));
 
                 // RFC 8617 §5.2 imports the signature validation of RFC 6376, which RFC 8301
                 // updates - §3.2: "Verifiers MUST NOT consider signatures using RSA keys of less

@@ -67,8 +67,38 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
             => Addresses.Contains(Address.ToString()) ||
                Addresses.Any(text => System.Net.IPAddress.TryParse(text, out var address) && address.Equals(Address));
 
+        /// <summary>
+        /// The client an address is counted as. An IPv4 address is one client. An IPv6 host has
+        /// all the addresses of its /64 - RFC 4291 §2.5.1: "For all unicast addresses, except those
+        /// that start with the binary value 000, Interface IDs are required to be 64 bits long" -,
+        /// and may take another for each connection (RFC 8981): its first 64 bits are the client.
+        /// A link-local address and one of Teredo (RFC 4380) share those with others, and are
+        /// clients of their own.
+        /// </summary>
+        private static String ClientOf(System.Net.IPAddress Address)
+        {
+
+            if (Address.IsIPv4MappedToIPv6)
+                return Address.MapToIPv4().ToString();
+
+            if (Address.AddressFamily != System.Net.Sockets.AddressFamily.InterNetworkV6 ||
+                Address.IsIPv6LinkLocal                                                  ||
+                Address.IsIPv6Teredo)
+                return Address.ToString();
+
+            var octets = Address.GetAddressBytes();
+
+            if (octets[0] >> 5 == 0)
+                return Address.ToString();
+
+            Array.Clear(octets, 8, 8);
+
+            return $"{new System.Net.IPAddress(octets)}/64";
+
+        }
+
         public int TotalConnections => _totalConnections;
-        public int GetConnectionCount(System.Net.IPAddress ip) => _connectionsPerIp.GetValueOrDefault(ip.ToString(), 0);
+        public int GetConnectionCount(System.Net.IPAddress ip) => _connectionsPerIp.GetValueOrDefault(ClientOf(ip), 0);
 
         /// <summary>
         /// Check if a new connection is allowed
@@ -76,7 +106,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
         public RateLimitResult CanConnect(System.Net.IPAddress ip)
         {
 
-            var ipStr = ip.ToString();
+            var ipStr = ClientOf(ip);
 
             // Check blacklist
             if (Names(_config.BlacklistedIps, ip))
@@ -124,7 +154,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
         public void RegisterConnection(System.Net.IPAddress ip)
         {
 
-            var ipStr = ip.ToString();
+            var ipStr = ClientOf(ip);
 
             Interlocked.Increment(ref _totalConnections);
             _connectionsPerIp.AddOrUpdate(ipStr, 1, (_, count) => count + 1);
@@ -140,7 +170,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
         public void UnregisterConnection(System.Net.IPAddress ip)
         {
 
-            var ipStr = ip.ToString();
+            var ipStr = ClientOf(ip);
 
             Interlocked.Decrement(ref _totalConnections);
             _connectionsPerIp.AddOrUpdate(ipStr, 0, (_, count) => Math.Max(0, count - 1));
@@ -153,7 +183,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
         public bool CanAttemptAuth(System.Net.IPAddress ip)
         {
 
-            var ipStr = ip.ToString();
+            var ipStr = ClientOf(ip);
 
             if (Names(_config.WhitelistedIps, ip))
                 return true;
@@ -169,7 +199,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
         public void RecordAuthFailure(System.Net.IPAddress ip)
         {
 
-            var ipStr = ip.ToString();
+            var ipStr = ClientOf(ip);
             var window = _authAttempts.GetOrAdd(ipStr, _ => new SlidingWindow(TimeSpan.FromHours(1)));
             window.Increment();
 
@@ -186,7 +216,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
             if (isAuthenticated)
                 return true; // Authenticated users have per-session limits only
 
-            var ipStr = ip.ToString();
+            var ipStr = ClientOf(ip);
 
             if (Names(_config.WhitelistedIps, ip))
                 return true;
@@ -202,7 +232,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
         /// </summary>
         public void RecordMessage(System.Net.IPAddress ip)
         {
-            var ipStr = ip.ToString();
+            var ipStr = ClientOf(ip);
             var window = _messageRates.GetOrAdd(ipStr, _ => new SlidingWindow(TimeSpan.FromHours(1)));
             window.Increment();
         }

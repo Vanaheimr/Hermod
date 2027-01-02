@@ -157,6 +157,47 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
         #endregion
 
+
+        #region A-24: a key that is an RSAPublicKey
+
+        [Test(Description = "A-24 - RFC 6376 §3.6.1: \"an ASN.1 DER-encoded [ITU-X660-1997] RSAPublicKey (see [RFC3447], Sections 3.1 and A.1.1) is being used in the \"p=\" tag\"; RFC 8617 §4.1.2 has the keys of DKIM")]
+        public async Task A_chain_under_a_key_that_is_an_RSAPublicKey_passes()
+            => Assert.That(await Validate(Sealed(1), Convert.ToBase64String(key.ExportRSAPublicKey())), Is.EqualTo(ArcResult.Pass));
+
+        [Test(Description = "A-24 - what is neither form of a key is none (a guard)")]
+        public async Task A_chain_under_a_key_that_is_none_fails()
+            => Assert.That(await Validate(Sealed(1), Convert.ToBase64String(key.ExportRSAPublicKey()[1..])), Is.EqualTo(ArcResult.Fail));
+
+        #endregion
+
+        #region A-25: the length of a line
+
+        [TestCase(70,  1)]
+        [TestCase( 1, 20)]
+        [TestCase( 2,  2)]
+        [Description("A-25 - RFC 5322 §2.1.1: \"Each line of characters MUST be no more than 998 characters, and SHOULD be no more than 78 characters, excluding the CRLF\" - a message with many signatures, sealed with many results, and it validates")]
+        public async Task The_lines_of_an_ARC_set_are_no_longer_than_they_should_be(Int32 Signatures, Int32 Results)
+        {
+
+            var written = SealerOf(key).Seal(String.Concat(Enumerable.Range(1, Signatures).Select(i => $"DKIM-Signature: v=1; a=rsa-sha256; d=origin.example; s=s{i}; h=from; bh=AAAA; b=AAAA\r\n")) + Message(),
+                                             "forwarder.example",
+                                             "spf=pass smtp.mailfrom=origin.example" + String.Concat(Enumerable.Range(1, Results).Select(i => $"; dkim=pass header.d=list{i}.example header.s=s1 header.b=AAAA")),
+                                             ArcResult.None);
+
+            // The set alone: what was there before is as it was.
+            var lines   = written[..written.IndexOf("DKIM-Signature: v=1", StringComparison.Ordinal)].Split("\r\n");
+
+            Assert.Multiple(async () => {
+                Assert.That(lines.Max(line => line.Length),                                     Is.LessThanOrEqualTo(78));
+                Assert.That(lines.Where(line => line.Length > 0),                               Has.None.Matches<String>(String.IsNullOrWhiteSpace), "RFC 5322 §3.2.2: no line of white space alone");
+                Assert.That(SignedNames(written).Count(name => name == "dkim-signature"),       Is.EqualTo(Signatures));
+                Assert.That(await Validate(written),                                            Is.EqualTo(ArcResult.Pass));
+            });
+
+        }
+
+        #endregion
+
     }
 
 }

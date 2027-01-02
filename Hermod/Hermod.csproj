@@ -32,6 +32,8 @@
     <EmbeddedResource Include="HTTP\HTTPAPI\HTTPRoot\ts\date.format.ts" />
     <!-- Mozilla Public Suffix List snapshot, embedded for DMARC organizational-domain lookups. -->
     <EmbeddedResource Include="SMTP\DNSVerifications\public_suffix_list.dat" />
+    <!-- Normalization and the properties of IDNA2008, for SASLprep and U-labels where .NET runs without ICU. -->
+    <EmbeddedResource Include="SMTP\Unicode\UnicodeTables.txt" />
   </ItemGroup>
 
   <ItemGroup>

@@ -159,7 +159,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
             Assert.That(smartHost.Commands, Has.None.StartsWith("AUTH"), "it was not asked");
 
-            await IsReportedAsOwn(result, "5.0.0", Finding);
+            await IsReportedAsOwn(result, "4.0.0", Finding);
 
         }
 
@@ -220,7 +220,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
             var bounce = await BounceAbout(result);
 
             Assert.Multiple(() => {
-                Assert.That(result.Status,        Is.EqualTo(Reply[0] == '4' ? SendStatus.TempFail : SendStatus.PermFail));
+                Assert.That(result.Status,        Is.EqualTo(Reply[0] == '4' ? SendStatus.TempFail : At == "AUTH" ? SendStatus.TempFail : SendStatus.PermFail));
                 Assert.That(result.ResponseCode,  Is.EqualTo(Int32.Parse(Reply[..3])));
                 Assert.That(result.ResponseText,  Is.EqualTo(Reply));
                 Assert.That(bounce,               Does.Contain($"\r\nDiagnostic-Code: smtp; {Reply.Replace("\r\n", " ")}\r\n"));

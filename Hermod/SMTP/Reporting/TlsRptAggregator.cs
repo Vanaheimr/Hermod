@@ -116,9 +116,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             // RFC 8460 §4.4: each policy block names the policy applied, so a policy that changed
             // within the window - a new MTA-STS policy, another MX host's TLSA records - is a block
             // of its own. Without a policy-string the key is the policy type, as it always was.
-            var policyKey    = policyString.Count == 0
-                                   ? policyType
-                                   : policyType + "\n" + String.Join('\n', policyString);
+            var policyKey    = PolicyKey(policyType, policyString);
 
             lock (stateLock)
             {
@@ -148,7 +146,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                     var resultType = String.IsNullOrEmpty(ev.FailureType) ? "validation-failure" : ev.FailureType!;
                     // RFC 8460 §4.4: one failure-details entry per result type, IPs, MX host and
                     // failure-reason-code.
-                    var key        = String.Join('|', resultType, ev.SendingIp, ev.MxHost, ev.ReceivingIp, ev.FailureReasonCode);
+                    var key        = String.Join('|', resultType, ev.SendingIp, ev.MxHost?.TrimEnd('.'), ev.ReceivingIp, ev.FailureReasonCode);
 
                     if (bucket.Failures.TryGetValue(key, out var fail))
                         fail.Count++;
@@ -252,6 +250,70 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
         #endregion
 
+        #region PutBack(Report)
+
+        /// <summary>
+        /// Count the sessions of a report again that could not be sent: they are in the next
+        /// snapshot, with those that came since.
+        /// </summary>
+        /// <param name="Report">A report <see cref="Drain()"/> gave.</param>
+        public void PutBack(TlsRptDomainReport Report)
+        {
+            lock (stateLock)
+            {
+
+                var day       = PeriodStart(Report.WindowBegin);
+                var windowKey = WindowKey(Report.PolicyDomain, day);
+
+                if (!windows.TryGetValue(windowKey, out var window))
+                    windows[windowKey] = window = new DomainWindow { PolicyDomain = Report.PolicyDomain, WindowBegin = Report.WindowBegin };
+
+                if (window.WindowBegin > Report.WindowBegin)
+                    window.WindowBegin = Report.WindowBegin;
+
+                foreach (var policy in Report.Policies)
+                {
+
+                    var policyKey = PolicyKey(policy.PolicyType, policy.PolicyString ?? []);
+
+                    if (!window.Policies.TryGetValue(policyKey, out var bucket))
+                        window.Policies[policyKey] = bucket = new PolicyBucket { PolicyType = policy.PolicyType, PolicyString = [ .. policy.PolicyString ?? [] ] };
+
+                    // Those of an MTA-STS policy are its patterns, and made of its text again.
+                    if (policy.PolicyType != PolicyTypeString(TlsRptPolicyType.Sts))
+                        bucket.MxHosts.UnionWith(policy.MxHosts);
+
+                    bucket.Success += policy.SuccessCount;
+
+                    foreach (var failure in policy.Failures)
+                    {
+
+                        var key = String.Join('|', failure.ResultType, failure.SendingMtaIp, failure.ReceivingMxHostname, failure.ReceivingIp, failure.FailureReasonCode);
+
+                        if (bucket.Failures.TryGetValue(key, out var known))
+                            known.Count += failure.FailedSessionCount;
+                        else
+                            bucket.Failures[key] = new FailureBucket {
+                                                       ResultType           = failure.ResultType,
+                                                       SendingMtaIp         = failure.SendingMtaIp,
+                                                       ReceivingMxHostname  = failure.ReceivingMxHostname,
+                                                       ReceivingIp          = failure.ReceivingIp,
+                                                       FailureReasonCode    = failure.FailureReasonCode,
+                                                       Count                = failure.FailedSessionCount
+                                                   };
+
+                    }
+
+                }
+
+                dirty = true;
+                Save_NoLock();
+
+            }
+        }
+
+        #endregion
+
         #region Persistence
 
         public void Flush()
@@ -306,6 +368,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         /// </summary>
         private static DateTimeOffset PeriodStart(DateTimeOffset Time)
             => new (Time.UtcTicks - Time.UtcTicks % Period.Ticks, TimeSpan.Zero);
+
+        private static String PolicyKey(String PolicyType, IReadOnlyCollection<String> PolicyString)
+            => PolicyString.Count == 0
+                   ? PolicyType
+                   : PolicyType + "\n" + String.Join('\n', PolicyString);
 
         private static String WindowKey(String PolicyDomain, DateTimeOffset PeriodStart)
             => $"{PolicyDomain} {PeriodStart.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture)}";

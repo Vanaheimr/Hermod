@@ -118,7 +118,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Mail
             var result = new Dictionary<String, String>(StringComparer.OrdinalIgnoreCase);
 
             foreach (var (name, value) in plain)
-                result[name] = value.Contains("=?", StringComparison.Ordinal)
+                // RFC 2047 §5: "An 'encoded-word' MUST NOT be used in parameter of a MIME Content-Type
+                // or Content-Disposition field". Many programs write file names so, and those are
+                // read; a boundary is what it is - "=" and "?" are among its characters (RFC 2046
+                // §5.1.1) -, and so is every other value.
+                result[name] = name is "name" or "filename" && value.Contains("=?", StringComparison.Ordinal)
                                    ? EncodedWords.Decode(value)
                                    : value;
 

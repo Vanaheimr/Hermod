@@ -40,7 +40,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod
         /// <summary>
         /// Whether an address is one of the internet's: not loopback, private,
         /// shared (100.64/10), link-local, multicast, unspecified, benchmarking,
-        /// documentation (RFC 5737, RFC 3849) or otherwise reserved - also not when it is an IPv4 address of that kind
+        /// documentation (RFC 5737, RFC 3849, RFC 9637), segment identifiers of SRv6 (RFC 9602) or otherwise reserved - also not when it is an IPv4 address of that kind
         /// inside an IPv6 one: mapped (::ffff:0:0/96), compatible (::/96), NAT64
         /// (64:ff9b::/96, 64:ff9b:1::/48), 6to4 (2002::/16) or Teredo (2001::/32),
         /// which a host with such a way out would reach as that IPv4 address.
@@ -81,8 +81,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod
                 if (v6[0] == 0x20 && v6[1] == 0x01 && v6[2] == 0x00 && v6[3] == 0x00)
                     return IsPublic(new NetAddress(v6[12..16].Select(octet => (Byte) ~octet).ToArray()));
 
-                // Documentation (2001:db8::/32) and discard-only (100::/64).
-                return !(v6[0] == 0x20 && v6[1] == 0x01 && v6[2] == 0x0d && v6[3] == 0xb8 ||
+                // Documentation (2001:db8::/32, and 3fff::/20 - RFC 9637 §4: "they MUST NOT be used for
+                // actual traffic"), benchmarking (2001:2::/48, RFC 5180), the segment identifiers of
+                // SRv6 (5f00::/16, RFC 9602) and discard-only (100::/64).
+                return !(v6[0] == 0x20 && v6[1] == 0x01 && v6[2] == 0x0d && v6[3] == 0xb8             ||
+                         v6[0] == 0x3f && v6[1] == 0xff && v6[2] <= 0x0f                              ||
+                         v6[0] == 0x20 && v6[1] == 0x01 && v6[2] == 0x00 && v6[3] == 0x02 &&
+                         v6[4] == 0x00 && v6[5] == 0x00                                               ||
+                         v6[0] == 0x5f && v6[1] == 0x00                                               ||
                          v6[0] == 0x01 && v6[1] == 0x00 && v6[2..8].All(octet => octet == 0));
 
             }

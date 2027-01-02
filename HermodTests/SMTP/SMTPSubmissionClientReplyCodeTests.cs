@@ -265,6 +265,29 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
             Assert.That(Code.IsPositiveIntermediate(),  Is.EqualTo(PositiveIntermediate));
         }
 
+
+        [TestCase("MAIL", "452 4.3.1 Out of memory",         true)]
+        [TestCase("MAIL", "553 5.1.8 Sender refused",        false)]
+        [TestCase("DATA", "451 4.3.0 Try again later",       true)]
+        [TestCase(".",    "554 5.6.0 Refused",               true)]
+        [TestCase(".",    "452 4.3.1 Disk full",             false)]
+        [Description("C-47 - RFC 5321 §4.2: \"An SMTP client MUST determine its actions only by the reply code, not by the text (except for the \"change of address\" 251 and 551 and, if necessary, 220, 221, and 421 replies)\" - so has whoever asked for the message to be sent: the reply that refused it is in the result")]
+        public async Task The_reply_that_refused_the_message_is_in_the_result(String Command, String Reply, Boolean Pipelining)
+        {
+
+            using var server = new Server(new () { [Command] = Reply }, "220 server.test ESMTP", Pipelining);
+            using var client = ClientFor(server);
+
+            var result = await client.SendWithResult(Message(), NumberOfRetries: 0);
+
+            Assert.Multiple(() => {
+                Assert.That(result.IsSuccess,             Is.False);
+                Assert.That((Int32?) result.StatusCode,   Is.EqualTo(Int32.Parse(Reply[..3])));
+                Assert.That(result.Response,              Does.Contain(Reply[4..]));
+            });
+
+        }
+
     }
 
 }

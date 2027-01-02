@@ -170,6 +170,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         // RFC 7208 §4.6.4: the MX names of one "mx", the PTR names of one "ptr", each looked up.
         private const int MaxSpfNamesPerTerm = 10;
 
+        // RFC 7208 §4.6.4: "MTAs or other processors SHOULD impose a limit on the maximum amount of
+        // elapsed time to evaluate check_host(). Such a limit SHOULD allow at least 20 seconds. If
+        // such a limit is exceeded, the result of authorization SHOULD be "temperror"". The name
+        // servers that are asked are those of whoever sends the message.
+        private static readonly TimeSpan MaxSpfTime = TimeSpan.FromSeconds(20);
+
         // Mutable lookup budget shared across the whole (recursive) evaluation.
         private sealed class SpfLookupState
         {
@@ -235,6 +241,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             if (mailFrom.LastIndexOf('@') is var mailFromAt and > 0)
                 mailFrom  = mailFrom[..(mailFromAt + 1)] + Idna.ToAscii(mailFrom[(mailFromAt + 1)..]);
 
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            limit.CancelAfter(MaxSpfTime);
+
             try
             {
 
@@ -244,7 +253,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                 if (clientIp.IsIPv4MappedToIPv6)
                     clientIp = clientIp.MapToIPv4();
 
-                spfRecord = await LookupSpfRecordAsync(domain, ct);
+                spfRecord = await LookupSpfRecordAsync(domain, limit.Token);
                 if (spfRecord is null)
                     return (SPFResult.None, null, []);
 
@@ -270,7 +279,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                 }
                 var ctx = new SpfMacroContext(sender, local, senderDom, heloHostname);
 
-                var result = await EvaluateSpfAsync(spfRecord, clientIp, domain, ctx, state, ct);
+                var result = await EvaluateSpfAsync(spfRecord, clientIp, domain, ctx, state, limit.Token);
                 return (result, spfRecord, state.LedTo);
 
             }
@@ -281,7 +290,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
             {
-                Logger.Log(LogLevel.Warning, $"SPF verification error for {domain}: {ex.Message}");
+                Logger.Log(LogLevel.Warning, limit.IsCancellationRequested
+                                                 ? $"SPF evaluation for {domain} took more than {MaxSpfTime.TotalSeconds:0} seconds"
+                                                 : $"SPF verification error for {domain}: {ex.Message}");
                 return (SPFResult.TempError, spfRecord, state.LedTo);
             }
 
@@ -718,7 +729,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
             try
             {
-                response = await DNSClient.Query(serviceName, [ type ], CancellationToken: ct);
+                // Waited for no longer than the evaluation may take, whatever the DNS client makes of the token.
+                response = await DNSClient.Query(serviceName, [ type ], CancellationToken: ct).WaitAsync(ct);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -1469,7 +1481,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                 {
 
                     using var rsa = RSA.Create();
-                    rsa.ImportSubjectPublicKeyInfo(publicKeyBytes, out _);
+                    DkimKeyMaterial.ImportPublicKey(rsa, publicKeyBytes);
 
                     // RFC 8301 §3.2: "Verifiers MUST NOT consider signatures using RSA keys of less
                     // than 1024 bits as valid signatures".

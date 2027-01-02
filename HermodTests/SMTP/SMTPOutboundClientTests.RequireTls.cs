@@ -168,7 +168,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
             Assert.That(result.Status,   Is.EqualTo(SendStatus.Success), $"{result.ResponseCode} {result.ResponseText}");
             Assert.That(nextHop.TlsUsed, Is.True);
-            Assert.That(Mail(nextHop),   Does.EndWith(" REQUIRETLS"));
+            Assert.That(Mail(nextHop),   Does.Contain(" REQUIRETLS"));
 
         }
 
@@ -202,7 +202,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
             var result = await SendToMx(dns, nextHop.Port, TrustAnchor: dns.TrustAnchor);
 
             Assert.That(result.Status, Is.EqualTo(SendStatus.Success), $"{result.ResponseCode} {result.ResponseText}");
-            Assert.That(Mail(nextHop), Does.EndWith(" REQUIRETLS"));
+            Assert.That(Mail(nextHop), Does.Contain(" REQUIRETLS"));
 
         }
 
@@ -279,7 +279,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
             Assert.That(first.Commands,  Is.Not.Empty, "the first MX host was tried first");
             Assert.That(result.Status,   Is.EqualTo(SendStatus.Success), $"{result.ResponseCode} {result.ResponseText}");
             Assert.That(Delivered(first), Is.False);
-            Assert.That(Mail(second),    Does.EndWith(" REQUIRETLS"));
+            Assert.That(Mail(second),    Does.Contain(" REQUIRETLS"));
             Assert.That(first.Commands,  Does.Contain("QUIT"), "RFC 8689 §4.2.1: \"the client MUST issue a QUIT to the server\"");
 
         }
@@ -413,7 +413,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
             Assert.That(result.Status,   Is.EqualTo(SendStatus.Success), $"{result.ResponseCode} {result.ResponseText}");
             Assert.That(nextHop.TlsUsed, Is.True, "STARTTLS where the next hop offers it");
-            Assert.That(Mail(nextHop),   Is.EqualTo("MAIL FROM:<>"));
+            Assert.That(Mail(nextHop),   Does.Match(@"^MAIL FROM:<>( SIZE=\d+)?$"));
 
         }
 
@@ -426,7 +426,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
             var result = await Send(nextHop, RequireTls: true, From: "");
 
             Assert.That(result.Status, Is.EqualTo(SendStatus.Success), $"{result.ResponseCode} {result.ResponseText}");
-            Assert.That(Mail(nextHop), Does.StartWith("MAIL FROM:<>").And.EndWith(" REQUIRETLS"));
+            Assert.That(Mail(nextHop), Does.StartWith("MAIL FROM:<>").And.Contain(" REQUIRETLS"));
 
         }
 
@@ -449,6 +449,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
         [TestCase("TLS-Required: No",                                    true)]
         [TestCase("tls-required:no",                                     true,  Description = "field names and the ABNF's strings are case-insensitive")]
         [TestCase("TLS-Required:\r\n No",                                true,  Description = "folded")]
+        [TestCase("TLS-Required : No",                                   true,  Description = "the obsolete syntax of RFC 5322 §4.5: white space before the colon")]
+        [TestCase("TLS-Required\t: No",                                  true)]
+        [TestCase("TLS-Required: No\r\nTLS-Required : No",               false, Description = "two of them, all the same")]
         [TestCase("TLS-Required: Yes",                                   false)]
         [TestCase("TLS-Required: No\r\nTLS-Required: No",                false, Description = "\"More than one instance ... MUST NOT appear\"")]
         [TestCase("X-TLS-Required: No",                                  false)]
