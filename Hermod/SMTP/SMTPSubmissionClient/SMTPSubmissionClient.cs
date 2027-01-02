@@ -20,6 +20,7 @@
 using System.Text;
 using System.Globalization;
 using System.Net.Sockets;
+using System.Security.Authentication;
 using System.Security.Cryptography;
 
 using Microsoft.Extensions.Logging;
@@ -151,7 +152,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         /// <param name="Password"></param>
         /// <param name="LocalDomain"></param>
         /// <param name="UseIPv4">Whether to use IPv4 as networking protocol.</param>
-        /// <param name="UseIPv6">Whether to use IPv6 as networking protocol.</param>
+        /// <param name="UseIPv6">Whether to use IPv6 as networking protocol. Both are the default: a server may have an AAAA record alone.</param>
         /// <param name="PreferIPv6">Prefer IPv6 (instead of IPv4) as networking protocol.</param>
         /// <param name="UseTLS">Whether Transport Layer Security should be used or not.</param>
         /// <param name="RemoteCertificateValidator">A callback for validating the remote server certificate.</param>
@@ -167,7 +168,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                                     String?                                                             Password                     = null,
                                     String?                                                             LocalDomain                  = null,
                                     Boolean                                                             UseIPv4                      = true,
-                                    Boolean                                                             UseIPv6                      = false,
+                                    Boolean                                                             UseIPv6                      = true,
                                     Boolean                                                             PreferIPv6                   = false,
                                     TLSUsage                                                            UseTLS                       = TLSUsage.STARTTLS,
                                     RemoteTLSServerCertificateValidationHandler<SMTPSubmissionClient>?  RemoteCertificateValidator   = null,
@@ -195,6 +196,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                                                                        )
                                                    : null,
                    EnforceTLS:                 UseTLS == TLSUsage.TLSSocket,
+
+                   // RFC 9325 §3.1.1: "Implementations MUST support TLS 1.2" - TLS 1.3 alone, the
+                   // default of Hermod's TLS clients, shuts out a submission server that has no
+                   // TLS 1.3. The platform decides on the cipher suite: see SessionIsWeak.
+                   TLSProtocols:               SslProtocols.Tls12 | SslProtocols.Tls13,
 
                    IPVersionPreference:        ToIPVersionPreference(UseIPv4, UseIPv6, PreferIPv6),
                    ConnectTimeout:             ConnectionTimeout,
@@ -393,6 +399,52 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
         #endregion
 
+
+        #region (private)   SendCommandsAndReadResponsesAsync   (Commands, CancellationToken = default)
+
+        /// <summary>
+        /// Send a group of commands (RFC 2920 §3.1), and read one reply to each of them - while the
+        /// group is still being sent. The RFC has a client that cannot do both check that the group
+        /// fits into the TCP window: "Failure to perform this check can lead to deadlock
+        /// conditions" - the server waits for its replies to be read before it reads on, and the
+        /// client for its commands to be read.
+        /// </summary>
+        /// <param name="Commands">The commands.</param>
+        /// <param name="CancellationToken">A cancellation token.</param>
+        private async Task<List<SMTPExtendedResponse>> SendCommandsAndReadResponsesAsync(IReadOnlyList<String>  Commands,
+                                                                                         CancellationToken      CancellationToken   = default)
+        {
+
+            using var cts  = CancellationTokenSource.CreateLinkedTokenSource(CancellationToken);
+
+            var sending    = SendCommandsAsync(Commands, cts.Token);
+            var responses  = new List<SMTPExtendedResponse>(Commands.Count);
+
+            try
+            {
+
+                while (responses.Count < Commands.Count)
+                    responses.Add((await ReadSMTPResponsesAsync(CancellationToken).ConfigureAwait(false)).First());
+
+                await sending.ConfigureAwait(false);
+
+                return responses;
+
+            }
+            catch
+            {
+
+                // Not left behind: what is still being sent ends with the session.
+                await cts.CancelAsync().ConfigureAwait(false);
+                try { await sending.ConfigureAwait(false); } catch { }
+
+                throw;
+
+            }
+
+        }
+
+        #endregion
 
         #region (private)   ReadSMTPResponsesAsync              (CancellationToken = default)
 
@@ -667,14 +719,108 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
         #endregion
 
+        #region (private) SessionIsWeak
+
+        /// <summary>
+        /// Whether the TLS session has a cipher suite RFC 9325 advises against: with TLS 1.2, SChannel
+        /// agrees to one with RSA key transport when the server has nothing better, and who gets the
+        /// key of that server one day reads the password in every session recorded before.
+        /// </summary>
+        private Boolean SessionIsWeak
+            => tlsStream is { IsAuthenticated: true } stream &&
+               TLSCipherSuites.IsWeak(stream.NegotiatedCipherSuite);
+
+        #endregion
+
+        #region (private) AuthenticateAsync(Login, Password, Offered, CancellationToken = default)
+
+        /// <summary>
+        /// How an AUTH command ended.
+        /// </summary>
+        /// <param name="Succeeded">Whether the client is signed in.</param>
+        /// <param name="Reply">What the server said to it; null where the client ended it - a challenge that is none, a server that does not know the password.</param>
+        private sealed record AuthResult(Boolean                Succeeded,
+                                         SMTPExtendedResponse?  Reply)
+        {
+
+            /// <summary>
+            /// Ended by the client itself.
+            /// </summary>
+            public static AuthResult Cancelled { get; } = new (false, null);
+
+            /// <summary>
+            /// As the server answered the last line of the exchange.
+            /// </summary>
+            public static AuthResult Of(SMTPExtendedResponse Reply)
+                => new (Reply.StatusCode.IsPositiveCompletion(), Reply);
+
+            /// <summary>
+            /// Whether the server refused the mechanism, and not the password. RFC 4954 §6, 534: "the
+            /// selected authentication mechanism is weaker than server policy permits for that user.
+            /// The client SHOULD retry with a new authentication mechanism"; 432: "the user needs to
+            /// transition to the selected authentication mechanism. This is typically done by
+            /// authenticating once using the [PLAIN] authentication mechanism"; §4: a 504 to a
+            /// mechanism the server does not support.
+            /// </summary>
+            public Boolean AnotherMechanismMayDo
+                => !Succeeded && Reply is not null && (UInt16) Reply.StatusCode is 432 or 504 or 534;
+
+        }
+
+        /// <summary>
+        /// Sign in with the strongest mechanism both sides have, and with the next one where the
+        /// server refuses the mechanism. Never after a wrong password: the next one would be told
+        /// the same, and a server that locks accounts counts the attempts.
+        /// </summary>
+        private async Task<AuthResult> AuthenticateAsync(String             Login,
+                                                         String             Password,
+                                                         SMTPAuthMethods    Offered,
+                                                         CancellationToken  CancellationToken   = default)
+        {
+
+            // RFC 4954 §4: "both client and server SHOULD (*) use the [SASLprep] profile of the
+            // [StringPrep] algorithm to prepare these names for transmission or comparison"; RFC
+            // 5802 §5.1 says the same of SCRAM. A name that SASLprep prohibits goes as it is.
+            var name    = SaslPrep.Normalize(Login);
+
+            AuthResult? result = null;
+
+            foreach (var (method, authenticate) in new (SMTPAuthMethods, Func<String, String, CancellationToken, Task<AuthResult>>)[] {
+                                                       (SMTPAuthMethods.SCRAM_SHA_256, ScramSha256AuthenticateAsync),
+                                                       (SMTPAuthMethods.PLAIN,         AuthPlainAsync),
+                                                       (SMTPAuthMethods.LOGIN,         AuthLoginAsync),
+                                                       (SMTPAuthMethods.CRAM_MD5,      AuthCramMd5Async)
+                                                   })
+            {
+
+                if (!Offered.HasFlag(method))
+                    continue;
+
+                result = await authenticate(name, Password, CancellationToken).ConfigureAwait(false);
+
+                if (!result.AnotherMechanismMayDo)
+                    break;
+
+                smtpLogger.LogInformation("SMTP server {RemoteHost} refused the mechanism {Method}: {StatusCode} {Response}",
+                                          RemoteHost, method, (UInt16) result.Reply!.StatusCode, result.Reply.Response);
+
+            }
+
+            return result
+                       ?? throw new SMTPClientException("The SMTP server offers no supported authentication mechanism.");
+
+        }
+
+        #endregion
+
         #region (private) ScramSha256AuthenticateAsync(Login, Password, CancellationToken = default)
 
         /// <summary>
         /// Perform a client-side SCRAM-SHA-256 (RFC 7677 / RFC 5802) authentication exchange.
-        /// True when the server proved it knows the password - its server-final-message carries
+        /// Succeeded when the server proved it knows the password - its server-final-message carries
         /// the ServerSignature - and then said 235.
         /// </summary>
-        private async Task<Boolean> ScramSha256AuthenticateAsync(String             Login,
+        private async Task<AuthResult> ScramSha256AuthenticateAsync(String             Login,
                                                                  String             Password,
                                                                  CancellationToken  CancellationToken   = default)
         {
@@ -688,7 +834,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
             var first = await SendCommandAndWaitForResponseAsync("AUTH SCRAM-SHA-256 " + B64((gs2Header + clientFirstBare).ToUTF8Bytes()), CancellationToken).ConfigureAwait(false);
             if (!first.StatusCode.IsPositiveIntermediate())
-                return false;
+                return new AuthResult(false, first);
 
             // server-first: r=<nonce>,s=<salt>,i=<iterations>. RFC 4954 §4: "If the client cannot
             // BASE64 decode any of the server's challenges, it MUST cancel the authentication
@@ -698,11 +844,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             if (serverFirst is null)
             {
                 await SendCommandAndWaitForResponseAsync("*", CancellationToken).ConfigureAwait(false);
-                return false;
+                return AuthResult.Cancelled;
             }
+
+            // The first of a name counts: r, s and i come before the extensions, of which there may
+            // be any number, and "Unknown optional extensions MUST be ignored upon receipt" (RFC
+            // 5802 §5.1) - however often one of them comes.
             var attrs        = serverFirst.Split(',').
-                                   Where (p => p.Length > 1 && p[1] == '=').
-                                   ToDictionary(p => p[0], p => p[2..]);
+                                   Where   (p => p.Length > 1 && p[1] == '=').
+                                   GroupBy (p => p[0]).
+                                   ToDictionary(p => p.Key, p => p.First()[2..]);
 
             // RFC 5802 §5.1: "m: This attribute is reserved for future extensibility. In this
             // version of SCRAM, its presence in a client or a server message MUST cause
@@ -713,16 +864,20 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             // (RFC 4954 §4), so that the server is not left waiting for its response.
             // §7: salt = "s=" base64, iteration-count = "i=" posit-number - a salt that is no
             // base64, or a count with a sign, white space, a leading zero or no value above 0, is
-            // no server-first-message either.
+            // no server-first-message either. Nor is a count nobody can wait for answered (§9).
             if ( attrs.ContainsKey('m')                                                          ||
                 !attrs.TryGetValue('r', out var serverNonce) || !serverNonce.StartsWith(clientNonce, StringComparison.Ordinal) ||
                 !attrs.TryGetValue('s', out var saltB64)     || DecodeSalt(saltB64)       is not { } salt ||
-                !attrs.TryGetValue('i', out var iterStr)     || PositNumber(iterStr)      is not { } iterations)
+                !attrs.TryGetValue('i', out var iterStr)     || PositNumber(iterStr)      is not { } iterations ||
+                 iterations > ScramSha256Client.MaxIterations)
             {
                 await SendCommandAndWaitForResponseAsync("*", CancellationToken).ConfigureAwait(false);
-                return false;
+                return AuthResult.Cancelled;
             }
-            var saltedPassword          = ScramSha256Client.SaltedPassword(Password, salt, iterations);
+
+            // The computation itself cannot be stopped, but nobody has to wait for it.
+            var saltedPassword          = await Task.Run(() => ScramSha256Client.SaltedPassword(Password, salt, iterations), CancellationToken).
+                                                     WaitAsync(CancellationToken).ConfigureAwait(false);
 
             var channelBinding          = B64(gs2Header.ToUTF8Bytes());   // "biws"
             var clientFinalNoProof      = $"c={channelBinding},r={serverNonce}";
@@ -748,18 +903,19 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                 {
                     // Not the server's signature: the exchange is cancelled (RFC 4954 §4).
                     await SendCommandAndWaitForResponseAsync("*", CancellationToken).ConfigureAwait(false);
-                    return false;
+                    return AuthResult.Cancelled;
                 }
 
-                final = await SendCommandAndWaitForResponseAsync("", CancellationToken).ConfigureAwait(false);
-
-                return final.StatusCode.IsPositiveCompletion();
+                return AuthResult.Of(await SendCommandAndWaitForResponseAsync("", CancellationToken).ConfigureAwait(false));
 
             }
 
-            return final.StatusCode.IsPositiveCompletion() &&
-                   final.Response.Split(' ', StringSplitOptions.RemoveEmptyEntries).
-                                  Any(word => DecodeBase64(word)?.Split(',')[0] == serverFinal);
+            if (final.StatusCode.IsPositiveCompletion() &&
+                !final.Response.Split(' ', StringSplitOptions.RemoveEmptyEntries).
+                                Any(word => DecodeBase64(word)?.Split(',')[0] == serverFinal))
+                return AuthResult.Cancelled;
+
+            return AuthResult.Of(final);
 
         }
 
@@ -790,7 +946,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
         #region (private) AuthPlainAsync / AuthLoginAsync / AuthCramMd5Async
 
-        private async Task<Boolean> AuthPlainAsync(String Login, String Password, CancellationToken CancellationToken = default)
+        private async Task<AuthResult> AuthPlainAsync(String Login, String Password, CancellationToken CancellationToken = default)
         {
 
             var response = Convert.ToBase64String([.. ByteZero, .. Login.ToUTF8Bytes(), .. ByteZero, .. Password.ToUTF8Bytes()]);
@@ -800,41 +956,44 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             // instead proceed as defined in Section 5.1 of [SASL])" - 512 octets with CR LF (RFC
             // 5321 §4.5.3.1.4): the response then follows the empty challenge.
             if (Encoding.UTF8.GetByteCount("AUTH PLAIN " + response) + 2 <= 512)
-                return (await SendCommandAndWaitForResponseAsync("AUTH PLAIN " + response, CancellationToken).ConfigureAwait(false)).StatusCode.IsPositiveCompletion();
+                return AuthResult.Of(await SendCommandAndWaitForResponseAsync("AUTH PLAIN " + response, CancellationToken).ConfigureAwait(false));
 
-            if (!(await SendCommandAndWaitForResponseAsync("AUTH PLAIN", CancellationToken).ConfigureAwait(false)).StatusCode.IsPositiveIntermediate())
-                return false;
+            var challenge = await SendCommandAndWaitForResponseAsync("AUTH PLAIN", CancellationToken).ConfigureAwait(false);
+            if (!challenge.StatusCode.IsPositiveIntermediate())
+                return new AuthResult(false, challenge);
 
-            return (await SendCommandAndWaitForResponseAsync(response, CancellationToken).ConfigureAwait(false)).StatusCode.IsPositiveCompletion();
+            return AuthResult.Of(await SendCommandAndWaitForResponseAsync(response, CancellationToken).ConfigureAwait(false));
 
         }
 
-        private async Task<Boolean> AuthLoginAsync(String Login, String Password, CancellationToken CancellationToken = default)
+        private async Task<AuthResult> AuthLoginAsync(String Login, String Password, CancellationToken CancellationToken = default)
         {
 
-            if (!(await SendCommandAndWaitForResponseAsync("AUTH LOGIN", CancellationToken).ConfigureAwait(false)).StatusCode.IsPositiveIntermediate())
-                return false;
+            var challenge = await SendCommandAndWaitForResponseAsync("AUTH LOGIN", CancellationToken).ConfigureAwait(false);
+            if (!challenge.StatusCode.IsPositiveIntermediate())
+                return new AuthResult(false, challenge);
 
-            if (!(await SendCommandAndWaitForResponseAsync(Convert.ToBase64String(Login.ToUTF8Bytes()), CancellationToken).ConfigureAwait(false)).StatusCode.IsPositiveIntermediate())
-                return false;
+            challenge     = await SendCommandAndWaitForResponseAsync(Convert.ToBase64String(Login.ToUTF8Bytes()), CancellationToken).ConfigureAwait(false);
+            if (!challenge.StatusCode.IsPositiveIntermediate())
+                return new AuthResult(false, challenge);
 
-            return (await SendCommandAndWaitForResponseAsync(Convert.ToBase64String(Password.ToUTF8Bytes()), CancellationToken).ConfigureAwait(false)).StatusCode.IsPositiveCompletion();
+            return AuthResult.Of(await SendCommandAndWaitForResponseAsync(Convert.ToBase64String(Password.ToUTF8Bytes()), CancellationToken).ConfigureAwait(false));
 
         }
 
-        private async Task<Boolean> AuthCramMd5Async(String Login, String Password, CancellationToken CancellationToken = default)
+        private async Task<AuthResult> AuthCramMd5Async(String Login, String Password, CancellationToken CancellationToken = default)
         {
 
             var challenge = await SendCommandAndWaitForResponseAsync("AUTH CRAM-MD5", CancellationToken).ConfigureAwait(false);
             if (!challenge.StatusCode.IsPositiveIntermediate())
-                return false;
+                return new AuthResult(false, challenge);
 
             // RFC 4954 §4: a challenge that is no base64 is cancelled with "*".
             var decoded = DecodeBase64(challenge.Response);
             if (decoded is null)
             {
                 await SendCommandAndWaitForResponseAsync("*", CancellationToken).ConfigureAwait(false);
-                return false;
+                return AuthResult.Cancelled;
             }
 
             var response = await SendCommandAndWaitForResponseAsync(
@@ -844,7 +1003,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                                                                   Password)),
                                CancellationToken).ConfigureAwait(false);
 
-            return response.StatusCode.IsPositiveCompletion();
+            return AuthResult.Of(response);
 
         }
 
@@ -1069,6 +1228,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                                      : MailSentStatus.UnknownError;
                     }
 
+                    // Implicit TLS: nothing has been said yet.
+                    else if (SessionIsWeak)
+                    {
+                        smtpLogger.LogWarning("TLS with {RemoteHost} has the weak cipher suite {CipherSuite}; not sending",
+                                              RemoteHost, tlsStream!.NegotiatedCipherSuite);
+                        result = MailSentStatus.TLSUnavailable;
+                    }
+
                     else
                     {
 
@@ -1125,7 +1292,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                                             var HELOResponse = await SendCommandAndWaitForResponseAsync("HELO " + EhloArgument, cancellationToken).ConfigureAwait(false);
 
                                             if (!HELOResponse.StatusCode.IsPositiveCompletion())
-                                                throw new SMTPClientException("SMTP HELO command error: " + HELOResponse.ToString());
+                                                throw new SMTPClientException("SMTP HELO command error: " + HELOResponse.ToString(), HELOResponse);
 
                                             responses = [ HELOResponse ];
 
@@ -1138,7 +1305,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                                                                   FirstOrDefault();
 
                                             if (error != null)
-                                                throw new SMTPClientException("SMTP EHLO command error: " + error.ToString());
+                                                throw new SMTPClientException("SMTP EHLO command error: " + error.ToString(), error);
 
                                         }
 
@@ -1173,7 +1340,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                                         {
                                             smtpLogger.LogWarning("SMTP server {RemoteHost} refused STARTTLS ({StatusCode} {Response}); not sending in cleartext",
                                                                   RemoteHost, (UInt16) StartTLSResponse.StatusCode, StartTLSResponse.Response);
-                                            result = MailSentStatus.TLSUnavailable;
+                                            result        = MailSentStatus.TLSUnavailable;
+                                            finalResponse = StartTLSResponse;
                                             break;
                                         }
 
@@ -1197,6 +1365,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                                             sessionOpen = false;     // half a handshake: neither TLS nor cleartext
                                             smtpLogger.LogWarning("STARTTLS handshake with {RemoteHost} failed: {Errors}; not sending in cleartext",
                                                                   RemoteHost, startTLSResult.Errors.AggregateWith(", "));
+                                            result = MailSentStatus.TLSUnavailable;
+                                            break;
+                                        }
+
+                                        if (SessionIsWeak)
+                                        {
+                                            smtpLogger.LogWarning("TLS with {RemoteHost} has the weak cipher suite {CipherSuite}; not sending",
+                                                                  RemoteHost, tlsStream!.NegotiatedCipherSuite);
                                             result = MailSentStatus.TLSUnavailable;
                                             break;
                                         }
@@ -1374,18 +1550,22 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                                             break;
                                         }
 
-                                        var authOk =
-                                            authMethods.HasFlag(SMTPAuthMethods.SCRAM_SHA_256) ? await ScramSha256AuthenticateAsync(Login, Password ?? "", cancellationToken).ConfigureAwait(false) :
-                                            authMethods.HasFlag(SMTPAuthMethods.PLAIN)         ? await AuthPlainAsync           (Login, Password ?? "", cancellationToken).ConfigureAwait(false) :
-                                            authMethods.HasFlag(SMTPAuthMethods.LOGIN)         ? await AuthLoginAsync           (Login, Password ?? "", cancellationToken).ConfigureAwait(false) :
-                                            authMethods.HasFlag(SMTPAuthMethods.CRAM_MD5)      ? await AuthCramMd5Async         (Login, Password ?? "", cancellationToken).ConfigureAwait(false) :
-                                            throw new SMTPClientException("The SMTP server offers no supported authentication mechanism.");
+                                        var auth = await AuthenticateAsync(Login, Password ?? "", authMethods, cancellationToken).ConfigureAwait(false);
 
-                                        if (!authOk)
+                                        if (!auth.Succeeded)
                                         {
-                                            smtpLogger.LogWarning("SMTP authentication at {RemoteHost} failed", RemoteHost);
-                                            result = MailSentStatus.InvalidLogin;
+
+                                            smtpLogger.LogWarning("SMTP authentication at {RemoteHost} failed: {Reply}", RemoteHost, auth.Reply?.ToString() ?? "cancelled by this client");
+
+                                            // RFC 4954 §6, 454: "The client SHOULD NOT prompt the user for another
+                                            // password in this case, and should instead notify the user of server
+                                            // failure" - so for every 4yz but 432, which is about this user.
+                                            result        = auth.Reply is not null && (UInt16) auth.Reply.StatusCode is >= 400 and < 500 and not 432
+                                                                ? MailSentStatus.AuthenticationUnavailable
+                                                                : MailSentStatus.InvalidLogin;
+                                            finalResponse = auth.Reply;
                                             break;
+
                                         }
 
                                         authenticated = true;
@@ -1419,7 +1599,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                                     // RFC 5321 §4.4: "A message-originating SMTP system SHOULD NOT send a message
                                     // that already contains a Return-path header field".
                                     var messageLines  = EMailEnvelop.Mail is not null
-                                                            ? WireLines([ SMTP.Server.SMTPSession.WithoutReturnPath(String.Join("\r\n", EMailEnvelop.Mail.ToText(IncludeBcc: false))) ])
+                                                            ? WireLines([ MailSender.MessageOf(EMailEnvelop) ])
                                                             : [];
                                     var messageBytes  = MessageSize(messageLines);
 
@@ -1575,10 +1755,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                                         if (Response.StatusCode.IsPositiveCompletion())
                                             return;
 
-                                        if (Response.StatusCode == SMTPStatusCodes.AuthenticationRequired)
-                                            throw new UnauthorizedAccessException(Recipient.Address.ToString() + " => " + Response.StatusCode);
-
-                                        throw new SMTPClientException(Recipient.Address.ToString() + " => " + Response.StatusCode);
+                                        throw new SMTPClientException(Recipient.Address.ToString() + " => " + Response.StatusCode, Response);
 
                                     }
 
@@ -1590,16 +1767,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                                         // not part of the group: whether it is sent depends on the RCPT replies. All
                                         // replies are read, also after a refusal, so that none is left to be taken for
                                         // the next command's (RFC 2920 §3.2).
-                                        await SendCommandsAsync([ mailFromCommand, .. rcptCommands.Select(rcpt => rcpt.Command) ], cancellationToken).ConfigureAwait(false);
+                                        var responses        = await SendCommandsAndReadResponsesAsync([ mailFromCommand, .. rcptCommands.Select(rcpt => rcpt.Command) ], cancellationToken).ConfigureAwait(false);
 
-                                        var mailFromResponse = (await ReadSMTPResponsesAsync(cancellationToken).ConfigureAwait(false)).First();
-
-                                        var rcptResponses    = new List<SMTPExtendedResponse>();
-                                        foreach (var _ in rcptCommands)
-                                            rcptResponses.Add((await ReadSMTPResponsesAsync(cancellationToken).ConfigureAwait(false)).First());
+                                        var mailFromResponse = responses[0];
+                                        var rcptResponses    = responses[1..];
 
                                         if (!mailFromResponse.StatusCode.IsPositiveCompletion())
-                                            throw new SMTPClientException("SMTP MAIL FROM command error: " + mailFromResponse.ToString());
+                                            throw new SMTPClientException("SMTP MAIL FROM command error: " + mailFromResponse.ToString(), mailFromResponse);
 
                                         for (var i = 0; i < rcptCommands.Length; i++)
                                             Accept(rcptCommands[i].Recipient, rcptResponses[i]);
@@ -1614,7 +1788,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
                                         var mailFromResponse = await SendCommandAndWaitForResponseAsync(mailFromCommand, cancellationToken).ConfigureAwait(false);
                                         if (!mailFromResponse.StatusCode.IsPositiveCompletion())
-                                            throw new SMTPClientException("SMTP MAIL FROM command error: " + mailFromResponse.ToString());
+                                            throw new SMTPClientException("SMTP MAIL FROM command error: " + mailFromResponse.ToString(), mailFromResponse);
 
                                         // 250 2.1.5 Ok
                                         var rcptResponses = new List<SMTPExtendedResponse>();
@@ -1652,7 +1826,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                                         // The reply to BDAT LAST is the reply to the end of data (RFC 5321 §4.5.3.2.6).
                                         _FinishedResponse = (await ReadSMTPResponsesAsync(cancellationToken, dataTerminationTimeout).ConfigureAwait(false)).First();
                                         if (!_FinishedResponse.StatusCode.IsPositiveCompletion())
-                                            throw new SMTPClientException("SMTP BDAT command error: " + _FinishedResponse.ToString());
+                                            throw new SMTPClientException("SMTP BDAT command error: " + _FinishedResponse.ToString(), _FinishedResponse);
 
                                     }
 
@@ -1662,7 +1836,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                                         // 354 End data with <CR><LF>.<CR><LF>
                                         var dataResponse = await SendCommandAndWaitForResponseAsync("DATA", cancellationToken).ConfigureAwait(false);
                                         if (!dataResponse.StatusCode.IsPositiveIntermediate())
-                                            throw new SMTPClientException("SMTP DATA command error: " + dataResponse.ToString());
+                                            throw new SMTPClientException("SMTP DATA command error: " + dataResponse.ToString(), dataResponse);
 
                                         // Dot-stuffed.
                                         if (messageLines.Length > 0)
@@ -1675,7 +1849,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                                         await SendCommandAsync(".", cancellationToken).ConfigureAwait(false);
                                         _FinishedResponse = (await ReadSMTPResponsesAsync(cancellationToken, dataTerminationTimeout).ConfigureAwait(false)).First();
                                         if (!_FinishedResponse.StatusCode.IsPositiveCompletion())
-                                            throw new SMTPClientException("SMTP DATA '.' command error: " + _FinishedResponse.ToString());
+                                            throw new SMTPClientException("SMTP DATA '.' command error: " + _FinishedResponse.ToString(), _FinishedResponse);
 
                                     }
 
@@ -1697,7 +1871,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                                     break;
 
                                 default:
-                                    result = MailSentStatus.InvalidLogin;
+                                    result        = MailSentStatus.InvalidLogin;
+                                    finalResponse = LoginResponse.First();
                                     break;
 
                             }
@@ -1721,7 +1896,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                     catch (Exception e)
                     {
                         smtpLogger.LogError(e, "SMTP send failed.");
-                        result = MailSentStatus.ExceptionOccurred;
+                        result        = MailSentStatus.ExceptionOccurred;
+
+                        // RFC 5321 §4.2: "An SMTP client MUST determine its actions only by the reply
+                        // code" - so does the program that asked for the message to be sent: after a
+                        // 452 it may be sent again, after a 554 not as it is.
+                        finalResponse = (e as SMTPClientException)?.Reply;
                     }
 
                     await EndSessionAsync(sessionOpen, cancellationToken).ConfigureAwait(false);

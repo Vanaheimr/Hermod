@@ -249,6 +249,46 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
         #endregion
 
+
+        #region E-97: a subject of many "Re: "
+
+        [TestCase("Re: ",     300_000,  "Re: Hello")]
+        [TestCase("[dev] ",   300_000,  "Re: [dev] Hello")]
+        [TestCase("Re: ",         300,  "Re: Hello")]
+        [TestCase("[dev] ",       300,  "Re: [dev] Hello")]
+        [Description("E-97 - whoever wrote the message wrote its subject: each \"Re: \" is taken off in the time of one, not with the square of their number")]
+        public void The_subject_of_a_reply_to_many_Re_is_made_in_time(String Prefix, Int32 Characters, String Expected)
+        {
+
+            var subject  = String.Concat(Enumerable.Repeat(Prefix, Characters / Prefix.Length)) + "Hello";
+            var clock    = System.Diagnostics.Stopwatch.StartNew();
+            var reply    = MailReplies.ReplySubject(subject);
+
+            Assert.Multiple(() => {
+                Assert.That(reply,          Is.EqualTo(Expected));
+                Assert.That(clock.Elapsed,  Is.LessThan(TimeSpan.FromSeconds(1)));
+            });
+
+        }
+
+
+        [Test(Description = "E-97 - a subject of many list tags, no two alike")]
+        public void The_subject_of_a_reply_to_many_tags_is_made_in_time()
+        {
+
+            var tags     = String.Join(' ', Enumerable.Range(1, 40_000).Select(number => $"[{number}]"));
+            var clock    = System.Diagnostics.Stopwatch.StartNew();
+            var reply    = MailReplies.ReplySubject($"Re: {tags} Hello");
+
+            Assert.Multiple(() => {
+                Assert.That(reply == $"Re: {tags} Hello",  Is.True);
+                Assert.That(clock.Elapsed,                 Is.LessThan(TimeSpan.FromSeconds(1)));
+            });
+
+        }
+
+        #endregion
+
     }
 
 }

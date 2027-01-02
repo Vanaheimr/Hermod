@@ -272,6 +272,72 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
         #endregion
 
+
+        /// <summary>
+        /// The address lookup of a name: its CNAME, signed or not, to a host of a zone that is not signed -
+        /// an "Insecure CNAME" (RFC 7672 §2.2.2).
+        /// </summary>
+        private static void AliasOfUnsigned(SignedDns Dns, String Alias, String Target, Boolean Signed)
+        {
+
+            var cname   = new CNAME(DomainName.Parse(Alias),  DNSQueryClasses.IN, TimeSpan.FromHours(1), DomainName.Parse(Target));
+            var address = new A    (DomainName.Parse(Target), DNSQueryClasses.IN, TimeSpan.FromHours(1), IPv4Address.Parse("127.0.0.1"));
+
+            Dns.Answer(Target, DNSResourceRecordTypes.A,     false,  address);
+            Dns.Answer(Alias,  DNSResourceRecordTypes.CNAME, Signed, cname);
+            Dns.Answer(Alias,  DNSResourceRecordTypes.A,     false,  Signed
+                                                                         ? [ cname, DNSSECZoneSigner.SignRRSet([ cname ], Dns.Key, DateTime.UtcNow.AddHours(-1), DateTime.UtcNow.AddDays(1)), address ]
+                                                                         : [ cname, address ]);
+
+        }
+
+
+        [TestCase(DaneAlias,               "another.example",     false, TestName = "N-15: a TLSA record of another certificate at an alias of an unsigned host refuses it")]
+        [TestCase(DaneAlias,               "smtp.provider.test",  true,  TestName = "N-15: a TLSA record of its certificate at an alias of an unsigned host admits it")]
+        [TestCase("relay.provider.test",   "another.example",     true,  TestName = "N-15: an alias that is in no signed zone has no DANE")]
+        [Description("N-15 - RFC 7672 §2.2.2: \"If the initial CNAME response is also \"insecure\", DANE TLS does not apply. Otherwise, this case is treated just like the non-CNAME case above, where a search is performed for a TLSA record with the original input domain as the candidate TLSA base domain\"")]
+        public async Task N15_The_TLSA_record_at_an_alias_of_an_unsigned_host(String SmartHost, String CertificateOf, Boolean Expected)
+        {
+
+            var (_, server)   = IssuedBy("smtp.provider.test");
+            var (_, another)  = IssuedBy("another.example");
+            using var nextHop = new NextHop(Certificate: server);
+            using var dns     = new SignedDns();
+
+            AliasOfUnsigned(dns, SmartHost, "smtp.provider.test", Signed: SmartHost == DaneAlias);
+            dns.Answer($"_{nextHop.Port}._tcp.{SmartHost}", DNSResourceRecordTypes.TLSA, SmartHost == DaneAlias,
+                       Tlsa(nextHop.Port, TLSA_CertificateUsage.DANE_EE, CertificateOf == "smtp.provider.test" ? server : another, SmartHost));
+
+            var result = await SendWithDane(nextHop, dns, SmartHost: SmartHost);
+
+            Assert.Multiple(() => {
+                Assert.That(result.Status,       Is.EqualTo(Expected ? SendStatus.Success : SendStatus.TempFail), result.ResponseText);
+                Assert.That(Delivered(nextHop),  Is.EqualTo(Expected));
+            });
+
+        }
+
+
+        [Test(Description = "N-15 - RFC 7672 §2.1.1, §2.1.2: a lookup that failed says nothing of a name; the message waits")]
+        public async Task N15_A_CNAME_lookup_that_fails_defers_delivery()
+        {
+
+            var (_, server)   = IssuedBy("smtp.provider.test");
+            using var nextHop = new NextHop(Certificate: server);
+            using var dns     = new SignedDns();
+
+            AliasOfUnsigned(dns, DaneAlias, "smtp.provider.test", Signed: true);
+            dns.Fail(DaneAlias, DNSResourceRecordTypes.CNAME);
+
+            var result = await SendWithDane(nextHop, dns, SmartHost: DaneAlias);
+
+            Assert.Multiple(() => {
+                Assert.That(result.Status,       Is.EqualTo(SendStatus.TempFail), result.ResponseText);
+                Assert.That(Delivered(nextHop),  Is.False);
+            });
+
+        }
+
     }
 
 }

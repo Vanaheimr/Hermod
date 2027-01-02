@@ -19,6 +19,7 @@
 
 using org.GraphDefined.Vanaheimr.Illias;
 using System.Security.Cryptography;
+using System.Globalization;
 using System.Text;
 
 #endregion
@@ -76,7 +77,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                 {
                     var filePath = MoveIntoStore(temporary,
                                                  basePath,
-                                                 $"{Timestamp.Now:yyyyMMdd_HHmmss_fff}_{FileNameOf(message.MessageId ?? UUIDv7.Generate().ToString("N")[..16])}");
+                                                 String.Create(CultureInfo.InvariantCulture, $"{Timestamp.Now:yyyyMMdd_HHmmss_fff}_") + FileNameOf(message.MessageId ?? UUIDv7.Generate().ToString("N")[..16]));
                     logger.Log(LogLevel.Info, $"Stored message: {filePath}");
                     first ??= filePath;
                 }

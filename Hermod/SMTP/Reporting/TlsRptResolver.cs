@@ -42,6 +42,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         private readonly Object cacheLock = new ();
         private static readonly TimeSpan CacheTtl = TimeSpan.FromHours(1);
 
+        /// <summary>
+        /// The TLS-RPT policy of a domain: <see cref="TlsRptPolicy.None"/> when it has no record, or
+        /// more than one; one that says <see cref="TlsRptPolicy.LookupFailed"/> when the DNS did not
+        /// tell.
+        /// </summary>
+        /// <param name="domain">The policy domain.</param>
+        /// <param name="ct">The cancellation token.</param>
         public async Task<TlsRptPolicy> GetPolicyAsync(String domain, CancellationToken ct = default)
         {
 
@@ -55,8 +62,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
             var policy = await FetchAsync(domain, ct).ConfigureAwait(false);
 
-            lock (cacheLock)
-                cache[domain] = (policy, DateTimeOffset.UtcNow + CacheTtl);
+            // A lookup that failed is made again the next time.
+            if (!policy.LookupFailed)
+                lock (cacheLock)
+                    cache[domain] = (policy, DateTimeOffset.UtcNow + CacheTtl);
 
             return policy;
 
@@ -73,6 +82,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                                          CancellationToken: ct
                                      ).ConfigureAwait(false);
 
+                if (response.IsTimeout ||
+                    response.ResponseCode is not (DNSResponseCodes.NoError or DNSResponseCodes.NameError))
+                {
+                    logger.Log(LogLevel.Debug, $"TLS-RPT: policy lookup for {domain} failed: {(response.IsTimeout ? "timeout" : response.ResponseCode)}");
+                    return TlsRptPolicy.Unknown;
+                }
+
                 // RFC 8460 §3: "records that do not begin with "v=TLSRPTv1;" are discarded. If the
                 // number of resulting records is not one, senders MUST assume the recipient domain does
                 // not implement TLSRPT." TXT.Text is the record's strings concatenated without spaces,
@@ -87,10 +103,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                            ? Parse(records[0])
                            : TlsRptPolicy.None;
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
             {
                 logger.Log(LogLevel.Debug, $"TLS-RPT: policy lookup for {domain} failed: {ex.Message}");
-                return TlsRptPolicy.None;
+                return TlsRptPolicy.Unknown;
             }
         }
 

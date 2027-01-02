@@ -129,6 +129,43 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
         }
 
+
+        [TestCase("NOOP",                          250)]
+        [TestCase("RSET",                          250)]
+        [TestCase("HELP",                          214)]
+        [TestCase("EHLO client.example",           250)]
+        [TestCase("MAIL FROM:<a@client.example>",  250)]
+        [TestCase("QUIT",                          221)]
+        [Description("S-112 - RFC 5321 §4.1.1: \"In the interest of improved interoperability, SMTP receivers SHOULD tolerate trailing white space before the terminating <CRLF>\"")]
+        public async Task White_space_behind_a_command_is_tolerated(String Command, Int32 Code)
+        {
+            foreach (var space in new[] { " ", "  ", "\t", " \t " })
+            {
+
+                await using var server = new Server();
+                using var wire         = await server.ConnectAsync();
+
+                Assert.That(await wire.CommandAsync("EHLO client.example"),  Is.EqualTo(250));
+                Assert.That(await wire.CommandAsync(Command + space),        Is.EqualTo(Code), $"\"{space.Replace("\t", "\\t")}\"");
+
+            }
+        }
+
+
+        [Test(Description = "S-112 - RFC 5321 §4.1.1, as above: behind RCPT and DATA as well")]
+        public async Task White_space_behind_RCPT_and_DATA_is_tolerated([Values(" ", "  ", "\t")] String Space)
+        {
+
+            await using var server = new Server();
+            using var wire         = await server.ConnectAsync();
+
+            Assert.That(await wire.CommandAsync("EHLO client.example"),                                 Is.EqualTo(250));
+            Assert.That(await wire.CommandAsync("MAIL FROM:<sender@client.example>"),                   Is.EqualTo(250));
+            Assert.That(await wire.CommandAsync("RCPT TO:<alice@hermod.test> NOTIFY=NEVER" + Space),    Is.EqualTo(250));
+            Assert.That(await wire.CommandAsync("DATA" + Space),                                        Is.EqualTo(354));
+
+        }
+
     }
 
 }

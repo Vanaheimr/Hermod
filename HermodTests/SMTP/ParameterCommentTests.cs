@@ -99,6 +99,30 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
         #endregion
 
+
+        #region E-96: what looks like an encoded word in a boundary
+
+        [TestCase("=?us-ascii?Q?=41?=")]
+        [TestCase("=?utf-8?B?QUJD?=")]
+        [TestCase("=_?=41?_=")]
+        [TestCase("b")]
+        [Description("E-96 - RFC 2047 §5 (3): \"An 'encoded-word' MUST NOT be used in parameter of a MIME Content-Type or Content-Disposition field\"; RFC 2046 §5.1.1 has \"=\" and \"?\" among the characters of a boundary - it is read as it stands")]
+        public void A_boundary_is_not_decoded(String Boundary)
+        {
+
+            var message = Encoding.ASCII.GetBytes(String.Join("\r\n",
+                              "From: jane@example.org", "MIME-Version: 1.0", $"Content-Type: multipart/mixed; boundary=\"{Boundary}\"", "",
+                              $"--{Boundary}", "Content-Type: text/plain", "", "Text.",
+                              $"--{Boundary}", "Content-Type: application/pdf", "Content-Disposition: attachment; filename=\"=?utf-8?Q?=C3=BC.pdf?=\"", "", "%PDF",
+                              $"--{Boundary}--", ""));
+
+            Assert.That(MimeMessage.Parse(message).Attachments.Select(attachment => attachment.FileName), Is.EqualTo(new[] { "\u00FC.pdf" }),
+                        "one attachment, and its file name decoded all the same");
+
+        }
+
+        #endregion
+
     }
 
 }

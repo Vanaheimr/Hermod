@@ -56,6 +56,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                    ? domain
                    : _options.ReportingDomain;
 
+        /// <summary>
+        /// How long after its period a report waits for the TLSRPT record of its domain.
+        /// </summary>
+        private static readonly TimeSpan RetryTime = TimeSpan.FromHours(24);
+
         #region Record(ev)
 
         /// <summary>
@@ -122,6 +127,21 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
             // Only report to domains that actually publish a TLS-RPT policy with an rua destination.
             var policy = await resolver.GetPolicyAsync(report.PolicyDomain, ct).ConfigureAwait(false);
+
+            // Nobody knows where the report goes, or whether it does: it waits for the next look.
+            // RFC 8460 §5.5, of a report that could not be delivered: "a sender SHOULD attempt
+            // redelivery for up to 24 hours after the initial attempt".
+            if (policy.LookupFailed)
+            {
+                if (report.WindowEnd + RetryTime > DateTimeOffset.UtcNow)
+                {
+                    logger.Log(LogLevel.Info, $"TLS-RPT: the record of {report.PolicyDomain} could not be looked up - its report waits");
+                    aggregator.PutBack(report);
+                }
+                else
+                    logger.Log(LogLevel.Warning, $"TLS-RPT: the record of {report.PolicyDomain} could not be looked up for {RetryTime.TotalHours:0} hours - its report is given up");
+                return;
+            }
 
             if (policy.RuaMailto.Count == 0)
             {

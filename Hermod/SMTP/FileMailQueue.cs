@@ -19,6 +19,7 @@
 
 using System.Security.Cryptography;
 using org.GraphDefined.Vanaheimr.Illias;
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -284,6 +285,75 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             {
                 _lock.Release();
             }
+        }
+
+        /// <summary>
+        /// What decides whether and when an entry is due - all that is kept of it while the queue is
+        /// looked through.
+        /// </summary>
+        private sealed class EntryHead
+        {
+            public String?          Id            { get; init; }
+            public String?          TargetDomain  { get; init; }
+            public QueueItemStatus  Status        { get; init; }
+            public DateTimeOffset   NextRetry     { get; init; }
+            public SByte            Priority      { get; init; }
+        }
+
+        /// <summary>
+        /// All mails that are due, in the order of <see cref="GetPendingAsync"/>, without their
+        /// content: each file is read and let go again. A queue is long when a destination was away -
+        /// all its messages at once may be more than the memory holds.
+        /// </summary>
+        public async Task<IReadOnlyList<DueMail>> GetDueAsync(CancellationToken ct = default)
+        {
+
+            await _lock.WaitAsync(ct);
+
+            try
+            {
+
+                var due  = new List<EntryHead>();
+                var now  = Timestamp.Now;
+
+                foreach (var file in Directory.GetFiles(_queuePath, "*.json"))
+                {
+
+                    EntryHead? head;
+
+                    try
+                    {
+                        await using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 4096, FileOptions.Asynchronous);
+                        head = await JsonSerializer.DeserializeAsync<EntryHead>(stream, JsonOptions, ct);
+                    }
+                    catch (Exception e) when (e is JsonException or IOException or UnauthorizedAccessException or NotSupportedException)
+                    {
+                        // Gone meanwhile, not readable now, or broken: that is told, and a broken one set aside.
+                        await ReadAsync(file, ct);
+                        continue;
+                    }
+
+                    if (head is { Id: not null, TargetDomain: not null, Status: QueueItemStatus.Pending or QueueItemStatus.Deferred } &&
+                        head.NextRetry <= now)
+                    {
+                        due.Add(head);
+                    }
+
+                    else if (head?.Id is null || head.TargetDomain is null)
+                        await ReadAsync(file, ct);
+
+                }
+
+                return [.. due.OrderByDescending(head => head.Priority).
+                               ThenBy           (head => head.NextRetry).
+                               Select           (head => new DueMail(head.Id!, head.TargetDomain!))];
+
+            }
+            finally
+            {
+                _lock.Release();
+            }
+
         }
 
         public async Task<IReadOnlyList<QueuedMail>> GetDeferredReadyAsync(int maxItems = 50, CancellationToken ct = default)
@@ -617,12 +687,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         private void SetAside(string file, string reason)
         {
             var folder = Path.GetFileName(Path.GetDirectoryName(file)) ?? "queue";
-            var target = Path.Combine(_corruptPath, $"{Timestamp.Now.UtcDateTime:yyyyMMddTHHmmssZ}-{folder}-{Path.GetFileName(file)}");
+            // The year of the Gregorian calendar, whatever the current culture counts in.
+            var stamp  = Timestamp.Now.UtcDateTime.ToString("yyyyMMddTHHmmssZ", CultureInfo.InvariantCulture);
+            var target = Path.Combine(_corruptPath, $"{stamp}-{folder}-{Path.GetFileName(file)}");
 
             try
             {
                 if (File.Exists(target))
-                    target = Path.Combine(_corruptPath, $"{Timestamp.Now.UtcDateTime:yyyyMMddTHHmmssZ}-{folder}-{Guid.NewGuid():N}-{Path.GetFileName(file)}");
+                    target = Path.Combine(_corruptPath, $"{stamp}-{folder}-{Guid.NewGuid():N}-{Path.GetFileName(file)}");
 
                 File.Move(file, target);
 

@@ -178,6 +178,32 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
         }
 
+
+        [TestCase(false)]
+        [TestCase(true)]
+        [Description("V-62 - RFC 6376 §3.6.1: \"an ASN.1 DER-encoded [ITU-X660-1997] RSAPublicKey (see [RFC3447], Sections 3.1 and A.1.1) is being used in the \"p=\" tag\" - that, and the SubjectPublicKeyInfo nearly everybody publishes")]
+        public void A_key_of_either_form_is_read(Boolean AsRSAPublicKey)
+        {
+
+            using var rsa    = System.Security.Cryptography.RSA.Create(1024);
+            using var read   = System.Security.Cryptography.RSA.Create();
+
+            DkimKeyMaterial.ImportPublicKey(read, AsRSAPublicKey ? rsa.ExportRSAPublicKey() : rsa.ExportSubjectPublicKeyInfo());
+
+            Assert.That(read.ExportParameters(false).Modulus, Is.EqualTo(rsa.ExportParameters(false).Modulus));
+
+        }
+
+        [Test(Description = "V-62 - what is neither is no key (a guard)")]
+        public void What_is_no_key_is_not_read()
+        {
+
+            using var read = System.Security.Cryptography.RSA.Create();
+
+            Assert.That(() => DkimKeyMaterial.ImportPublicKey(read, "no key"u8), Throws.InstanceOf<System.Security.Cryptography.CryptographicException>());
+
+        }
+
     }
 
 }

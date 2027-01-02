@@ -18,6 +18,7 @@
 #region Usings
 
 using System.Collections.Concurrent;
+using System.Globalization;
 using System.IO.Compression;
 using System.Text;
 
@@ -376,6 +377,71 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
                 Assert.That(report?.TotalSuccess,  Is.EqualTo(Successful));
                 Assert.That(report?.TotalFailure,  Is.EqualTo(303));
             });
+
+        }
+
+        #endregion
+
+
+        #region T-24: other characters in the base64
+
+        [TestCase("!\r\n",           TestName = "T-24: a report in base64 is read: an exclamation mark at the end of each line")]
+        [TestCase("\r\n> ",          TestName = "T-24: a report in base64 is read: quoted")]
+        [TestCase("\r\n",            TestName = "T-24: a report in base64 is read: nothing else in it")]
+        [Description("T-24 - RFC 2045 §6.8: \"All line breaks or other characters not found in Table 1 must be ignored by decoding software\"")]
+        public void A_report_in_base64_with_other_characters_in_it_is_read(String LineBreak)
+        {
+
+            var part    = GzipPart(Gzip(Json("Company-X")));
+            var base64  = part[(part.IndexOf("\r\n\r\n", StringComparison.Ordinal) + 4)..];
+            var report  = Ingest(Mail(part.Replace(base64, String.Join(LineBreak, base64.TrimEnd().Split("\r\n")) + "\r\n")));
+
+            Assert.Multiple(() => {
+                Assert.That(report?.TotalSuccess,  Is.EqualTo(5326));
+                Assert.That(report?.TotalFailure,  Is.EqualTo(303));
+            });
+
+        }
+
+        #endregion
+
+        #region T-25: dates under every culture
+
+        [TestCase("th-TH")]
+        [TestCase("fa-IR")]
+        [TestCase("ar-SA")]
+        [TestCase("de-DE")]
+        [TestCase("")]
+        [Description("T-25 - RFC 8460 §4.4: the dates are those of RFC 3339, whose calendar is the Gregorian - under every culture, and the file has the year of it in its name")]
+        public void The_dates_of_a_report_are_read_under_every_culture(String Culture)
+        {
+
+            var current = CultureInfo.CurrentCulture;
+
+            try
+            {
+
+                // Which calendar a culture has by default is up to the version of ICU, and to the user.
+                var culture = new CultureInfo(Culture, useUserOverride: false);
+                if (Culture == "th-TH") culture.DateTimeFormat.Calendar = new ThaiBuddhistCalendar();
+                if (Culture == "fa-IR") culture.DateTimeFormat.Calendar = new PersianCalendar();
+                if (Culture == "ar-SA") culture.DateTimeFormat.Calendar = new UmAlQuraCalendar();
+
+                CultureInfo.CurrentCulture = culture;
+
+                var report = Ingest(Mail(GzipPart(Gzip(Json("Company-X")))));
+
+                Assert.Multiple(() => {
+                    Assert.That(report?.StartDateTime?.UtcDateTime,       Is.EqualTo(new DateTime(2016, 4, 1,  0,  0,  0, DateTimeKind.Utc)));
+                    Assert.That(report?.EndDateTime?.  UtcDateTime,       Is.EqualTo(new DateTime(2016, 4, 1, 23, 59, 59, DateTimeKind.Utc)));
+                    Assert.That(Path.GetFileName(Kept.Single()),          Does.StartWith(DateTime.UtcNow.Year.ToString(CultureInfo.InvariantCulture)));
+                });
+
+            }
+            finally
+            {
+                CultureInfo.CurrentCulture = current;
+            }
 
         }
 

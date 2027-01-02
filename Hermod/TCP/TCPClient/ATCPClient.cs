@@ -1446,7 +1446,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod
         /// retry loop used to end the request it was retrying, and every attempt
         /// after it started from an already-cancelled token.
         /// </remarks>
-        public async Task CloseConnection()
+        public virtual async Task CloseConnection()
         {
 
             var tcpClientToClose = tcpClient;

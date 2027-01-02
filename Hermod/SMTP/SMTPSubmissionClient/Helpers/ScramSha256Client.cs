@@ -34,6 +34,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
     {
 
         /// <summary>
+        /// The most iterations the client computes for a server. RFC 5802 §9: "A hostile server can
+        /// perform a computational denial-of-service attack on clients by sending a big iteration
+        /// count value." Far above what is asked for - 4096 (RFC 7677 §4) to some 100000 -, and a
+        /// matter of seconds.
+        /// </summary>
+        public const Int32 MaxIterations = 10_000_000;
+
+        /// <summary>
         /// SaltedPassword := Hi(Normalize(password), salt, i) = PBKDF2-HMAC-SHA256 (32 bytes), where
         /// Normalize is SASLprep (RFC 5802 §2.2): "Normalize(str): Apply the SASLprep profile
         /// [RFC4013] to the "str" string".

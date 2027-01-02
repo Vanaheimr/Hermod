@@ -129,6 +129,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
             DNSSECValidationResult addressStatus = DNSSECValidationResult.Insecure;
             var                    addressFound  = false;
             var                    expanded      = host;
+            var                    isAlias       = false;
 
             foreach (var type in new[] { DNSResourceRecordTypes.A, DNSResourceRecordTypes.AAAA })
             {
@@ -154,6 +155,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                 addressFound  = true;
                 addressStatus = await dnssecValidator.ValidateAsync(addresses, (DomainName.ParseLenient(host), type), CancellationToken: CancellationToken).ConfigureAwait(false);
 
+                isAlias       = addresses.Answers.OfType<CNAME>().Any(record => record.DomainName.FullName.TrimEnd('.').Equals(host, StringComparison.OrdinalIgnoreCase));
+
                 if (ExpandCNAME)
                     expanded = Expanded(host, type, addresses);
 
@@ -166,6 +169,40 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
             if (addressStatus is DNSSECValidationResult.Bogus or DNSSECValidationResult.Indeterminate)
                 return new DaneResult(DaneStatus.Bogus, [], $"the address records of {host} did not validate ({addressStatus})");
+
+            // An "Insecure CNAME" (§2.2.2): "If the initial CNAME response is also "insecure", DANE TLS does
+            // not apply. Otherwise, this case is treated just like the non-CNAME case above, where a
+            // search is performed for a TLSA record with the original input domain as the candidate
+            // TLSA base domain." §2.1.3: "the SMTP client will need to perform an additional CNAME
+            // query in order to determine whether or not the DNS zone in which the alias is published
+            // is DNSSEC signed".
+            if (addressStatus != DNSSECValidationResult.Secure && isAlias)
+            {
+
+                DNSInfo alias;
+
+                try
+                {
+                    alias = await dnsClient.Query(DomainName.ParseLenient(host), [ DNSResourceRecordTypes.CNAME ], CancellationToken: CancellationToken).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    logger.Log(LogLevel.Warning, $"DANE: CNAME lookup for '{host}' failed: {ex.Message}");
+                    return DaneResult.Failed($"CNAME lookup error: {ex.Message}");
+                }
+
+                if (Failed(alias))
+                    return DaneResult.Failed($"CNAME lookup for {host}: {(alias.IsTimeout ? "timeout" : alias.ResponseCode)}");
+
+                addressStatus = await dnssecValidator.ValidateAsync(alias, (DomainName.ParseLenient(host), DNSResourceRecordTypes.CNAME), CancellationToken: CancellationToken).ConfigureAwait(false);
+
+                if (addressStatus is DNSSECValidationResult.Bogus or DNSSECValidationResult.Indeterminate)
+                    return new DaneResult(DaneStatus.Bogus, [], $"the CNAME record of {host} did not validate ({addressStatus})");
+
+                // The name it leads to is in no signed zone: no base domain.
+                expanded = host;
+
+            }
 
             if (addressStatus != DNSSECValidationResult.Secure)
                 return DaneResult.None($"the address records of {host} are not DNSSEC-signed; no TLSA lookup (RFC 7672 §2.2.2)") with { BaseDomain = host };

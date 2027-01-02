@@ -563,6 +563,59 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
         #endregion
 
+
+        #region What is due (O-65)
+
+        [Test(Description = "O-65 - the mails that are due are named in the order of their delivery, without their content - what is not due yet, in delivery, or broken is not among them")]
+        public async Task The_mails_that_are_due_are_named_without_their_content()
+        {
+
+            using (var before = new FileMailQueue(dir, new RecordingLogger()))
+            {
+
+                foreach (var (id, priority, retry) in new[] { ("low",    -2, -60),
+                                                              ("late",    0, -10),
+                                                              ("early",   0, -50),
+                                                              ("high",    5,  -1),
+                                                              ("not yet", 9,  60) })
+                {
+                    await before.EnqueueAsync(new QueuedMail {
+                                                  Id              = id,
+                                                  EnvelopeFrom    = "anna@example.com",
+                                                  EnvelopeTo      = [ "ben@example.org" ],
+                                                  MessageContent  = "Subject: due\r\n\r\nWhen?\r\n",
+                                                  TargetDomain    = "example.org",
+                                                  Priority        = (SByte) priority
+                                              });
+                    var mail        = (await before.GetByIdAsync(id))!;
+                    mail.Status     = QueueItemStatus.Deferred;
+                    mail.NextRetry  = DateTimeOffset.UtcNow.AddMinutes(retry);
+                    await before.UpdateAsync(mail);
+                }
+
+                await before.EnqueueAsync(Mail("in delivery"));
+                var busy     = (await before.GetByIdAsync("in delivery"))!;
+                busy.Status  = QueueItemStatus.Processing;
+                await before.UpdateAsync(busy);
+
+                await File.WriteAllTextAsync(Path.Combine(dir, "queue", "pending", "broken.json"), "{ \"Id\": \"broken\", ");
+
+                var due = await before.GetDueAsync();
+
+                Assert.Multiple(async () => {
+                    Assert.That(due.Select(mail => mail.Id),                                   Is.EqualTo(new[] { "high", "early", "late", "low" }));
+                    Assert.That(due.Select(mail => mail.Id),                                   Is.EqualTo((await before.GetPendingAsync()).Select(mail => mail.Id)), "the order of GetPendingAsync");
+                    Assert.That(due.Select(mail => mail.TargetDomain).Distinct(),              Is.EqualTo(new[] { "example.org" }));
+                    Assert.That(due.Select(mail => mail.Mail),                                 Has.All.Null);
+                    Assert.That(File.Exists(Path.Combine(dir, "queue", "pending", "broken.json")),        Is.False, "set aside, as by every other look at the queue");
+                });
+
+            }
+
+        }
+
+        #endregion
+
     }
 
 }

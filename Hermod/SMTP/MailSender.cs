@@ -77,9 +77,40 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         // The message of an envelope in the RFC 5322 wire format. CRLF is forced here (never
         // Environment.NewLine); dot-stuffing is applied later by the outbound client, not now. RFC 5321
         // §4.4: "A message-originating SMTP system SHOULD NOT send a message that already contains a
-        // Return-path header field" - one that was received has it, of the sender before.
-        private static String MessageOf(EMailEnvelop EMailEnvelop)
-            => SMTPSession.WithoutReturnPath(String.Join("\r\n", EMailEnvelop.Mail.ToText(IncludeBcc: false)));
+        // Return-path header field" - one that was received has it, of the sender before. Also for the
+        // submission client.
+        internal static String MessageOf(EMailEnvelop EMailEnvelop)
+            => WithDestination(SMTPSession.WithoutReturnPath(String.Join("\r\n", EMailEnvelop.Mail.ToText(IncludeBcc: false))));
+
+
+        /// <summary>
+        /// A message with a destination field in its header section, and the message itself when it has
+        /// one. RFC 5321 Appendix B, once the Bcc fields are removed: "the remaining header fields
+        /// SHOULD be checked to verify that at least one TO, CC, or BCC header field remains. If none
+        /// do, then a BCC header field with no additional information SHOULD be inserted" - a host that
+        /// finds none might put the recipients of the envelope into one, and name the blind copies.
+        /// </summary>
+        internal static String WithDestination(String Message)
+        {
+
+            var headerEnd = Message.StartsWith("\r\n", StringComparison.Ordinal)
+                                ? 0
+                                : Message.IndexOf("\r\n\r\n", StringComparison.Ordinal) + 2;
+
+            // No header section, or one that is all there is: nothing to put a field into.
+            if (headerEnd < 2)
+                return Message;
+
+            foreach (var line in Message[..headerEnd].Split("\r\n"))
+            {
+                // RFC 5322 §4.5: white space before the colon is the obsolete syntax.
+                if (line.Split(':', 2) is [ var name, _ ] && name.TrimEnd(' ', '\t').ToLowerInvariant() is "to" or "cc" or "bcc")
+                    return Message;
+            }
+
+            return Message.Insert(headerEnd, "Bcc: \r\n");
+
+        }
 
 
         #region SendAsync(EMailEnvelop, ...)

@@ -38,6 +38,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
     {
         public override string MechanismName => "SCRAM-SHA-256";
 
+        // What the salt of a name without an account is made of; another one each time the program starts.
+        private static readonly Byte[] unknownNames = RandomNumberGenerator.GetBytes(32);
+
         private enum State { WaitingClientFirst, WaitingClientFinal, WaitingEmptyResponse, Complete }
         private State _state = State.WaitingClientFirst;
 
@@ -181,11 +184,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
             {
                 // User not found or no SCRAM credentials - still continue to prevent user enumeration
                 logger.Log(LogLevel.Warning, $"SCRAM: User '{_username}' not found or no SCRAM credentials");
-                // Generate fake credentials to prevent timing attacks
+                // Made-up credentials. Their salt is the same at every attempt, as an account's is -
+                // a new one each time would tell that there is no such account -, and of a secret
+                // nobody has: whoever could compute it would know as well.
                 _userCredentials = new UserCredentials(
                     _username,
                     null,
-                    Convert.ToBase64String(RandomNumberGenerator.GetBytes(16)),
+                    Convert.ToBase64String(HMACSHA256.HashData(unknownNames, Encoding.UTF8.GetBytes(_username.ToLowerInvariant()))[..16]),
                     Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)),
                     Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)),
                     4096,

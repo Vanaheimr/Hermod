@@ -268,10 +268,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
         }
 
 
-        private static SMTPSubmissionClient ClientFor(TlsAuthServer Server, String Password)
+        private static SMTPSubmissionClient ClientFor(TlsAuthServer Server, String Password, String Login = "app")
             => new (DomainName.Parse("127.0.0.1"),
                     Server.Port,
-                    Login:                       "app",
+                    Login:                       Login,
                     Password:                    Password,
                     UseTLS:                      TLSUsage.STARTTLS,
                     RemoteCertificateValidator:  (_, _, _, _, _) => TLSValidationResult.Success(),
@@ -465,6 +465,7 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
         [TestCase("-1",           null,     TestName = "SCRAM-SHA-256: a server-first-message is cancelled: i=-1")]
         [TestCase("",             null,     TestName = "SCRAM-SHA-256: a server-first-message is cancelled: i= without a value")]
         [TestCase("2147483648",   null,     TestName = "SCRAM-SHA-256: a server-first-message is cancelled: i= beyond an Int32")]
+        [TestCase("2147483647",   null,     TestName = "SCRAM-SHA-256: a server-first-message is cancelled: i= as large as an Int32, minutes to compute")]
         [TestCase("4096",         "!!!!",   TestName = "SCRAM-SHA-256: a server-first-message is cancelled: s= that is no base64")]
         [Description("RFC 5802 §7: salt = \"s=\" base64, iteration-count = \"i=\" posit-number, posit-number = %x31-39 *DIGIT, \"A positive number\" - a server-first-message with another i= or s= is answered with \"*\" (RFC 4954 §4), not with a proof and not with another command, and no message goes. The finding C-31 of SMTPConformanceTests")]
         public async Task A_server_first_message_with_an_iteration_count_or_salt_outside_the_grammar_is_cancelled(String Iterations, String? Salt)
@@ -530,6 +531,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
         [TestCase("",             TestName = "SCRAM-SHA-256: a server-first-message signs in: as it is")]
         [TestCase(",x=ignored",   TestName = "SCRAM-SHA-256: a server-first-message signs in: with an optional extension")]
+        [TestCase(",x=1,x=2",     TestName = "SCRAM-SHA-256: a server-first-message signs in: with an optional extension twice")]
+        [TestCase(",i=1",         TestName = "SCRAM-SHA-256: a server-first-message signs in: with an i among its extensions")]
         [Description("RFC 5802 §5.1: \"Unknown optional extensions MUST be ignored upon receipt\", and §7: server-first-message = [reserved-mext \",\"] nonce \",\" salt \",\" iteration-count [\",\" extensions]")]
         public async Task A_server_first_message_signs_in(String Suffix)
         {
@@ -542,6 +545,99 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
             Assert.Multiple(() => {
                 Assert.That(result,               Is.EqualTo(MailSentStatus.ok), String.Join(" | ", server.Lines));
                 Assert.That(server.MessageStored, Is.True);
+            });
+
+        }
+
+        #endregion
+
+
+        #region Which mechanism is next (C-44)
+
+        [TestCase("534 5.7.9 Authentication mechanism is too weak",  true)]
+        [TestCase("432 4.7.12 A password transition is needed",      true)]
+        [TestCase("504 5.5.4 Unrecognized authentication type",      true)]
+        [TestCase("535 5.7.8 Authentication credentials invalid",    false)]
+        [TestCase("454 4.7.0 Temporary authentication failure",      false)]
+        [Description("C-44 - RFC 4954 §6, 534: \"The client SHOULD retry with a new authentication mechanism\"; 432: \"This is typically done by authenticating once using the [PLAIN] authentication mechanism\"; §4: 504 to a mechanism the server does not support. What is said of the password is said once")]
+        public async Task A_refused_mechanism_is_followed_by_the_next_one(String Refusal, Boolean Next)
+        {
+
+            using var server = new TlsAuthServer([ "SCRAM-SHA-256", "PLAIN" ], line => line.StartsWith("AUTH SCRAM", StringComparison.Ordinal) ? Refusal : Plain(line));
+            using var client = ClientFor(server, "secret");
+
+            var result = await client.Send(Message(), NumberOfRetries: 0);
+            var auth   = server.Lines.Where(line => line.StartsWith("AUTH", StringComparison.Ordinal)).Select(line => line.Split(' ')[1]);
+
+            Assert.Multiple(() => {
+                Assert.That(auth,                  Is.EqualTo(Next ? new[] { "SCRAM-SHA-256", "PLAIN" } : [ "SCRAM-SHA-256" ]));
+                Assert.That(result,                Next ? Is.EqualTo(MailSentStatus.ok) : Is.Not.EqualTo(MailSentStatus.ok));
+                Assert.That(server.MessageStored,  Is.EqualTo(Next));
+            });
+
+        }
+
+        #endregion
+
+        #region What a refusal says (C-42, C-47)
+
+        [TestCase("454 4.7.0 Temporary authentication failure",      MailSentStatus.AuthenticationUnavailable,  454)]
+        [TestCase("421 4.3.2 Shutting down",                         MailSentStatus.AuthenticationUnavailable,  421)]
+        [TestCase("432 4.7.12 A password transition is needed",      MailSentStatus.InvalidLogin,               432)]
+        [TestCase("535 5.7.8 Authentication credentials invalid",    MailSentStatus.InvalidLogin,               535)]
+        [Description("C-42 - RFC 4954 §6, 454: \"The client SHOULD NOT prompt the user for another password in this case, and should instead notify the user of server failure\" - a login that could not be checked is not a wrong one, and the reply is in the result")]
+        public async Task A_login_that_could_not_be_checked_is_not_a_wrong_one(String Refusal, MailSentStatus Expected, Int32 Code)
+        {
+
+            using var server = new TlsAuthServer([ "PLAIN" ], _ => Refusal);
+            using var client = ClientFor(server, "secret");
+
+            var result = await client.SendWithResult(Message(), NumberOfRetries: 0);
+
+            Assert.Multiple(() => {
+                Assert.That(result.Status,                Is.EqualTo(Expected));
+                Assert.That((Int32?) result.StatusCode,   Is.EqualTo(Code));
+                Assert.That(result.Response,              Does.Contain(Refusal[4..]));
+            });
+
+        }
+
+        #endregion
+
+        #region The name, prepared with SASLprep (C-39, C-45)
+
+        [TestCase("us\u00ADer",        "user")]
+        [TestCase("\uFF55ser",         "user")]
+        [TestCase("use\u0301r",        "us\u00E9r")]
+        [TestCase("app",               "app")]
+        [Description("C-45 - RFC 4954 §4: \"both client and server SHOULD (*) use the [SASLprep] profile of the [StringPrep] algorithm to prepare these names for transmission or comparison\"")]
+        public async Task A_login_goes_as_SASLprep_has_it_with_PLAIN(String Login, String Name)
+        {
+
+            using var server = new TlsAuthServer([ "PLAIN" ], Plain);
+            using var client = ClientFor(server, "secret", Login);
+
+            await client.Send(Message(), NumberOfRetries: 0);
+
+            Assert.That(server.Lines, Does.Contain("AUTH PLAIN " + Base64($"\0{Name}\0secret")));
+
+        }
+
+        [TestCase("us\u00ADer",        "user")]
+        [TestCase("app",               "app")]
+        [Description("C-39 - RFC 5802 §5.1: the client prepares the user name with SASLprep before it sends it")]
+        public async Task A_login_goes_as_SASLprep_has_it_with_SCRAM(String Login, String Name)
+        {
+
+            using var server = new TlsAuthServer([ "SCRAM-SHA-256" ], ScramServer());
+            using var client = ClientFor(server, "secret", Login);
+
+            var result = await client.Send(Message(), NumberOfRetries: 0);
+            var first  = server.Lines.Single(line => line.StartsWith("AUTH", StringComparison.Ordinal)).Split(' ')[2];
+
+            Assert.Multiple(() => {
+                Assert.That(result,                                                       Is.EqualTo(MailSentStatus.ok));
+                Assert.That(Encoding.UTF8.GetString(Convert.FromBase64String(first)),     Does.StartWith($"n,,n={Name},r="));
             });
 
         }

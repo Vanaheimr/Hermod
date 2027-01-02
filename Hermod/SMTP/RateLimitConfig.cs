@@ -26,6 +26,10 @@ using org.GraphDefined.Vanaheimr.Illias;
 namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
 {
 
+    /// <summary>
+    /// The limits of the server for its clients. A limit "per IP" is one per IPv4 address, and for
+    /// IPv6 one per /64: a host has all the addresses of it.
+    /// </summary>
     public sealed record RateLimitConfig
     {
         /// <summary>

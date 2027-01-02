@@ -300,6 +300,44 @@ namespace org.GraphDefined.Vanaheimr.Hermod.Tests.SMTP
 
         #endregion
 
+
+        /// <summary>
+        /// The salt and the iteration count the server answers a name with.
+        /// </summary>
+        private static async Task<String> SaltFor(Server Server, String Name)
+        {
+
+            using var wire = await Server.ConnectAsync(Server.SubmissionPort);
+
+            Assert.That(await wire.CommandAsync("EHLO client.example"), Is.EqualTo(250));
+            await wire.SendAsync($"AUTH SCRAM-SHA-256 {Convert.ToBase64String(Encoding.UTF8.GetBytes($"n,,n={Name},r=rOprNGfwEbeRWgbNEkqO"))}\r\n");
+
+            var (code, text) = await wire.ReplyAsync();
+            Assert.That(code, Is.EqualTo(334));
+
+            return String.Join(",", Encoding.UTF8.GetString(Convert.FromBase64String(text)).Split(',').Where(attribute => attribute.StartsWith("s=") || attribute.StartsWith("i=")));
+
+        }
+
+
+        [Test(Description = "S-116 - RFC 5802 §7 lets the server hide why it refuses. An account has the same salt at every attempt: so has a name without one, and two names have two")]
+        public async Task A_name_without_an_account_gets_the_same_salt_each_time()
+        {
+
+            await using var server = ServerWithScramUsers(("alice", ScramPassword));
+
+            var nobody = await SaltFor(server, "nobody");
+            var alice  = await SaltFor(server, "alice");
+
+            Assert.Multiple(async () => {
+                Assert.That(await SaltFor(server, "nobody"),    Is.EqualTo(nobody));
+                Assert.That(await SaltFor(server, "somebody"),  Is.Not.EqualTo(nobody));
+                Assert.That(await SaltFor(server, "alice"),     Is.EqualTo(alice));
+                Assert.That(nobody.Length,                      Is.EqualTo(alice.Length), "a salt as long as that of an account");
+            });
+
+        }
+
     }
 
 }

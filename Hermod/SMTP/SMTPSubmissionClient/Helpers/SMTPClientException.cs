@@ -32,12 +32,29 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
     {
 
         /// <summary>
+        /// The reply of the server that is the reason, where there is one.
+        /// </summary>
+        public SMTPExtendedResponse?  Reply    { get; }
+
+
+        /// <summary>
         /// Create a new SMTP exception.
         /// </summary>
         /// <param name="Message">The exception message.</param>
         public SMTPClientException(String Message)
             : base(Message, null)
         { }
+
+        /// <summary>
+        /// Create a new SMTP exception for a command the server has refused.
+        /// </summary>
+        /// <param name="Message">The exception message.</param>
+        /// <param name="Reply">The reply of the server.</param>
+        public SMTPClientException(String Message, SMTPExtendedResponse Reply)
+            : base(Message, null)
+        {
+            this.Reply = Reply;
+        }
 
         /// <summary>
         /// Create a new SMTP exception.

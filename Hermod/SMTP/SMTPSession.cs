@@ -286,6 +286,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                 connectionTracker?.UnregisterConnection(_clientIp);
                 _bdatBuffer.Dispose();
 
+                // RFC 8446 §6.1: the client is told that the server has no more to say - else it
+                // cannot tell the end of the session from a connection somebody else has cut.
+                await TLSCloseNotify.SayAsync(_stream);
+
                 // After QUIT the client sends nothing more, and has its 221. In every other case
                 // it may still be sending - after a 421 for a BDAT whose chunk cannot be found, it
                 // is.
@@ -795,6 +799,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                 _timedOut = true;
                 throw new TimeoutException($"The client did not complete it within {config.SessionTimeout.TotalSeconds:0.###} s.");
             }
+
+            // RFC 9325 §4.1, §4.2: no RSA key transport, no CBC without encrypt-then-MAC. OpenSSL and
+            // .NET agree to none of them by themselves; SChannel does, and .NET has no cipher suite
+            // policy for it. Nothing has been said in this session yet, and nothing will be.
+            if (TLSCipherSuites.IsWeak(sslStream.NegotiatedCipherSuite))
+                throw new System.Security.Authentication.AuthenticationException(
+                          $"The client has no better cipher suite than {sslStream.NegotiatedCipherSuite} (RFC 9325 §4).");
 
             // Replace the reader/writer with fresh ones on the encrypted stream. This also
             // DISCARDS any bytes the old plaintext reader may have buffered past the STARTTLS
@@ -1766,7 +1777,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
                     else
                     {
                         logger.Log(LogLevel.Warning, $"SPF hard-fail for {_mailFrom} from {_clientIp}");
-                        await SendResponseAsync(550, $"5.7.23 SPF validation failed: {senderDomain} does not authorize {_clientIp}");
+                        // RFC 7372 §4: "If a receiving server performs multiple authentication checks
+                        // and more than one of them fails, thus warranting rejection of the message,
+                        // the SMTP server SHOULD use the code that indicates multiple methods failed
+                        // rather than only reporting the first one that failed" - X.7.26.
+                        await SendResponseAsync(550, verification.Dkim == DkimResult.Fail
+                                                         ? $"5.7.26 SPF and DKIM validation failed: {senderDomain} does not authorize {_clientIp}, and no DKIM signature holds"
+                                                         : $"5.7.23 SPF validation failed: {senderDomain} does not authorize {_clientIp}");
                         ResetTransaction();
                         return;
                     }
@@ -2952,6 +2969,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP.Server
 
         private static (String Command, String Args) ParseCommand(String line)
         {
+
+            // RFC 5321 §4.1.1: "In the interest of improved interoperability, SMTP receivers SHOULD
+            // tolerate trailing white space before the terminating <CRLF>" - SP and HTAB.
+            line = line.TrimEnd(' ', '\t');
+
             var spaceIndex = line.IndexOf(' ');
             if (spaceIndex < 0)
                 return (line, "");

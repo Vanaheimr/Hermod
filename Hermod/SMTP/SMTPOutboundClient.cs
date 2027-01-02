@@ -1275,6 +1275,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                     // its account submitted.
                     if (signedIn)
                         mailFromCommand += " AUTH=<>";
+
+                    // RFC 1870 §6: the size of the message, for the next hop to refuse one that is too
+                    // large before it is sent. RFC 5321 §4.5.3.1.7: "SMTP client systems that will send
+                    // large messages SHOULD utilize it when possible".
+                    if (extensions.ContainsKey("SIZE"))
+                        mailFromCommand += $" SIZE={SizeOf(messageOctets, messageContent)}";
+
                     await connection.WriteLineAsync(mailFromCommand, ct);
                     var mailResponse = await connection.ReadReplyAsync(ct);
 
@@ -1394,6 +1401,9 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                         }
                     }
 
+                    // RFC 8446 §6.1: the end of TLS is said before the end of the connection.
+                    await TLSCloseNotify.SayAsync(connection.Stream);
+
                     client.Close();
 
                 }
@@ -1420,65 +1430,110 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                                                           CancellationToken                    ct)
         {
 
-            // Check supported mechanisms
-            if (!extensions.TryGetValue("AUTH", out var authParameters))
-                return SendResult.OwnPermFail(504, $"{mxHost} does not offer AUTH, and there are credentials to sign in with", mxHost);
+            // Neither the message nor its recipient has to do with the credentials of this relay: what
+            // is wrong with them is a failure for now, whatever the code says. RFC 5321 §6.1: a server
+            // that took a message "MUST NOT lose the message for frivolous reasons" - a password that
+            // was changed would return everything in the queue to its sender.
+            SendResult NotSignedIn(SendResult Why)
+            {
+                _logger.Log(LogLevel.Error, $"Not signed in to the smart host {mxHost}, the messages wait: {OnOneLine(Why)}");
+                return Why with { Status = SendStatus.TempFail };
+            }
 
-            var mechanisms = authParameters.Split(' ', StringSplitOptions.RemoveEmptyEntries).
+            if (!extensions.TryGetValue("AUTH", out var authParameters))
+                return NotSignedIn(SendResult.OwnTempFail(454, $"{mxHost} does not offer AUTH, and there are credentials to sign in with", mxHost));
+
+            var offered    = authParameters.Split(' ', StringSplitOptions.RemoveEmptyEntries).
                                             Select(mechanism => mechanism.ToUpperInvariant()).
                                             ToHashSet();
 
-            // Prefer PLAIN for simplicity (already over TLS)
-            if (mechanisms.Contains("PLAIN"))
+            // RFC 4954 §4: "both client and server SHOULD (*) use the [SASLprep] profile of the
+            // [StringPrep] algorithm to prepare these names for transmission or comparison".
+            var username   = SaslPrep.Normalize(route.Username!);
+
+            SMTPReply? reply = null;
+
+            // PLAIN first, for simplicity: it goes over TLS, or the operator has said otherwise.
+            foreach (var mechanism in new[] { "PLAIN", "LOGIN" }.Where(offered.Contains))
             {
 
-                var authString = $"\0{route.Username}\0{route.Password}";
-                var authBase64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(authString));
+                reply = mechanism == "PLAIN"
+                            ? await AuthPlainAsync(connection, username, route.Password ?? "", ct)
+                            : await AuthLoginAsync(connection, username, route.Password ?? "", ct);
 
-                // RFC 4954 §4: "If use of the initial response argument would cause the AUTH command
-                // to exceed this length, the client MUST NOT use the initial response parameter" -
-                // RFC 5321 §4.5.3.1.4: 512 octets, CR LF included. The response then follows the
-                // empty challenge (RFC 4422 §5.1).
-                if (AuthLineFits($"AUTH PLAIN {authBase64}"))
-                {
-                    await connection.WriteLineAsync($"AUTH PLAIN {authBase64}", ct);
-                    return FailureOf(await connection.ReadReplyAsync(ct));
-                }
+                if (reply.IsPositiveCompletion)
+                    return null;
 
-                await connection.WriteLineAsync("AUTH PLAIN", ct);
+                // RFC 4954 §6, 534: "the selected authentication mechanism is weaker than server policy
+                // permits for that user. The client SHOULD retry with a new authentication mechanism";
+                // 432 asks for a transition, usually with PLAIN; §4: 504 to a mechanism the server does
+                // not support. Any other refusal is one of the password, which the next mechanism has
+                // as well.
+                if (reply.Code is not (432 or 504 or 534))
+                    break;
+
+            }
+
+            return NotSignedIn(reply is not null
+                                   ? Refused(reply, mxHost)
+                                   : SendResult.OwnTempFail(454, $"{mxHost} offers neither AUTH PLAIN nor AUTH LOGIN, and there are credentials to sign in with", mxHost));
+
+        }
+
+        /// <summary>
+        /// AUTH PLAIN (RFC 4616), and the reply it ended with.
+        /// </summary>
+        private static async Task<SMTPReply> AuthPlainAsync(SMTPConnection     connection,
+                                                            String             username,
+                                                            String             password,
+                                                            CancellationToken  ct)
+        {
+
+            var response = Convert.ToBase64String(Encoding.UTF8.GetBytes($"\0{username}\0{password}"));
+
+            // RFC 4954 §4: "If use of the initial response argument would cause the AUTH command
+            // to exceed this length, the client MUST NOT use the initial response parameter" -
+            // RFC 5321 §4.5.3.1.4: 512 octets, CR LF included. The response then follows the
+            // empty challenge (RFC 4422 §5.1).
+            if (AuthLineFits($"AUTH PLAIN {response}"))
+            {
+                await connection.WriteLineAsync($"AUTH PLAIN {response}", ct);
+                return await connection.ReadReplyAsync(ct);
+            }
+
+            await connection.WriteLineAsync("AUTH PLAIN", ct);
+            var challenge = await connection.ReadReplyAsync(ct);
+            if (!challenge.IsPositiveIntermediate)
+                return challenge;
+
+            await connection.WriteLineAsync(response, ct);
+            return await connection.ReadReplyAsync(ct);
+
+        }
+
+        /// <summary>
+        /// AUTH LOGIN, and the reply it ended with.
+        /// </summary>
+        private static async Task<SMTPReply> AuthLoginAsync(SMTPConnection     connection,
+                                                            String             username,
+                                                            String             password,
+                                                            CancellationToken  ct)
+        {
+
+            foreach (var line in new[] { "AUTH LOGIN",
+                                         Convert.ToBase64String(Encoding.UTF8.GetBytes(username)) })
+            {
+
+                await connection.WriteLineAsync(line, ct);
                 var challenge = await connection.ReadReplyAsync(ct);
+
                 if (!challenge.IsPositiveIntermediate)
-                    return FailureOf(challenge);
-
-                await connection.WriteLineAsync(authBase64, ct);
-                return FailureOf(await connection.ReadReplyAsync(ct));
+                    return challenge;
 
             }
 
-            // Fallback to LOGIN
-            if (mechanisms.Contains("LOGIN"))
-            {
-                await connection.WriteLineAsync("AUTH LOGIN", ct);
-                var response = await connection.ReadReplyAsync(ct);
-                if (!response.IsPositiveIntermediate)
-                    return FailureOf(response);
-
-                await connection.WriteLineAsync(Convert.ToBase64String(Encoding.UTF8.GetBytes(route.Username!)), ct);
-                response = await connection.ReadReplyAsync(ct);
-                if (!response.IsPositiveIntermediate)
-                    return FailureOf(response);
-
-                await connection.WriteLineAsync(Convert.ToBase64String(Encoding.UTF8.GetBytes(route.Password!)), ct);
-                return FailureOf(await connection.ReadReplyAsync(ct));
-            }
-
-            return SendResult.OwnPermFail(504, $"{mxHost} offers neither AUTH PLAIN nor AUTH LOGIN, and there are credentials to sign in with", mxHost);
-
-            // None when the smart host took what it answers.
-            SendResult? FailureOf(SMTPReply Reply)
-                => Reply.IsPositiveCompletion
-                       ? null
-                       : Refused(Reply, mxHost);
+            await connection.WriteLineAsync(Convert.ToBase64String(Encoding.UTF8.GetBytes(password)), ct);
+            return await connection.ReadReplyAsync(ct);
 
         }
 
@@ -1495,6 +1550,16 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
                 yield return line;
 
         }
+
+        /// <summary>
+        /// The size of a message for SIZE= (RFC 1870 §5): its octets with the CR LF of every line,
+        /// the last one's too, and without dot-stuffing.
+        /// </summary>
+        private static Int64 SizeOf(Byte[]? octets, String content)
+
+            => octets is not null
+                   ? octets.LongLength + (octets is [ .., (Byte) '\r', (Byte) '\n' ] ? 0 : 2)
+                   : DataLines(content).Sum(line => (Int64) Encoding.UTF8.GetByteCount(line) + 2);
 
         /// <summary>
         /// The message as it goes after 354: line by line (CR LF, a bare CR and a bare LF each end
@@ -1542,10 +1607,13 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
             void Take(String? f)
             {
-                if (f is not null && f.StartsWith("TLS-Required:", StringComparison.OrdinalIgnoreCase))
+                // RFC 5322 §4.5: in the obsolete syntax "any amount of white space is allowed before
+                // the ":" at the end of the field name", and it "MUST be accepted" (§4).
+                if (f?.Split(':', 2) is [ var name, var value ] &&
+                    name.TrimEnd(' ', '\t').Equals("TLS-Required", StringComparison.OrdinalIgnoreCase))
                 {
                     found++;
-                    no = f["TLS-Required:".Length..].Trim().Equals("No", StringComparison.OrdinalIgnoreCase);
+                    no = value.Trim().Equals("No", StringComparison.OrdinalIgnoreCase);
                 }
             }
 
@@ -1817,12 +1885,15 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
         /// <summary>
         /// The result of a reply that ends the session or the transaction - to the connection, a
-        /// command or the message: a 4yz or 5yz as it says, anything else - a reply of the wrong
-        /// kind - a failure for now. Never a delivery. The reply goes with it as it was, every line
-        /// of it, for a report to transcribe (RFC 3461 §9.2).
+        /// command or the message: a 4yz or 5yz as it says, a 2yz or 3yz where it does not belong a
+        /// failure for now - never a delivery. RFC 5321 §4.2: no server has a code whose first digit
+        /// is another than 2, 3, 4, or 5, and "Clients that receive such out-of-range codes SHOULD
+        /// normally treat them as fatal errors and terminate the mail transaction"; what is no code
+        /// at all says nothing, and is tried again. The reply goes with it as it was, every line of
+        /// it, for a report to transcribe (RFC 3461 §9.2).
         /// </summary>
         private static SendResult Refused(SMTPReply Reply, String? mx)
-            => Reply.Code is >= 500 and < 600
+            => Reply.Code is >= 500 or > 0 and < 200
                    ? SendResult.PermFail(Reply.Code, Reply.Transcript, mx)
                    : SendResult.TempFail(Reply.Code, Reply.Transcript, mx);
 

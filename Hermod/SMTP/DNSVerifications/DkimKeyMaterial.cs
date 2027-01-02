@@ -52,6 +52,31 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
 
         #endregion
 
+        #region ImportPublicKey(RSA, PublicKey)
+
+        /// <summary>
+        /// Read the RSA key of a DNS record. RFC 6376 §3.6.1, k=: "The "rsa" key type indicates that
+        /// an ASN.1 DER-encoded [ITU-X660-1997] RSAPublicKey (see [RFC3447], Sections 3.1 and A.1.1)
+        /// is being used in the "p=" tag" - and what nearly everybody publishes, the examples of the
+        /// RFC among them, is a SubjectPublicKeyInfo with that key in it. Both are read.
+        /// </summary>
+        /// <param name="RSA">The RSA instance that gets the key.</param>
+        /// <param name="PublicKey">The octets of p=.</param>
+        /// <exception cref="CryptographicException">The octets are neither.</exception>
+        internal static void ImportPublicKey(RSA RSA, ReadOnlySpan<Byte> PublicKey)
+        {
+            try
+            {
+                RSA.ImportSubjectPublicKeyInfo(PublicKey, out _);
+            }
+            catch (CryptographicException)
+            {
+                RSA.ImportRSAPublicKey(PublicKey, out _);
+            }
+        }
+
+        #endregion
+
         #region NewRsaPem(Bits = 2048) / NewEd25519Pem()
 
         /// <summary>

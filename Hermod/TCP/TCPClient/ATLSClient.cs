@@ -505,6 +505,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod
             try
             {
 
+                await EndTLS().ConfigureAwait(false);
+
                 try { tlsStream?.Dispose(); } catch { }
                 tlsStream = null;
 
@@ -556,6 +558,45 @@ namespace org.GraphDefined.Vanaheimr.Hermod
 
             return await AfterSuccessfulConnect(response, CancellationToken);
 
+        }
+
+        #endregion
+
+        #region (private)   EndTLS() / CloseConnection()
+
+        /// <summary>
+        /// Tell the peer that this is the end of the connection (RFC 8446 §6.1).
+        /// </summary>
+        private async Task EndTLS()
+        {
+
+            if (tcpClient is null)
+                return;
+
+            await TLSCloseNotify.SayAsync(tlsStream).ConfigureAwait(false);
+
+            // This one says it when it is closed.
+            if (rawPublicKeyTLSStream is { } rawStream)
+            {
+                try
+                {
+                    await rawStream.DisposeAsync().ConfigureAwait(false);
+                }
+                catch
+                {
+                    // the peer is gone already
+                }
+            }
+
+        }
+
+        /// <summary>
+        /// Close the connection, and tell the peer before (RFC 8446 §6.1).
+        /// </summary>
+        public override async Task CloseConnection()
+        {
+            await EndTLS().ConfigureAwait(false);
+            await base.CloseConnection().ConfigureAwait(false);
         }
 
         #endregion

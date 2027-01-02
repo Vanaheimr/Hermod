@@ -52,13 +52,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.SMTP
         /// Clients SHOULD treat a 552 code in this case as a temporary, rather than permanent,
         /// failure so the logic below works." The recipient is tried again, in a transaction of
         /// its own. A 552 that says what else it is - "552 5.2.2 Mailbox full" (RFC 3463) - is
-        /// that; one that says "5.5.3 Too many recipients", or nothing, is the limit.
+        /// that; one that says "5.5.3 Too many recipients", or nothing, is the limit. A code that is
+        /// none, its first digit another than 2 to 5, is a fatal error (§4.2).
         /// </summary>
         public SendStatus Status
             => StatusOfTheMessage ?? Code switch {
                    >= 200 and < 300                 => SendStatus.Success,
                    552 when IsTooManyRecipients()   => SendStatus.TempFail,
-                   >= 500 and < 600                 => SendStatus.PermFail,
+                   >= 500 or > 0 and < 200          => SendStatus.PermFail,
                    _                                => SendStatus.TempFail
                };
 
