@@ -85,6 +85,12 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
         private volatile Boolean                                                    listenerStarted;
 
         /// <summary>
+        /// Whether this server was stopped since it was last asked to start:
+        /// then nothing starts HTTP/3, whoever asks for it (http3Lock).
+        /// </summary>
+        private          Boolean                                                    http3StaysOff;
+
+        /// <summary>
         /// The HTTP/3 servers beside the first: a listener on "localhost" is
         /// one on both loopback addresses, and QUIC has a socket for each.
         /// </summary>
@@ -669,11 +675,8 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
 
             listener.OnTCPServerStarted         += async (tcpServer, timestamp, eventTrackingId, message) => {
 
-                // However the listener was started: HTTP/3 beside it, where it is to be taken.
-                listenerStarted = true;
-
-                if (acceptHTTP3)
-                    StartHTTP3();
+                // HTTP/3 beside it, where it is to be taken.
+                ListenerStarted();
 
                 await LogEvent(
                           OnTCPServerStarted,
@@ -766,12 +769,14 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
         public async Task Start(EventTracking_Id? EventTrackingId = null)
         {
 
+            lock (http3Lock)
+            {
+                http3StaysOff = false;
+            }
+
             await listener.Start(EventTrackingId).ConfigureAwait(false);
 
-            listenerStarted = true;
-
-            if (AcceptHTTP3)
-                StartHTTP3();
+            ListenerStarted();
 
         }
 
@@ -789,7 +794,11 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
                                String?            Message           = null)
         {
 
-            listenerStarted = false;
+            lock (http3Lock)
+            {
+                http3StaysOff    = true;
+                listenerStarted  = false;
+            }
 
             await StopHTTP3().ConfigureAwait(false);
 
@@ -1065,6 +1074,36 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
 
         #endregion
 
+        #region (internal) ListenerStarted()
+
+        /// <summary>
+        /// The listener was started: take WebSockets over HTTP/3 beside it,
+        /// where they are to be taken.
+        /// </summary>
+        /// <remarks>
+        /// Said by Start(), and by the listener itself, which tells of its
+        /// start on a thread of its own. On a busy machine that thread gets
+        /// going late, and may say so only while Stop() waits for it: the
+        /// server then took HTTP/3 again, and stayed on its UDP port after it
+        /// had been stopped. Internal for the test that says it that late.
+        /// </remarks>
+        internal void ListenerStarted()
+        {
+            lock (http3Lock)
+            {
+
+                if (http3StaysOff)
+                    return;
+
+                listenerStarted = true;
+
+                StartHTTP3Locked();
+
+            }
+        }
+
+        #endregion
+
         #region (private) StartHTTP3()
 
         /// <summary>
@@ -1085,8 +1124,10 @@ namespace org.GraphDefined.Vanaheimr.Hermod.WebSocket
 
             // Switched off since it was to be started: the listener tells of its
             // start in its own time, and a server that was told meanwhile not to
-            // take HTTP/3 takes none.
-            if (http3Server is not null || !acceptHTTP3)
+            // take HTTP/3 takes none. Nor does one that was stopped: its
+            // listener counts as running for a moment longer, and AcceptHTTP3
+            // may be switched on meanwhile.
+            if (http3Server is not null || !acceptHTTP3 || http3StaysOff)
                 return;
 
             // The servers stopped last still hold the UDP port: it was found
